@@ -828,6 +828,23 @@ defmodule FermixCore.Coding.MessagesTest do
     assert %{standing: :idle} = next(ctx, ctx.boats)
   end
 
+  # The turn that waits is the terminal's, so an answer to it lets no message in.
+  test "a message waits for the terminal, not for its owner's answer there", ctx do
+    r = running(ctx, ctx.apples)
+    assert %{standing: :idle} = send!(ctx, r, ctx.ropes, "Hello.")
+    terminal = &machine(ctx, {:turn, {:terminal, &1}})
+    session = terminal.({:session, "claude", "ropes"})
+    turn = terminal.({:turn, session, "native-turn"})
+    card = %{decision_id: "card-1", turn_id: turn, digest: "d", request_id: "request-1"}
+    terminal.({:ask, session, card})
+    assert %{activity: "needs_answer", active_turn_id: ^turn} = open(ctx, ctx.ropes)
+    assert %{standing: {:waits, "external_writer"}} = next(ctx, ctx.ropes)
+    :claimed = terminal.({:claim, session, card, "phone", "answer-1"})
+    assert %{standing: {:waits, "external_writer"}} = next(ctx, ctx.ropes)
+    :ended = terminal.({:end, session, card, "resolved"})
+    assert %{standing: :idle} = next(ctx, ctx.ropes)
+  end
+
   test "one not read within a day has expired, and goes back with the reason", ctx do
     r = running(ctx, ctx.apples)
     %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?")

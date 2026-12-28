@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Replies
   alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.TerminalCards
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Service
@@ -951,6 +952,42 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert "--fork-session" in launched(ctx) and stated(ctx)["ultracode"] == true
 
     assert claude_options(s, detail(s, fork))["ultracode"] == true
+  end
+
+  # A request that waits in the listed session's terminal, as the store has one.
+  defp terminal_card(ctx) do
+    ask = &MachineStore.operation({:turn, {:terminal, &1}}, server: ctx.store)
+    {:ok, session} = ask.({:session, "claude", @claude_id})
+    {:ok, turn} = ask.({:turn, session, "terminal-turn"})
+    card = %{decision_id: "card-1", turn_id: turn, digest: "d", request_id: "request-1"}
+    assert {:ok, _at} = ask.({:ask, session, card})
+    {ask, session, card}
+  end
+
+  test "a session whose request waits in a terminal can be forked, and takes no turn", ctx do
+    working = %{holder: "external", quiet: false}
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false, %{}, working)
+    {_ask, _session, %{turn_id: turn}} = terminal_card(ctx)
+    forked_only(s, id, %{"activity" => "needs_answer", "active_turn_id" => turn})
+  end
+
+  test "so can one whose request was answered, with nothing that confirms it yet", ctx do
+    working = %{holder: "external", quiet: false}
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false, %{}, working)
+    {ask, session, card} = terminal_card(ctx)
+    assert {:ok, :claimed} = ask.({:claim, session, card, "phone", "answer-1"})
+    forked_only(s, id, %{"activity" => "open_elsewhere", "active_turn_id" => nil})
+  end
+
+  defp forked_only(s, id, waits) do
+    assert Map.take(detail(s, id), Map.keys(waits)) == waits
+    assert {:error, :external_writer} = ultracode_turn(s, id, %{"intent" => "continue"})
+    assert {:ok, %{"task_id" => fork}} = ultracode_turn(s, id, %{"intent" => "fork"})
+    refute fork == id
+    assert %{"purpose" => "fork", "source_task" => ^id} = detail(s, fork)
+    # As above, the scripted CLI fails the fork's turn.
+    assert_receive {:coding_activity, _, ^fork, :failed}, 15_000
+    assert Map.take(detail(s, id), Map.keys(waits)) == waits
   end
 
   test "a Send naming Ultracode where the CLI does not offer it starts nothing", ctx do
@@ -2695,6 +2732,48 @@ defmodule FermixCore.Coding.ExecutionTest do
              |> File.read!()
              |> String.split("\n", trim: true)
              |> Enum.map(&Jason.decode!/1)
+  end
+
+  # Whether the store was asked since the last look if a card is a terminal's.
+  defp asked_of_terminals?(ctx) do
+    delivered = :erlang.trace_delivered(ctx.store)
+    assert_receive {:trace_delivered, _store, ^delivered}, 10_000
+    Enum.any?(traced([]), &match?({:sql, :operation, [{:turn, {:terminal, {:asked, _, _}}}]}, &1))
+  end
+
+  defp traced(calls) do
+    receive do
+      {:trace, _store, :receive, {:"$gen_call", _from, call}} -> traced([call | calls])
+      {:trace, _store, :receive, _other} -> traced(calls)
+    after
+      0 -> calls
+    end
+  end
+
+  # No request of a terminal waits beside a turn that Fermix runs.
+  test "an answer to a card of a turn Fermix runs asks nothing about terminals", ctx do
+    s = ctx.desktop
+    {_, %{"task_id" => task, "turn_id" => turn}} = launch(ctx.phone)
+    assert %{"pending" => [card], "revision" => rev} = detail(s, task)
+
+    answer =
+      request(s, "answer", %{
+        "task_id" => task,
+        "turn_id" => turn,
+        "expected_rev" => rev,
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
+      })
+
+    1 = :erlang.trace(ctx.store, true, [:receive])
+    assert {:ok, %{"accepted" => true}} = Service.call(s, answer)
+    refute asked_of_terminals?(ctx)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+
+    # The question itself would have been seen.
+    assert {:ok, false} = TerminalCards.terminals?(s, task, card["decision_id"])
+    assert asked_of_terminals?(ctx)
   end
 
   test "the durable inbox outlives the socket, closes old questions, then marks what an app showed as read",

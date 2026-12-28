@@ -5,8 +5,11 @@ defmodule FermixTestSupport.TerminalSession do
   Its lines and its requests have the shape of real ones, with invented values: the
   lines about calls are those of `fermix_coding`'s `claude_record_calls.jsonl`.
   """
-  import ExUnit.Callbacks, only: [on_exit: 1]
+  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
+  alias FermixCoding.Claude.Approvals
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -45,7 +48,8 @@ defmodule FermixTestSupport.TerminalSession do
   @doc """
   The session, listed in a store of the test's own, or in the one `:store` names:
   `store`, `source`, `folder`, `profile`, `path` (its record, with one prompt),
-  `native_id` and `task_id`.
+  `native_id` and `task_id`. With `:scope`, an app's own (`Home.Service.open/2`), it is
+  a session of that home.
   """
   @spec list!(keyword()) :: map()
   def list!(opts \\ []) when is_list(opts) do
@@ -54,14 +58,15 @@ defmodule FermixTestSupport.TerminalSession do
     root = SafeRm.make_tmp_dir!("terminal-session")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
 
-    source = %{
-      home: "home1",
-      owner: "owner",
-      account_id: "account",
-      vendor: "claude",
-      generation: "binding1",
-      executor_id: executor
-    }
+    of = Map.take(Keyword.get(opts, :scope, %{home: "home1", owner: "owner"}), [:home, :owner])
+
+    source =
+      Map.merge(of, %{
+        account_id: "account",
+        vendor: "claude",
+        generation: "binding1",
+        executor_id: executor
+      })
 
     {:ok, :active} = MachineStore.operation({:catalog, {:activate, source}}, server: store)
     ctx = %{store: store, source: source, profile: Path.join(root, "profile")}
@@ -74,12 +79,14 @@ defmodule FermixTestSupport.TerminalSession do
     folder = Path.join(Path.dirname(ctx.profile), "orchard-" <> String.slice(id, -8, 8))
     record = Path.join([ctx.profile, "projects", "-orchard-" <> String.slice(id, -8, 8)])
     Enum.each([folder, record], &File.mkdir_p!/1)
+    %{cwd: folder, folder_id: folder_id} = place(folder, id, opts[:scope])
     path = Path.join(record, id <> ".jsonl")
     ctx = Map.merge(ctx, %{native_id: id, folder: folder, path: path})
     File.write!(ctx.path, prompt(ctx, @prompt, "Count the pears in every row"))
 
     row = %{
       native_id: id,
+      source_path: path,
       title: "Pear count",
       cwd: folder,
       root: folder,
@@ -89,7 +96,7 @@ defmodule FermixTestSupport.TerminalSession do
       holder: Keyword.get(opts, :holder, "external"),
       updated_at: 5,
       project_id: "checkout-" <> id,
-      folder_id: "folder-" <> id,
+      folder_id: folder_id,
       archived: false
     }
 
@@ -99,6 +106,14 @@ defmodule FermixTestSupport.TerminalSession do
     {:ok, %{rows: rows}} = catalog(ctx, {:list, ctx.source, %{}})
     ctx = Map.put(ctx, :rows, rows)
     Map.put(ctx, :task_id, task_id(ctx))
+  end
+
+  # The folder's own where a home reaches the session, since each request checks it.
+  defp place(folder, id, nil), do: %{cwd: folder, folder_id: "folder-" <> id}
+
+  defp place(folder, _id, scope) do
+    {:ok, place} = Folders.folder(folder, scope, scope.opts)
+    place
   end
 
   defp task_id(ctx) do
@@ -116,7 +131,7 @@ defmodule FermixTestSupport.TerminalSession do
 
   @spec approve!(map()) :: map()
   def approve!(ctx) do
-    {:ok, :approved} = catalog(ctx, {:grant, ctx.source, "folder-" <> ctx.native_id, 1})
+    {:ok, :approved} = catalog(ctx, {:grant, ctx.source, ctx.listed.folder_id, 1})
     ctx
   end
 
@@ -145,6 +160,44 @@ defmodule FermixTestSupport.TerminalSession do
     after
       :ok = Exqlite.Sqlite3.close(conn)
     end
+  end
+
+  @doc """
+  That session, `list!/1`'s, as an app of the home of scope `s` reaches it: with a holder
+  of the test's own for its requests (`holder`), which takes `opts`, and the scope that
+  calls with it (`s`).
+  """
+  @spec reached!(map(), keyword()) :: map()
+  def reached!(s, opts \\ []) when is_map(s) and is_list(opts) do
+    ctx = list!(store: s.store, scope: s)
+    given = [name: nil, store: s.store, registry: s.opts[:registry]]
+    holder = start_supervised!({TerminalRequests, Keyword.merge(given, opts)})
+    called = [terminal_requests: holder, vendor_opts: [claude_config_dir: ctx.profile]]
+    Map.merge(ctx, %{holder: holder, s: %{s | opts: Keyword.merge(s.opts, called)}})
+  end
+
+  @doc """
+  Has the holder hold a request of that session for the calling process, call `call` of
+  `tool` with `input`, and gives the ID of its card. The session's record is in the turn of
+  its one prompt, or in that of the prompt `ctx` has as `:prompt`.
+  """
+  @spec ask!(map(), String.t(), String.t(), map()) :: String.t()
+  def ask!(ctx, call, tool \\ "Bash", input) when is_binary(call) and is_map(input) do
+    on = [store: ctx.store, enabled?: fn -> true end]
+    {:ok, session} = TerminalRequests.session("claude", ctx.native_id, on)
+    {:ok, event} = Approvals.terminal_card(tool, input, %{dir: ctx.folder, home: "/home"})
+
+    {:ok, id} =
+      TerminalRequests.hold(ctx.holder, %{
+        request_id: "request-" <> call,
+        session: session,
+        call: call,
+        native_turn: Map.get(ctx, :prompt, @prompt),
+        event: event,
+        since: System.monotonic_time(:millisecond)
+      })
+
+    id
   end
 
   @doc "What Claude Code hands the hook of a request to approve `tool` with `input`."

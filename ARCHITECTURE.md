@@ -1776,9 +1776,19 @@ answered 503, of which the script prints nothing: the terminal's own question st
 either way.
 Cards are in memory alone. `coding_questions` has a row for each, under a turn
 outside Fermix, and a holder that starts ends the rows an earlier one left, whose
-connections are gone. No app shows these cards yet. The holder stands before the
-switch in the executor's tree, with a restart budget of its own, and each step of a
-request is a point of telemetry (`Coding.Telemetry.terminal_request/1`).
+connections are gone. A row that can still be answered makes the session's own need
+an answer (`Store.Pages`), and one that is answered leaves it the terminal's turn.
+`Executor.TerminalCards` lays the cards beside that turn in what an app reads, those
+whose answer nothing confirms in a list of their own, and brings an app's answer to
+the holder. Each change of a card moves the row's revision and is told to every
+stream of the home (`TerminalRequests.listen/2`), an ending only once the store has
+it. The record of a call that was denied from an app says only that a hook refused
+it, so the row keeps the call's ID and history says who did: from the claim of the
+answer on, which is stored before the answer goes out, unless the card ends with
+another decision, or before the harness was given the answer. The holder stands
+before the switch in the executor's tree, with a restart budget of its own, and
+each step of a request is a point of telemetry
+(`Coding.Telemetry.terminal_request/1`).
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

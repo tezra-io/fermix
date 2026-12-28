@@ -1969,7 +1969,9 @@ defmodule FermixCore.Coding.HistoryTest do
     for other <- [
           %{task | source: "cli"},
           %{task | active_turn_id: nil, last_result: "completed"},
-          %{task | last_result: "failed"}
+          %{task | last_result: "failed"},
+          # The turn its row names is one a terminal waits in.
+          Map.put(task, :terminal_cards, true)
         ] do
       assert {:error, :history_unavailable} = History.page(other, :phone, %{}, ctx.opts)
     end

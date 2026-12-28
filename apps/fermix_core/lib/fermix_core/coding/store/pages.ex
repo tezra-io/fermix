@@ -74,6 +74,30 @@ defmodule FermixCore.Coding.Store.Pages do
     GROUP BY x.task_id ORDER BY MIN(m.rowid) LIMIT 20) w)
   """
 
+  # The requests for approval that sessions in the owner's terminals wait with
+  # (`Store.TerminalRequests`), found by their session: the turn a card is under
+  # need not be the session's newest. A question of a turn Fermix runs is that
+  # turn's own matter (`Lifecycle`). `INDEXED BY` holds this to the few that wait: where
+  # the index cannot serve the read, the read fails and does not walk the table. The cards
+  # that wait in one session share a turn, and the newest names it in the row
+  # (`@attributes`): one of an earlier turn, whose ending the store has yet to take, is a
+  # card nobody holds.
+  @terminal_cards """
+  FROM coding_questions q INDEXED BY coding_waiting CROSS JOIN coding_turns x ON x.turn_id=q.turn_id
+    WHERE q.state IN ('pending','answering') AND x.intent='external'
+  """
+  # One that can still be answered decides what the row says, and one that was
+  # answered, of which nothing says yet what came, leaves it the terminal's.
+  @asks "t.task_id IN (SELECT q.task_id #{@terminal_cards} AND q.state='pending')"
+  # The harness waits in either, so it is at work there, whatever hold is stored:
+  # the last look at who holds the session can be from before it.
+  @carded "t.task_id IN (SELECT q.task_id #{@terminal_cards})"
+  @holder "CASE WHEN #{@carded} THEN 'external' ELSE h.holder END"
+  # The sessions the list has first. What this says of one, the row says
+  # (`@status`), and no session is in two parts of the list or in none.
+  @needs_answer "(v.status IS 'needs_input' OR #{@asks})"
+  @status "CASE WHEN #{@asks} THEN 'needs_input' WHEN v.status='observed' THEN #{@holder} ELSE v.status END"
+
   @attributes """
     r.revision,h.observed_at,v.requested_model,COALESCE(v.observed_model,h.model),
     CASE WHEN v.observed_model IS NOT NULL THEN 'confirmed'
@@ -81,7 +105,9 @@ defmodule FermixCore.Coding.Store.Pages do
          WHEN v.turn_id IS NULL AND h.model IS NOT NULL THEN 'confirmed' ELSE 'unknown' END,
     (SELECT x.status FROM coding_turns x WHERE x.task_id=t.task_id AND x.ended_at IS NOT NULL AND x.status!='observed'
      ORDER BY x.seq DESC LIMIT 1),
-    CASE WHEN v.ended_at IS NULL THEN v.turn_id END,
+    COALESCE((SELECT q.turn_id #{@terminal_cards} AND q.state='pending' AND q.task_id=t.task_id
+      ORDER BY q.rowid DESC LIMIT 1),
+      CASE WHEN v.ended_at IS NULL THEN v.turn_id END),
     CASE WHEN v.ended_at IS NULL AND v.turn_id IS NOT NULL THEN h.vendor END, h.native_id IS NOT NULL,
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending'
@@ -89,14 +115,14 @@ defmodule FermixCore.Coding.Store.Pages do
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
-    #{ModelLabels.sql("h.vendor", "v.requested_model")},h.quiet,t.git,
+    #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for},h.exclusive
+    #{@waiting_for},h.exclusive,#{@carded}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    exclusive)a
+    exclusive terminal_cards)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -117,8 +143,8 @@ defmodule FermixCore.Coding.Store.Pages do
 
   @columns """
     t.task_id,t.revision,t.title,t.folder_id,r.root,t.project_id,t.updated_at,t.pinned,t.archived,
-      h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
-      CASE WHEN s.coverage='missing' THEN 'unavailable' WHEN v.status='observed' THEN h.holder ELSE v.status END,#{@attributes}
+      h.vendor,h.model,h.source,#{@holder},CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
+      CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE #{@status} END,#{@attributes}
   """
   @select "  SELECT " <> @columns <> @tables
 
@@ -296,7 +322,7 @@ defmodule FermixCore.Coding.Store.Pages do
   def names(conn, s, ids, now)
       when is_map(s) and is_list(ids) and length(ids) <= 50 and is_integer(now) do
     sql = """
-    SELECT t.task_id,t.title,r.root,t.project_id,CASE WHEN v.status='needs_input' THEN 'needs_answer'
+    SELECT t.task_id,t.title,r.root,t.project_id,CASE WHEN #{@needs_answer} THEN 'needs_answer'
       WHEN #{working()} OR NOT (#{@at_rest}) THEN 'working' ELSE 'idle' END #{@tables}
     WHERE t.home=?2 AND t.owner=?3 AND t.task_id IN (SELECT value FROM json_each(?4))
     """
@@ -392,15 +418,16 @@ defmodule FermixCore.Coding.Store.Pages do
   end
 
   # `INDEXED BY` holds each part to its index: without it the read fails instead
-  # of walking every session. The few that wait are found by the turns that run,
-  # and `+` keeps SQLite from walking the list for them.
+  # of walking every session. The few that wait are found by the turns that run
+  # and by the requests of terminals, and `+` keeps SQLite from walking the list for them.
   defp by(:waiting), do: ""
   defp by(_part), do: "INDEXED BY coding_listed"
 
   defp among(:waiting) do
     """
-    v.status='needs_input' AND +t.home=?2 AND +t.owner=?3 AND +t.archived=?5 AND t.task_id IN (
-      SELECT w.task_id FROM coding_turns w INDEXED BY coding_live WHERE w.ended_at IS NULL AND w.intent!='external')
+    #{@needs_answer} AND +t.home=?2 AND +t.owner=?3 AND +t.archived=?5 AND t.task_id IN (
+      SELECT w.task_id FROM coding_turns w INDEXED BY coding_live WHERE w.ended_at IS NULL AND w.intent!='external'
+      UNION ALL SELECT q.task_id #{@terminal_cards})
     """
   end
 
@@ -410,7 +437,7 @@ defmodule FermixCore.Coding.Store.Pages do
   # From the place on.
   defp listed(pinned) do
     """
-    v.status IS NOT 'needs_input' AND t.home=?2 AND t.owner=?3 AND t.archived=?5 AND t.pinned=#{pinned}
+    NOT #{@needs_answer} AND t.home=?2 AND t.owner=?3 AND t.archived=?5 AND t.pinned=#{pinned}
       AND t.updated_at<=COALESCE(?10,#{@latest_time})
     """
   end
@@ -526,7 +553,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read the kind of
     # a hold from `restriction` and `allowed_actions`. The vendor's own word
     # for where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :exclusive, :fenced])
+    |> Map.drop([:status, :source, :quiet, :exclusive, :fenced, :terminal_cards])
   end
 
   # Every row names its working folder, which can be below the project
@@ -581,6 +608,7 @@ defmodule FermixCore.Coding.Store.Pages do
         quiet: data.quiet == 1,
         exclusive: data.exclusive == 1,
         fenced: data.fenced == 1,
+        terminal_cards: data.terminal_cards == 1,
         git: GitState.read(data.git)
     }
 
@@ -668,10 +696,10 @@ defmodule FermixCore.Coding.Store.Pages do
   @doc """
   Whether another app is at work in a session, as SQL over `t` and `h`, read
   at the query's first parameter, `?1`: a session it is at work in keeps its
-  place in the list.
+  place in the list. A session whose request waits in a terminal counts as one.
   """
   @spec working() :: String.t()
-  def working, do: "((#{@busy}) OR (#{@written}))"
+  def working, do: "(#{@carded} OR (#{@busy}) OR (#{@written}))"
 
   @doc """
   Record the word on who works in these sessions, taken in at `now`, as a
@@ -805,6 +833,11 @@ defmodule FermixCore.Coding.Store.Pages do
   # The history of a session at work holds what the owner asked and all that
   # came before, which the turn's live view does not.
   defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open history)}
+
+  # The turn is the terminal's: nothing of Fermix's can stop it or add to it.
+  defp actions(%{status: "needs_input", terminal_cards: true}, _),
+    do: {"external_writer", ~w(open history answer fork)}
+
   defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open history answer cancel)}
 
   # Either agent takes more of the owner's words while its turn runs.
@@ -888,8 +921,8 @@ defmodule FermixCore.Coding.Store.Pages do
   def details(conn, scope, id, now) when is_map(scope) and is_binary(id) and is_integer(now) do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
-      h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
-      h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
+      h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
+      h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?

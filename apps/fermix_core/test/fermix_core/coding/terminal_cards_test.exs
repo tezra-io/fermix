@@ -1,0 +1,681 @@
+defmodule FermixCore.Coding.TerminalCardsTest do
+  @moduledoc """
+  What an app reads and sends for a request that waits in the owner's own terminal: a
+  Code stream of a home, that computer's store, and the holder of such requests. The
+  test is the connection that asks, and no turn of Fermix's runs.
+  """
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+  import FermixTestSupport.CodingDriver, only: [request: 3]
+
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.Sync
+  alias FermixCore.Coding.Executor.TerminalCards
+  alias FermixCore.Coding.Executor.TerminalRequests
+  alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TerminalSession
+  alias FermixTestSupport.WireSchema
+
+  @moduletag :capture_log
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
+  @who %{
+    device: "phone",
+    client: :phone,
+    role: :primary,
+    owner: "main",
+    caller: :independent,
+    pairing: "pairing-1"
+  }
+  # How long an arrival is waited for, on a machine that is busy.
+  @bound 10_000
+  @unconfirmed "Claude Code has not confirmed your answer yet. Look in the terminal."
+  @answered "This request is no longer waiting for an answer."
+
+  setup do
+    root = SafeRm.make_tmp_dir!("terminal-cards")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    private = Path.join(root, "private")
+    File.mkdir_p!(private)
+    store = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: store,
+         database_path: Path.join(private, "home.db")}
+      )
+
+    # No turn runs here, so nothing asks for a worker.
+    runtime = CodingDriver.options(worker: self())
+    from = [store: store, repo: repo, registry: runtime[:registry], enabled?: fn -> true end]
+    still = [watch: fn _ -> {:ok, []} end, profile_mark: fn _ -> :fixture end]
+    scan = [scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end]
+    index = start_supervised!({Index, [name: nil] ++ from ++ still ++ scan})
+    check = fn v, _ -> %{vendor: v, account_id: "account", ready: true, state: :ready} end
+
+    opts =
+      runtime ++
+        [
+          repo: repo,
+          index: index,
+          check: check,
+          passive: fn v, _ -> %{vendor: v, ready: false, state: :login_found} end,
+          computer_name: "Studio Mac",
+          always_on?: false,
+          enabled?: fn -> true end,
+          computers: fn -> {:ok, []} end,
+          os_home: root,
+          home: private,
+          protected: []
+        ]
+
+    assert {:ok, s, _hello} = Service.open(@who, opts)
+    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    clock = :counters.new(1, [])
+    :counters.put(clock, 1, 1_797_400_000)
+    TerminalSession.reached!(s, clock: fn -> :counters.get(clock, 1) end) |> Map.put(:at, clock)
+  end
+
+  defp call(ctx, op, attrs) do
+    asked = Map.merge(%{"task_id" => ctx.task_id}, attrs)
+    Service.call(ctx.s, request(ctx.s, op, asked))
+  end
+
+  # A reply holds to the schema of its request's result, which names every field.
+  defp reply(ctx, op, attrs \\ %{}) do
+    assert {:ok, reply} = call(ctx, op, attrs)
+    name = if op == "decision", do: "coding_decision_card", else: "coding_#{op}_result"
+    assert WireSchema.errors(reply, WireSchema.ref(name), @schema) == [], op
+    reply
+  end
+
+  defp chosen(card, kind, more \\ %{}) do
+    choice = Enum.find(card["choices"], &(&1["kind"] == kind))
+    given = Map.take(card, ~w(turn_id decision_id digest))
+    # A revision that is long past: the terminal's own steps move the row's.
+    Map.merge(Map.merge(given, %{"choice_id" => choice["id"], "expected_rev" => 1}), more)
+  end
+
+  defp card(ctx, id), do: reply(ctx, "decision", %{"decision_id" => id})
+
+  # An answer that an app waits for, once it is with the asker.
+  defp answering(ctx, id, kind) do
+    given = chosen(card(ctx, id), kind)
+    answer = Task.async(fn -> call(ctx, "answer", given) end)
+    assert_receive {:terminal_request, ^id, {:answer, _choice}}
+    answer
+  end
+
+  defp unconfirmed(ctx, id, kind) do
+    answer = answering(ctx, id, kind)
+    :ok = TerminalRequests.unconfirmed(ctx.holder, id)
+    Task.await(answer, @bound)
+  end
+
+  # Of an unanswered card the last is what Claude Code was told, if anything.
+  defp ended(ctx, id, :unanswered, given) do
+    ending = %{outcome: :unanswered, by: nil, reason: nil, given: given}
+    TerminalRequests.ended(ctx.holder, id, ending)
+  end
+
+  defp ended(ctx, id, outcome, by),
+    do: TerminalRequests.ended(ctx.holder, id, %{outcome: outcome, by: by, reason: nil})
+
+  # As an app gets a refusal.
+  defp told({:error, reason}), do: Protocol.error("r1", reason)
+
+  test "an app that opens the session reads its cards beside the terminal's own turn", ctx do
+    # A first card, now over, has the turn of the session's record in the store.
+    first = TerminalSession.ask!(ctx, "call-figs", %{"command" => "wc -l figs.txt"})
+    :ok = ended(ctx, first, :allowed, :terminal)
+    before = reply(ctx, "open")
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    plums = TerminalSession.ask!(ctx, "call-plums", %{"command" => "wc -l plums.txt"})
+
+    opened = reply(ctx, "open")
+    turn = opened["active_turn_id"]
+    assert is_binary(turn)
+    assert %{"activity" => "needs_answer", "needs_input" => true, "holder" => "external"} = opened
+    assert opened["allowed_actions"] == ~w(open history answer fork)
+    # The replies stay the terminal's, so an app goes on following its steps.
+    refute Map.has_key?(opened, "turn_id")
+    assert opened["tail"] == true
+    assert [%{"decision_id" => ^pears} = first, %{"decision_id" => ^plums}] = opened["pending"]
+    assert Enum.map(opened["pending"], & &1["turn_id"]) == [turn, turn]
+    assert Enum.map(opened["pending"], & &1["asked_in"]) == ["terminal", "terminal"]
+    # The step in the session's history that waits for this one.
+    assert %{"kind" => "command", "detail" => "wc -l pears.txt", "item_id" => "call-pears"} =
+             first
+
+    assert Enum.map(first["choices"], & &1["kind"]) == ~w(allow_once deny)
+    refute Map.has_key?(opened, "unconfirmed")
+
+    live = reply(ctx, "live", %{"after_seq" => 0})
+    assert %{"tail" => true, "turn_id" => nil, "items" => []} = live
+    refute Map.has_key?(live, "unconfirmed")
+    assert live["pending"] == opened["pending"]
+    assert card(ctx, pears) == first
+
+    # What the row had before it has still, but for what a card decides.
+    moved = ~w(activity needs_input active_turn_id allowed_actions revision pending)
+    assert Map.drop(opened, moved) == Map.drop(before, moved)
+  end
+
+  # The holder is done with a card whose ending the store could not take, and the store
+  # has it as waiting until it can.
+  test "a card is shown under the turn that waits now, whatever an earlier one left", ctx do
+    first = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    earlier = reply(ctx, "open")["active_turn_id"]
+
+    TerminalSession.change!(ctx, """
+    CREATE TRIGGER no_end BEFORE UPDATE OF state ON coding_questions
+      WHEN new.state='resolved' BEGIN SELECT RAISE(ABORT,'no room'); END
+    """)
+
+    :ok = ended(ctx, first, :allowed, :terminal)
+    next = Map.put(ctx, :prompt, "4a10ffff-0b1c-4d2e-8f3a-9a7c5e1d000f")
+    second = TerminalSession.ask!(next, "call-plums", %{"command" => "wc -l plums.txt"})
+    states = "SELECT decision_id,state FROM coding_questions ORDER BY rowid"
+    left = {:ok, [[first, "pending"], [second, "pending"]]}
+    assert TerminalSession.read(ctx, states) == left
+
+    opened = reply(ctx, "open")
+    assert %{"activity" => "needs_answer", "active_turn_id" => turn} = opened
+    assert turn != earlier
+    assert [%{"decision_id" => ^second, "turn_id" => ^turn}] = opened["pending"]
+    assert reply(ctx, "live")["pending"] == opened["pending"]
+    # And it can be answered.
+    answer = answering(ctx, second, "allow_once")
+    :ok = TerminalRequests.unconfirmed(ctx.holder, second)
+    assert %{code: "outcome_unknown"} = told(Task.await(answer, @bound))
+  end
+
+  # The session was read a moment before its cards: its next view has them.
+  test "a card of another turn than the row's is not shown", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    turn = card(ctx, id)["turn_id"]
+    task = %{terminal_cards: true, task_id: ctx.task_id, agent: "claude", active_turn_id: turn}
+    shown = &TerminalCards.laid(%{pending: []}, ctx.s, &1).pending
+    assert [%{decision_id: ^id}] = shown.(task)
+    assert shown.(%{task | active_turn_id: "another-turn"}) == []
+    assert shown.(%{task | active_turn_id: nil}) == []
+  end
+
+  test "cards too long to come together come as headers, and each whole by its ID", ctx do
+    long = String.duplicate("a", 6_000)
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "echo #{long}"})
+    plums = TerminalSession.ask!(ctx, "call-plums", %{"command" => "echo b#{long}"})
+
+    for op <- ~w(open live) do
+      pending = reply(ctx, op)["pending"]
+      assert [%{"decision_id" => ^pears} = header, %{"decision_id" => ^plums}] = pending
+      assert %{"must_open" => true, "asked_in" => "terminal", "kind" => "command"} = header
+      refute Map.has_key?(header, "detail")
+      assert Map.delete(header, "must_open") == Map.take(card(ctx, pears), Map.keys(header))
+    end
+  end
+
+  test "an answer the record shows comes back as taken, and the card is gone", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    whole = card(ctx, id)
+    answer = answering(ctx, id, "allow_once")
+    # On its way: in neither list, and nothing says that the session waits.
+    opened = reply(ctx, "open")
+    assert opened["pending"] == []
+    refute Map.has_key?(opened, "unconfirmed")
+    assert %{"active_turn_id" => nil, "activity" => "open_elsewhere"} = opened
+    :ok = ended(ctx, id, :allowed, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+
+    # Fermix can give the harness one answer to a request, and gave it.
+    assert %{code: "already_resolved", message: @answered} =
+             told(call(ctx, "answer", chosen(whole, "deny")))
+
+    refute_received {:terminal_request, ^id, _another}
+
+    assert %{code: "expired_decision"} = told(call(ctx, "decision", %{"decision_id" => id}))
+    assert reply(ctx, "live")["pending"] == []
+  end
+
+  # A rename has the session's place among Fermix's turns while Claude Code takes the name
+  # (`Rename`), and no turn runs there.
+  test "an answer reaches the terminal while the session is being renamed", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    renames = {Live, {ctx.s, ctx.task_id, self()}}
+    {:ok, _owner} = DynamicSupervisor.start_child(ctx.s.opts[:sessions], renames)
+    answer = answering(ctx, id, "allow_once")
+    :ok = ended(ctx, id, :allowed, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+  end
+
+  test "an answer that nothing confirms is in a list of its own until its card ends", ctx do
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    plums = TerminalSession.ask!(ctx, "call-plums", %{"command" => "wc -l plums.txt"})
+    figs = TerminalSession.ask!(ctx, "call-figs", %{"command" => "wc -l figs.txt"})
+    turn = card(ctx, pears)["turn_id"]
+    title = card(ctx, plums)["title"]
+
+    :counters.put(ctx.at, 1, 1_797_400_050)
+    told = told(unconfirmed(ctx, plums, "allow_once"))
+    assert %{code: "outcome_unknown", message: @unconfirmed} = told
+    :counters.put(ctx.at, 1, 1_797_400_070)
+    assert %{message: @unconfirmed} = told(unconfirmed(ctx, pears, "deny"))
+
+    for op <- ~w(open live) do
+      reply = reply(ctx, op)
+      assert Enum.map(reply["pending"], & &1["decision_id"]) == [figs]
+
+      # The oldest card first, whichever was answered first, and nobody is named.
+      assert reply["unconfirmed"] == [
+               %{
+                 "decision_id" => pears,
+                 "turn_id" => turn,
+                 "title" => title,
+                 "answer" => "deny",
+                 "answered_at" => 1_797_400_070,
+                 "message" => @unconfirmed
+               },
+               %{
+                 "decision_id" => plums,
+                 "turn_id" => turn,
+                 "title" => title,
+                 "answer" => "allow_once",
+                 "answered_at" => 1_797_400_050,
+                 "message" => @unconfirmed
+               }
+             ]
+    end
+
+    assert %{code: "already_resolved", message: @answered} =
+             told(call(ctx, "decision", %{"decision_id" => pears}))
+
+    # With no card that waits, the session is the terminal's own.
+    :ok = ended(ctx, figs, :allowed, :terminal)
+    opened = reply(ctx, "open")
+    assert %{"active_turn_id" => nil, "activity" => "open_elsewhere", "pending" => []} = opened
+    assert [%{"decision_id" => ^pears}, %{"decision_id" => ^plums}] = opened["unconfirmed"]
+
+    :ok = ended(ctx, pears, :denied, :app)
+    :ok = ended(ctx, plums, :unanswered, :allow_once)
+    refute Map.has_key?(reply(ctx, "open"), "unconfirmed")
+    refute Map.has_key?(reply(ctx, "live"), "unconfirmed")
+  end
+
+  test "an answer that lost to the terminal says that the request waits no more", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    answer = answering(ctx, id, "deny")
+    :ok = ended(ctx, id, :allowed, :terminal)
+    assert %{code: "already_resolved", message: @answered} = told(Task.await(answer, @bound))
+  end
+
+  test "an answer is for the card as it was shown", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    card = card(ctx, id)
+    refused = fn more -> told(call(ctx, "answer", chosen(card, "allow_once", more))).code end
+    assert refused.(%{"digest" => String.duplicate("0", 64)}) == "changed_action"
+    assert refused.(%{"turn_id" => "another-turn"}) == "wrong_turn"
+    assert refused.(%{"choice_id" => "another-choice"}) == "invalid_choice"
+    refute_received {:terminal_request, _, _}
+    assert reply(ctx, "live")["pending"] == [card]
+  end
+
+  test "no answer of a terminal's card is a rule, so none has a preview", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    asked = chosen(card(ctx, id), "allow_once")
+    assert %{code: "invalid_choice"} = told(call(ctx, "rule_preview", asked))
+  end
+
+  # The home asks before it tells the owner's phone of a request.
+  test "the home's notice of a request holds while the request can be answered", ctx do
+    asks = &Sync.watch(ctx.s, %{"check" => "request", "task_id" => ctx.task_id, "subject" => &1})
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    assert asks.(id) == {:ok, %{"active" => true}}
+    assert asks.("another-card") == {:ok, %{"active" => false}}
+    _answer = answering(ctx, id, "allow_once")
+    assert asks.(id) == {:ok, %{"active" => false}}
+    :ok = ended(ctx, id, :allowed, :app)
+    assert asks.(id) == {:ok, %{"active" => false}}
+  end
+
+  # Claude Code's list of who holds a session is read only now and then, so what is
+  # stored can be from before the request.
+  for {name, holder, quiet} <- [{"nothing", "unknown", 0}, {"a hold at rest", "external", 1}] do
+    test "no turn of Fermix's starts beside a request, and #{name} is stored of the hold", ctx do
+      TerminalSession.change!(ctx, """
+      UPDATE coding_threads SET holder='#{unquote(holder)}',quiet=#{unquote(quiet)}
+      """)
+
+      send = fn ->
+        rev = reply(ctx, "open")["revision"]
+        words = %{"intent" => "continue", "text" => "And the figs", "expected_rev" => rev}
+        told(call(ctx, "turn", words))
+      end
+
+      id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+      active = "This session is active elsewhere. Follow it here and answer where it started."
+      assert %{code: "external_writer", message: ^active} = send.()
+      unconfirmed(ctx, id, "allow_once")
+      assert %{code: "external_writer", message: ^active} = send.()
+      # Once it is over, the stored hold decides again.
+      :ok = ended(ctx, id, :allowed, :app)
+      refute reply(ctx, "open")["restriction"] == "external_writer"
+    end
+  end
+
+  # The turn is the terminal's, and so is its Stop.
+  test "no Stop and no steer of Fermix's reaches the turn a request waits in", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    turn = card(ctx, id)["turn_id"]
+
+    refused = fn ->
+      for op <- ~w(cancel steer) do
+        rev = reply(ctx, "open")["revision"]
+        words = if op == "steer", do: %{"text" => "And the figs"}, else: %{}
+        told(call(ctx, op, Map.merge(words, %{"turn_id" => turn, "expected_rev" => rev}))).code
+      end
+    end
+
+    assert refused.() == ~w(operation_failed operation_failed)
+    unconfirmed(ctx, id, "allow_once")
+    assert refused.() == ~w(operation_failed operation_failed)
+    # The card is as it was.
+    assert [%{"decision_id" => ^id}] = reply(ctx, "live")["unconfirmed"]
+    refute_received {:terminal_request, ^id, _}
+  end
+
+  # The home answers one request once, whatever became of the card since.
+  test "an answer sent again under its own ID is told what the first one came to", ctx do
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    plums = TerminalSession.ask!(ctx, "call-plums", %{"command" => "wc -l plums.txt"})
+    figs = TerminalSession.ask!(ctx, "call-figs", %{"command" => "wc -l figs.txt"})
+    asked = &request(ctx.s, "answer", Map.put(chosen(card(ctx, &1), &2), "task_id", ctx.task_id))
+    send = &Service.call(ctx.s, &1)
+
+    # One that nothing confirmed, before its card ends and after.
+    first = asked.(pears, "allow_once")
+    answer = Task.async(fn -> send.(first) end)
+    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}
+    :ok = TerminalRequests.unconfirmed(ctx.holder, pears)
+    assert %{code: "outcome_unknown", message: @unconfirmed} = told(Task.await(answer, @bound))
+    general = Protocol.error("r1", :outcome_unknown)
+    assert told(send.(first)) == general
+    :ok = ended(ctx, pears, :allowed, :app)
+    assert told(send.(first)) == general
+
+    # One that came too late, and one that was refused for what it said.
+    late = asked.(plums, "allow_once")
+    :ok = ended(ctx, plums, :allowed, :terminal)
+    assert %{code: "already_resolved", message: @answered} = told(send.(late))
+    assert %{code: "previously_rejected"} = told(send.(late))
+    wrong = %{asked.(figs, "deny") | "digest" => String.duplicate("0", 64)}
+    assert %{code: "changed_action"} = told(send.(wrong))
+    assert %{code: "previously_rejected"} = told(send.(wrong))
+
+    # One that was taken.
+    taken = asked.(figs, "deny")
+    answer = Task.async(fn -> send.(taken) end)
+    assert_receive {:terminal_request, ^figs, {:answer, :deny}}
+    :ok = ended(ctx, figs, :denied, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+    assert send.(taken) == {:ok, %{"accepted" => true}}
+    refute_received {:terminal_request, _, _}
+  end
+
+  test "a session keeps its name while a request waits in it", ctx do
+    named = fn ->
+      rev = reply(ctx, "open")["revision"]
+      told(call(ctx, "update", %{"title" => "Plum count", "expected_rev" => rev}))
+    end
+
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    assert %{code: "turn_active"} = named.()
+    unconfirmed(ctx, id, "allow_once")
+    assert %{code: "external_writer"} = named.()
+    assert reply(ctx, "open")["title"] == "Pear count"
+  end
+
+  test "an app keeps the session shown while it reads it, as any open one", ctx do
+    shown =
+      start_supervised!(
+        {Shown,
+         name: nil,
+         store: ctx.store,
+         registry: ctx.s.opts[:registry],
+         task_supervisor: start_supervised!(Task.Supervisor),
+         list: fn -> {:ok, []} end,
+         now: fn -> :counters.get(ctx.at, 1) end,
+         every_ms: 3_600_000}
+      )
+
+    ctx = put_in(ctx.s.opts[:shown], shown)
+    kept = fn -> shown |> :sys.get_state() |> Map.fetch!(:leases) |> Map.values() end
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    reply(ctx, "open")
+    [first] = kept.()
+    :counters.put(ctx.at, 1, 1_797_400_500)
+    reply(ctx, "live")
+    assert kept.() == [first + 500]
+    unconfirmed(ctx, id, "allow_once")
+    :counters.put(ctx.at, 1, 1_797_400_900)
+    reply(ctx, "live")
+    assert kept.() == [first + 900]
+  end
+
+  # What the session's record has of a call that a hook refused, ours or another's.
+  defp refused(ctx, call) do
+    made = TerminalSession.call(ctx, call, "Bash", %{"command" => "wc -l pears.txt"})
+    TerminalSession.write!(ctx, [made, TerminalSession.result(ctx, :denied_by_hook, call)])
+  end
+
+  defp step(items, call), do: for(%{"item_id" => ^call} = item <- items, do: item["status"])
+
+  test "a step the owner denied from an app reads so in history, and no other does", ctx do
+    turned_down = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    # The record has the refusal after the answer went out, with no word yet on its card.
+    answer = answering(ctx, turned_down, "deny")
+    refused(ctx, "call-pears")
+    refused(ctx, "call-plums")
+    history = fn -> reply(ctx, "history", %{})["items"] end
+    assert step(history.(), "call-pears") == [nil, "declined"]
+    assert step(history.(), "call-plums") == [nil, "failed"]
+    :ok = ended(ctx, turned_down, :denied, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+    assert step(history.(), "call-pears") == [nil, "declined"]
+    opened = reply(ctx, "open", %{"history" => true})
+    assert step(opened["history"]["items"], "call-pears") == [nil, "declined"]
+  end
+
+  # The terminal's own answer came first, and the call failed by itself.
+  test "a step the terminal allowed before the owner's no reached it reads as it ended", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    answer = answering(ctx, id, "deny")
+    refused(ctx, "call-pears")
+    history = fn -> reply(ctx, "history", %{})["items"] end
+    # The price of knowing a denied call from the moment its answer goes out.
+    assert step(history.(), "call-pears") == [nil, "declined"]
+    :ok = ended(ctx, id, :allowed, :terminal)
+    assert %{code: "already_resolved"} = told(Task.await(answer, @bound))
+    assert step(history.(), "call-pears") == [nil, "failed"]
+  end
+
+  test "a step denied as the engine went still reads so once another has started", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    unconfirmed(ctx, id, "deny")
+    refused(ctx, "call-pears")
+    :ok = stop_supervised(TerminalRequests)
+    again = [name: nil, store: ctx.store, registry: ctx.s.opts[:registry]]
+    holder = start_supervised!({TerminalRequests, again})
+    # Its first act is to end what the one before held.
+    :sys.get_state(holder)
+    sql = "SELECT state FROM coding_questions WHERE decision_id=?"
+    assert TerminalSession.read(ctx, sql, [id]) == {:ok, [["expired"]]}
+    assert step(reply(ctx, "history", %{})["items"], "call-pears") == [nil, "declined"]
+  end
+
+  # An engine that stops in order ends its cards so, and so do the ten minutes.
+  test "a step the owner denied reads so where nothing says what came of the answer", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    unconfirmed(ctx, id, "deny")
+    refused(ctx, "call-pears")
+    :ok = ended(ctx, id, :unanswered, :deny)
+    assert step(reply(ctx, "history", %{})["items"], "call-pears") == [nil, "declined"]
+  end
+
+  test "a step that no app's answer denied reads as the record has it", ctx do
+    allowed = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    lost = TerminalSession.ask!(ctx, "call-plums", %{"command" => "wc -l plums.txt"})
+    theirs = TerminalSession.ask!(ctx, "call-figs", %{"command" => "wc -l figs.txt"})
+    # The terminal's own no was there before the app's.
+    unconfirmed(ctx, theirs, "deny")
+    # An app's was taken, and Claude Code never had it.
+    untold = TerminalSession.ask!(ctx, "call-sloes", %{"command" => "wc -l sloes.txt"})
+    answer = answering(ctx, untold, "deny")
+    :ok = ended(ctx, untold, :unanswered, nil)
+    assert %{code: "outcome_unknown"} = told(Task.await(answer, @bound))
+    :ok = ended(ctx, allowed, :allowed, :app)
+    :ok = ended(ctx, lost, :unanswered, nil)
+    :ok = ended(ctx, theirs, :denied, :terminal)
+    calls = ~w(call-pears call-plums call-figs call-sloes)
+    Enum.each(calls, &refused(ctx, &1))
+    items = reply(ctx, "history", %{})["items"]
+    for call <- calls, do: assert(step(items, call) == [nil, "failed"])
+  end
+
+  # The tail of the app that has the session open. Its timer is far away, so each
+  # look at the record is one that a test asks for.
+  defp followed(ctx) do
+    vendor = Keyword.put(ctx.s.opts[:vendor_opts], :every_ms, 3_600_000)
+    ctx = put_in(ctx.s.opts[:vendor_opts], vendor)
+    assert %{"tail" => true} = reply(ctx, "open")
+    %{home: home, executor_id: executor, owner: owner, actor: actor, stream: stream} = ctx.s
+    key = {:tail, home, executor, owner, actor, stream, ctx.task_id}
+    [{tail, _}] = Registry.lookup(ctx.s.opts[:active], key)
+    Map.put(ctx, :tail, tail)
+  end
+
+  # The read it starts hands the tail what it found before it ends.
+  defp looked(%{tail: tail}) do
+    {token, _timer} = :sys.get_state(tail).tick
+    send(tail, {:tick, token})
+
+    with {reader, _monitor, _kind} <- :sys.get_state(tail).reading do
+      ref = Process.monitor(reader)
+      assert_receive {:DOWN, ^ref, :process, ^reader, _}, @bound
+    end
+
+    :sys.get_state(tail)
+  end
+
+  test "an app that follows the session reads the step as denied as soon as it reads it", ctx do
+    ctx = followed(ctx)
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    answer = answering(ctx, id, "deny")
+    refused(ctx, "call-pears")
+    refused(ctx, "call-plums")
+    looked(ctx)
+    live = reply(ctx, "live")
+    assert step(live["items"], "call-pears") == ~w(declined declined)
+    assert step(live["items"], "call-plums") == ~w(failed failed)
+    # The card's ending has nothing to add to it.
+    :ok = ended(ctx, id, :denied, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+    :sys.get_state(ctx.tail)
+    assert reply(ctx, "live", %{"after_seq" => live["seq"]})["items"] == []
+  end
+
+  # The home of the computer, which takes in what its store tells it, as an engine's does.
+  defp following(ctx) do
+    {:ok, _} = Registry.register(ctx.s.opts[:registry], {:index, ctx.s.home, ctx.s.owner}, nil)
+    # A phone's notice goes out over the push here, which the test receives.
+    test = self()
+    push = fn notice -> tap(:accepted, fn _ -> send(test, {:pushed, notice}) end) end
+    opts = Keyword.merge(ctx.s.opts, name: nil, push: push)
+    start_supervised!({Follow, opts})
+    Map.put(ctx, :alerts, opts)
+  end
+
+  # The entries of the Code inbox, once the home has taken in what was asked or ended.
+  defp inbox(ctx, seen) do
+    host = ctx.s.executor_id
+    assert_receive {:coding_cursor, ^host, cursor} when cursor > seen, @bound
+    asked = request(ctx.s, "inbox", %{})
+    assert {:ok, %{"entries" => entries, "notice_cursor" => now}} = Service.call(ctx.s, asked)
+    {entries, now}
+  end
+
+  defp delivery(ctx) do
+    now = System.system_time(:millisecond)
+    assert {:ok, due} = Repo.coding({:delivery, {:claim, now, 5}}, server: ctx.s.repo)
+    due
+  end
+
+  test "a request is in the inbox and is notified, until it cannot be answered", ctx do
+    ctx = following(ctx)
+    task = ctx.task_id
+
+    ways = [
+      by_app: fn id -> answering(ctx, id, "allow_once") end,
+      by_terminal: fn id -> ended(ctx, id, :denied, :terminal) end,
+      unanswered: fn id -> ended(ctx, id, :unanswered, nil) end
+    ]
+
+    for {way, over} <- ways, reduce: 0 do
+      seen ->
+        id = TerminalSession.ask!(ctx, "call-#{way}", %{"command" => "wc -l pears.txt"})
+        assert {[%{"task_id" => ^task} = entry], opened} = inbox(ctx, seen)
+        assert %{"kind" => "request", "status" => "needs_input", "subject" => ^id} = entry
+        assert [%{subject: ^id} = first] = delivery(ctx)
+        assert :ok = Alert.deliver(first, ctx.alerts)
+        assert_received {:pushed, _}
+
+        over.(id)
+        assert {[], after_it} = inbox(ctx, opened)
+        # One claimed before the end is not sent after it.
+        assert :stale = Alert.deliver(first, ctx.alerts)
+        refute_received {:pushed, _}
+        after_it
+    end
+  end
+
+  # The connections to the harness went with the engine that held them.
+  test "an engine that starts again takes what the one before held out of the inbox", ctx do
+    ctx = following(ctx)
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    assert {[%{"subject" => ^id}], opened} = inbox(ctx, 0)
+    :ok = stop_supervised(TerminalRequests)
+    again = [name: nil, store: ctx.store, registry: ctx.s.opts[:registry]]
+    start_supervised!({TerminalRequests, again})
+    assert {[], _} = inbox(ctx, opened)
+    assert %{"needs_input" => false, "active_turn_id" => nil} = reply(ctx, "open")
+  end
+
+  test "a session opens without its cards where nothing holds them any more", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    whole = card(ctx, id)
+    :ok = stop_supervised(TerminalRequests)
+
+    log =
+      capture_log(fn ->
+        opened = reply(ctx, "open")
+        assert opened["pending"] == []
+        refute Map.has_key?(opened, "unconfirmed")
+      end)
+
+    assert log =~ "[warning] Code shows no request for approval of a terminal session"
+    assert %{code: "expired_decision"} = told(call(ctx, "answer", chosen(whole, "deny")))
+  end
+end

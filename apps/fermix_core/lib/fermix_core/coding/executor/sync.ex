@@ -7,7 +7,7 @@ defmodule FermixCore.Coding.Executor.Sync do
   side is `Coding.Home.Sync`.
   """
   alias FermixCore.Coding.Executor.Listener
-  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.TerminalCards
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
 
@@ -75,9 +75,12 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   @spec watch(map(), map()) :: {:ok, map()} | {:error, term()}
   def watch(s, %{"check" => "request", "task_id" => id, "subject" => decision}) do
-    case Live.question(s, id, decision) do
+    case TerminalCards.question(s, id, decision) do
       {:ok, _} ->
         {:ok, %{"active" => true}}
+
+      {:error, {:already_resolved, _sentence}} ->
+        {:ok, %{"active" => false}}
 
       {:error, why} when why in [:inactive, :already_resolved, :expired_decision] ->
         {:ok, %{"active" => false}}

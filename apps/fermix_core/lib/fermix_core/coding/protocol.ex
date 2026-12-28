@@ -176,6 +176,7 @@ defmodule FermixCore.Coding.Protocol do
   @spec uncertain?(term()) :: boolean()
   def uncertain?({:store_unavailable, :timeout}), do: true
   def uncertain?({:linked, code}) when is_binary(code), do: code in @uncertain
+  def uncertain?({:outcome_unknown, sentence}) when is_binary(sentence), do: true
   def uncertain?(reason) when is_atom(reason), do: Atom.to_string(reason) in @uncertain
   def uncertain?(_), do: false
 
@@ -583,9 +584,12 @@ defmodule FermixCore.Coding.Protocol do
     end
   end
 
-  # The sentence names the file by the name the owner's app gave it.
-  def error(id, {:attachment_invalid, sentence}) when is_binary(sentence),
-    do: %{failure(id, "attachment_invalid") | message: sentence}
+  # A code whose sentence says more than the code's own: the file by the name the
+  # owner's app gave it, or the harness that a request waits in.
+  def error(id, {code, sentence})
+      when code in [:attachment_invalid, :outcome_unknown, :already_resolved] and
+             is_binary(sentence),
+      do: %{failure(id, Atom.to_string(code)) | message: sentence}
 
   def error(id, reason) when is_atom(reason), do: failure(id, Atom.to_string(reason))
 

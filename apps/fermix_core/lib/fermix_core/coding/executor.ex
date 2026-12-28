@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
+  alias FermixCore.Coding.Executor.TerminalCards
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
@@ -194,7 +195,7 @@ defmodule FermixCore.Coding.Executor do
   # is written meanwhile is on the page, in what follows it, or in both.
   def call(scope, %{"type" => "coding_open", "task_id" => id} = req) do
     with {:ok, task} <- task(scope, id),
-         {:ok, activity} <- live(scope, id, 0) do
+         {:ok, activity} <- live(scope, task, 0) do
       # The open shows the kept Git state and asks for a new read, whose
       # change, if any, reaches the row; it never waits on Git.
       _asked = Changes.refresh(scope, task)
@@ -243,7 +244,7 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_decision", "task_id" => task, "decision_id" => id}) do
-    with {:ok, _} <- task(scope, task), do: Live.question(scope, task, id)
+    with {:ok, _} <- task(scope, task), do: TerminalCards.question(scope, task, id)
   end
 
   # `tail` says whether this app's tail runs, paused or not, so an app whose
@@ -254,7 +255,7 @@ defmodule FermixCore.Coding.Executor do
       :ok = shown(scope, task, &Shown.renew/3)
       tail = Tail.kept?(scope, id)
 
-      with {:ok, view} <- live(scope, id, Map.get(request, "after_seq", 0)),
+      with {:ok, view} <- live(scope, task, Map.get(request, "after_seq", 0)),
            do: {:ok, view |> Map.put(:tail, tail) |> with_observed(scope, task, :debug)}
     end
   end
@@ -285,24 +286,48 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => type, "task_id" => id} = request) when type in @controls do
-    with {:ok, _} <- task(scope, id), do: control(scope, request)
+    with {:ok, task} <- task(scope, id), do: control(scope, task, request)
   end
 
   def call(_scope, _request), do: {:error, :unsupported_operation}
 
+  # The answer to a request that waits in the owner's terminal goes there. None waits
+  # beside a turn that Fermix runs: the store takes no such request while one runs
+  # (`Store.TerminalRequests`), and starts no turn while one waits. So a turn that runs
+  # has the answer first, and only where none takes it is the store asked whose it is.
+  defp control(scope, task, %{"decision_id" => decision} = request) do
+    with {:error, :inactive} <- Live.control(scope, request),
+         {:ok, true} <- TerminalCards.terminals?(scope, task.task_id, decision) do
+      TerminalCards.control(scope, task, request)
+    else
+      {:ok, false} -> untaken(scope, request)
+      answered -> answered
+    end
+  end
+
+  defp control(scope, _task, request), do: control(scope, request)
+
+  defp control(scope, request) do
+    with {:error, :inactive} <- Live.control(scope, request), do: untaken(scope, request)
+  end
+
   # A turn that is over has nobody left to take a control, and nothing took it:
   # the owner is told so, and may send it again at once.
-  defp control(scope, %{"task_id" => id, "turn_id" => turn} = request) do
+  defp untaken(scope, %{"task_id" => id, "turn_id" => turn}) do
     ref = %{task_id: id, turn_id: turn}
 
-    with {:error, :inactive} <- Live.control(scope, request),
-         {:ok, status} when status in ~w(completed failed interrupted unknown) <-
-           MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
-      {:error, :already_terminal}
-    else
-      {:ok, status} when is_binary(status) -> {:error, :inactive}
-      {:error, :not_found} -> {:error, :wrong_turn}
-      answered -> answered
+    case MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
+      {:ok, status} when status in ~w(completed failed interrupted unknown) ->
+        {:error, :already_terminal}
+
+      {:ok, status} when is_binary(status) ->
+        {:error, :inactive}
+
+      {:error, :not_found} ->
+        {:error, :wrong_turn}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -465,11 +490,17 @@ defmodule FermixCore.Coding.Executor do
 
   defp shown(_scope, _task, _lease), do: :ok
 
-  # A Fermix turn's own view while one runs, otherwise the app's tail.
-  defp live(scope, id, after_seq) do
+  # A Fermix turn's own view while one runs, otherwise the app's tail, with what
+  # the owner's terminal waits for.
+  defp live(scope, %{task_id: id} = task, after_seq) do
     if Live.active?(scope, id),
       do: Live.view(scope, id, after_seq),
-      else: Tail.view(scope, id, after_seq)
+      else: tailed(scope, task, after_seq)
+  end
+
+  defp tailed(scope, %{task_id: id} = task, after_seq) do
+    with {:ok, view} <- Tail.view(scope, id, after_seq),
+         do: {:ok, TerminalCards.laid(view, scope, task)}
   end
 
   # New items of a session reach the app on coding_live while it has the
@@ -506,8 +537,9 @@ defmodule FermixCore.Coding.Executor do
 
   defp page(scope, task, request, opts) do
     with {:ok, page} <- History.page(task, scope.client, request, opts),
-         {:ok, turns} <- catalog(scope, {:turns, task, page.turns}) do
-      items = Enum.reduce(turns, page.items, &with_unread/2)
+         {:ok, turns} <- catalog(scope, {:turns, task, page.turns}),
+         {:ok, items} <- TerminalCards.denied(scope, task, page.items) do
+      items = Enum.reduce(turns, items, &with_unread/2)
       {:ok, %{page | items: items, turns: Enum.map(turns, &Map.delete(&1, :unread))}}
     end
   end

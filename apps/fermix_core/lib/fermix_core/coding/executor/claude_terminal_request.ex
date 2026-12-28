@@ -425,13 +425,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
     do: decided(:denied, false)
 
   # A result that says neither.
-  defp ending(:ended, _choice), do: unanswered(:call_over)
-  defp ending(reason, _choice) when is_atom(reason), do: unanswered(reason)
+  defp ending(:ended, choice), do: unanswered(:call_over, choice)
+  defp ending(reason, choice) when is_atom(reason), do: unanswered(reason, choice)
 
   defp decided(outcome, by_app?),
     do: %{outcome: outcome, by: if(by_app?, do: :app, else: :terminal), reason: nil}
 
-  defp unanswered(reason), do: %{outcome: :unanswered, by: nil, reason: reason}
+  defp unanswered(reason, choice),
+    do: %{outcome: :unanswered, by: nil, reason: reason, given: choice}
 
   # --- what this process is told ----------------------------------------------------
 

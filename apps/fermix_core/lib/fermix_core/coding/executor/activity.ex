@@ -254,12 +254,15 @@ defmodule FermixCore.Coding.Executor.Activity do
     end
   end
 
-  defp headers(cards) do
+  @doc "Cards as one view carries them: whole, or past its room for them each as its header."
+  @spec headers([map()]) :: [map()]
+  def headers(cards) when is_list(cards) do
     if byte_size(Jason.encode!(cards)) <= 10_000 do
       cards
     else
       for card <- cards do
-        card |> Map.take([:decision_id, :turn_id, :task_id, :kind]) |> Map.put(:must_open, true)
+        named = Map.take(card, [:decision_id, :turn_id, :task_id, :kind, :asked_in])
+        Map.put(named, :must_open, true)
       end
     end
   end

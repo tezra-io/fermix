@@ -96,6 +96,9 @@ defmodule FermixCore.Coding.Executor.History do
 
   defp unwritten(_task, reason, _opts), do: {:error, reason}
 
+  # The turn a terminal's request waits in is none Fermix started.
+  defp pending?(%{terminal_cards: true}), do: false
+
   defp pending?(%{source: "code", active_turn_id: turn, last_result: nil, helper: nil})
        when is_binary(turn),
        do: true

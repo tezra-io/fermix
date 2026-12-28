@@ -94,13 +94,15 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     # records (input needed, resolved, stopping, an outcome) is drained to
     # it at once (`publish/3`, for a scope that carries the home's `:repo`),
     # the built-in presets run on the home computer against its
-    # `Memory.Repo`, and a change in what the executor watches, or a recap
-    # that is ready, wakes the home's follow (a signal through
+    # `Memory.Repo`, and a change in what the executor watches, a recap
+    # that is ready, or a request of the owner's terminal that came, was
+    # answered or ended, wakes the home's follow (a signal through
     # `Coding.Registry`).
     {"executor/activity.ex", "FermixCore.Coding.Home.Sync", :committed},
     {"executor/activity.ex", "FermixCore.Coding.Home.Sync", :flush},
     {"executor/index.ex", "FermixCore.Coding.Home.Follow", :reconcile},
     {"executor/recaps.ex", "FermixCore.Coding.Home.Follow", :reconcile},
+    {"executor/terminal_requests.ex", "FermixCore.Coding.Home.Follow", :reconcile},
     {"executor/preset.ex", "FermixCore.Coding.Home.Cutover", :ensure},
     {"executor/preset.ex", "FermixCore.Memory.Repo", nil},
     # The home's own sessions write to each other on it: the access a message

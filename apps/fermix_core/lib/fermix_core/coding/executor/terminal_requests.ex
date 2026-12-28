@@ -12,9 +12,11 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   What is held is only in this process's memory, and an asker watches it. So when
   one of the two goes, the other lets go: an asker that ends leaves its card
   unanswered, and when this process ends every asker answers its harness nothing.
-  The store has a row for each card, for the revision and the home's notices
-  (`Store.TerminalRequests`). A start ends the rows an earlier process left, since
-  no answer can reach their askers any more.
+  The store has a row for each card, for the session's row in the list, its revision
+  and the home's notices (`Store.TerminalRequests`), so each change of a card is
+  written, then told (`listen/2`), and the home is asked to read what is there for it.
+  A start ends the rows an earlier process left, since no answer can reach their askers
+  any more.
 
   A card ends once: `:allowed` or `:denied`, by an app or by the terminal, or
   `:unanswered`. `:terminal` means that no Fermix app gave the answer that counted.
@@ -30,6 +32,7 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
 
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
@@ -44,6 +47,9 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   @answer_ms 15_000
   @view_ms 5_000
   @choices ~w(allow_once deny)
+  # One whose terminal has just decided it takes no answer any more, and waits for its
+  # ending a moment longer. The store has both as waiting, and so does the row.
+  @waits [:open, :closing]
   # What of a session a card needs until it has ended, each a string.
   @of_session ~w(home owner executor_id task_id thread_id vendor native_id)a
 
@@ -61,11 +67,15 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
           since: integer()
         }
 
-  @typedoc "What came of a card. `reason` is why nobody's answer counted."
+  @typedoc """
+  What came of a card. Of an unanswered one `reason` is why nobody's answer counted, and
+  `given` the answer that the harness was given, nil where it was given none.
+  """
   @type ending :: %{
-          outcome: :allowed | :denied | :unanswered,
-          by: :app | :terminal | nil,
-          reason: atom()
+          required(:outcome) => :allowed | :denied | :unanswered,
+          required(:by) => :app | :terminal | nil,
+          required(:reason) => atom(),
+          optional(:given) => :allow_once | :deny | nil
         }
 
   @typedoc """
@@ -133,8 +143,8 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   The cards of session `task`, and the turn they are under: nil when it has none. Each
   of the two lists is in the order its cards were asked, the oldest first. No two share a
   place in it, though two can share an `opened_at`: so those that stay come in the same
-  order at every read. One whose answer is on its way still is in neither list, and keeps
-  the turn.
+  order at every read. One whose answer is on its way still is in neither list, for ten
+  seconds at most, and keeps the turn.
   """
   @spec open(GenServer.server(), map(), String.t()) ::
           {:ok, view()} | {:error, :holder_unavailable}
@@ -142,6 +152,24 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     GenServer.call(server, {:open, place(scope, task)}, @view_ms)
   catch
     :exit, _reason -> {:error, :holder_unavailable}
+  end
+
+  @doc """
+  Card `id` of session `task`, while it can be answered. `:already_resolved` for one that
+  was, or that the terminal is just now seen to decide, and `:expired_decision` for one
+  that nobody holds.
+  """
+  @spec question(GenServer.server(), map(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, :already_resolved | :expired_decision | :holder_unavailable}
+  def question(server, %{home: _, owner: _} = scope, task, id)
+      when is_binary(task) and is_binary(id) do
+    GenServer.call(server, {:question, place(scope, task), id}, @view_ms)
+  catch
+    :exit, {why, {GenServer, :call, _}} when why in [:noproc, :normal] ->
+      {:error, :expired_decision}
+
+    :exit, _reason ->
+      {:error, :holder_unavailable}
   end
 
   @doc """
@@ -204,12 +232,17 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     :exit, _reason -> :ok
   end
 
-  @doc "What came of card `id`. Only the first word on a card counts."
+  @doc """
+  What came of card `id`. Only the first word on a card counts. An unanswered one always
+  comes with `given`: an app's answer can have been taken here and never have reached the
+  harness, whose terminal then asks on.
+  """
   @spec ended(GenServer.server(), String.t(), ending()) :: :ok
   def ended(server, id, %{outcome: outcome, by: by, reason: reason} = ending)
       when is_binary(id) and is_atom(reason) and
              ((outcome in [:allowed, :denied] and by in [:app, :terminal]) or
-                (outcome == :unanswered and is_nil(by))) do
+                (outcome == :unanswered and is_nil(by) and
+                   ending.given in [nil, :allow_once, :deny])) do
     GenServer.call(server, {:ended, id, ending}, :infinity)
   catch
     # The holder that comes next ends every card this one held.
@@ -217,10 +250,12 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   end
 
   @doc """
-  Sends the calling process `{:coding_terminal_request, told}` as a card of the
-  owner's opens and as one ends, each once: `state` (`:open` or `:ended`), its
-  `decision_id`, `task_id`, `turn_id` and `executor_id`, `waiting`, whether a card of
-  the session still waits, and for an ending its `outcome` and `by`.
+  Sends the calling process `{:coding_terminal_request, told}` for each change of a card
+  of the owner's, once and once it is stored: `state`, which is `:open`, `:answered` as
+  an app's answer is taken, `:unconfirmed` or `:ended`, its `decision_id`, `task_id`,
+  `turn_id` and `executor_id`, `waiting`, whether a card of the session still waits for
+  an answer, and for an ending its `outcome` and `by`. An ending that the store cannot
+  take yet is told once it has, while the app that answered heard of it at once.
   """
   @spec listen(map(), keyword()) :: :ok
   def listen(%{home: _, owner: _} = scope, opts \\ []) when is_list(opts) do
@@ -244,7 +279,7 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
       clock: Keyword.get(opts, :clock, fn -> System.os_time(:second) end),
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
       cards: %{},
-      # The ends that were told and could not be written, by the ID of their card.
+      # The ends that the store could not take, by the ID of their card (`over/2`).
       unwritten: %{},
       sweep: nil,
       left: @retries
@@ -273,9 +308,17 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
 
   def handle_call({:open, place}, _from, s) do
     held = s |> of_session(place) |> Enum.sort_by(& &1.card.asked)
-    cards = for %{stands: :open} = one <- held, do: shown(one)
+    cards = for %{stands: stands} = one when stands in @waits <- held, do: shown(one)
     unconfirmed = for %{stands: :unconfirmed} = one <- held, do: shown(one)
     {:reply, {:ok, %{turn_id: turn_of(held), cards: cards, unconfirmed: unconfirmed}}, s}
+  end
+
+  def handle_call({:question, place, id}, _from, s) do
+    case Enum.find(of_session(s, place), &(&1.card.id == id)) do
+      nil -> {:reply, {:error, :expired_decision}, s}
+      %{stands: :open} = held -> {:reply, {:ok, shown(held)}, s}
+      _answered -> {:reply, {:error, :already_resolved}, s}
+    end
   end
 
   def handle_call({:answer, place, actor, req}, from, s) do
@@ -286,7 +329,9 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
         send(held.asker, {:terminal_request, held.card.id, {:answer, choice}})
         answer = %{choice: choice, actor: actor, answered_at: s.clock.()}
         held = %{held | stands: :answered, from: from, answer: answer}
-        {:noreply, put_in(s.cards[held.card.id], held)}
+        s = put_in(s.cards[held.card.id], held)
+        :ok = tell(s, held, %{state: :answered})
+        {:noreply, s}
 
       {:error, reason} ->
         :ok = logged(reason)
@@ -306,9 +351,12 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   def handle_call({:unconfirmed, id}, _from, s) do
     case s.cards[id] do
       %{stands: :answered} = held ->
+        s = put_in(s.cards[id], %{held | stands: :unconfirmed, from: nil})
+        :ok = moved(s, held)
         :ok = point(s, held, %{state: :answer_unconfirmed})
         GenServer.reply(held.from, {:error, :outcome_unknown})
-        {:reply, :ok, put_in(s.cards[id], %{held | stands: :unconfirmed, from: nil})}
+        :ok = tell(s, held, %{state: :unconfirmed})
+        {:reply, :ok, s}
 
       _none_that_waits ->
         {:reply, :ok, s}
@@ -398,13 +446,17 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   # another, so an answer to the one is none to the other.
   defp card(ask, turn) do
     place = %{thread_id: ask.session.thread_id, turn_id: turn, task_id: ask.session.task_id}
+    event = Map.merge(ask.event, %{"ref" => ask.request_id, "item_id" => step(ask.call)})
 
-    case Decision.issue(Map.put(ask.event, "ref", ask.request_id), place, ask.request_id) do
+    case Decision.issue(event, place, ask.request_id) do
       {:ok, %{view: %{blocked_reason: _}}} -> {:error, :too_long_to_show}
       {:ok, card} -> {:ok, card}
       {:error, _reason} -> {:error, :unsupported_card}
     end
   end
+
+  # The call is the step of the session's history that waits, under the call's own ID.
+  defp step(call), do: if(byte_size(call) in 1..128, do: call)
 
   defp row(card, ask) do
     %{
@@ -438,10 +490,11 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   defp answered(s, held, _place, actor, req) do
     with :ok <- same_turn(held, req["turn_id"]),
          {:ok, _response} <- Decision.answer(held.card, req, actor),
-         row = row(held.card, held),
+         choice = choice(held.card.choices[req["choice_id"]]),
+         row = held.card |> row(held) |> Map.put(:denied, if(choice == :deny, do: held.call)),
          {:ok, :claimed} <-
            stored(s.store, {:claim, held.session, row, actor, req["request_id"]}) do
-      {:ok, choice(held.card.choices[req["choice_id"]])}
+      {:ok, choice}
     end
   end
 
@@ -465,28 +518,59 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     Logger.error("An app's answer to a request for approval was not taken: #{inspect(reason)}")
   end
 
+  # An app reads the list of these again at the row's next revision.
+  defp moved(s, held) do
+    case stored(s.store, {:unconfirmed, held.session, row(held.card, held)}) do
+      {:ok, _moved_or_gone} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error(
+          "An answer that nothing confirms yet did not move its session's row: #{inspect(reason)}"
+        )
+    end
+  end
+
   # --- a card ends ------------------------------------------------------------------
 
-  # Written before it is told, since who hears it reads the session's row.
+  # Written before it is told, since who hears it reads the session's row. The app that
+  # answered hears what came of its answer whether or not the store could take it.
   defp finish(s, held, ending) do
     Process.demonitor(held.ref, [:flush])
     s = %{s | cards: Map.delete(s.cards, held.card.id)}
-    s = written(s, held, if(ending.outcome == :unanswered, do: "expired", else: "resolved"))
+    over = over(held, ending)
+    written = stored(s.store, over.the_end)
     if held.from, do: GenServer.reply(held.from, told(ending))
     :ok = point(s, held, Map.put(ending, :state, :ended))
-    :ok = tell(s, held, Map.merge(%{state: :ended}, Map.take(ending, [:outcome, :by])))
-    s
+
+    case written do
+      {:ok, _ended_or_gone} ->
+        :ok = signal(s, over.row, over.told)
+        s
+
+      {:error, reason} ->
+        due(put_in(s.unwritten[held.card.id], over), reason)
+    end
   end
 
-  # Kept, where the store cannot take it, with no more than the store reads of it.
-  defp written(s, held, state) do
-    card = %{decision_id: held.card.id, turn_id: held.card.view.turn_id}
-    the_end = {:end, Map.take(held.session, [:home, :task_id]), card, state}
+  # An ending, with no more of its card than it takes to write it and to tell it. An app's
+  # answer that the harness was not given counts as little as one that another decision
+  # beat. Of an asker that is lost nobody knows whether it gave the answer, which it does
+  # as soon as it has it.
+  defp over(held, ending) do
+    overruled =
+      ending.outcome == :allowed or ending.by == :terminal or
+        match?(%{outcome: :unanswered, given: nil}, ending)
 
-    case stored(s.store, the_end) do
-      {:ok, _ended_or_gone} -> s
-      {:error, reason} -> due(put_in(s.unwritten[held.card.id], the_end), reason)
-    end
+    state = if ending.outcome == :unanswered, do: "expired", else: "resolved"
+    session = Map.take(held.session, [:home, :owner, :executor_id, :task_id])
+    card = %{decision_id: held.card.id, turn_id: held.card.view.turn_id}
+
+    %{
+      the_end: {:end, session, Map.put(card, :overruled, overruled), state},
+      row: Map.merge(session, card),
+      told: ending |> Map.take([:outcome, :by]) |> Map.put(:state, :ended)
+    }
   end
 
   defp told(%{by: :app}), do: {:ok, %{accepted: true}}
@@ -497,28 +581,38 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
 
   # --- what nobody holds any more ---------------------------------------------------
 
-  # The ends this holder told are written as they were told, and only then is a card
-  # that nobody holds one whose asker is lost.
+  # The ends this holder knows are written as they were, and only then is a card that
+  # nobody holds one whose asker is lost.
   defp sweep(s) do
-    with :ok <- as_told(s.store, Map.values(s.unwritten)),
+    {written, s} = late(s, Map.keys(s.unwritten))
+
+    with :ok <- written,
          {:ok, lost} <- stored(s.store, {:expire, Map.keys(s.cards)}) do
       Enum.each(lost, &lost(s, &1))
-      settled(s)
+      %{s | left: @retries}
     else
       # There is no store here, and so nothing in it.
-      {:error, :no_coding_agent} -> settled(s)
+      {:error, :no_coding_agent} -> %{s | left: @retries, unwritten: %{}}
       {:error, reason} -> due(s, reason)
     end
   end
 
-  # One that was written before is written no more.
-  defp as_told(_store, []), do: :ok
+  # Each is told as it is written, and is kept no longer, so it is told once.
+  defp late(s, []), do: {:ok, s}
 
-  defp as_told(store, [the_end | ends]) do
-    with {:ok, _ended_or_gone} <- stored(store, the_end), do: as_told(store, ends)
+  defp late(s, [id | ids]) do
+    {over, unwritten} = Map.pop!(s.unwritten, id)
+
+    case stored(s.store, over.the_end) do
+      {:ok, _ended_or_gone} ->
+        s = %{s | unwritten: unwritten}
+        :ok = signal(s, over.row, over.told)
+        late(s, ids)
+
+      {:error, reason} ->
+        {{:error, reason}, s}
+    end
   end
-
-  defp settled(s), do: %{s | left: @retries, unwritten: %{}}
 
   defp lost(s, row) do
     ending = Map.put(unanswered(:lost), :state, :ended)
@@ -538,7 +632,8 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   defp due(%{left: 0} = s, reason) do
     Logger.error(
       "Fermix gave up ending requests for approval that no terminal waits with any more " <>
-        "(#{inspect(reason)}): the store has them as open until Fermix starts again"
+        "(#{inspect(reason)}): the rows of their sessions stay as they are until Fermix " <>
+        "starts again"
     )
 
     %{s | left: @retries}
@@ -576,12 +671,14 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     signal(s, Map.merge(held.session, ids), more)
   end
 
+  # The home's own part comes last: a store of its own, read by a process of its own.
   defp signal(s, row, more) do
     ids = Map.take(row, [:executor_id, :task_id, :turn_id, :decision_id])
     others = of_session(s, place(row, row.task_id))
-    waiting = %{waiting: Enum.any?(others, &(&1.stands == :open))}
+    waiting = %{waiting: Enum.any?(others, &(&1.stands in @waits))}
     told = ids |> Map.merge(waiting) |> Map.merge(more)
-    Activity.signal([registry: s.registry], key(row), {:coding_terminal_request, told})
+    :ok = Activity.signal([registry: s.registry], key(row), {:coding_terminal_request, told})
+    Follow.reconcile(registry: s.registry)
   end
 
   defp stored(store, op), do: MachineStore.operation({:turn, {:terminal, op}}, server: store)

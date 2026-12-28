@@ -195,17 +195,96 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
     assert told(ctx) == []
   end
 
-  test "an answer is taken once, for the card as it was shown, and moves no revision", ctx do
+  # From here on nobody can answer it, so the home takes it out of its inbox, and the
+  # row no longer says that it needs an answer.
+  test "an answer is taken once, for the card as it was shown, and the home is told", ctx do
     {s, card} = asked(ctx, "card-1")
     at = revision(ctx)
     changed = %{card | digest: "another"}
     assert terminal(ctx, {:claim, s, changed, "phone", "a1"}) == {:error, :already_resolved}
+    assert revision(ctx) == at
     assert terminal(ctx, {:claim, s, card, "phone", "a1"}) == {:ok, :claimed}
     assert stored(ctx, "card-1") == [["answering", "phone", "a1"]]
+    assert revision(ctx) == at + 1
+    resolved = {"resolved", "card-1", card.turn_id}
+    assert List.last(told(ctx)) == resolved
     assert terminal(ctx, {:claim, s, card, "desk", "a2"}) == {:error, :already_resolved}
-    assert revision(ctx) == at
+    assert revision(ctx) == at + 1
+
+    # Its ending moves the row once more, and is no more to the home.
     assert terminal(ctx, {:end, s, card, "resolved"}) == {:ok, :ended}
+    assert stored(ctx, "card-1") == [["resolved", "phone", "a1"]]
+    assert revision(ctx) == at + 2
+    assert Enum.count(told(ctx), &(&1 == resolved)) == 1
     assert terminal(ctx, {:claim, s, card, "desk", "a3"}) == {:error, :already_resolved}
+  end
+
+  test "an answer that nothing confirms moves the row, and tells the home nothing", ctx do
+    {s, card} = asked(ctx, "card-1")
+    at = revision(ctx)
+    # Nobody answered it yet.
+    assert terminal(ctx, {:unconfirmed, s, card}) == {:ok, :gone}
+    assert revision(ctx) == at
+    assert terminal(ctx, {:claim, s, card, "phone", "a1"}) == {:ok, :claimed}
+    before = told(ctx)
+    assert terminal(ctx, {:unconfirmed, s, card}) == {:ok, :moved}
+    assert stored(ctx, "card-1") == [["answering", "phone", "a1"]]
+    assert revision(ctx) == at + 2
+    assert told(ctx) == before
+    assert terminal(ctx, {:end, s, card, "expired"}) == {:ok, :ended}
+    assert terminal(ctx, {:unconfirmed, s, card}) == {:ok, :gone}
+    assert revision(ctx) == at + 3
+  end
+
+  # The record has the refused call from after the claim on, so the claim says whose it was.
+  test "a call an app denied is known by its ID as the answer is claimed", ctx do
+    {s, card} = asked(ctx, "card-1")
+    {_, other} = asked(ctx, "card-2", "request-2")
+    {_, unnamed} = asked(ctx, "card-3", "request-3")
+    denied = &terminal(ctx, {:denied, &1, &2})
+    calls = ["call-1", "call-2"]
+    assert denied.(ctx.task_id, calls) == {:ok, []}
+    denies = Map.put(card, :denied, "call-1")
+    assert terminal(ctx, {:claim, s, denies, "phone", "a1"}) == {:ok, :claimed}
+    assert terminal(ctx, {:claim, s, other, "phone", "a2"}) == {:ok, :claimed}
+    no_call = Map.put(unnamed, :denied, nil)
+    assert terminal(ctx, {:claim, s, no_call, "phone", "a3"}) == {:ok, :claimed}
+    assert denied.(ctx.task_id, calls) == {:ok, ["call-1"]}
+    assert denied.(ctx.task_id, []) == {:ok, []}
+    assert denied.("another-task", calls) == {:ok, []}
+    # A claim that comes too late names nothing.
+    late = Map.put(other, :denied, "call-2")
+    assert terminal(ctx, {:claim, s, late, "desk", "a4"}) == {:error, :already_resolved}
+    assert denied.(ctx.task_id, calls) == {:ok, ["call-1"]}
+  end
+
+  test "a denied call stays known until another decision than the app's counts", ctx do
+    names = ~w(app terminal unanswered lost)
+
+    [app, terminal, unanswered, _lost] =
+      for name <- names do
+        {s, card} = asked(ctx, "card-" <> name, "request-" <> name)
+        denies = Map.put(card, :denied, name)
+        assert terminal(ctx, {:claim, s, denies, "phone", name}) == {:ok, :claimed}
+        {s, card}
+      end
+
+    denied = fn -> terminal(ctx, {:denied, ctx.task_id, names}) end
+    {s, card} = app
+    assert terminal(ctx, {:end, s, Map.put(card, :overruled, false), "resolved"}) == {:ok, :ended}
+    # The terminal decided this one before the answer reached it.
+    {s, card} = terminal
+    assert terminal(ctx, {:end, s, Map.put(card, :overruled, true), "resolved"}) == {:ok, :ended}
+    # Nobody knows what came of this one, and nothing contradicts the answer.
+    {s, card} = unanswered
+    assert terminal(ctx, {:end, s, Map.put(card, :overruled, false), "expired"}) == {:ok, :ended}
+    assert {:ok, known} = denied.()
+    assert Enum.sort(known) == ["app", "lost", "unanswered"]
+
+    # The engine stopped before the last one ended.
+    assert {:ok, [%{decision_id: "card-lost"}]} = terminal(ctx, {:expire, []})
+    assert {:ok, known} = denied.()
+    assert Enum.sort(known) == ["app", "lost", "unanswered"]
   end
 
   test "no answer is taken once the folder's approval is gone", ctx do
@@ -213,6 +292,15 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
     TerminalSession.change!(ctx, "UPDATE coding_project_roots SET approved=0")
     assert terminal(ctx, {:claim, s, card, "phone", "a1"}) == {:error, :access_required}
     assert stored(ctx, "card-1") == [["pending", nil, nil]]
+  end
+
+  defp own_question!(ctx) do
+    TerminalSession.change!(ctx, """
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+      SELECT 'own',task_id,99,thread_id,'phone','continue','needs_input',1,2 FROM coding_threads;
+    INSERT INTO coding_questions(decision_id,task_id,turn_id,worker,digest,state,opened_at)
+      SELECT 'own-card',task_id,'own','w','d','pending',1 FROM coding_threads;
+    """)
   end
 
   test "a card that ended is told from one that never was", ctx do
@@ -225,6 +313,10 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
     assert asked.("home1", "owner", "another-task", "card-1") == {:ok, false}
     assert asked.("home1", "another", ctx.task_id, "card-1") == {:ok, false}
     assert asked.("home2", "owner", ctx.task_id, "card-1") == {:ok, false}
+
+    # A question of a turn Fermix runs is that turn's.
+    own_question!(ctx)
+    assert asked.("home1", "owner", ctx.task_id, "own-card") == {:ok, false}
   end
 
   # What waited when the engine or the holder went can be answered no more.
@@ -234,12 +326,7 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
     assert terminal(ctx, {:claim, s, lost, "phone", "a1"}) == {:ok, :claimed}
 
     # A question of a turn Fermix ran is that turn's to settle.
-    TerminalSession.change!(ctx, """
-    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
-      SELECT 'own',task_id,99,thread_id,'phone','continue','needs_input',1,2 FROM coding_threads;
-    INSERT INTO coding_questions(decision_id,task_id,turn_id,worker,digest,state,opened_at)
-      SELECT 'own-card',task_id,'own','w','d','pending',1 FROM coding_threads;
-    """)
+    own_question!(ctx)
 
     assert {:ok, [one]} = terminal(ctx, {:expire, ["card-1"]})
 

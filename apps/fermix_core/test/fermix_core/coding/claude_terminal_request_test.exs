@@ -12,7 +12,9 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Coding.Executor.ClaudeTerminalRequest
+  alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Supervisor, as: Runtime
+  alias FermixCore.Coding.Executor.TerminalCards
   alias FermixCore.Coding.Executor.TerminalDoor
   alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Harness.MachineStore
@@ -161,8 +163,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     TerminalSession.write!(ctx, call(ctx, id, input))
     send(conn, tick)
     assert_receive {:coding_terminal_request, %{state: :open, decision_id: card}}
-    assert_receive {:scheduled, ^conn, {:limit, _token}, _ms}
-    %{socket: socket, conn: conn, card: card}
+    assert_receive {:scheduled, ^conn, {:limit, _token} = limit, _ms}
+    %{socket: socket, conn: conn, card: card, limit: limit}
   end
 
   defp answer(ctx, card, kind) do
@@ -513,8 +515,10 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     gone = WatchedProcess.monitor!(conn)
     :ok = :gen_tcp.close(socket)
     assert_receive {:scheduled, ^conn, {:look, _token} = tick, 100}
-    # No app can answer it now.
-    assert {:ok, %{cards: []}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    # No app can answer it now, though it is in the session's list until its ending.
+    %{holder: holder, scope: scope, task_id: task} = ctx
+    assert {:error, :already_resolved} = TerminalRequests.question(holder, scope, task, card)
+    assert {:ok, %{cards: [%{decision_id: ^card}]}} = TerminalRequests.open(holder, scope, task)
     TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
     send(conn, tick)
     assert ended(card) == {:allowed, :terminal, nil}
@@ -767,6 +771,95 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     assert told(socket) == {200, %{}}
     assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
     assert ended(card) == {:unanswered, nil, :several_calls}
+  end
+
+  # --- an app's no that Claude Code did not have, or may have --------------------------
+
+  # The owner allowed the call in the terminal, where it ran and failed by itself.
+  defp failed(ctx, id) do
+    of_its_own = %{"type" => "tool_result", "content" => "Exit code 1", "is_error" => true}
+    message = %{"role" => "user", "content" => [Map.put(of_its_own, "tool_use_id", id)]}
+    TerminalSession.result(ctx, :allowed_in_terminal, id, %{"message" => message})
+  end
+
+  # How the result of call `id` reads in the session's history, as an app has it.
+  defp reads(ctx, id) do
+    task = %{agent: "claude", task_id: ctx.task_id, native_id: ctx.native_id, cwd: ctx.folder}
+    key = %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    opts = [claude_config_dir: ctx.profile, reference: key]
+    task = Map.put(task, :source_path, ctx.path)
+    {:ok, page} = History.page(task, :phone, %{}, opts)
+    {:ok, items} = TerminalCards.denied(Map.put(ctx.scope, :store, ctx.store), task, page.items)
+    [status] = for %{kind: "tool_result", item_id: ^id} = item <- items, do: item.status
+    status
+  end
+
+  # An app's no is taken for the card while its connection has yet to read what came
+  # before that.
+  defp denied_behind(ctx, %{conn: conn, card: card}, before) do
+    true = :erlang.suspend_process(conn)
+    before.()
+    answer = answer(ctx, card, "deny")
+    assert_receive {:coding_terminal_request, %{state: :answered, decision_id: ^card}}
+    answer
+  end
+
+  test "a no that Claude Code was not told leaves its call to read as it ended", ctx do
+    ways = [
+      several_calls: &TerminalSession.write!(ctx, call(ctx, @other, &1.input)),
+      limit: &send(&1.conn, &1.limit),
+      door_closed: &Process.exit(&1.conn, :shutdown)
+    ]
+
+    for {{reason, before}, n} <- Enum.with_index(ways) do
+      input = %{"command" => "wc -l row-#{n}.txt"}
+      id = "toolu_01Pears000000000000002#{n}"
+      waiting = ctx |> waiting(input, id) |> Map.put(:input, input)
+      answer = denied_behind(ctx, waiting, fn -> before.(waiting) end)
+      true = :erlang.resume_process(waiting.conn)
+      {_status, said} = told(waiting.socket)
+      refute is_map_key(said, "hookSpecificOutput")
+      assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
+      assert ended(waiting.card) == {:unanswered, nil, reason}
+      TerminalSession.write!(ctx, failed(ctx, id))
+      assert {reason, reads(ctx, id)} == {reason, "failed"}
+    end
+  end
+
+  test "so does one that the script was not there to take", ctx do
+    %{socket: socket, conn: conn, card: card} = waiting = waiting(ctx)
+    answer = denied_behind(ctx, waiting, fn -> :ok end)
+    :ok = :gen_tcp.close(socket)
+    true = :erlang.resume_process(conn)
+    looks(20)
+    assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
+    assert ended(card) == {:unanswered, nil, :hung_up}
+    TerminalSession.write!(ctx, failed(ctx, @call))
+    assert reads(ctx, @call) == "failed"
+  end
+
+  test "a no that Claude Code was told stays known where nothing says more of it", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    answer = answer(ctx, card, "deny")
+    assert told(socket) == {200, decision(@deny)}
+    unconfirmed(ctx, answer, card)
+    looks(600, 1_000)
+    assert ended(card) == {:unanswered, nil, :unconfirmed}
+    TerminalSession.write!(ctx, failed(ctx, @call))
+    assert reads(ctx, @call) == "declined"
+
+    # Another call asks the same once the answer went out, so nothing can settle this one.
+    plums = %{"command" => "wc -l plums.txt"}
+    id = "toolu_01Pears0000000000000003"
+    %{socket: socket, conn: conn, card: card} = waiting(ctx, plums, id)
+    answer = answer(ctx, card, "deny")
+    assert told(socket) == {200, decision(@deny)}
+    TerminalSession.write!(ctx, call(ctx, @other, plums))
+    look_of(conn, 100)
+    assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
+    assert ended(card) == {:unanswered, nil, :several_calls}
+    TerminalSession.write!(ctx, failed(ctx, id))
+    assert reads(ctx, id) == "declined"
   end
 
   # --- no card ----------------------------------------------------------------------

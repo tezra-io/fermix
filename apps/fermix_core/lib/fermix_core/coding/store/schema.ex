@@ -642,6 +642,20 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  The calls of a terminal's session that its owner denied from a Fermix app, each
+  by the harness's own ID, from the claim of that answer on. The session's record
+  says of such a call only that a hook refused it, and history then says who did
+  (`Store.TerminalRequests`).
+  """
+  @spec denied_calls() :: String.t()
+  def denied_calls do
+    """
+    ALTER TABLE coding_questions ADD COLUMN denied_call TEXT;
+    CREATE INDEX coding_denied ON coding_questions(task_id,denied_call) WHERE denied_call IS NOT NULL;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

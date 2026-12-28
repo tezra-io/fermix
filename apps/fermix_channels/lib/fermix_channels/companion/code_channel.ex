@@ -17,6 +17,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   require Logger
 
   alias FermixChannels.Companion.Inbox
+  alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -117,9 +118,8 @@ defmodule FermixChannels.Companion.CodeChannel do
     with :ok <- Alert.subscribe(scope),
          {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
          {:ok, _} <- Registry.register(registry, :clients, scope.device),
-         {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.client) do
-      :ok
-    end
+         {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.client),
+         do: TerminalRequests.listen(scope, registry: registry)
   end
 
   @spec request(binary(), map()) :: {:cont | :stop, map()}
@@ -256,6 +256,12 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   def handle_info({:coding_activity, host, task, status}, state),
     do: status(state, host, task, status)
+
+  def handle_info({:coding_terminal_request, %{executor_id: host} = told}, state) do
+    if permitted?(state, host),
+      do: changed(state, host, card(told)),
+      else: {:noreply, state}
+  end
 
   def handle_info({:coding_index, host}, %{code: code} = state) do
     cond do
@@ -680,6 +686,18 @@ defmodule FermixChannels.Companion.CodeChannel do
     if permitted?(state, host),
       do: changed(state, host, %{task_id: task, status: Protocol.changed_status(status)}),
       else: {:noreply, state}
+  end
+
+  # A card of the owner's terminal: it opened, was answered, or ended. Only its one
+  # ending names it, with what came of it and, where somebody decided, who.
+  defp card(%{task_id: task, waiting: waiting} = told) do
+    what = %{task_id: task, status: if(waiting, do: "needs_input", else: "resolved")}
+
+    case told do
+      %{state: :ended, by: nil} -> Map.merge(what, Map.take(told, [:decision_id, :outcome]))
+      %{state: :ended} -> Map.merge(what, Map.take(told, [:decision_id, :outcome, :by]))
+      _it_waits_on -> what
+    end
   end
 
   defp changed(state, host, what) do

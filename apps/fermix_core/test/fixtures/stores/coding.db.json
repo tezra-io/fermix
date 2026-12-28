@@ -153,7 +153,8 @@
       "state": "TEXT NOT NULL",
       "actor": "TEXT",
       "answer_id": "TEXT",
-      "opened_at": "INTEGER NOT NULL"
+      "opened_at": "INTEGER NOT NULL",
+      "denied_call": "TEXT"
     },
     "coding_recap_projects": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
@@ -433,8 +434,9 @@
       }
     },
     "coding_questions": {
-      "sql": "CREATE TABLE coding_questions (\n  decision_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,\n  turn_id TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,\n  worker TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,\n  actor TEXT, answer_id TEXT, opened_at INTEGER NOT NULL,\n  UNIQUE(actor,answer_id)\n)",
+      "sql": "CREATE TABLE coding_questions (\n  decision_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,\n  turn_id TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,\n  worker TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,\n  actor TEXT, answer_id TEXT, opened_at INTEGER NOT NULL, denied_call TEXT,\n  UNIQUE(actor,answer_id)\n)",
       "indexes": {
+        "coding_denied": "CREATE INDEX coding_denied ON coding_questions(task_id,denied_call) WHERE denied_call IS NOT NULL",
         "coding_open_questions": "CREATE INDEX coding_open_questions ON coding_questions(turn_id,state)",
         "coding_waiting": "CREATE INDEX coding_waiting ON coding_questions(task_id) WHERE state IN ('pending','answering')"
       },

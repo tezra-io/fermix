@@ -2203,7 +2203,8 @@ intent that started it (`start`, `build` or `fork`); and the live view's
 `seq`, `items`, `pending` and `resync`, with `turn_id` while a Fermix turn
 runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
 runs, and, while one does, `observed_at`, when it last reported, in Unix
-seconds.
+seconds. Either reply carries `unconfirmed` where the owner's answer to a request of
+a terminal is not confirmed yet (*Requests that wait in a terminal*).
 `observed_policy`, on a `coding_open` and a `coding_live` reply, is what
 another app, such as a terminal, runs the session with, as the session's own
 file says: what its newest turn there began with. A Codex access is `Custom`
@@ -2267,7 +2268,9 @@ Fermix ran a turn there; a transcript put back is listed again. A page can end
 early at the byte limit. Follow `next_cursor` until null.
 
 `activity` is the session's one state. While Fermix runs a turn it is
-`running`, `stopping` or `needs_answer`; otherwise it is `open_elsewhere`
+`running`, `stopping` or `needs_answer`; otherwise it is `needs_answer` while a
+request of the owner's own terminal waits for an answer (*Requests that wait in
+a terminal*), `open_elsewhere`
 while another app works in the session or wrote to it in the last minute,
 else `idle`. A write counts when the session's native file grew more than
 five seconds after Fermix's own last turn there ended, since the agent
@@ -2344,7 +2347,8 @@ has the session open since, that turn can read as running until the session's
 next one.
 So an app tells a session at work elsewhere from one only open elsewhere by
 `activity` and `restriction`, and never by `holder`: the first is
-`open_elsewhere`, the second `idle`, with `held_elsewhere` where it takes no
+`open_elsewhere`, or `needs_answer` with `holder` `external` while it waits for
+an answer, the second `idle`, with `held_elsewhere` where it takes no
 turn.
 Say that another app is running a turn in a session only where
 `allowed_actions` offers `notify`. `open_elsewhere` without it says that
@@ -2590,7 +2594,9 @@ waits, sent again as each of several is settled except the last;
 takes effect; the turn's outcome, `completed`, `failed`, `stopped` or
 `unknown`, the words every other reply uses; or `tail_ended` when this
 connection's tail ended. With `status` `progress` it also carries `seq`,
-the newest position of the session's live view.
+the newest position of the session's live view. `needs_input` and `resolved`
+also say what came of a request of a terminal, on the one change that ends it
+(*Requests that wait in a terminal*).
 
 Every status but `progress` is followed by `coding_rows` on a connection that
 has read that computer's list (`coding_list` or `coding_changes`), so ask for
@@ -2608,7 +2614,9 @@ card never takes the place of the one the owner is about to answer. When
 together they pass 10,000 bytes, each is its
 header instead (`coding_decision_header`): `decision_id`, `turn_id`,
 `task_id`, `kind` and `must_open: true`, and nothing else. For a header,
-fetch `coding_decision` using its ID before offering a response. A card's
+fetch `coding_decision` using its ID before offering a response. A card that a
+terminal asks as well, and its header, carry `asked_in: "terminal"`, and other
+rules hold for it (*Requests that wait in a terminal*). A card's
 `item_id` is the `item_id` of the step it gates, live and in history, or
 null when that step is unknown; a request from inside a helper names the
 helper's step, since a helper's own steps never come on `coding_live`.
@@ -2675,6 +2683,110 @@ A request with no usable answer ends visibly as unsupported.
 `coding_read` marks its results as seen (*Code inbox and delivery receipts*).
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
+
+### Requests that wait in a terminal
+
+A session that the owner runs in a terminal can ask Fermix for an approval as
+well as the terminal, where that computer is set to. Nothing here comes from one
+that is not, and every field here is an addition: an app that knows none of them
+reads past it. Only the home's own computer carries these yet: a request in a
+terminal of a linked computer does not reach the home's apps this way. The turn
+stays the terminal's, so no turn, steer or Stop of Fermix's touches it.
+`fixtures/coding_terminal.jsonl` shows one request answered from an app and one
+whose answer is not confirmed.
+
+*The row.* While at least one request waits for an answer, four fields differ
+from those of any other session a terminal works in: `activity` is
+`needs_answer`, `needs_input` is true, `active_turn_id` is the ID of the
+terminal's turn as the computer observed it, and `allowed_actions` are `open`,
+`history`, `answer` and `fork`. `holder` stays `external`, `restriction` stays
+`external_writer`, and `started_at`, `ended_at` and the rest stay as they were.
+The row stands first in the list with the others that need an answer. Once none
+waits, `active_turn_id` is null again, and `activity` is `open_elsewhere` while an
+answered one has yet to end. After that the computer's own look at who works there
+decides again, as for any session: `open_elsewhere` once it has seen the terminal
+at work and `idle` until then, though the terminal's turn goes on. While a request
+waits, a turn sent there is refused `external_writer`, a rename `turn_active`, and
+a Stop or a steer `operation_failed`.
+
+*The cards.* `pending` carries them, the oldest first, and two asked in the same
+instant in an order that every read has the same. Each has
+`asked_in: "terminal"`, a field that no card of a turn Fermix runs has, and a
+`turn_id` that equals the row's `active_turn_id`: all that wait in one session
+are under one turn, until the last of them has ended. The reply itself names no
+turn: `turn_id` is null on `coding_live` and absent on `coding_open`. `tail` stays
+true, so an app goes on following the terminal's own steps, and `seq` does not
+move with the cards. The choices are Allow once
+(`allow_once`) and Deny (`deny`), so `coding_rule_preview` for one is refused
+`invalid_choice`, as for any card without such a choice. The terminal asks the
+same question all the while, and whichever is answered first counts.
+
+*The answer.* `coding_answer` has its usual shape. The card, its `digest` and
+its `turn_id` are checked. `expected_rev` is not: the terminal's own steps can
+move the row while the card waits. A terminal's card is answered from Fermix
+once: after one `coding_answer` was sent on to Claude Code, a second, from this
+device or another, gets `already_resolved` and never reaches Claude Code. The
+cards of one session can be answered in any order. The reply waits for the
+session's own file to say what came of the answer, ten seconds and a little more
+at most:
+
+- `accepted: true`: the answer was taken.
+- `already_resolved`: the terminal, or another answer, was first, or the request
+  has ended. Its `message` is "This request is no longer waiting for an answer."
+- `outcome_unknown`: the answer was sent, and nothing has confirmed it within
+  ten seconds, or the request ended meanwhile with nothing said of it. Its
+  `message` is made with the harness's name, as in "Claude Code has not confirmed
+  your answer yet. Look in the terminal." That is usual for a slow call that only
+  reads, such as the fetch of a page, of which Claude Code writes nothing until it
+  has its result.
+
+Show the `message` of these two as it is. A repeat of the request itself, with
+the same `request_id`, is answered from its receipt and never reaches the card.
+After `accepted: true` it is accepted again. After `outcome_unknown` it stays
+`outcome_unknown`, with the general `message` of that code, even once the card has
+ended: the session says what came of it. After a refusal, such as
+`already_resolved`, it is `previously_rejected`.
+
+*Not confirmed yet.* `unconfirmed`, beside `pending` and absent when empty, holds
+each card that was answered and that nothing has confirmed, the oldest first in
+the same order. An entry has `decision_id`, `turn_id` and `title` of the card,
+the `answer` that was given (`allow_once` or `deny`), `answered_at`, in Unix
+seconds, and `message`, the sentence of `outcome_unknown`. Show the sentence for
+as long as the entry is there and keep nothing of it: a second device and an app
+that connects again read the same. It offers no answer, and does not say which
+of the owner's devices gave the one it has. Such a card does not make the row
+need an answer. It stays in the list until its one ending, which comes about ten
+minutes after the answer at the latest.
+
+From the moment an app's answer is sent on until it is confirmed or in
+`unconfirmed`, ten seconds and a little more at most, the card is in neither
+list. Show nothing for it: the app that answered waits for its reply, and any
+other shows the session as the terminal's turn, or its other cards.
+`coding_decision` for a card answers it whole only while it is in `pending`:
+after an answer it is refused `already_resolved`, and once it has ended
+`expired_decision`. One that the terminal is just seen to decide stays in
+`pending` a moment longer, until its ending, and is refused `already_resolved`
+the same way.
+
+*The changes.* Each change of either list moves the row's revision and sends a
+`coding_changed` with the `task_id`, followed by `coding_rows` as ever: when a
+request comes, when an answer to it is sent on, when that answer enters
+`unconfirmed`, and when the request ends. `status` is `needs_input` while another
+card of the session still waits in `pending` and `resolved` when none does. A
+request ends once, and the change that tells it carries three fields more:
+`decision_id`; `outcome`, `allowed`, `denied` or `unanswered`; and `by`, `app`
+for an answer from a Fermix app or `terminal` for one given in the terminal's own
+session, absent when `unanswered`. `unanswered` says that nobody's answer is
+known: the terminal's turn ended or was stopped first, the request timed out,
+the ten minutes ran out, or the computer no longer asks Fermix. No list keeps
+what has ended: an app that was away reads the session again, and the step in its
+history says what became of it. A line that the terminal's turn writes while a
+card waits moves the row only when what the row shows changes, as ever.
+
+*Inbox and alerts.* A request makes its entry in the inbox and its alert as any
+card does, and both are withdrawn as soon as it can no longer be answered from
+an app: with an answer from one, confirmed or not, with one in the terminal, or
+unanswered.
 
 ### Files with a message
 
@@ -3084,7 +3196,8 @@ the CLI's own write of the name shows no other app at work and moves no
 archive or grouping included. `stale_revision` means the task changed,
 and `stale_or_active`, for a task whose CLI holds no session yet, that it
 changed or a turn began; `turn_active` that a turn or another rename runs
-or starts there; `not_found` or a folder's word (`folder_unavailable`,
+or starts there, or that a request of a terminal waits there; `not_found` or a
+folder's word (`folder_unavailable`,
 `folder_unreadable`, `folder_changed`, `protected_root`,
 `invalid_folder`, `folder_too_deep`, `invalid_git_directory`) that the
 task or its folder cannot be used; and `driver_unavailable` that the
@@ -3302,9 +3415,16 @@ owner denied, alone or with its turn, is `declined`. One that a stop ended,
 before or while it ran, or that was cut off when Claude Code itself ended, is
 `stopped`, and it may have done part of its work.
 One that a rule, a hook or auto mode refused is `failed`, as is any other
-error. A step denied in a terminal, or before this engine, can say
-`stopped`, since Claude Code did not always record which it was. Earlier
-engines sent every one of a Claude session's as `failed`. On `coding_live` a Claude call
+error. A step of a terminal's that the owner denied from a Fermix app is
+`declined` too, though Claude Code records that a hook refused it: the computer
+keeps the answer from before Claude Code has it, and the step stays `declined`
+unless the request ended with another decision, or ended before Claude Code was
+told the answer. So a call that the terminal allowed in the same moment, and that
+then failed by itself, can read `declined` until history is read again after that
+ending. A request that no app answered changes nothing in history. A step denied in
+a terminal, or before this engine, can say `stopped`, since Claude Code did not
+always record which it was. Earlier engines sent every one of a Claude session's as
+`failed`. On `coding_live` a Claude call
 starts with `status` `running`, and its result comes as the same
 `tool_result` item, after which the call's own item carries the result's
 `status`; a Codex call changes in place. Earlier engines sent a file

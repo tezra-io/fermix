@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.Executor.Tail do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.TerminalCards
 
   @every_ms 1_000
   @lease_ms 600_000
@@ -226,20 +227,25 @@ defmodule FermixCore.Coding.Executor.Tail do
   end
 
   defp reading(state, kind) do
-    %{task: task, scope: %{client: client}, position: position, opts: opts} = state
+    %{task: task, scope: scope, position: position, opts: opts} = state
     tail = self()
 
     {pid, monitor} =
-      spawn_monitor(fn -> hand(tail, kind, fetch(kind, task, client, position, opts)) end)
+      spawn_monitor(fn -> hand(tail, kind, fetch(kind, task, scope, position, opts)) end)
 
     %{state | reading: {pid, monitor, kind}}
   end
 
-  defp fetch(:resume, task, client, _position, opts) do
-    with {:ok, position, _path, _read} <- History.anchor(task, client, opts), do: {:ok, position}
+  defp fetch(:resume, task, scope, _position, opts) do
+    with {:ok, position, _path, _read} <- History.anchor(task, scope.client, opts),
+         do: {:ok, position}
   end
 
-  defp fetch(:read, task, client, position, opts), do: History.since(task, client, position, opts)
+  defp fetch(:read, task, scope, position, opts) do
+    with {:ok, items, position} <- History.since(task, scope.client, position, opts),
+         {:ok, items} <- TerminalCards.denied(scope, task, items),
+         do: {:ok, items, position}
+  end
 
   defp hand(tail, kind, result) do
     GenServer.call(tail, {:read, kind, result}, :infinity)

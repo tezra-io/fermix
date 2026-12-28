@@ -12,6 +12,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Service
@@ -26,6 +27,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.TerminalSession
   alias FermixTestSupport.WireSchema
 
   @schema Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
@@ -155,12 +157,28 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         else: coding
 
     tasks = start_supervised!({Task.Supervisor, []})
-    coding = if ctx[:driven], do: execution(home, coding, test, ctx[:misroute]), else: coding
+
+    coding =
+      if ctx[:driven] || ctx[:terminal],
+        do: execution(home, coding, test, ctx[:misroute]),
+        else: coding
+
     # The live-list reads a session's Close ends reach the test instead.
     coding = if ctx[:shown], do: Keyword.put(coding, :shown, test), else: coding
     # The media store lives in the Code home, as the engine's does.
     coding =
       if ctx[:inbox], do: Keyword.put(coding, :home, Path.join(home, "private")), else: coding
+
+    # The holder of the terminals' requests, which such a test starts under this name.
+    coding =
+      if ctx[:terminal],
+        do:
+          Keyword.put(
+            coding,
+            :terminal_requests,
+            :"code_holder_#{System.unique_integer([:positive])}"
+          ),
+        else: coding
 
     pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
 
@@ -781,6 +799,230 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       assert %{"type" => "coding_changed", "task_id" => "t1", "status" => ^said} = changed!(line)
     end
   end
+
+  # An app that follows its list, and a session of the owner's terminal in it.
+  defp terminals(ctx) do
+    %{"action_window" => window, "targets" => [target]} = hello(ctx)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    binding = target["binding_revision"]
+    base = %{coding_v: 2, executor_id: target["executor_id"], binding_revision: binding}
+    grant = Map.merge(base, %{request_id: "go", expected_rev: 0, action_window: window})
+    continue(ctx, Map.put(grant, :type, "coding_continue"))
+    name = ctx.opts[:terminal_requests]
+    session = TerminalSession.reached!(:sys.get_state(connection).code.scope, name: name)
+    list = Map.merge(base, %{type: "coding_list", request_id: "list"})
+    assert %{"result" => %{"rows" => [row]}} = send_request(ctx, list)
+    session = Map.merge(session, %{base: base, window: window, connection: connection})
+    {Map.merge(ctx, session), row["revision"]}
+  end
+
+  # What the change of a card brings the app: that it changed, then the session's row.
+  defp told(ctx, revision) do
+    task = ctx.task_id
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"task_id" => ^task} = said = changed!(line)
+    rows = frame!(ctx)
+    assert WireSchema.errors(rows, WireSchema.ref("coding_rows"), @schema) == []
+    assert %{"type" => "coding_rows", "rows" => [%{"task_id" => ^task} = row]} = rows
+    assert row["revision"] > revision
+    {Map.drop(said, ~w(type coding_v executor_id task_id)), row}
+  end
+
+  # Of an unanswered card the last is what Claude Code was told, if anything.
+  defp ended(ctx, id, :unanswered, given) do
+    ending = %{outcome: :unanswered, by: nil, reason: nil, given: given}
+    TerminalRequests.ended(ctx.holder, id, ending)
+  end
+
+  defp ended(ctx, id, outcome, by),
+    do: TerminalRequests.ended(ctx.holder, id, %{outcome: outcome, by: by, reason: nil})
+
+  @tag :terminal
+  test "each change of a card of the owner's terminal is told once, its row after it", ctx do
+    {ctx, first} = terminals(ctx)
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    assert {%{"status" => "needs_input"} = said, row} = told(ctx, first)
+    assert map_size(said) == 1
+    assert %{"activity" => "needs_answer", "active_turn_id" => turn} = row
+    plums = TerminalSession.ask!(ctx, "call-plums", %{"command" => "wc -l plums.txt"})
+
+    assert {%{"status" => "needs_input"}, %{"active_turn_id" => ^turn} = row} =
+             told(ctx, row["revision"])
+
+    # Taken, then not confirmed: one card waits still.
+    assert {:ok, card} = TerminalRequests.question(ctx.holder, ctx.s, ctx.task_id, pears)
+    card = card |> Jason.encode!() |> Jason.decode!()
+    given = Map.put(answer(ctx, card), :expected_rev, row["revision"])
+    put(ctx, "coding_answer", "answer", given)
+    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}, 10_000
+    assert {said, %{"activity" => "needs_answer"} = row} = told(ctx, row["revision"])
+    assert said == %{"status" => "needs_input"}
+    :ok = TerminalRequests.unconfirmed(ctx.holder, pears)
+    # The app's own reply has its own place between the two.
+    {:ok, one} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    {:ok, two} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    {:ok, three} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    frames = Enum.map([one, two, three], &Jason.decode!/1)
+    assert [%{"code" => "outcome_unknown", "message" => message}] = of(frames, "coding_error")
+    assert message == "Claude Code has not confirmed your answer yet. Look in the terminal."
+    assert [%{"status" => "needs_input"} = said] = of(frames, "coding_changed")
+    refute Map.has_key?(said, "decision_id")
+
+    assert [%{"rows" => [%{"activity" => "needs_answer", "revision" => moved}]}] =
+             of(frames, "coding_rows")
+
+    assert moved > row["revision"]
+
+    # Each ending names its card, what came of it and who decided.
+    :ok = ended(ctx, plums, :denied, :terminal)
+    assert {said, row} = told(ctx, moved)
+
+    assert said == %{
+             "status" => "resolved",
+             "decision_id" => plums,
+             "outcome" => "denied",
+             "by" => "terminal"
+           }
+
+    assert %{"activity" => "open_elsewhere", "active_turn_id" => nil} = row
+    :ok = ended(ctx, pears, :allowed, :app)
+    assert {said, _row} = told(ctx, row["revision"])
+
+    assert said == %{
+             "status" => "resolved",
+             "decision_id" => pears,
+             "outcome" => "allowed",
+             "by" => "app"
+           }
+  end
+
+  @tag :terminal
+  test "a card that ends says whether another still waits, and none decided for nobody", ctx do
+    {ctx, first} = terminals(ctx)
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    {_said, row} = told(ctx, first)
+    _plums = TerminalSession.ask!(ctx, "call-plums", %{"command" => "wc -l plums.txt"})
+    {_said, row} = told(ctx, row["revision"])
+    :ok = ended(ctx, pears, :unanswered, nil)
+    assert {said, %{"activity" => "needs_answer"}} = told(ctx, row["revision"])
+    assert said == %{"status" => "needs_input", "decision_id" => pears, "outcome" => "unanswered"}
+  end
+
+  @tag :terminal
+  test "an app that may not read this computer hears of no card", ctx do
+    {ctx, first} = terminals(ctx)
+    :sys.replace_state(ctx.connection, &%{&1 | move_in_progress: fn -> :moving end})
+    pears = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    _ = :sys.get_state(ctx.connection)
+    :sys.replace_state(ctx.connection, &%{&1 | move_in_progress: fn -> :none end})
+    :ok = ended(ctx, pears, :unanswered, nil)
+    # The first it is told of the card is its end, once it may read there again.
+    assert {%{"status" => "resolved", "decision_id" => ^pears}, _row} = told(ctx, first)
+  end
+
+  # Every frame of the example the apps build from, in its order, played by the engine: two
+  # requests wait in a terminal, an answer is taken, and another is not confirmed at once.
+  @tag :terminal
+  test "the example exchange of a terminal's requests is the engine's own", ctx do
+    {ctx, _first} = terminals(ctx)
+    :sys.replace_state(ctx.connection, &put_in(&1.code.scope, ctx.s))
+    typed = TerminalSession.prompt(ctx, TerminalSession.prompt_id(), "Count the pears")
+    typed = Map.put(Jason.decode!(typed), "permissionMode", "default")
+    File.write!(ctx.path, Jason.encode!(typed) <> "\n")
+
+    asked = %{"command" => "wc -l pears.txt", "description" => "Count the pears"}
+    pears = TerminalSession.ask!(ctx, "toolu_01CountPears", asked)
+    came = sent(ctx, 2)
+    [_, opened] = open = exchanged(ctx, "coding_open", "open")
+    page = %{"url" => "https://pears.example/prices", "prompt" => "What does a crate cost?"}
+    prices = TerminalSession.ask!(ctx, "toolu_01FetchPrices", "WebFetch", page)
+    both = sent(ctx, 2) ++ exchanged(ctx, "coding_live", "both", %{after_seq: 0})
+    [one, two] = List.last(both)["result"]["pending"]
+    given = &Map.put(answer(ctx, &1), :expected_rev, opened["result"]["revision"])
+
+    taken = [put(ctx, "coding_answer", "yes", given.(one))]
+    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}, 10_000
+    taken = taken ++ sent(ctx, 2)
+    :ok = ended(ctx, pears, :allowed, :app)
+    taken = taken ++ sent(ctx, 3)
+
+    unsure = [put(ctx, "coding_answer", "slow", given.(two))]
+    assert_receive {:terminal_request, ^prices, {:answer, :allow_once}}, 10_000
+    unsure = unsure ++ sent(ctx, 2)
+    :ok = TerminalRequests.unconfirmed(ctx.holder, prices)
+    unsure = unsure ++ sent(ctx, 3) ++ exchanged(ctx, "coding_live", "waits", %{after_seq: 0})
+    again = exchanged(ctx, "coding_answer", "again", given.(two))
+    :ok = ended(ctx, prices, :allowed, :app)
+    over = sent(ctx, 2) ++ exchanged(ctx, "coding_live", "over", %{after_seq: 0})
+
+    played = List.flatten([came, open, both, taken, unsure, again, over])
+    example = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_terminal.jsonl")
+    example = example |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    assert renamed(played) == renamed(example)
+  end
+
+  defp put(ctx, type, id, fields) do
+    named = %{type: type, request_id: id, task_id: ctx.task_id}
+    request = ctx.base |> Map.merge(named) |> Map.merge(fields)
+    :ok = send_line(ctx, request)
+    request |> Jason.encode!() |> Jason.decode!()
+  end
+
+  defp exchanged(ctx, type, id, fields \\ %{}), do: [put(ctx, type, id, fields), frame!(ctx)]
+
+  # An app's reply can come before, between or after the two frames of a change.
+  defp sent(ctx, n) do
+    order = ~w(coding_changed coding_rows coding_result coding_error)
+    frames = for _ <- 1..n, do: frame!(ctx)
+    Enum.sort_by(frames, fn frame -> Enum.find_index(order, &(&1 == frame["type"])) end)
+  end
+
+  defp answer(ctx, card) do
+    %{
+      action_window: ctx.window,
+      turn_id: card["turn_id"],
+      decision_id: card["decision_id"],
+      digest: card["digest"],
+      choice_id: hd(card["choices"])["id"]
+    }
+  end
+
+  @handles ~w(action_window active_turn_id change_cursor choice_id decision_id digest executor_id
+              folder_id folder_name from_cursor id project_id task_id turn_id)
+  @clocks ~w(answered_at ended_at last_activity observed_at started_at updated_at)
+
+  # Two exchanges that say the same, by where each handle recurs and not by its name, and
+  # by which times are there and not by what they are.
+  defp renamed(frames) do
+    {frames, _names} = Enum.map_reduce(frames, %{}, &renamed/2)
+    frames
+  end
+
+  defp renamed(map, names) when is_map(map) do
+    {pairs, names} =
+      map
+      |> Enum.sort()
+      |> Enum.map_reduce(names, fn {key, value}, names -> renamed(key, value, names) end)
+
+    {Map.new(pairs), names}
+  end
+
+  defp renamed(list, names) when is_list(list), do: Enum.map_reduce(list, names, &renamed/2)
+  defp renamed(value, names), do: {value, names}
+
+  defp renamed(key, value, names) when key in @handles and is_binary(value) do
+    names = Map.put_new(names, value, map_size(names))
+    {{key, {:handle, names[value]}}, names}
+  end
+
+  defp renamed(key, at, names) when key in @clocks and is_integer(at), do: {{key, :at}, names}
+
+  defp renamed(key, value, names) do
+    {value, names} = renamed(value, names)
+    {{key, value}, names}
+  end
+
+  defp of(frames, type), do: Enum.filter(frames, &(&1["type"] == type))
 
   # Requests are read in order and run side by side, so a question can pass
   # the request it is about before that one is written down.

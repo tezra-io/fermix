@@ -561,6 +561,10 @@ defmodule FermixCore.Coding.Store.Messages do
   defp at(_conn, %{status: "running", active_turn_id: turn}) when is_binary(turn),
     do: {:ok, :running}
 
+  # The turn that waits is one in the owner's terminal, which takes no message.
+  defp at(_conn, %{status: "needs_input", terminal_cards: true}),
+    do: {:ok, {:waits, "external_writer"}}
+
   defp at(_conn, %{status: "needs_input", active_turn_id: turn}) when is_binary(turn),
     do: {:ok, {:waits, "needs_input"}}
 

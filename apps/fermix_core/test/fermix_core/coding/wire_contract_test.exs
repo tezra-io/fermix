@@ -242,10 +242,10 @@ defmodule FermixCore.Coding.WireContractTest do
 
   # The engine offers no turn where another app keeps the session, and a watch
   # only where that app is at work (`Store.Pages.hold/1`): an app tells the two
-  # by the word for each.
+  # by the word for each. One whose request waits offers its answer instead.
   test "every example of a session another app keeps offers what the engine does" do
     kept =
-      for file <- ["coding_replies.jsonl", "coding_grant.jsonl"],
+      for file <- ["coding_replies.jsonl", "coding_grant.jsonl", "coding_terminal.jsonl"],
           frame <- frames(file),
           result = frame["result"] || frame,
           row <- result["rows"] || [result],
@@ -255,6 +255,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
     assert Enum.sort(kept) == [
              {"idle", "held_elsewhere", ~w(open history fork update forget)},
+             {"needs_answer", "external_writer", ~w(open history answer fork)},
              {"open_elsewhere", "external_writer", ~w(open history notify fork)}
            ]
   end
@@ -384,6 +385,72 @@ defmodule FermixCore.Coding.WireContractTest do
              []
 
     refute errors(Map.put(base, "title", "Check totals"), "coding_changed") == []
+  end
+
+  # What came of a card stands with the card's ID, on the one change that ends it, and
+  # who decided stands wherever somebody did.
+  test "the change that ends a terminal's request says what came of it, whole or not at all" do
+    changes = for %{"type" => "coding_changed"} = f <- frames("coding_terminal.jsonl"), do: f
+    assert length(changes) == 7
+
+    assert [%{"status" => "needs_input"} = ended, %{"status" => "resolved"}] =
+             Enum.filter(changes, &Map.has_key?(&1, "outcome"))
+
+    good = [
+      ended,
+      %{ended | "by" => "terminal"},
+      %{ended | "outcome" => "denied", "status" => "resolved"},
+      ended |> Map.put("outcome", "unanswered") |> Map.delete("by")
+    ]
+
+    for frame <- good, do: assert(errors(frame, "coding_changed") == [], inspect(frame))
+
+    bad =
+      for(field <- ~w(decision_id outcome by status task_id), do: Map.delete(ended, field)) ++
+        [
+          Map.drop(ended, ~w(outcome decision_id)),
+          Map.drop(ended, ~w(outcome by)),
+          %{ended | "outcome" => "unanswered"},
+          %{ended | "outcome" => "expired"},
+          %{ended | "by" => "phone"},
+          %{ended | "status" => "running"},
+          Map.merge(ended, %{"status" => "progress", "seq" => 3})
+        ]
+
+    for frame <- bad, do: refute(errors(frame, "coding_changed") == [], inspect(frame))
+  end
+
+  test "a terminal's cards are marked, and one with an answer not confirmed is told whole" do
+    [open, both, waits, over] =
+      for id <- ~w(open both waits over),
+          do:
+            Enum.find(frames("coding_terminal.jsonl"), &(&1["request_id"] == id and &1["result"]))
+
+    turn = open["result"]["active_turn_id"]
+    [first, second] = both["result"]["pending"]
+    assert open["result"]["pending"] == [first]
+
+    for card <- [first, second],
+        do: assert({turn, "terminal"} == {card["turn_id"], card["asked_in"]})
+
+    refute errors(%{first | "asked_in" => "phone"}, "coding_decision_card") == []
+    header = Map.take(first, ~w(decision_id turn_id task_id kind asked_in))
+    header = Map.put(header, "must_open", true)
+    assert errors(header, "coding_decision_header") == []
+    refute errors(%{header | "asked_in" => "phone"}, "coding_decision_header") == []
+
+    assert %{"pending" => [], "turn_id" => nil, "unconfirmed" => [entry]} = waits["result"]
+    assert entry["decision_id"] == second["decision_id"] and entry["turn_id"] == turn
+    refute Map.has_key?(over["result"], "unconfirmed")
+
+    for name <- ~w(coding_open_result coding_live_result) do
+      reply = if name == "coding_open_result", do: open["result"], else: waits["result"]
+      told = &Map.put(reply, "unconfirmed", &1)
+      assert errors(told.([entry]), name) == []
+      refute errors(told.([]), name) == []
+      refute errors(told.([Map.put(entry, "actor", "phone")]), name) == []
+      for {field, _} <- entry, do: refute(errors(told.([Map.delete(entry, field)]), name) == [])
+    end
   end
 
   test "a turn's failure is one of the contract's words wherever an app reads it" do

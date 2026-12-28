@@ -110,6 +110,10 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     Task.async(fn -> TerminalRequests.answer(ctx.holder, ctx.scope, actor, req) end)
   end
 
+  # An ending with nobody's decision, of a card whose harness was given `given`.
+  defp unanswered(reason, given),
+    do: %{outcome: :unanswered, by: nil, reason: reason, given: given}
+
   defp stored(ctx) do
     sql = "SELECT decision_id,state FROM coding_questions ORDER BY rowid"
     {:ok, rows} = TerminalSession.read(ctx, sql)
@@ -168,6 +172,140 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     ended = %{outcome: :denied, by: :terminal, reason: nil}
     :ok = TerminalRequests.ended(ctx.holder, another, ended)
     assert shown.() == asked
+  end
+
+  defp question(ctx, id),
+    do: TerminalRequests.question(ctx.holder, ctx.scope, ctx.task_id, id)
+
+  test "a card is given whole while it can be answered, and said to be over after", ctx do
+    id = held(ctx, "pears")
+    [card] = open(ctx).cards
+    assert question(ctx, id) == {:ok, card}
+    assert question(ctx, "another") == {:error, :expired_decision}
+    other = %{ctx.scope | owner: "another"}
+    refused = TerminalRequests.question(ctx.holder, other, ctx.task_id, id)
+    assert refused == {:error, :expired_decision}
+
+    answer = answering(ctx, req(ctx, id, "allow_once"))
+    assert_receive {:terminal_request, ^id, {:answer, :allow_once}}
+    assert question(ctx, id) == {:error, :already_resolved}
+    :ok = TerminalRequests.unconfirmed(ctx.holder, id)
+    assert Task.await(answer) == {:error, :outcome_unknown}
+    assert question(ctx, id) == {:error, :already_resolved}
+    :ok = TerminalRequests.ended(ctx.holder, id, @by_app)
+    assert question(ctx, id) == {:error, :expired_decision}
+  end
+
+  # The row's revision, which an app reads again at.
+  defp revision(ctx) do
+    sql = "SELECT revision FROM coding_tasks WHERE task_id=?"
+    {:ok, [[revision]]} = TerminalSession.read(ctx, sql, [ctx.task_id])
+    revision
+  end
+
+  # What an app hears of, it reads the row for, so the row has moved by then. The home
+  # reads what the store has for its inbox as it is asked to (`Home.Follow`).
+  test "each change of a card is told once it is stored, and the home is asked to look", ctx do
+    {:ok, _} = Registry.register(ctx.registry, :code_follow, nil)
+    pears = held(ctx, "pears")
+    assert_receive {:coding_terminal_request, %{state: :open, waiting: true}}
+    assert_receive :reconcile
+    plums = held(ctx, "plums")
+    assert_receive {:coding_terminal_request, %{state: :open, decision_id: ^plums}}
+    assert_receive :reconcile
+
+    told = fn id, state, waiting, moved_from ->
+      assert_receive {:coding_terminal_request, %{decision_id: ^id} = told}
+      assert %{state: ^state, waiting: ^waiting} = told
+      assert revision(ctx) == moved_from + 1
+      moved_from + 1
+    end
+
+    at = revision(ctx)
+    answer = answering(ctx, req(ctx, pears, "allow_once"))
+    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}
+    at = told.(pears, :answered, true, at)
+    assert_receive :reconcile
+    :ok = TerminalRequests.unconfirmed(ctx.holder, pears)
+    at = told.(pears, :unconfirmed, true, at)
+    assert Task.await(answer) == {:error, :outcome_unknown}
+    :ok = TerminalRequests.unconfirmed(ctx.holder, pears)
+    refute_received {:coding_terminal_request, _}
+    :ok = TerminalRequests.ended(ctx.holder, pears, @by_app)
+    at = told.(pears, :ended, true, at)
+    assert_receive :reconcile
+
+    # The last that waits, answered as well.
+    answer = answering(ctx, req(ctx, plums, "deny", %{"request_id" => "answer-2"}))
+    assert_receive {:terminal_request, ^plums, {:answer, :deny}}
+    at = told.(plums, :answered, false, at)
+    denied = %{outcome: :denied, by: :app, reason: nil}
+    :ok = TerminalRequests.ended(ctx.holder, plums, denied)
+    assert Task.await(answer) == {:ok, %{accepted: true}}
+    told.(plums, :ended, false, at)
+    refute_received {:coding_terminal_request, _}
+  end
+
+  test "a row that cannot be moved is told of all the same, and logged", ctx do
+    id = held(ctx, "pears")
+    answer = answering(ctx, req(ctx, id, "allow_once"))
+    assert_receive {:terminal_request, ^id, {:answer, :allow_once}}
+    TerminalSession.change!(ctx, "ALTER TABLE coding_questions RENAME TO away")
+
+    log = capture_log(fn -> :ok = TerminalRequests.unconfirmed(ctx.holder, id) end)
+    assert log =~ "did not move its session's row"
+    assert Task.await(answer) == {:error, :outcome_unknown}
+    assert_receive {:coding_terminal_request, %{state: :unconfirmed, decision_id: ^id}}
+  end
+
+  # Whether history says of `call` that an app denied it.
+  defp known?(ctx, call) do
+    denied = {:turn, {:terminal, {:denied, ctx.task_id, [call]}}}
+    assert {:ok, calls} = MachineStore.operation(denied, server: ctx.store)
+    calls == [call]
+  end
+
+  # The session's record says of a call that an app denied only that a hook refused it.
+  test "the call that an app denies is stored with its answer, and no other is", ctx do
+    known = &known?(ctx, &1)
+
+    ways = [
+      {"pears", "deny", %{outcome: :denied, by: :app, reason: nil}},
+      {"plums", "deny", %{outcome: :allowed, by: :terminal, reason: nil}},
+      {"damsons", "deny", %{outcome: :denied, by: :terminal, reason: nil}},
+      {"figs", "allow_once", @by_app},
+      {"sloes", "allow_once", unanswered(:unconfirmed, :allow_once)},
+      {"quinces", "deny", unanswered(:unconfirmed, :deny)},
+      # Taken here, and never given to the harness: its terminal asks on.
+      {"cherries", "deny", unanswered(:limit, nil)}
+    ]
+
+    seen =
+      for {call, kind, ending} <- ways do
+        id = held(ctx, call)
+        answer = answering(ctx, req(ctx, id, kind, %{"request_id" => "answer-" <> call}))
+        # The answer is with the harness only now.
+        assert_receive {:terminal_request, ^id, {:answer, _choice}}
+        claimed = known.(call)
+        :ok = TerminalRequests.ended(ctx.holder, id, ending)
+        _ = Task.await(answer, 10_000)
+        {call, claimed, known.(call)}
+      end
+
+    assert seen == [
+             {"pears", true, true},
+             {"plums", true, false},
+             {"damsons", true, false},
+             {"figs", false, false},
+             {"sloes", false, false},
+             {"quinces", true, true},
+             {"cherries", true, false}
+           ]
+
+    by_terminal = held(ctx, "medlars")
+    ending = %{outcome: :denied, by: :terminal, reason: nil}
+    :ok = TerminalRequests.ended(ctx.holder, by_terminal, ending)
+    refute known.("medlars")
   end
 
   test "another owner's session shows nothing and takes no answer", ctx do
@@ -230,7 +368,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     unsure = held(ctx, "plums")
     answer = answering(ctx, req(ctx, unsure, "allow_once", %{"request_id" => "answer-2"}))
     assert_receive {:terminal_request, ^unsure, {:answer, :allow_once}}
-    ended = %{outcome: :unanswered, by: nil, reason: :unconfirmed}
+    ended = unanswered(:unconfirmed, :allow_once)
     :ok = TerminalRequests.ended(ctx.holder, unsure, ended)
     assert Task.await(answer) == {:error, :outcome_unknown}
     assert stored(ctx) == [[lost, "resolved"], [unsure, "expired"]]
@@ -253,7 +391,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     assert second.("phone", req["request_id"]) == {:error, :already_resolved}
     refute Task.yield(first, 0)
 
-    unconfirmed = %{outcome: :unanswered, by: nil, reason: :unconfirmed}
+    unconfirmed = unanswered(:unconfirmed, :allow_once)
     :ok = TerminalRequests.ended(ctx.holder, id, unconfirmed)
     assert Task.await(first) == {:error, :outcome_unknown}
     assert stored(ctx) == [[id, "expired"]]
@@ -406,7 +544,9 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     id = held(ctx, "pears")
     req = req(ctx, id, "allow_once")
     assert :open = TerminalRequests.closing(ctx.holder, id)
-    assert open(ctx).cards == []
+    # The row says that the session needs an answer until it has ended, so it is shown.
+    assert [%{decision_id: ^id}] = open(ctx).cards
+    assert question(ctx, id) == {:error, :already_resolved}
 
     assert TerminalRequests.answer(ctx.holder, ctx.scope, "phone", req) ==
              {:error, :already_resolved}
@@ -442,7 +582,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     assert {:error, :full} = TerminalRequests.hold(ctx.holder, request(last, "call-1"))
 
     # A place is free again once one ends.
-    ended = %{outcome: :unanswered, by: nil, reason: :limit}
+    ended = unanswered(:limit, nil)
     :ok = TerminalRequests.ended(ctx.holder, first, ended)
     held(last, "call-1")
   end
@@ -503,8 +643,8 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
       )
 
     assert_receive {:held, {:ok, id}}
-    answer = answering(ctx, req(ctx, id, "allow_once"))
-    assert_receive {:terminal_request, ^id, {:answer, :allow_once}}
+    answer = answering(ctx, req(ctx, id, "deny"))
+    assert_receive {:terminal_request, ^id, {:answer, :deny}}
     down = WatchedProcess.monitor!(asker)
     Process.exit(asker, :kill)
     assert_receive {:DOWN, ^down, :process, _, _}
@@ -512,6 +652,8 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     assert_receive {:telemetry, @event, _, %{state: :ended, outcome: :unanswered} = point}
     assert %{by: nil, reason: :asker_lost} = point
     assert stored(ctx) == [[id, "expired"]]
+    # It had the owner's no, and nobody can say whether the harness did.
+    assert known?(ctx, "pears")
   end
 
   describe "a holder that starts" do
@@ -582,6 +724,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
         end)
 
       assert log =~ "gave up"
+      assert log =~ "stay as they are until Fermix starts again"
     end
 
     test "has nothing to end where no coding agent is set up", ctx do
@@ -594,31 +737,119 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     end
   end
 
-  test "an end that could not be written is told all the same, and written as told", ctx do
-    [allowed, given_up, waits] = for call <- ["pears", "plums", "figs"], do: held(ctx, call)
-    TerminalSession.change!(ctx, "ALTER TABLE coding_questions RENAME TO away")
+  # Until then the session's row says that it needs an answer, whatever an app is told.
+  test "an end the store cannot take is told once it is stored, and once", ctx do
+    ids = for call <- ["pears", "plums"], do: held(ctx, call)
+    waits = held(ctx, "figs")
+    [allowed, given_up] = Enum.sort(ids)
+    answer = answering(ctx, req(ctx, allowed, "allow_once"))
+    assert_receive {:terminal_request, ^allowed, {:answer, :allow_once}}
+    {:ok, _} = Registry.register(ctx.registry, :code_follow, nil)
+    no_end!(ctx, "new.state!='answering'")
 
     capture_log(fn ->
-      by_terminal = %{outcome: :allowed, by: :terminal, reason: nil}
-      assert :ok = TerminalRequests.ended(ctx.holder, allowed, by_terminal)
-      at_limit = %{outcome: :unanswered, by: nil, reason: :limit}
+      assert :ok = TerminalRequests.ended(ctx.holder, allowed, @by_app)
+      at_limit = unanswered(:limit, nil)
       assert :ok = TerminalRequests.ended(ctx.holder, given_up, at_limit)
     end)
 
-    for {id, outcome} <- [{allowed, :allowed}, {given_up, :unanswered}] do
-      assert_receive {:coding_terminal_request, %{decision_id: ^id, outcome: ^outcome}}
-      assert_receive {:telemetry, @event, _, %{decision_id: ^id, outcome: ^outcome}}
-    end
+    # The app that answered hears what came of it, and telemetry has both.
+    assert Task.await(answer, 10_000) == {:ok, %{accepted: true}}
+    assert_receive {:telemetry, @event, _, %{state: :ended, decision_id: ^allowed}}
+    assert_receive {:telemetry, @event, _, %{state: :ended, decision_id: ^given_up}}
+    refute_received {:coding_terminal_request, %{state: :ended}}
+    refute_received :reconcile
 
-    assert_receive {:scheduled, sweep, 60_000}
-    TerminalSession.change!(ctx, "ALTER TABLE away RENAME TO coding_questions")
-    send(ctx.holder, sweep)
+    # The first try can write one of the two, which is told then and not again.
+    assert_receive {:scheduled, first_try, 60_000}
+    no_end!(ctx, "new.decision_id='#{given_up}'")
+    send(ctx.holder, first_try)
+    assert_receive {:scheduled, second_try, 60_000}
+    task = ctx.task_id
+    executor = ctx.scope.executor_id
+    assert_received {:coding_terminal_request, %{state: :ended} = told}
+    assert %{decision_id: ^allowed, outcome: :allowed, by: :app, waiting: true} = told
+    assert %{task_id: ^task, turn_id: <<_, _::binary>>, executor_id: ^executor} = told
+    assert_received :reconcile
+    refute_received {:coding_terminal_request, %{state: :ended}}
+
+    TerminalSession.change!(ctx, "DROP TRIGGER no_end")
+    send(ctx.holder, second_try)
     _ = :sys.get_state(ctx.holder)
-    assert stored(ctx) == [[allowed, "resolved"], [given_up, "expired"], [waits, "pending"]]
-    # Neither had anything more to tell.
+    assert_received {:coding_terminal_request, %{state: :ended} = told}
+    assert %{decision_id: ^given_up, outcome: :unanswered, by: nil} = told
+    assert_received :reconcile
+    left = %{allowed => "resolved", given_up => "expired", waits => "pending"}
+    assert Map.new(stored(ctx), &List.to_tuple/1) == left
+
     refute_received {:coding_terminal_request, %{state: :ended}}
     refute_received {:telemetry, @event, _, %{state: :ended}}
     refute_received {:scheduled, _, _}
+  end
+
+  defp no_end!(ctx, where) do
+    TerminalSession.change!(ctx, """
+    DROP TRIGGER IF EXISTS no_end;
+    CREATE TRIGGER no_end BEFORE UPDATE OF state ON coding_questions WHEN #{where}
+      BEGIN SELECT RAISE(ABORT,'no room'); END;
+    """)
+  end
+
+  # The holder's store, which hears of the cards as well. What the holder sends to this one
+  # process comes in the order it sent it, so an end that is told before it is written is
+  # read here before it is.
+  defmodule StoreThatListens do
+    use GenServer
+
+    def start_link(ctx), do: GenServer.start_link(__MODULE__, ctx)
+
+    @impl true
+    def init(ctx) do
+      :ok = TerminalRequests.listen(ctx.scope, registry: ctx.registry)
+      {:ok, ctx}
+    end
+
+    @impl true
+    def handle_call(asked, _from, ctx),
+      do: {:reply, GenServer.call(ctx.store, asked, :infinity), ctx}
+
+    @impl true
+    def handle_info({:coding_terminal_request, %{state: :ended, decision_id: id}}, ctx) do
+      sql = "SELECT state FROM coding_questions WHERE decision_id=?"
+      send(ctx.test, {:read_as_told, id, TerminalSession.read(ctx, sql, [id])})
+      {:noreply, ctx}
+    end
+
+    def handle_info({:coding_terminal_request, _}, ctx), do: {:noreply, ctx}
+  end
+
+  test "who hears that a card ended finds its row ended", ctx do
+    :ok = stop_supervised(TerminalRequests)
+    listens = start_supervised!({StoreThatListens, Map.put(ctx, :test, self())})
+    ctx = %{ctx | holder: holder!(%{ctx | store: listens})}
+
+    by_terminal = held(ctx, "pears")
+    ended = %{outcome: :denied, by: :terminal, reason: nil}
+    :ok = TerminalRequests.ended(ctx.holder, by_terminal, ended)
+    assert_receive {:read_as_told, ^by_terminal, {:ok, [["resolved"]]}}
+
+    # The same of one that an app answered, and of one that the sweep wrote.
+    by_app = held(ctx, "plums")
+    answer = answering(ctx, req(ctx, by_app, "allow_once"))
+    assert_receive {:terminal_request, ^by_app, _}
+    :ok = TerminalRequests.ended(ctx.holder, by_app, @by_app)
+    assert {:ok, _} = Task.await(answer, 10_000)
+    assert_receive {:read_as_told, ^by_app, {:ok, [["resolved"]]}}
+
+    late = held(ctx, "figs")
+    no_end!(ctx, "new.state='expired'")
+    at_limit = unanswered(:limit, nil)
+    capture_log(fn -> :ok = TerminalRequests.ended(ctx.holder, late, at_limit) end)
+    assert_receive {:scheduled, sweep, 60_000}
+    TerminalSession.change!(ctx, "DROP TRIGGER no_end")
+    send(ctx.holder, sweep)
+    assert_receive {:read_as_told, ^late, {:ok, [["expired"]]}}
+    refute_received {:read_as_told, _, _}
   end
 
   test "nothing is held where Code is off, and no holder is no answer", ctx do
@@ -629,9 +860,10 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     :ok = stop_supervised(TerminalRequests)
     assert {:error, :holder_unavailable} = TerminalRequests.hold(ctx.holder, request)
     assert {:error, :holder_unavailable} = TerminalRequests.open(ctx.holder, ctx.scope, "any")
+    assert {:error, :expired_decision} = question(ctx, "any")
     assert :gone = TerminalRequests.closing(ctx.holder, "any")
     assert :ok = TerminalRequests.unconfirmed(ctx.holder, "any")
-    ended = %{outcome: :unanswered, by: nil, reason: :limit}
+    ended = unanswered(:limit, nil)
     assert :ok = TerminalRequests.ended(ctx.holder, "any", ended)
     late = %{"turn_id" => "t", "decision_id" => "c", "request_id" => "a"}
     late = Map.put(late, "task_id", ctx.task_id)
@@ -644,16 +876,16 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     status = fn -> inspect(:sys.get_status(ctx.holder), limit: :infinity) end
     refute status.() =~ "pears"
 
-    # Nor does one whose end the store has yet to take, of which no more is kept than
-    # the store reads to end it.
+    # Nor does one whose end the store has yet to take, of which no more is kept than it
+    # takes to end it there and to say so.
     TerminalSession.change!(ctx, "ALTER TABLE coding_questions RENAME TO away")
-    of_the_session = [ctx.native_id, ctx.folder, ctx.path, ctx.scope.executor_id]
+    of_the_session = [ctx.native_id, ctx.folder, ctx.path]
     :ok = TerminalRequests.ended(ctx.holder, id, @by_app)
     kept = inspect(:sys.get_state(ctx.holder), limit: :infinity)
     for word <- ["pears" | of_the_session], do: refute(kept =~ word, word)
     assert kept =~ id
 
-    for word <- ["pears", ~s("home1"), ~s("owner") | of_the_session],
+    for word <- ["pears", ~s("home1"), ~s("owner"), ctx.scope.executor_id | of_the_session],
         do: refute(status.() =~ word, word)
 
     assert status.() =~ id

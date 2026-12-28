@@ -6,6 +6,10 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
   same for a turn Fermix runs, whose worker it can check; this turn is outside
   Fermix (`Segments`), and has no worker and no lease.
 
+  An app can answer a card once. So the claim of an answer is where the home hears that
+  the card is over, and where the row stops saying that it needs an answer: what came of
+  the answer is said by the card's ending, which can be minutes later.
+
   A card here is a reference to a live connection, as one there is to a live
   worker. What it asks is nowhere in the store. A row outlives its connection only
   until `{:expire, held}`, which the holder runs as it starts.
@@ -50,28 +54,59 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
     end)
   end
 
+  # `denied` of a card is the harness's ID of the call, where the answer denies it. It is
+  # stored with the claim, before the answer goes out: the harness's record has the refused
+  # call only after it, and history then says of that call who refused it
+  # (`{:denied, task, calls}`).
   def execute(conn, {:claim, session, card, actor, answer})
       when is_map(session) and is_map(card) and is_binary(actor) and is_binary(answer) do
     DB.in_transaction(conn, fn ->
       with :ok <- answerable(conn, session),
-           do: claimed(conn, session, card, [actor, answer])
+           :ok <- claimed(conn, session, card, [actor, answer, card[:denied]]),
+           {:ok, _} <- changed(conn, session, card, "resolved"),
+           do: {:ok, :claimed}
     end)
   end
 
-  def execute(conn, {:end, session, card, state})
-      when is_map(session) and is_map(card) and state in ~w(resolved expired) do
+  # Nothing says yet that the answer was taken, which the owner's apps show.
+  def execute(conn, {:unconfirmed, session, card}) when is_map(session) and is_map(card) do
     sql = """
-    UPDATE coding_questions SET state=? WHERE decision_id=? AND task_id=?
-      AND state IN ('pending','answering')
+    UPDATE coding_tasks SET revision=revision+1 WHERE task_id=? AND EXISTS (
+      SELECT 1 FROM coding_questions q WHERE q.decision_id=? AND q.task_id=coding_tasks.task_id
+        AND q.state='answering')
     """
 
+    case DB.execute_changes(conn, sql, [session.task_id, card.decision_id]) do
+      {:ok, moved} -> {:ok, if(moved == 1, do: :moved, else: :gone)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # `overruled` says that another decision than the app's counted, or that the harness never
+  # had the app's, so the call that a claim named was not denied by it. Any other ending
+  # leaves the call: nothing contradicts the answer.
+  def execute(conn, {:end, session, card, state})
+      when is_map(session) and is_map(card) and state in ~w(resolved expired) do
     DB.in_transaction(conn, fn ->
-      case DB.execute_changes(conn, sql, [state, card.decision_id, session.task_id]) do
-        {:ok, 0} -> {:ok, :gone}
-        {:ok, 1} -> ended(conn, session, card)
+      with {:ok, 0} <- over(conn, session, card, {"pending", state}),
+           {:ok, 0} <- over(conn, session, card, {"answering", state}) do
+        {:ok, :gone}
+      else
+        {:ok, _one} -> {:ok, :ended}
         {:error, reason} -> {:error, reason}
       end
     end)
+  end
+
+  def execute(conn, {:denied, task, calls}) when is_binary(task) and is_list(calls) do
+    sql = """
+    SELECT denied_call FROM coding_questions INDEXED BY coding_denied
+    WHERE task_id=? AND denied_call IN (SELECT value FROM json_each(?))
+    """
+
+    with {:ok, asked} <- Jason.encode(calls),
+         {:ok, rows} <- DB.query_all(conn, sql, [task, asked]),
+         do: {:ok, List.flatten(rows)}
   end
 
   def execute(conn, {:asked, {home, owner, task}, id})
@@ -132,12 +167,11 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
   # The row moves here and not with the card, which may yet be refused: the list's next
   # look finds the turn there already, and so has nothing to tell.
   defp recorded(conn, session, native) do
-    moved = "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=?"
     seen = %{native_turn: native}
 
     with :ok <- Segments.observe(conn, session.task_id, session.thread_id, seen),
          {:ok, turn} <- outside(conn, session, native),
-         :ok <- one(conn, moved, [session.task_id], :unknown_session),
+         {:ok, _} <- moved(conn, session),
          do: {:ok, turn}
   end
 
@@ -154,16 +188,36 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
 
   defp claimed(conn, session, card, by) do
     sql = """
-    UPDATE coding_questions SET state='answering',actor=?,answer_id=? WHERE decision_id=?
-      AND task_id=? AND digest=? AND worker=? AND state='pending'
+    UPDATE coding_questions SET state='answering',actor=?,answer_id=?,denied_call=?
+    WHERE decision_id=? AND task_id=? AND digest=? AND worker=? AND state='pending'
     """
 
     args = by ++ [card.decision_id, session.task_id, card.digest, card.request_id]
-    with :ok <- one(conn, sql, args, :already_resolved), do: {:ok, :claimed}
+    one(conn, sql, args, :already_resolved)
   end
 
-  defp ended(conn, session, card) do
-    with {:ok, _} <- changed(conn, session, card, "resolved"), do: {:ok, :ended}
+  # The home heard of an answered card as the answer was claimed.
+  defp over(conn, session, card, {was, state}) do
+    sql = """
+    UPDATE coding_questions SET state=?,denied_call=CASE WHEN ? THEN NULL ELSE denied_call END
+    WHERE decision_id=? AND task_id=? AND state=?
+    """
+
+    overruled = if card[:overruled], do: 1, else: 0
+    args = [state, overruled, card.decision_id, session.task_id, was]
+
+    with {:ok, 1} <- DB.execute_changes(conn, sql, args),
+         {:ok, _} <-
+           if(was == "pending",
+             do: changed(conn, session, card, "resolved"),
+             else: moved(conn, session)
+           ),
+         do: {:ok, 1}
+  end
+
+  defp moved(conn, session) do
+    sql = "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=?"
+    DB.execute_changes(conn, sql, [session.task_id])
   end
 
   defp changed(conn, session, card, kind) do
@@ -171,6 +225,8 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
     Lifecycle.change(conn, receipt, card.decision_id, kind)
   end
 
+  # Nothing contradicts an answer that the last engine took, so the call it denied stays
+  # known, as in `{:end}`.
   defp expire(conn, kept) do
     sql = """
     UPDATE coding_questions INDEXED BY coding_waiting SET state='expired'
