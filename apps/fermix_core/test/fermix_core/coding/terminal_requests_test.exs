@@ -744,6 +744,8 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     [allowed, given_up] = Enum.sort(ids)
     answer = answering(ctx, req(ctx, allowed, "allow_once"))
     assert_receive {:terminal_request, ^allowed, {:answer, :allow_once}}
+    # The holder asks the home to read once more for the answer, after it was sent here.
+    _ = :sys.get_state(ctx.holder)
     {:ok, _} = Registry.register(ctx.registry, :code_follow, nil)
     no_end!(ctx, "new.state!='answering'")
 
