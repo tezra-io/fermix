@@ -36,8 +36,8 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
   @off %{on?: false, state: :off, failed: nil}
   @host [macos?: true, computer?: false]
   @about "When Claude Code asks for approval in a terminal on this Mac, your Fermix apps " <>
-           "show the request too, and you can allow it once or deny it there. Turning " <>
-           "this on installs a plugin in Claude Code."
+           "show the request too, and you can answer it there. Turning this on installs " <>
+           "a plugin in Claude Code."
 
   setup {FermixTestSupport.AppSettings, :restore_on_exit}
 

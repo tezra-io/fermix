@@ -35,6 +35,32 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   @baskets %{"file_path" => "/invented/barn/baskets.txt", "limit" => 3}
   @rows %{"row" => 12}
   @page %{"url" => "https://pears.example/rows", "prompt" => "How many rows are there?"}
+  @question %{
+    "questions" => [
+      %{
+        "question" => "Which rows are counted first?",
+        "header" => "Rows",
+        "options" => [
+          %{"label" => "Odd", "description" => "1, 3, 5"},
+          %{"label" => "Even", "description" => "2, 4, 6"}
+        ],
+        "multiSelect" => true
+      },
+      %{
+        "question" => "Which ladder?",
+        "header" => "Ladder",
+        "options" => [
+          %{"label" => "The long one", "description" => "From the barn"},
+          %{"label" => "The short one", "description" => "From the shed"}
+        ],
+        "multiSelect" => false
+      }
+    ]
+  }
+  @plan %{
+    "plan" => "# Plan: count row 12\n\n1. Read `rows.txt`.\n",
+    "planFilePath" => "/invented/plans/count-the-pears.md"
+  }
   @allow %{"behavior" => "allow"}
   @deny %{"behavior" => "deny", "message" => "The owner declined."}
 
@@ -131,6 +157,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   defp tool(%{"file_path" => _}), do: "Read"
   defp tool(%{"row" => _}), do: "mcp__orchard__read_rows"
   defp tool(%{"url" => _}), do: "WebFetch"
+  defp tool(%{"questions" => _}), do: "AskUserQuestion"
+  defp tool(%{"plan" => _}), do: "ExitPlanMode"
   defp tool(_input), do: "Bash"
 
   # The next look of the connection that asked, which reads the record as it is now.
@@ -157,8 +185,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   end
 
   # A request with a card: its call's line comes after it, as it was seen to.
-  defp waiting(ctx, input \\ @input, id \\ @call) do
-    socket = ask(ctx, request(ctx, input))
+  defp waiting(ctx, input \\ @input, id \\ @call, more \\ %{}) do
+    socket = ask(ctx, ctx |> request(input) |> Map.merge(more))
     assert_receive {:scheduled, conn, {:look, _token} = tick, 100}
     TerminalSession.write!(ctx, call(ctx, id, input))
     send(conn, tick)
@@ -167,9 +195,19 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     %{socket: socket, conn: conn, card: card, limit: limit}
   end
 
-  defp answer(ctx, card, kind) do
-    req = req(ctx, card, kind)
+  defp answer(ctx, card, kind, more \\ %{}) do
+    req = Map.merge(req(ctx, card, kind), more)
     Task.async(fn -> TerminalRequests.answer(ctx.holder, ctx.scope, "phone", req) end)
+  end
+
+  # Both of one question's options, by their IDs, and a reply of the owner's own words.
+  defp answers(ctx) do
+    {:ok, %{cards: [%{fields: [rows, ladder]}]}} =
+      TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+
+    both = %{"field_id" => rows.field_id, "value" => Enum.map(rows.options, & &1.id)}
+    typed = %{"field_id" => ladder.field_id, "value" => "Neither, use the steps"}
+    %{"answers" => [both, typed]}
   end
 
   defp req(ctx, card, kind) do
@@ -245,6 +283,133 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     look()
     assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
     assert ended(card) == {:denied, :app, nil}
+  end
+
+  # Claude Code needs what it asked beside the answers. Its record has no line that says
+  # a question began: its result is the first to say that a hook answered it.
+  test "a question is answered from an app with all that Claude Code asked", ctx do
+    %{socket: socket, card: card} = waiting(ctx, @question)
+    answer = answer(ctx, card, "submit", answers(ctx))
+    given = %{"Which rows are counted first?" => ["Odd", "Even"]}
+    given = Map.put(given, "Which ladder?", "Neither, use the steps")
+    told = Map.put(@allow, "updatedInput", Map.put(@question, "answers", given))
+    assert told(socket) == {200, decision(told)}
+    look_again = look_in_vain()
+    refute Task.yield(answer, 0)
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :question_by_hook, @call))
+    look_again.()
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:allowed, :app, nil}
+  end
+
+  test "a question refused from an app is refused as any call is", ctx do
+    %{socket: socket, card: card} = waiting(ctx, @question)
+    answer = answer(ctx, card, "deny")
+    assert told(socket) == {200, decision(@deny)}
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :question_denied, @call))
+    look()
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:denied, :app, nil}
+  end
+
+  test "a question that the person answered in the terminal is the terminal's", ctx do
+    %{socket: socket, card: card} = waiting(ctx, @question)
+    answers = answers(ctx)
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :question_in_terminal, @call))
+    answer = answer(ctx, card, "submit", answers)
+    assert told(socket) == {200, %{}}
+    assert Task.await(answer, @answer_ms) == {:error, :already_resolved}
+    assert ended(card) == {:allowed, :terminal, nil}
+  end
+
+  test "a plan is approved from an app with the plan Claude Code asked about", ctx do
+    %{socket: socket, card: card} = waiting(ctx, @plan)
+    {:ok, %{cards: [shown]}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    assert %{kind: "plan", detail: detail, choices: [%{label: "Approve plan"}, _deny]} = shown
+    assert detail == @plan["plan"]
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(Map.put(@allow, "updatedInput", @plan))}
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    look()
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:allowed, :app, nil}
+  end
+
+  test "a plan refused from an app is refused, and Claude Code is told by whom", ctx do
+    %{socket: socket, card: card} = waiting(ctx, @plan)
+    answer = answer(ctx, card, "deny")
+    assert told(socket) == {200, decision(@deny)}
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :plan_denied, @call))
+    look()
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:denied, :app, nil}
+  end
+
+  # Of all that Claude Code suggests, it is given back the one rule that was chosen.
+  test "a rule chosen in an app goes back to Claude Code as it suggested it", ctx do
+    mode = %{"type" => "setMode", "mode" => "acceptEdits", "destination" => "session"}
+
+    for {{kind, destination}, n} <-
+          Enum.with_index(%{"allow_session" => "session", "save_rule" => "localSettings"}) do
+      input = %{"command" => "wc -l row-#{n}.txt"}
+      rules = for to <- ["session", "localSettings"], do: rule(input["command"], to)
+      suggested = %{"permission_suggestions" => [mode | rules]}
+      waiting = waiting(ctx, input, "toolu_01Pears000000000000003#{n}", suggested)
+      %{socket: socket, conn: conn, card: card} = waiting
+      answer = answer(ctx, card, kind, confirmed(ctx, card, kind))
+      chosen = %{"updatedPermissions" => [rule(input["command"], destination)]}
+      assert told(socket) == {200, decision(Map.merge(@allow, chosen))}
+
+      TerminalSession.write!(
+        ctx,
+        TerminalSession.started(ctx, "toolu_01Pears000000000000003#{n}")
+      )
+
+      look_of(conn, 100)
+      assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+      assert {kind, ended(card)} == {kind, {:allowed, :app, nil}}
+    end
+  end
+
+  defp rule(content, destination) do
+    rules = [%{"toolName" => "Bash", "ruleContent" => content}]
+    allowed = %{"type" => "addRules", "behavior" => "allow", "destination" => destination}
+    Map.put(allowed, "rules", rules)
+  end
+
+  # What an answer needs beside its choice: for a rule that is saved, that it was read.
+  defp confirmed(ctx, card, "save_rule") do
+    req = req(ctx, card, "save_rule")
+    {:ok, shown} = TerminalRequests.preview(ctx.holder, ctx.scope, "phone", req)
+    %{"confirmation_id" => shown.confirmation_id}
+  end
+
+  defp confirmed(_ctx, _card, _kind), do: %{}
+
+  test "what Claude Code suggests in no list is nothing, and the request has its card", ctx do
+    for {odd, n} <- Enum.with_index([nil, "Bash(wc:*)", %{"type" => "addRules"}]) do
+      input = %{"command" => "wc -l row-#{n}.txt"}
+      id = "toolu_01Pears000000000000004#{n}"
+      waiting(ctx, input, id, %{"permission_suggestions" => odd})
+      {:ok, %{cards: cards}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+      assert Enum.map(List.last(cards).choices, & &1.kind) == ~w(allow_once deny)
+    end
+  end
+
+  # The holder gives the asker only what the card offered, so none is expected.
+  test "an answer there are no words for is given to nobody, and said to be so", ctx do
+    %{socket: socket, conn: conn, card: card} = waiting(ctx)
+    odd = %{kind: :submit, choice: "none", answers: %{"Which pears?" => "All of them"}}
+
+    log =
+      capture_log(fn ->
+        send(conn, {:terminal_request, card, {:answer, odd}})
+        assert told(socket) == {200, %{}}
+      end)
+
+    assert log =~ "no words"
+    refute log =~ "pears"
+    assert ended(card) == {:unanswered, nil, :answer_unusable}
   end
 
   test "an answer that nothing in the record confirms is not reported as taken", ctx do
@@ -493,12 +658,11 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
         Enum.find(cards, &(&1.decision_id == card))
       end
 
-    for card <- shown do
-      assert card.kind == "tool"
-      assert Enum.map(card.choices, & &1.kind) == ["allow_once", "deny"]
-    end
-
+    # A rule that names no more than the server's tool is none that Fermix offers.
     [server, page] = shown
+    assert {server.kind, page.kind} == {"tool", "tool"}
+    assert Enum.map(server.choices, & &1.kind) == ["allow_once", "deny"]
+    assert Enum.map(page.choices, & &1.kind) == ["allow_once", "save_rule", "deny"]
     assert server.title == "mcp__orchard__read_rows"
 
     assert Jason.decode!(server.detail) ==
@@ -529,13 +693,15 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   test "an app's answer that the script was not there to take is not said to be it", ctx do
     %{socket: socket, conn: conn, card: card} = waiting(ctx)
     true = :erlang.suspend_process(conn)
-    send(conn, {:terminal_request, card, {:answer, :allow_once}})
+    answer = answer(ctx, card, "allow_once")
+    assert_receive {:coding_terminal_request, %{state: :answered, decision_id: ^card}}
     :ok = :gen_tcp.close(socket)
     true = :erlang.resume_process(conn)
     assert_receive {:scheduled, ^conn, {:look, _token} = tick, 100}
     TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
     send(conn, tick)
     assert ended(card) == {:allowed, :terminal, nil}
+    assert Task.await(answer, @answer_ms) == {:error, :already_resolved}
   end
 
   test "a script that went for no reason in the record leaves its card unanswered", ctx do
@@ -618,8 +784,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     assert unheld() == :inactive
   end
 
-  defp unheld do
-    assert_receive {:telemetry, @event, _, %{state: :answer_refused, request_id: nil} = point}
+  defp unheld(state \\ :answer_refused) do
+    assert_receive {:telemetry, @event, _, %{state: ^state, request_id: nil} = point}
     refute is_map_key(point, :decision_id)
     point.reason
   end
@@ -646,6 +812,19 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     TerminalSession.change!(ctx, "ALTER TABLE away RENAME TO coding_questions")
     log = capture_log(fn -> assert answer.(%{"digest" => "no"}) == {:error, :changed_action} end)
     refute log =~ "not taken"
+  end
+
+  test "a preview of a card that nobody holds is a point too, and the log has a fault", ctx do
+    asked = %{"task_id" => ctx.task_id, "turn_id" => "t", "decision_id" => "no-card"}
+    asked = Map.merge(asked, %{"digest" => "d", "choice_id" => "c"})
+    preview = fn -> TerminalRequests.preview(ctx.holder, ctx.scope, "phone", asked) end
+    assert preview.() == {:error, :inactive}
+    assert unheld(:preview_refused) == :inactive
+
+    TerminalSession.change!(ctx, "ALTER TABLE coding_questions RENAME TO away")
+    log = capture_log(fn -> assert {:error, _why} = preview.() end)
+    assert log =~ ~r/not shown the rule of a request for approval: .*coding_questions/
+    assert unheld(:preview_refused) == :operation_failed
   end
 
   test "a door that closes gives a session that waits no answer at all", ctx do
@@ -939,8 +1118,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     assert refused.(%{}) == {{200, %{}}, :malformed}
     assert refused.(%{own | "hook_event_name" => "PreToolUse"}) == {{200, %{}}, :malformed}
     assert refused.(%{own | "tool_input" => "wc"}) == {{200, %{}}, :malformed}
-    assert refused.(%{own | "tool_name" => "AskUserQuestion"}) == {{200, %{}}, :question}
-    assert refused.(%{own | "tool_name" => "ExitPlanMode"}) == {{200, %{}}, :plan}
+    unasked = refused.(%{own | "tool_name" => "AskUserQuestion"})
+    assert unasked == {{200, %{}}, :invalid_question}
     long = %{"command" => String.duplicate("wc pears; ", 60_000)}
     assert refused.(%{own | "tool_input" => long}) == {{200, %{}}, :too_long_to_show}
 
@@ -1009,8 +1188,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
 
     log =
       capture_log(fn ->
-        assert told(ask(ctx, %{request(ctx) | "tool_name" => "ExitPlanMode"})) == {200, %{}}
-        assert no_card() == :plan
+        assert told(ask(ctx, %{request(ctx) | "tool_name" => "AskUserQuestion"})) == {200, %{}}
+        assert no_card() == :invalid_question
         assert {400, _} = told(ask(ctx, "wc -l pears.txt"))
         assert no_card() == :malformed
         %{socket: socket} = waiting(ctx)
@@ -1020,7 +1199,7 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
         over(socket)
       end)
 
-    assert log =~ "no card: :plan"
+    assert log =~ "no card: :invalid_question"
     assert log =~ "no card: :malformed"
     for word <- ["pears", "wc -l", ctx.native_id, "orchard"], do: refute(log =~ word)
   end

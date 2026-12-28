@@ -301,9 +301,12 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
     refused = %{outcome: :no_card, reason: fault, detail: "an invented command"}
     CodingTelemetry.terminal_request(Map.merge(%{asked | state: :ended}, refused))
 
-    # An answer to a card that nobody holds: there is no request to name.
+    # An answer to a card that nobody holds, and a look at its rule: there is no request
+    # to name.
     nobody = %{request_id: nil, vendor: nil, waited_ms: 0, state: :answer_refused}
     CodingTelemetry.terminal_request(Map.put(nobody, :reason, :inactive))
+    looked = %{nobody | state: :preview_refused}
+    CodingTelemetry.terminal_request(Map.put(looked, :reason, :already_resolved))
     sync(server)
 
     entries =
@@ -349,6 +352,14 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
                "state" => "answer_refused",
                "waited_ms" => 0,
                "reason" => "inactive"
+             },
+             %{
+               "agent" => "code",
+               "vendor" => nil,
+               "request_id" => nil,
+               "state" => "preview_refused",
+               "waited_ms" => 0,
+               "reason" => "already_resolved"
              }
            ]
   end

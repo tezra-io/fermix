@@ -106,10 +106,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code's terminal requests in Fermix**, stands with the coding
   permission in Settings and on the setup page. With it on, what Claude Code
   asks your approval for in your own terminal comes to your Fermix apps too,
-  where you allow it once or deny it. The terminal goes on asking, and the
-  first answer counts. It is off until you turn it on, and installs a plugin
-  in Claude Code on that computer, which turning it off removes. Where it
-  cannot be turned on, or went off by itself, the text under it says why. It
+  where you allow it once or deny it. Where Claude Code suggests a rule, you
+  can also always allow such a call, for the session or as a saved rule, and you
+  can approve a plan and answer a question there. The terminal goes on asking,
+  and the first answer counts. It is off until you turn it on, and installs a
+  plugin in Claude Code on that computer, which turning it off removes. Where
+  it cannot be turned on, or went off by itself, the text under it says why. It
   works for terminals on the computer your Fermix runs on, not yet for those of
   a computer linked to it, and not for Codex. The Linux packages now require
   `curl`, which the plugin calls.

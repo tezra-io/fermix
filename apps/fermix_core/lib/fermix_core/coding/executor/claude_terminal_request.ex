@@ -13,10 +13,15 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   Then `TerminalRequests` holds a card and this process waits: for an app's answer, for
   the record to say that the call was decided in the terminal, for the script to be
-  gone, or for its time to be up. What Claude Code is told is no proof that it took it,
-  so after an app's answer too the record says what became of the call, and nothing else
-  does. It says so at once of a call that can change something, and of one that only
-  reads not before that is over: so the holder is told after ten seconds that nothing
+  gone, or for its time to be up. The hook takes what an answer holds, not its yes or no
+  alone: the replies to a question, and the rule that an allow of a call also saves
+  (`FermixCoding.Claude.Approvals.terminal_decision/4`).
+
+  What Claude Code is told is no proof that it took it, so after an app's answer too the
+  record says what became of the call, and nothing else does. It says so at once of a call
+  that can change something and of a plan, which have a line that they began. A question
+  has none, and its result says at once that it was answered. Of a call that only reads
+  the result comes once that is over: so the holder is told after ten seconds that nothing
   confirms the answer, and the record is read on for ten minutes. When this engine cannot
   say anything, the script gets no answer, and the terminal's own question is as it was.
 
@@ -61,6 +66,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   @running 600
   # A minute before Claude Code ends the script, so that this end is told as one.
   @limit_ms ClaudeTerminalPlugin.answer_s() * 1_000 - 60_000
+  # The answers that let a call run, a question's among them: that is its result.
+  @allowing [:allow_once, :allow_session, :save_rule, :submit]
 
   @impl TerminalDoorRouter
   def ask(request, opts) when is_map(request) and is_list(opts) do
@@ -135,9 +142,17 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
        when byte_size(native) in 1..@longest_id and byte_size(named) in 1..@longest_path and
               byte_size(tool) in 1..@longest_tool and is_map(input) do
     case request["agent_id"] do
-      nil -> {:ok, Map.merge(run, %{native: native, named: named, tool: tool, input: input})}
-      id when byte_size(id) in 1..@longest_id -> {:error, :subagent}
-      _none_of_claude_codes -> {:error, :malformed}
+      nil ->
+        # A question and a plan come without what Claude Code suggests with other calls.
+        suggested = request["permission_suggestions"]
+        asked = %{native: native, named: named, tool: tool, input: input, suggested: suggested}
+        {:ok, Map.merge(run, asked)}
+
+      id when byte_size(id) in 1..@longest_id ->
+        {:error, :subagent}
+
+      _none_of_claude_codes ->
+        {:error, :malformed}
     end
   end
 
@@ -162,10 +177,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   defp shown(run) do
     home = Keyword.get_lazy(run.opts, :home, &System.user_home!/0)
+    place = %{dir: run.session.cwd, home: home}
 
-    with {:ok, event} <-
-           Approvals.terminal_card(run.tool, run.input, %{dir: run.session.cwd, home: home}),
-         do: {:ok, Map.put(run, :event, event)}
+    with {:ok, event, replies} <-
+           Approvals.terminal_card(run.tool, run.input, run.suggested, place),
+         do: {:ok, Map.merge(run, %{event: event, replies: replies})}
   end
 
   defp watched(run) do
@@ -268,8 +284,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
       :look ->
         looked(run)
 
-      {:answer, choice} ->
-        answered(run, choice)
+      {:answer, answer} ->
+        answered(run, answer)
 
       :gone ->
         hung_up(run)
@@ -297,40 +313,46 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   # Claude Code is told of an answer only while the record has none: what the person
   # decided in the terminal stands.
-  defp answered(run, choice) do
-    case news(run) do
-      {:nothing, run} ->
-        {:reply, decision(choice), &given(run, choice, &1)}
-
-      {:said, said} ->
-        over(run, said)
-
-      {:error, reason} ->
-        over(run, reason)
+  defp answered(run, answer) do
+    with {:nothing, run} <- news(run), {:ok, decision} <- decision(run, answer) do
+      {:reply, decision, &given(run, answer.kind, &1)}
+    else
+      {:said, said} -> over(run, said)
+      {:error, reason} -> over(run, reason)
     end
   end
 
   # The app that answered waits for the first looks alone.
-  defp given(run, choice, :sent) do
-    with {:nothing, run} <- looks(run, choice, {@look_ms, @confirming}, :unconfirmed) do
+  defp given(run, kind, :sent) do
+    with {:nothing, run} <- looks(run, kind, {@look_ms, @confirming}, :unconfirmed) do
       :ok = TerminalRequests.unconfirmed(run.holder, run.card)
-      settle(run, choice, {@waiting_ms, @running}, :unconfirmed)
+      settle(run, kind, {@waiting_ms, @running}, :unconfirmed)
     end
   end
 
-  defp given(run, _choice, :unsent), do: settle(run, nil, {@look_ms, @soon}, :hung_up)
+  defp given(run, _kind, :unsent), do: settle(run, nil, {@look_ms, @soon}, :hung_up)
 
   defp over(run, how) do
     :ok = ended(run, how, nil)
     {:reply, %{}, fn _how -> :ok end}
   end
 
-  defp decision(:allow_once), do: decision(%{"behavior" => "allow"})
-  defp decision(:deny), do: decision(%{"behavior" => "deny", "message" => "The owner declined."})
+  # An answer in the hook's words. One that the card did not offer has none. The holder
+  # hands over none of those, and were one to come, the terminal's own question stays.
+  defp decision(run, %{kind: kind, choice: choice, answers: answers}) do
+    case Approvals.terminal_decision(run.tool, run.input, run.replies[choice], answers) do
+      {:ok, decision} ->
+        said = %{"hookEventName" => "PermissionRequest", "decision" => decision}
+        {:ok, %{"hookSpecificOutput" => said}}
 
-  defp decision(%{} = decision) do
-    said = %{"hookEventName" => "PermissionRequest", "decision" => decision}
-    %{"hookSpecificOutput" => said}
+      :invalid ->
+        Logger.error(
+          "An app's answer to a Claude Code terminal session has no words of its hook's, " <>
+            "and was not given: #{kind}"
+        )
+
+        {:error, :answer_unusable}
+    end
   end
 
   # Claude Code ends the script as the person answers in the terminal, and writes at
@@ -343,36 +365,36 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   # The card ends by what the record says of the call within `looks`, or `otherwise`. The
   # script is gone, so nobody waits for it but the card.
-  defp settle(run, choice, looks, otherwise) do
-    with {:nothing, run} <- looks(run, choice, looks, otherwise),
-         do: ended(run, otherwise, choice)
+  defp settle(run, kind, looks, otherwise) do
+    with {:nothing, run} <- looks(run, kind, looks, otherwise),
+         do: ended(run, otherwise, kind)
   end
 
   # `:ok` once the card has ended, or its holder has. `{:nothing, run}` once `left` more
   # looks, `ms` apart, have found nothing. A door that closes leaves one look.
-  defp looks(run, _choice, {_ms, 0}, _otherwise), do: {:nothing, run}
+  defp looks(run, _kind, {_ms, 0}, _otherwise), do: {:nothing, run}
 
-  defp looks(run, choice, {ms, left}, otherwise) do
+  defp looks(run, kind, {ms, left}, otherwise) do
     run = scheduled(run, ms)
 
     case look_or_end(run) do
       :look ->
-        with {:nothing, run} <- settled(run, choice),
-             do: looks(run, choice, {ms, left - 1}, otherwise)
+        with {:nothing, run} <- settled(run, kind),
+             do: looks(run, kind, {ms, left - 1}, otherwise)
 
       :door_closed ->
-        with {:nothing, run} <- settled(run, choice), do: ended(run, otherwise, choice)
+        with {:nothing, run} <- settled(run, kind), do: ended(run, otherwise, kind)
 
       :holder_gone ->
         :ok
     end
   end
 
-  defp settled(run, choice) do
+  defp settled(run, kind) do
     case news(run) do
       {:nothing, run} -> {:nothing, run}
-      {:said, said} -> ended(run, said, choice)
-      {:error, reason} -> ended(run, reason, choice)
+      {:said, said} -> ended(run, said, kind)
+      {:error, reason} -> ended(run, reason, kind)
     end
   end
 
@@ -407,32 +429,32 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   # --- how it ends ------------------------------------------------------------------
 
-  # `choice` is what Claude Code was told, nil when it was told nothing. An app gave
+  # `kind` is what Claude Code was told, nil when it was told nothing. An app gave
   # the answer only where the record says the same: that the call began, which does not
   # say on whose word, or that a hook let it run or refused it. A hook that said another
   # thing than this one did is another of the owner's. A call that was stopped as it ran
   # had begun.
-  defp ended(run, how, choice),
-    do: TerminalRequests.ended(run.holder, run.card, ending(how, choice))
+  defp ended(run, how, kind),
+    do: TerminalRequests.ended(run.holder, run.card, ending(how, kind))
 
-  defp ending(how, choice) when how in [:started, :stopped_during_run, {:allowed, :hook}],
-    do: decided(:allowed, choice == :allow_once)
+  defp ending(how, kind) when how in [:started, :stopped_during_run, {:allowed, :hook}],
+    do: decided(:allowed, kind in @allowing)
 
-  defp ending({:allowed, :another}, _choice), do: decided(:allowed, false)
-  defp ending(:denied, choice), do: decided(:denied, choice == :deny)
+  defp ending({:allowed, :another}, _kind), do: decided(:allowed, false)
+  defp ending(:denied, kind), do: decided(:denied, kind == :deny)
 
-  defp ending(how, _choice) when how in [:declined, :refused, :stopped_before_run],
+  defp ending(how, _kind) when how in [:declined, :refused, :stopped_before_run],
     do: decided(:denied, false)
 
   # A result that says neither.
-  defp ending(:ended, choice), do: unanswered(:call_over, choice)
-  defp ending(reason, choice) when is_atom(reason), do: unanswered(reason, choice)
+  defp ending(:ended, kind), do: unanswered(:call_over, kind)
+  defp ending(reason, kind) when is_atom(reason), do: unanswered(reason, kind)
 
   defp decided(outcome, by_app?),
     do: %{outcome: outcome, by: if(by_app?, do: :app, else: :terminal), reason: nil}
 
-  defp unanswered(reason, choice),
-    do: %{outcome: :unanswered, by: nil, reason: reason, given: choice}
+  defp unanswered(reason, kind),
+    do: %{outcome: :unanswered, by: nil, reason: reason, given: kind}
 
   # --- what this process is told ----------------------------------------------------
 
@@ -448,7 +470,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
     receive do
       {:look, ^look} -> :look
       {:limit, ^limit} -> :limit
-      {:terminal_request, ^card, {:answer, choice}} -> {:answer, choice}
+      {:terminal_request, ^card, {:answer, answer}} -> {:answer, answer}
       {:DOWN, ^watching, :process, _holder, _reason} -> :holder_gone
       {:EXIT, _from, reason} when reason != :normal -> :door_closed
       other -> if TerminalDoorTransport.gone?(other), do: :gone, else: next(run)

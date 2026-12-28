@@ -174,46 +174,163 @@ defmodule FermixCoding.ClaudeTest do
     assert card["blocked_reason"] == "action_too_large"
   end
 
-  # A session in the owner's own terminal asks through a hook, which takes an allow
-  # or a deny and no more.
+  # A session in the owner's own terminal asks through a hook, which takes what a live
+  # request takes but for a stop: there is no turn of Fermix's.
   describe "the card of a request a terminal's session makes" do
     @place %{dir: "/project", home: "/invented/owner"}
+    @question %{
+      "questions" => [
+        %{
+          "question" => "Which rows?",
+          "header" => "Rows",
+          "options" => [%{"label" => "Odd", "description" => "1, 3, 5"}, %{"label" => "Even"}],
+          "multiSelect" => true
+        },
+        %{"question" => "Which ladder?", "options" => [%{"label" => "The long one"}]}
+      ]
+    }
+    @plan %{"plan" => "## Plan\n\n1. Count row 12\n", "planFilePath" => "/p/plan.md"}
+    @tests %{"command" => "mix test", "description" => "Run the tests"}
 
-    test "says what a turn's own card says, and is answered once or denied" do
+    test "is a turn's own card, less the choice that stops the turn" do
       edit = %{"file_path" => "/project/rows.txt", "old_string" => "a", "new_string" => "b"}
 
-      for {tool, input} <- [
-            {"Bash", %{"command" => "mix test", "description" => "Run the tests"}},
-            {"Edit", Map.put(edit, "replace_all", false)},
-            {"Write", %{"file_path" => "/project/new.txt", "content" => ""}},
-            {"mcp__orchard__count", %{"row" => 12}}
+      for {tool, input, suggested, kinds} <- [
+            {"Bash", @tests, [], ~w(allow_once deny)},
+            {"Bash", @tests, [rule("mix test", "session"), rule("mix test", "localSettings")],
+             ~w(allow_once allow_session save_rule deny)},
+            {"Edit", Map.put(edit, "replace_all", false), [], ~w(allow_once deny)},
+            {"Write", %{"file_path" => "/project/new.txt", "content" => ""}, [],
+             ~w(allow_once deny)},
+            {"mcp__orchard__count", %{"row" => 12}, [], ~w(allow_once deny)},
+            {"AskUserQuestion", @question, [], ~w(submit deny)},
+            {"ExitPlanMode", @plan, [], ~w(allow_once deny)},
+            # One that asks for more than its plan is shown raw, as a turn's own is.
+            {"ExitPlanMode", Map.put(@plan, "allowedPrompts", []), [], ~w(allow_once deny)}
           ] do
-        assert {:ok, card} = Approvals.terminal_card(tool, input, @place)
-        own = asked_in_a_turn(tool, input)
+        assert {:ok, card, replies} = Approvals.terminal_card(tool, input, suggested, @place)
+        own = asked_in_a_turn(tool, input, suggested)
         same = ~w(type kind title detail fields)
         assert Map.take(card, same) == Map.take(own, same)
-        assert String.trim(card["detail"]) != ""
         assert card["item_id"] == nil
-
-        assert Enum.map(card["choices"], &{&1["kind"], &1["label"]}) ==
-                 [{"allow_once", "Allow once"}, {"deny", "Deny"}]
+        assert Enum.map(card["choices"], & &1["kind"]) == kinds
+        go_on = Enum.reject(own["choices"], &(&1["kind"] == "cancel"))
+        said = &Enum.map(&1, fn choice -> Map.delete(choice, "id") end)
+        assert said.(card["choices"]) == said.(go_on)
+        assert Enum.sort(Map.keys(replies)) == Enum.sort(for c <- card["choices"], do: c["id"])
       end
     end
 
-    test "is none for a question and a plan, whose answer needs more than an allow" do
-      ask = %{"questions" => [%{"question" => "Which?", "options" => [%{"label" => "One"}]}]}
-      assert Approvals.terminal_card("AskUserQuestion", ask, @place) == {:error, :question}
-      assert Approvals.terminal_card("ExitPlanMode", %{"plan" => "Go"}, @place) == {:error, :plan}
+    # An app takes a card whose detail is blank for one it was not shown whole, and
+    # offers no more than a refusal.
+    test "always says something of what is asked" do
+      asked = fn tool, input ->
+        assert {:ok, card, _replies} = Approvals.terminal_card(tool, input, nil, @place)
+        {card["kind"], card["detail"]}
+      end
+
+      assert asked.("AskUserQuestion", @question) ==
+               {"question", "Choose an answer or type a reply."}
+
+      assert asked.("ExitPlanMode", @plan) == {"plan", @plan["plan"]}
+      # A plan with nothing in it has no plan's card, and its raw one says so.
+      assert {"tool", detail} = asked.("ExitPlanMode", %{"plan" => " \n"})
+      assert Jason.decode!(detail)["input"] == %{"plan" => " \n"}
+    end
+
+    test "offers a rule only as Claude Code suggests one for this very tool" do
+      kept = rule("mix test", "localSettings")
+      write = put_in(kept, ["rules"], [%{"toolName" => "Write", "ruleContent" => "rows.txt"}])
+      mode = %{"type" => "setMode", "mode" => "acceptEdits", "destination" => "session"}
+      suggested = [write, mode, rule("*", "session"), rule(" ** ", "localSettings"), kept]
+      assert {:ok, card, replies} = Approvals.terminal_card("Bash", @tests, suggested, @place)
+      assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once save_rule deny)
+      saved = Enum.at(card["choices"], 1)
+      assert replies[saved["id"]] == kept
+      assert Enum.sort(Map.keys(saved["rule"])) == ~w(destination impact match revoke)
+      assert saved["rule"]["match"] == "Bash(mix test)"
+
+      # Claude Code sends no list where it suggests nothing.
+      for none <- [nil, %{}, "mix test", List.duplicate(kept, 9)] do
+        assert {:ok, card, _replies} = Approvals.terminal_card("Bash", @tests, none, @place)
+        assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once deny)
+      end
     end
 
     test "is none when it could not be shown whole, or would show nothing" do
-      long = %{"command" => String.duplicate("a", 42_000)}
-      assert Approvals.terminal_card("Bash", long, @place) == {:error, :too_long_to_show}
-      blank = %{"command" => " \n"}
-      assert Approvals.terminal_card("Bash", blank, @place) == {:error, :nothing_to_show}
+      long = String.duplicate("a", 42_000)
+      asked = &Approvals.terminal_card(&1, &2, nil, @place)
+      assert asked.("Bash", %{"command" => long}) == {:error, :too_long_to_show}
+      assert asked.("ExitPlanMode", %{"plan" => long}) == {:error, :too_long_to_show}
+      assert asked.("Bash", %{"command" => " \n"}) == {:error, :nothing_to_show}
+
+      for odd <- [%{}, %{"questions" => []}, %{"questions" => [%{"question" => "Which?"}]}],
+          do: assert(asked.("AskUserQuestion", odd) == {:error, :invalid_question})
     end
 
-    defp asked_in_a_turn(tool, input) do
+    # What the hook was seen to take in real sessions, and nothing beside it.
+    test "is answered in the hook's words, with what the answer holds" do
+      told = &Approvals.terminal_decision/4
+      kept = rule("mix test", "localSettings")
+      assert told.("Bash", @tests, :allow, %{}) == {:ok, %{"behavior" => "allow"}}
+
+      assert told.("Bash", @tests, kept, %{}) ==
+               {:ok, %{"behavior" => "allow", "updatedPermissions" => [kept]}}
+
+      # Claude Code takes an allow of a plan and of a question only with their input.
+      for plan <- [@plan, Map.put(@plan, "allowedPrompts", [])] do
+        assert told.("ExitPlanMode", plan, :allow, %{}) ==
+                 {:ok, %{"behavior" => "allow", "updatedInput" => plan}}
+      end
+
+      answers = %{"Which rows?" => ["Odd", "Even"], "Which ladder?" => "Neither"}
+      answered = Map.put(@question, "answers", answers)
+
+      assert told.("AskUserQuestion", @question, :submit, answers) ==
+               {:ok, %{"behavior" => "allow", "updatedInput" => answered}}
+
+      # A no is one whatever an app sends with it.
+      for {tool, input} <- [
+            {"Bash", @tests},
+            {"ExitPlanMode", @plan},
+            {"AskUserQuestion", @question}
+          ],
+          given <- [%{}, answers] do
+        assert told.(tool, input, :deny, given) ==
+                 {:ok, %{"behavior" => "deny", "message" => "The owner declined."}}
+      end
+    end
+
+    test "has no word for an answer that none of its choices gives" do
+      some = %{"Which rows?" => "Odd"}
+      kept = rule("mix test", "localSettings")
+
+      for {tool, input, value, answers} <- [
+            {"Bash", @tests, :allow, some},
+            {"Bash", @tests, kept, some},
+            {"Bash", @tests, :submit, some},
+            {"Bash", @tests, :stop, %{}},
+            {"Bash", @tests, nil, %{}},
+            {"ExitPlanMode", @plan, :submit, some},
+            {"AskUserQuestion", @question, :submit, %{}},
+            {"AskUserQuestion", @question, :allow, %{}},
+            {"AskUserQuestion", @question, kept, %{}}
+          ] do
+        said = Approvals.terminal_decision(tool, input, value, answers)
+        assert {tool, value, said} == {tool, value, :invalid}
+      end
+    end
+
+    defp rule(content, destination) do
+      %{
+        "type" => "addRules",
+        "behavior" => "allow",
+        "destination" => destination,
+        "rules" => [%{"toolName" => "Bash", "ruleContent" => content}]
+      }
+    end
+
+    defp asked_in_a_turn(tool, input, suggested) do
       {s, _} = running()
       s = %{s | home: @place.home}
 
@@ -221,7 +338,8 @@ defmodule FermixCoding.ClaudeTest do
         "subtype" => "can_use_tool",
         "tool_name" => tool,
         "tool_use_id" => "use",
-        "input" => input
+        "input" => input,
+        "permission_suggestions" => suggested
       }
 
       request = %{"type" => "control_request", "request_id" => "r", "request" => call}

@@ -370,8 +370,8 @@ were not there. `reason` is one word of Fermix's own for each of the last two, a
 the only place that says why a request had no card:
 
 - the request: `malformed`, `too_large` (its body is), `no_length`, `cut_short`,
-  `subagent`, `question`, `plan`, `too_long_to_show` (its card is), `nothing_to_show`,
-  `unsupported_card`;
+  `subagent`, `invalid_question` (the parts of a question are not as Claude Code writes
+  them), `too_long_to_show` (its card is), `nothing_to_show`, `unsupported_card`;
 - its session: `coding_off`, `unknown_session`, `agent_unavailable`, `not_approved`,
   `archived`, `fermix_turn` (Fermix runs a turn in it);
 - its call in the session's record: `other_record` (the request names another file than
@@ -384,22 +384,27 @@ the only place that says why a request had no card:
 - `operation_failed` for a reason that is no word of Fermix's own, which the log has.
 
 An `unanswered` card's are `limit`, `hung_up`, `unconfirmed` (an app's answer was given,
-and the record did not say that the CLI took it), `call_over`,
-`several_calls`, `record_unreadable`, `door_closed`, `asker_lost`, and `lost` for a card
-that the engine or its holder went away with, which the next start ends. An app's answer
-that is not taken is a point of the request too, `answer_refused`, with why
-(`wrong_turn`, `changed_action`, `invalid_choice`, `answer_required`, `already_resolved`,
-`access_required`, one of the store's, or `operation_failed` as above). One that was given
-is `answer_unconfirmed`, once, where the record does not say within ten seconds that the
-CLI took it. The app hears that nobody knows, and the record is read for ten minutes more,
-since it says nothing of a call that only reads before that is over: what it says then is
-in the request's `ended`, whose reason is `unconfirmed` where it said nothing.
+and the record did not say that the CLI took it), `answer_unusable` (the answer has no
+form that the CLI takes, so it was not given: a fault of Fermix's, told in the log),
+`call_over`, `several_calls`, `record_unreadable`, `door_closed`, `asker_lost`, and `lost`
+for a card that the engine or its holder went away with, which the next start ends. An
+app's answer that is not taken is a point of the request too, `answer_refused`, with why
+(`wrong_turn`, `changed_action`, `invalid_choice`, `answer_required`, `invalid_answer`,
+`confirmation_required`, `already_resolved`, `access_required`, one of the store's, or
+`operation_failed` as above). `preview_refused` is the same for a rule that an app asked
+to read before it saves it and was not shown, with one of the first three of these reasons
+or `already_resolved`. An answer that was given is `answer_unconfirmed`, once, where the
+record does not say within ten seconds that the CLI took it. The app hears that nobody
+knows, and the record is read for ten minutes more, since it says nothing of a call that
+only reads before that is over: what it says then is in the request's `ended`, whose reason
+is `unconfirmed` where it said nothing.
 
-An answer to a card nobody holds has no request to name: its `request_id` and `vendor` are
-null, and its reason is `already_resolved`, `inactive`, one of the store's, or
-`outcome_unknown` where the holder went away with the answer or gave no word on it. All the
-other points carry opaque IDs and the vendor. None has what is asked, a path, a command, a
-title or a word of the CLI's. No run stands around them, so Opik closes each as it comes.
+An answer to a card nobody holds, or a look at its rule, has no request to name: its
+`request_id` and `vendor` are null, and its reason is `already_resolved`, `inactive`, one of
+the store's, `outcome_unknown` where the holder went away with the answer or gave no word on
+it, or `holder_unavailable` where it did so with a look at a rule. All the other points
+carry opaque IDs and the vendor. None has what is asked, a path, a command, a title or a
+word of the CLI's. No run stands around them, so Opik closes each as it comes.
 
 The `[:fermix, :code, :notice]` event is a delivery point recorded after
 the corresponding database commit. Its phase, opaque notice and executor

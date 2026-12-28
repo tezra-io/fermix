@@ -46,7 +46,12 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   # Over the 10 s after which an asker says that nothing confirms an answer.
   @answer_ms 15_000
   @view_ms 5_000
-  @choices ~w(allow_once deny)
+  # What an app can choose of a card. To stop is none of them, since the turn is not one
+  # of Fermix's.
+  @choices ~w(allow_once allow_session save_rule submit deny)
+  @kinds Map.new(@choices, &{&1, String.to_atom(&1)})
+  # What a harness was given of an answer, nil where it was given none.
+  @given [nil | Map.values(@kinds)]
   # One whose terminal has just decided it takes no answer any more, and waits for its
   # ending a moment longer. The store has both as waiting, and so does the row.
   @waits [:open, :closing]
@@ -67,22 +72,32 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
           since: integer()
         }
 
+  @typedoc "Which of a card's choices an app took, by what it does (`Decision`)."
+  @type kind :: :allow_once | :allow_session | :save_rule | :submit | :deny
+
+  @typedoc """
+  An app's answer, in the words of the card its asker handed over: the ID its `choice`
+  has there, and the `answers` to its fields, each under its field's ID.
+  """
+  @type answer :: %{kind: kind(), choice: String.t(), answers: map()}
+
   @typedoc """
   What came of a card. Of an unanswered one `reason` is why nobody's answer counted, and
-  `given` the answer that the harness was given, nil where it was given none.
+  `given` the kind of answer that the harness was given, nil where it was given none.
   """
   @type ending :: %{
           required(:outcome) => :allowed | :denied | :unanswered,
           required(:by) => :app | :terminal | nil,
           required(:reason) => atom(),
-          optional(:given) => :allow_once | :deny | nil
+          optional(:given) => kind() | nil
         }
 
   @typedoc """
   The cards of a session, as an app shows them: those that wait for an answer, and
   apart from them those that were answered and that nothing confirms yet. A card is what
   an app shows of a turn's own (`Decision`), with `opened_at`. One that is answered has
-  beside that the `choice` that was sent, the `actor` whose it was, and `answered_at`.
+  beside that the `choice` that was sent, by its kind, the `actor` whose it was, and
+  `answered_at`.
   Both times are in seconds.
   """
   @type view :: %{turn_id: String.t() | nil, cards: [map()], unconfirmed: [map()]}
@@ -114,9 +129,8 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
 
   @doc """
   Holds `ask` for the calling process, which is its asker from here on, and gives
-  the ID of its card. The asker then gets `{:terminal_request, id, {:answer, choice}}`
-  at most once, `choice` being `:allow_once` or `:deny`, and says how the card ended
-  (`ended/3`).
+  the ID of its card. The asker then gets `{:terminal_request, id, {:answer, answer}}`
+  at most once, with an `t:answer/0`, and says how the card ended (`ended/3`).
 
   Raises for an ask that is not whole: here and not in the holder, which has the cards
   of other sessions too. What it raises says nothing of what is asked.
@@ -173,6 +187,29 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   end
 
   @doc """
+  The rule that a choice of an open card saves, and the proof that an app read it, which
+  an answer with that choice has to carry: `coding_rule_preview`'s fields. The session's
+  revision is not read of these or of the answer's (`unrevised/1`), so the one can name
+  another than the other. A card that takes no answer has no preview either.
+  """
+  @spec preview(GenServer.server(), map(), String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def preview(
+        server,
+        %{home: _, owner: _} = scope,
+        actor,
+        %{"task_id" => task, "turn_id" => _, "decision_id" => id} = req
+      )
+      when is_binary(actor) and is_binary(task) and is_binary(id) do
+    GenServer.call(server, {:preview, place(scope, task), actor, req}, @view_ms)
+  catch
+    :exit, {why, {GenServer, :call, _}} when why in [:noproc, :normal] ->
+      unheld(:preview_refused, :inactive)
+
+    :exit, _reason ->
+      unheld(:preview_refused, :holder_unavailable)
+  end
+
+  @doc """
   An app's answer: `coding_answer`'s fields, of which the session's revision is not
   read, as it moves with every other card of the session. It comes back once the
   card has ended, or once nothing says for 10 s that the answer was taken, which is
@@ -191,17 +228,21 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
       when is_binary(actor) and is_binary(task) and is_binary(id) and is_binary(request) do
     GenServer.call(server, {:answer, place(scope, task), actor, req}, @answer_ms)
   catch
-    :exit, {why, {GenServer, :call, _}} when why in [:noproc, :normal] -> unheld(:inactive)
-    :exit, _reason -> unheld(:outcome_unknown)
+    :exit, {why, {GenServer, :call, _}} when why in [:noproc, :normal] ->
+      unheld(:answer_refused, :inactive)
+
+    :exit, _reason ->
+      unheld(:answer_refused, :outcome_unknown)
   end
 
-  # Refuses an answer to a card that nobody holds, so that there is no request to name.
-  defp unheld(reason) do
+  # Refuses what an app asks of a card that nobody holds, so that there is no request to
+  # name.
+  defp unheld(state, reason) do
     :ok =
       Telemetry.terminal_request(%{
         request_id: nil,
         vendor: nil,
-        state: :answer_refused,
+        state: state,
         reason: reason,
         waited_ms: 0
       })
@@ -241,8 +282,7 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   def ended(server, id, %{outcome: outcome, by: by, reason: reason} = ending)
       when is_binary(id) and is_atom(reason) and
              ((outcome in [:allowed, :denied] and by in [:app, :terminal]) or
-                (outcome == :unanswered and is_nil(by) and
-                   ending.given in [nil, :allow_once, :deny])) do
+                (outcome == :unanswered and is_nil(by) and ending.given in @given)) do
     GenServer.call(server, {:ended, id, ending}, :infinity)
   catch
     # The holder that comes next ends every card this one held.
@@ -321,21 +361,31 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     end
   end
 
+  def handle_call({:preview, place, actor, req}, _from, s) do
+    held = held(s, place, req)
+
+    with {:ok, held} <- answerable(s, held, place, req),
+         {:ok, preview} <- Decision.preview(held.card, unrevised(req), actor) do
+      {:reply, {:ok, preview}, s}
+    else
+      {:error, reason} -> {:reply, refused(s, held, :preview_refused, reason), s}
+    end
+  end
+
   def handle_call({:answer, place, actor, req}, from, s) do
-    held = Enum.find(of_session(s, place), &(&1.card.id == req["decision_id"]))
+    held = held(s, place, req)
 
     case answered(s, held, place, actor, req) do
-      {:ok, choice} ->
-        send(held.asker, {:terminal_request, held.card.id, {:answer, choice}})
-        answer = %{choice: choice, actor: actor, answered_at: s.clock.()}
+      {:ok, given} ->
+        send(held.asker, {:terminal_request, held.card.id, {:answer, given}})
+        answer = %{choice: given.kind, actor: actor, answered_at: s.clock.()}
         held = %{held | stands: :answered, from: from, answer: answer}
         s = put_in(s.cards[held.card.id], held)
         :ok = tell(s, held, %{state: :answered})
         {:noreply, s}
 
       {:error, reason} ->
-        :ok = logged(reason)
-        {:reply, refused(s, held, reason), s}
+        {:reply, refused(s, held, :answer_refused, reason), s}
     end
   end
 
@@ -403,7 +453,7 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     others = of_session(s, place(session, session.task_id))
 
     with :ok <- room(s, others, ask),
-         :ok <- answerable(ask.event),
+         :ok <- offered(ask.event),
          {:ok, turn} <- turn(s, others, ask),
          {:ok, card} <- card(ask, turn),
          {:ok, at} <- stored(s.store, {:ask, session, row(card, ask)}) do
@@ -423,15 +473,14 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     end
   end
 
-  # An asker can hand back two words, and no more is offered.
-  defp answerable(%{"choices" => [_ | _] = choices} = event) do
-    if Enum.all?(choices, &match?(%{"kind" => kind} when kind in @choices, &1)) and
-         Map.get(event, "fields", []) == [],
-       do: :ok,
-       else: {:error, :unsupported_card}
+  # What else a card needs, its fields and a rule's details among it, `Decision` asks for.
+  defp offered(%{"choices" => [_ | _] = choices}) do
+    if Enum.all?(choices, &match?(%{"kind" => kind} when kind in @choices, &1)),
+      do: :ok,
+      else: {:error, :unsupported_card}
   end
 
-  defp answerable(_event), do: {:error, :unsupported_card}
+  defp offered(_event), do: {:error, :unsupported_card}
 
   defp turn(s, [], %{native_turn: native} = ask) when is_binary(native),
     do: stored(s.store, {:turn, ask.session, native})
@@ -476,7 +525,11 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
 
   # --- an app's answer --------------------------------------------------------------
 
-  defp answered(s, nil, place, _actor, req) do
+  defp held(s, place, req),
+    do: Enum.find(of_session(s, place), &(&1.card.id == req["decision_id"]))
+
+  # The card that `req` names, while an answer to it can be taken.
+  defp answerable(s, nil, place, req) do
     case stored(s.store, {:asked, place, req["decision_id"]}) do
       {:ok, true} -> {:error, :already_resolved}
       {:ok, false} -> {:error, :inactive}
@@ -484,38 +537,48 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     end
   end
 
-  defp answered(_s, %{stands: stands}, _place, _actor, _req) when stands != :open,
+  defp answerable(_s, %{stands: stands}, _place, _req) when stands != :open,
     do: {:error, :already_resolved}
 
-  defp answered(s, held, _place, actor, req) do
-    with :ok <- same_turn(held, req["turn_id"]),
-         {:ok, _response} <- Decision.answer(held.card, req, actor),
-         choice = choice(held.card.choices[req["choice_id"]]),
-         row = held.card |> row(held) |> Map.put(:denied, if(choice == :deny, do: held.call)),
+  defp answerable(_s, held, _place, req) do
+    if held.card.view.turn_id == req["turn_id"], do: {:ok, held}, else: {:error, :wrong_turn}
+  end
+
+  defp answered(s, held, place, actor, req) do
+    with {:ok, held} <- answerable(s, held, place, req),
+         {:ok, response} <- Decision.answer(held.card, unrevised(req), actor),
+         kind = @kinds[held.card.choices[req["choice_id"]]["kind"]],
+         row = held.card |> row(held) |> Map.put(:denied, if(kind == :deny, do: held.call)),
          {:ok, :claimed} <-
            stored(s.store, {:claim, held.session, row, actor, req["request_id"]}) do
-      {:ok, choice}
+      {:ok, %{kind: kind, choice: response.choice, answers: response.answers}}
     end
   end
 
-  defp same_turn(held, turn),
-    do: if(held.card.view.turn_id == turn, do: :ok, else: {:error, :wrong_turn})
+  # `Decision` binds the proof that a rule was read to the revision it was read at. The
+  # terminal's own steps and its other cards move the row while a person reads, and the
+  # digest is of this one request, so for a card held here the revision is left out.
+  defp unrevised(req), do: Map.delete(req, "expected_rev")
 
-  defp choice(%{"kind" => "allow_once"}), do: :allow_once
-  defp choice(%{"kind" => "deny"}), do: :deny
+  defp refused(s, held, state, reason) do
+    :ok = logged(state, reason)
+    if held, do: refused_of(s, held, state, reason), else: unheld(state, reason)
+  end
 
-  defp refused(_s, nil, reason), do: unheld(reason)
-
-  defp refused(s, held, reason) do
-    :ok = point(s, held, %{state: :answer_refused, reason: reason})
+  defp refused_of(s, held, state, reason) do
+    :ok = point(s, held, %{state: state, reason: reason})
     {:error, reason}
   end
 
   # A point has a word of Fermix's own. What the store says of a fault is only here.
-  defp logged(reason) when is_atom(reason), do: :ok
+  defp logged(_state, reason) when is_atom(reason), do: :ok
 
-  defp logged(reason) do
+  defp logged(:answer_refused, reason) do
     Logger.error("An app's answer to a request for approval was not taken: #{inspect(reason)}")
+  end
+
+  defp logged(:preview_refused, reason) do
+    Logger.error("An app was not shown the rule of a request for approval: #{inspect(reason)}")
   end
 
   # An app reads the list of these again at the row's next revision.

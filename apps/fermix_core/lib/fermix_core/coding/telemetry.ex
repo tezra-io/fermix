@@ -9,6 +9,9 @@ defmodule FermixCore.Coding.Telemetry do
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
 
   @outcomes Protocol.outcomes()
+  # Of a terminal's request: what an app asked of a card and did not get, and all of them.
+  @refusals [:answer_refused, :preview_refused]
+  @request_states [:asked, :held, :answer_unconfirmed, :ended] ++ @refusals
 
   @doc "A post-commit point, correlated by an opaque notice ID and revision."
   @spec notice(map(), atom()) :: :ok
@@ -85,16 +88,17 @@ defmodule FermixCore.Coding.Telemetry do
   @doc """
   A point for each step of a request for approval that a session makes in the
   owner's terminal, all with its `request_id`: `:asked` as it comes, `:held` once
-  it has a card, `:answer_refused` for each answer of an app that was not taken,
+  it has a card, `:answer_refused` for each answer of an app that was not taken and
+  `:preview_refused` for each rule that one asked to read before and was not shown,
   `:answer_unconfirmed` where one was sent and nothing says yet that the CLI took it,
-  and one `:ended`, with its outcome, or `:no_card` and why. An answer to a card nobody
-  holds names no request. IDs and Fermix's own words: never what is asked, a path, or
+  and one `:ended`, with its outcome, or `:no_card` and why. Either refusal for a card
+  nobody holds names no request. IDs and Fermix's own words: never what is asked, a path, or
   a word of the CLI's.
   """
   @spec terminal_request(map()) :: :ok
   def terminal_request(%{request_id: id, vendor: _, state: state, waited_ms: ms} = point)
-      when (is_binary(id) or (is_nil(id) and state == :answer_refused)) and is_integer(ms) and
-             state in [:asked, :held, :answer_refused, :answer_unconfirmed, :ended] do
+      when (is_binary(id) or (is_nil(id) and state in @refusals)) and is_integer(ms) and
+             state in @request_states do
     meta =
       point
       |> Map.take([:request_id, :vendor, :state, :task_id, :decision_id, :outcome, :by])

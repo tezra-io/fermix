@@ -69,21 +69,24 @@ defmodule FermixCore.Coding.Executor.TerminalCards do
   end
 
   @doc """
-  An app's request about the choices of a terminal's card. Each choice is for this once, so
-  none has a rule to preview. The answer of one that cannot be confirmed yet, or that came
-  too late, is told in words of its own.
+  An app's request about the choices of a terminal's card: the rule that one saves, which
+  is a read, or an answer. Either that came too late, and an answer that cannot be
+  confirmed yet, is told in words of its own.
   """
   @spec control(map(), map(), map()) :: {:ok, map()} | {:error, term()}
-  def control(_scope, _task, %{"type" => "coding_rule_preview"}), do: {:error, :invalid_choice}
+  def control(scope, _task, %{"type" => "coding_rule_preview"} = req) when is_map(scope),
+    do: told(TerminalRequests.preview(holder(scope), scope, scope.actor, req))
 
   def control(scope, %{agent: agent}, %{"type" => "coding_answer"} = req) when is_map(scope) do
     case TerminalRequests.answer(holder(scope), scope, scope.actor, req) do
       {:error, :outcome_unknown} -> {:error, {:outcome_unknown, unsure(agent)}}
-      {:error, :already_resolved} -> {:error, @answered}
-      {:error, :inactive} -> {:error, :expired_decision}
-      answered -> answered
+      answered -> told(answered)
     end
   end
+
+  defp told({:error, :already_resolved}), do: {:error, @answered}
+  defp told({:error, :inactive}), do: {:error, :expired_decision}
+  defp told(reply), do: reply
 
   @doc """
   `items` of a session's history, where each step that the owner denied from an app reads so.

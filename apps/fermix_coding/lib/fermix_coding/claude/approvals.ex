@@ -3,6 +3,7 @@ defmodule FermixCoding.Claude.Approvals do
   alias FermixCoding.Driver
 
   @deny [{"deny", "Deny", :deny}, {"cancel", "Deny and stop", :stop}]
+  @declined "The owner declined."
   @command_keys ~w(command description run_in_background timeout dangerouslyDisableSandbox)
   @spec receive_request(map(), map()) :: Driver.reply()
   def receive_request(s, %{
@@ -32,29 +33,62 @@ defmodule FermixCoding.Claude.Approvals do
 
   @doc """
   The card of what a session that Fermix does not run asks in the owner's own
-  terminal: in the words of a turn's own card, to allow once or to deny. The hook it
-  is asked through takes no more: not the answer to a question or to a plan, which
-  have no card here, and there is no turn of Fermix's to stop. One that could not be
-  shown whole has none either. `item_id` is nil, since the request names no call.
+  terminal: a turn's own card for the same request, but for the choice that stops the
+  turn, since there is none of Fermix's. `suggested` is the request's
+  `permission_suggestions`, whatever it has there. One that could not be shown whole
+  has no card. `item_id` is nil, since the request names no call.
+
+  With the card comes what each of its choices stands for, by the choice's ID, for
+  `terminal_decision/4`.
   """
-  @spec terminal_card(String.t(), map(), %{dir: String.t(), home: String.t() | nil}) ::
-          {:ok, map()} | {:error, :question | :plan | :too_long_to_show | :nothing_to_show}
-  def terminal_card("AskUserQuestion", input, _place) when is_map(input), do: {:error, :question}
-  def terminal_card("ExitPlanMode", input, _place) when is_map(input), do: {:error, :plan}
-
-  def terminal_card(tool, input, %{dir: _, home: _} = place)
+  @spec terminal_card(String.t(), map(), term(), %{dir: String.t(), home: String.t() | nil}) ::
+          {:ok, map(), %{String.t() => :allow | :submit | :deny | map()}}
+          | {:error, :too_long_to_show | :nothing_to_show | :invalid_question}
+  def terminal_card(tool, input, suggested, %{dir: _, home: _} = place)
       when is_binary(tool) and is_map(input) do
-    {title, detail} = words(tool, input, %{}, [], place)
-    choices = [{"allow_once", "Allow once", :allow}, {"deny", "Deny", :deny}]
-    info = %{title: title, detail: detail, choices: choices, item_id: nil}
-    {card, _answers} = Driver.question(kind(tool), info, %{}, [])
+    call = %{"permission_suggestions" => suggested}
 
-    cond do
-      card["blocked_reason"] -> {:error, :too_long_to_show}
-      String.trim(detail) == "" -> {:error, :nothing_to_show}
-      true -> {:ok, card}
+    with {:ok, kind, info, fields} <- describe(tool, input, call, place) do
+      choices = Enum.reject(info.choices, &(elem(&1, 2) == :stop))
+      info = Map.merge(info, %{choices: choices, item_id: nil})
+      {card, %{replies: replies}} = Driver.question(kind, info, %{}, fields)
+
+      cond do
+        card["blocked_reason"] -> {:error, :too_long_to_show}
+        String.trim(info.detail) == "" -> {:error, :nothing_to_show}
+        true -> {:ok, card, replies}
+      end
     end
   end
+
+  @doc """
+  The hook's `decision` for the choice of a terminal's card that stands for `value`
+  (`terminal_card/4`), with the `answers` to its fields. Claude Code takes an allow of
+  a question and of a plan only with their input, and of any other call without it.
+  `:invalid` for what no choice of such a card gives.
+  """
+  @spec terminal_decision(String.t(), map(), term(), map()) :: {:ok, map()} | :invalid
+  def terminal_decision(tool, input, value, answers)
+      when is_binary(tool) and is_map(input) and is_map(answers),
+      do: hooked(tool, input, value, answers)
+
+  defp hooked(_tool, _input, :deny, _answers),
+    do: {:ok, %{"behavior" => "deny", "message" => @declined}}
+
+  defp hooked("AskUserQuestion", input, :submit, answers) when map_size(answers) > 0,
+    do: {:ok, allow(Map.put(input, "answers", answers))}
+
+  defp hooked("AskUserQuestion", _input, _value, _answers), do: :invalid
+  defp hooked(_tool, _input, _value, answers) when map_size(answers) > 0, do: :invalid
+  defp hooked(tool, input, :allow, _none), do: {:ok, allowed(tool, input)}
+
+  defp hooked(tool, input, rule, _none) when is_map(rule),
+    do: {:ok, Map.put(allowed(tool, input), "updatedPermissions", [rule])}
+
+  defp hooked(_tool, _input, _value, _none), do: :invalid
+
+  defp allowed("ExitPlanMode", input), do: allow(input)
+  defp allowed(_tool, _input), do: %{"behavior" => "allow"}
 
   # The step a request gates. The main agent's call is its own step, whose
   # item carries the call's ID when one of 1 to 128 bytes
@@ -480,7 +514,7 @@ defmodule FermixCoding.Claude.Approvals do
     {:ok,
      %{
        "behavior" => "deny",
-       "message" => "The owner declined.",
+       "message" => @declined,
        "interrupt" => kind == :stop,
        "decisionClassification" => "user_reject"
      }}

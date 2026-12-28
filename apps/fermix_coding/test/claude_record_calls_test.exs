@@ -17,6 +17,8 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
   @server_tool "toolu_01ServerToolByHook000001"
   @fetch "toolu_01WebFetchByHook00000001"
   @stopped "toolu_01StoppedDuringRun000001"
+  @question "toolu_01QuestionByHook00000001"
+  @plan "toolu_01PlanByHook000000000001"
   @input %{
     "command" => "python3 count_pears.py --row 12",
     "description" => "Count the pears in row 12"
@@ -32,6 +34,11 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
     @fetch => {:allowed, :hook},
     "toolu_01AllowedByRule000000000" => {:allowed, :another},
     "toolu_01DeniedByHook0000000000" => :denied,
+    @question => {:allowed, :hook},
+    "toolu_01QuestionInTerminal0001" => {:allowed, :another},
+    "toolu_01QuestionDenied00000001" => :denied,
+    @plan => {:allowed, :hook},
+    "toolu_01PlanDenied000000000001" => :denied,
     @declined => :declined,
     "toolu_01DeclinedInOlderRecord1" => :declined,
     "toolu_01StoppedBeforeRun000001" => :stopped_before_run,
@@ -150,6 +157,35 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
                {:ok, @server_tool}
 
       assert said_in_turn(@server_tool) == [
+               {"call-started", :started},
+               {"user", {:allowed, :hook}}
+             ]
+    end
+
+    # A plan that is approved begins, as a command does. A question has no such line:
+    # its answer is its result. What a request has of a plan is in the call's own block,
+    # and not in what the model sent.
+    test "a question and a plan are their requests', and say who answered them" do
+      rows = [%{"label" => "Row 12", "description" => "By the gate"}]
+      rows = rows ++ [%{"label" => "Row 13", "description" => "By the barn"}]
+      asked = %{"question" => "Which row is counted first?", "header" => "Row"}
+      asked = Map.merge(asked, %{"options" => rows, "multiSelect" => false})
+      made = [line(@question)]
+      ask = &RecordCalls.call_of(made, "AskUserQuestion", %{"questions" => &1})
+      assert ask.([asked]) == {:ok, @question}
+      assert ask.([%{asked | "multiSelect" => true}]) == :none
+      assert said_in_turn(@question) == [{"user", {:allowed, :hook}}]
+
+      plan = %{
+        "plan" =>
+          "# Plan: count row 12\n\n1. Read `rows.txt`.\n2. Write the count to `count.txt`.\n",
+        "planFilePath" => "/invented/plans/count-the-pears-in-row-twelve.md"
+      }
+
+      assert line(@plan)["wireToolInputs"] == %{@plan => %{}}
+      assert RecordCalls.call_of([line(@plan)], "ExitPlanMode", plan) == {:ok, @plan}
+
+      assert said_in_turn(@plan) == [
                {"call-started", :started},
                {"user", {:allowed, :hook}}
              ]

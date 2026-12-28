@@ -391,10 +391,11 @@ defmodule FermixCore.Coding.WireContractTest do
   # who decided stands wherever somebody did.
   test "the change that ends a terminal's request says what came of it, whole or not at all" do
     changes = for %{"type" => "coding_changed"} = f <- frames("coding_terminal.jsonl"), do: f
-    assert length(changes) == 7
-
-    assert [%{"status" => "needs_input"} = ended, %{"status" => "resolved"}] =
-             Enum.filter(changes, &Map.has_key?(&1, "outcome"))
+    assert length(changes) == 16
+    [ended | others] = Enum.filter(changes, &Map.has_key?(&1, "outcome"))
+    # Another waits while the first ends, and none does when each of the others ends.
+    assert ended["status"] == "needs_input"
+    assert Enum.map(others, & &1["status"]) == List.duplicate("resolved", 4)
 
     good = [
       ended,
@@ -450,7 +451,53 @@ defmodule FermixCore.Coding.WireContractTest do
       refute errors(told.([]), name) == []
       refute errors(told.([Map.put(entry, "actor", "phone")]), name) == []
       for {field, _} <- entry, do: refute(errors(told.([Map.delete(entry, field)]), name) == [])
+
+      # Every answer that a terminal's card can offer, and none that only a turn of ours has.
+      for kind <- ~w(allow_once allow_session save_rule submit deny),
+          do: assert(errors(told.([%{entry | "answer" => kind}]), name) == [], kind)
+
+      refute errors(told.([%{entry | "answer" => "cancel"}]), name) == []
     end
+  end
+
+  # What an app may build on for a terminal's question, plan and rule: none has a blank
+  # text, none offers to stop the turn, and only a rule that is saved is looked at first.
+  test "a terminal's question, plan and rule are told and answered as a card is anywhere" do
+    all = frames("coding_terminal.jsonl")
+    reply = fn id -> Enum.find(all, &(&1["request_id"] == id and &1["result"]))["result"] end
+
+    sent = fn id ->
+      Enum.find(all, &(&1["request_id"] == id and &1["type"] == "coding_answer"))
+    end
+
+    cards = for id <- ~w(question plan rule), card <- reply.(id)["pending"], do: card
+    assert Enum.map(cards, & &1["kind"]) == ~w(question plan command)
+    kinds = for card <- cards, do: Enum.map(card["choices"], & &1["kind"])
+    assert kinds == [~w(submit deny), ~w(allow_once deny), ~w(allow_once save_rule deny)]
+
+    for card <- cards,
+        do: assert(String.trim(card["detail"]) != "" and card["blocked_reason"] == nil)
+
+    looked = for card <- cards, %{"requires_confirmation" => true} = c <- card["choices"], do: c
+    assert [%{"kind" => "save_rule", "id" => save}] = looked
+
+    [question, _plan, rule] = cards
+    asked = for field <- question["fields"], do: {field["field_id"], field["multiple"]}
+    assert [{one, false}, {several, true}] = asked
+
+    assert [%{"field_id" => ^one, "value" => <<_::binary>>}, %{"field_id" => ^several} = second] =
+             sent.("chosen")["answers"]
+
+    assert is_list(second["value"])
+
+    # The look at a rule and its answer name the row at different times, and both are taken.
+    look = Enum.find(all, &(&1["type"] == "coding_rule_preview"))
+    saved = sent.("saved")
+    assert {look["choice_id"], saved["choice_id"]} == {save, save}
+    assert look["decision_id"] == rule["decision_id"]
+    refute look["expected_rev"] == saved["expected_rev"]
+    assert saved["confirmation_id"] == reply.("look")["confirmation_id"]
+    assert reply.("saved") == %{"accepted" => true}
   end
 
   test "a turn's failure is one of the contract's words wherever an app reads it" do

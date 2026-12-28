@@ -333,11 +333,128 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     assert reply(ctx, "live")["pending"] == [card]
   end
 
-  test "no answer of a terminal's card is a rule, so none has a preview", ctx do
-    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
-    asked = chosen(card(ctx, id), "allow_once")
-    assert %{code: "invalid_choice"} = told(call(ctx, "rule_preview", asked))
+  @question %{
+    "questions" => [
+      %{
+        "question" => "Which rows?",
+        "options" => [%{"label" => "Odd"}, %{"label" => "Even"}],
+        "multiSelect" => true
+      },
+      %{"question" => "Which ladder?", "options" => [%{"label" => "The long one"}]}
+    ]
+  }
+
+  # `command`, for which Claude Code suggests a rule for the session, and one to save.
+  defp ruled(ctx, call, command) do
+    suggested =
+      for destination <- ["session", "localSettings"] do
+        rule = %{"toolName" => "Bash", "ruleContent" => command}
+        kept = %{"type" => "addRules", "behavior" => "allow", "destination" => destination}
+        Map.put(kept, "rules", [rule])
+      end
+
+    ctx |> Map.put(:suggested, suggested) |> TerminalSession.ask!(call, %{"command" => command})
   end
+
+  test "a rule of a terminal's card is shown before it is saved, as a turn's own is", ctx do
+    id = ruled(ctx, "call-pears", "wc -l pears.txt")
+    card = card(ctx, id)
+    assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once allow_session save_rule deny)
+
+    # Only a rule that is saved has a preview, and no answer saves one without it.
+    for {op, kind, code} <- [
+          {"rule_preview", "allow_once", "invalid_choice"},
+          {"rule_preview", "allow_session", "invalid_choice"},
+          {"answer", "save_rule", "confirmation_required"}
+        ],
+        do: assert(%{code: ^code} = told(call(ctx, op, chosen(card, kind))))
+
+    shown = reply(ctx, "rule_preview", chosen(card, "save_rule", %{"expected_rev" => 3}))
+    assert %{"decision_id" => ^id, "confirmation_id" => proof, "rule" => rule} = shown
+    assert %{"match" => "Bash(wc -l pears.txt)", "destination" => _, "impact" => _} = rule
+    refute_received {:terminal_request, _, _}
+
+    # The row moved on between the two, as it does with the terminal's own steps.
+    confirmed = chosen(card, "save_rule", %{"expected_rev" => 5, "confirmation_id" => proof})
+    answer = Task.async(fn -> call(ctx, "answer", confirmed) end)
+    assert_receive {:terminal_request, ^id, {:answer, %{kind: :save_rule}}}
+    :ok = ended(ctx, id, :allowed, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+
+    assert %{code: "already_resolved", message: @answered} =
+             told(call(ctx, "rule_preview", chosen(card, "save_rule")))
+  end
+
+  test "a rule of a card that nobody holds any more is not shown", ctx do
+    id = ruled(ctx, "call-pears", "wc -l pears.txt")
+    asked = chosen(card(ctx, id), "save_rule")
+    :ok = stop_supervised(TerminalRequests)
+    assert %{code: "expired_decision"} = told(call(ctx, "rule_preview", asked))
+  end
+
+  test "a question and a plan of a terminal are answered as a turn's own are", ctx do
+    id = TerminalSession.ask!(ctx, "call-which", "AskUserQuestion", @question)
+    card = card(ctx, id)
+    assert %{"kind" => "question", "asked_in" => "terminal", "fields" => [rows, ladder]} = card
+    assert card["detail"] == "Choose an answer or type a reply."
+    assert Enum.map(card["choices"], & &1["kind"]) == ~w(submit deny)
+    assert %{code: "answer_required"} = told(call(ctx, "answer", chosen(card, "submit")))
+
+    picked = %{"field_id" => rows["field_id"], "value" => Enum.map(rows["options"], & &1["id"])}
+    typed = %{"field_id" => ladder["field_id"], "value" => "None of them"}
+    given = chosen(card, "submit", %{"answers" => [picked, typed]})
+    answer = Task.async(fn -> call(ctx, "answer", given) end)
+    assert_receive {:terminal_request, ^id, {:answer, %{kind: :submit, answers: answers}}}
+    assert answers == %{"Which rows?" => ["Odd", "Even"], "Which ladder?" => "None of them"}
+    :ok = ended(ctx, id, :allowed, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+
+    plan = "## Plan\n\n1. Count row 12\n"
+    id = TerminalSession.ask!(ctx, "call-plan", "ExitPlanMode", %{"plan" => plan})
+    assert %{"kind" => "plan", "detail" => ^plan, "asked_in" => "terminal"} = card(ctx, id)
+    labels = for choice <- card(ctx, id)["choices"], do: {choice["kind"], choice["label"]}
+    assert labels == [{"allow_once", "Approve plan"}, {"deny", "Deny"}]
+    answer = answering(ctx, id, "allow_once")
+    :ok = ended(ctx, id, :allowed, :app)
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
+  end
+
+  test "an answer that nothing confirms is named by what it does", ctx do
+    for {kind, n} <- Enum.with_index(~w(allow_once allow_session save_rule submit deny)) do
+      id = answerable(ctx, kind, "call-#{n}")
+      card = card(ctx, id)
+      answer = Task.async(fn -> call(ctx, "answer", whole(ctx, card, kind)) end)
+      assert_receive {:terminal_request, ^id, {:answer, _given}}
+      :ok = TerminalRequests.unconfirmed(ctx.holder, id)
+      assert %{code: "outcome_unknown"} = told(Task.await(answer, @bound))
+      [entry] = reply(ctx, "live")["unconfirmed"]
+      assert %{"decision_id" => ^id, "answer" => ^kind} = entry
+      assert reply(ctx, "open")["unconfirmed"] == [entry]
+      :ok = ended(ctx, id, :unanswered, String.to_existing_atom(kind))
+    end
+  end
+
+  defp answerable(ctx, "submit", call),
+    do: TerminalSession.ask!(ctx, call, "AskUserQuestion", @question)
+
+  defp answerable(ctx, _kind, call), do: ruled(ctx, call, "wc -l #{call}.txt")
+
+  # An answer with all that its choice needs.
+  defp whole(ctx, card, "save_rule") do
+    shown = reply(ctx, "rule_preview", chosen(card, "save_rule"))
+    chosen(card, "save_rule", Map.take(shown, ["confirmation_id"]))
+  end
+
+  defp whole(_ctx, card, "submit") do
+    typed = for field <- card["fields"], do: %{"field_id" => field["field_id"], "value" => "Odd"}
+    [%{"options" => [odd, _]} | _] = card["fields"]
+
+    chosen(card, "submit", %{
+      "answers" => List.update_at(typed, 0, &%{&1 | "value" => [odd["id"]]})
+    })
+  end
+
+  defp whole(_ctx, card, kind), do: chosen(card, kind)
 
   # The home asks before it tells the owner's phone of a request.
   test "the home's notice of a request holds while the request can be answered", ctx do
@@ -408,7 +525,7 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     # One that nothing confirmed, before its card ends and after.
     first = asked.(pears, "allow_once")
     answer = Task.async(fn -> send.(first) end)
-    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}
+    assert_receive {:terminal_request, ^pears, {:answer, %{kind: :allow_once}}}
     :ok = TerminalRequests.unconfirmed(ctx.holder, pears)
     assert %{code: "outcome_unknown", message: @unconfirmed} = told(Task.await(answer, @bound))
     general = Protocol.error("r1", :outcome_unknown)
@@ -428,7 +545,7 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     # One that was taken.
     taken = asked.(figs, "deny")
     answer = Task.async(fn -> send.(taken) end)
-    assert_receive {:terminal_request, ^figs, {:answer, :deny}}
+    assert_receive {:terminal_request, ^figs, {:answer, %{kind: :deny}}}
     :ok = ended(ctx, figs, :denied, :app)
     assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
     assert send.(taken) == {:ok, %{"accepted" => true}}

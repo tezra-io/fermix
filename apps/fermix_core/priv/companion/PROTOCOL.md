@@ -2693,7 +2693,8 @@ reads past it. Only the home's own computer carries these yet: a request in a
 terminal of a linked computer does not reach the home's apps this way. The turn
 stays the terminal's, so no turn, steer or Stop of Fermix's touches it.
 `fixtures/coding_terminal.jsonl` shows one request answered from an app and one
-whose answer is not confirmed.
+whose answer is not confirmed, then a question answered, a plan approved, and a
+rule read and saved.
 
 *The row.* While at least one request waits for an answer, four fields differ
 from those of any other session a terminal works in: `activity` is
@@ -2716,21 +2717,49 @@ instant in an order that every read has the same. Each has
 are under one turn, until the last of them has ended. The reply itself names no
 turn: `turn_id` is null on `coding_live` and absent on `coding_open`. `tail` stays
 true, so an app goes on following the terminal's own steps, and `seq` does not
-move with the cards. The choices are Allow once
-(`allow_once`) and Deny (`deny`), so `coding_rule_preview` for one is refused
-`invalid_choice`, as for any card without such a choice. The terminal asks the
-same question all the while, and whichever is answered first counts.
+move with the cards. The terminal asks the same question all the while, and
+whichever is answered first counts.
 
-*The answer.* `coding_answer` has its usual shape. The card, its `digest` and
-its `turn_id` are checked. `expected_rev` is not: the terminal's own steps can
-move the row while the card waits. A terminal's card is answered from Fermix
-once: after one `coding_answer` was sent on to Claude Code, a second, from this
-device or another, gets `already_resolved` and never reaches Claude Code. The
-cards of one session can be answered in any order. The reply waits for the
-session's own file to say what came of the answer, ten seconds and a little more
-at most:
+Each is the card that a turn Fermix runs has for the same request, its `kind`
+one of `command`, `edit`, `tool`, `question` and `plan`, so an app draws it as
+it draws those. Only Deny and stop (`cancel`) is never there, since there is no
+turn of Fermix's to stop. A question has its `fields`, and the choices Answer
+(`submit`) and Deny (`deny`). A plan has Approve plan (`allow_once`) and Deny,
+and an approved one gives the session back the mode it had before it planned.
+Any other has Allow once (`allow_once`), then what Claude Code itself suggests
+with the request, if anything: to allow such calls for this session
+(`allow_session`), or to save a rule (`save_rule`), and Deny last. It can suggest
+several, so a card can carry more than one `allow_session` and more than one
+`save_rule` choice, each with its own `id`: tell choices apart by `id`, never by
+`kind`. With more than eight suggestions none is offered. As on every card,
+`requires_confirmation` is true on `save_rule` and on nothing else, there are at
+most 16 choices and 12 fields, and a field has at most 24 options.
+`detail` is never blank and no `blocked_reason` comes: a request that a card
+could not show whole has none, and the terminal alone asks.
 
-- `accepted: true`: the answer was taken.
+*The answer.* `coding_answer` has its usual shape, with `answers` for a question
+and, for a rule to save, the `confirmation_id` of its `coding_rule_preview`. The
+card, its `digest` and its `turn_id` are checked. `expected_rev` is not, on
+either of the two requests: the terminal's own steps can move the row while the
+card waits, so a preview and the answer after it can name different revisions.
+The proof works as ever only on that device, in that window, for that card and
+choice, and `coding_rule_preview` is refused `already_resolved` once the card
+takes no answer. Its other refusals are `changed_action` for another `digest`,
+`invalid_choice` for a choice that is not the card's or saves no rule,
+`wrong_turn` for another `turn_id`, `expired_decision` for a terminal's card while
+nothing on the computer holds it, and `operation_failed` for an ID that is no card
+of the session, or when what holds the card gave no reply. An answer that is
+refused for what it holds, as with `answer_required`, `invalid_answer` or
+`confirmation_required`, never reaches Claude Code, and the card still waits. A
+terminal's card is answered from Fermix once: after one `coding_answer` was sent
+on to Claude Code, a second, from this device or another, gets `already_resolved`
+and never reaches Claude Code. The cards of one session can be answered in any
+order. The reply waits for the session's own file to say what came of the answer,
+ten seconds and a little more at most:
+
+- `accepted: true`: the answer was taken. For a rule to save, or one for the
+  session, it says that the call ran on an allow, not that Claude Code kept the
+  rule: an answer in the terminal that crossed it can leave no rule.
 - `already_resolved`: the terminal, or another answer, was first, or the request
   has ended. Its `message` is "This request is no longer waiting for an answer."
 - `outcome_unknown`: the answer was sent, and nothing has confirmed it within
@@ -2750,7 +2779,8 @@ ended: the session says what came of it. After a refusal, such as
 *Not confirmed yet.* `unconfirmed`, beside `pending` and absent when empty, holds
 each card that was answered and that nothing has confirmed, the oldest first in
 the same order. An entry has `decision_id`, `turn_id` and `title` of the card,
-the `answer` that was given (`allow_once` or `deny`), `answered_at`, in Unix
+the `answer` that was given, by the `kind` of its choice (`allow_once`,
+`allow_session`, `save_rule`, `submit` or `deny`), `answered_at`, in Unix
 seconds, and `message`, the sentence of `outcome_unknown`. Show the sentence for
 as long as the entry is there and keep nothing of it: a second device and an app
 that connects again read the same. It offers no answer, and does not say which

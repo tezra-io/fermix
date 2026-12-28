@@ -38,9 +38,8 @@ and times. `claude_record_calls_test.exs` reads them, one or more for each case,
 `history_test.exs` in `fermix_core` reads the results. Anthropic documents none of
 these lines.
 
-The rows of the table down to `StoppedDuringRun…` are as Claude Code 2.1.358 wrote them
-for a session in a terminal. Those of the other four were found among one computer's
-records.
+The rows of the table down to `PlanDenied…` are as Claude Code 2.1.358 wrote them for a
+session in a terminal. Those of the other four were found among one computer's records.
 
 | Lines, by the ID of their call | What happened |
 |--------------------------------|---------------|
@@ -54,6 +53,10 @@ records.
 | `DeniedByHook…` | a hook denied it |
 | `DeclinedInTerminal…`: `declined-call`, the result, a line that says the request was interrupted, and an `api-request-blob` | No, or Esc, at the terminal's question: both write the first three, in this order. The last is what was sent to the model next, with the result again and none of its marks |
 | `StoppedDuringRun…`: the message that makes the call, and the result | a hook allowed a server's tool that says it only reads, and the person pressed Esc as it ran. The result has no `permissionDecision`: that it was stopped as it ran is the only word that it began |
+| `QuestionByHook…`: the message that makes the call, and the result | Claude asked the person a question, and a hook answered it. It has no `call-started` |
+| `QuestionInTerminal…`, `QuestionDenied…` | the person answered such a question at the terminal; a hook refused one, with words of its own |
+| `PlanByHook…`: the message that makes the call, `call-started`, and the result | a hook let a plan begin. The call's block has the plan, and what the model sent, in `wireToolInputs`, has nothing |
+| `PlanDenied…` | a hook refused a plan, with words of its own |
 | `StoppedBeforeRun…` | the session was stopped, not the question answered (2.1.353 to 2.1.358) |
 | `RefusedInFermix…` | No, given in Fermix in a turn it ran, not in a terminal |
 | `OnlyBeforeRun…` | seen twice (2.1.354 and 2.1.355, `sdk-cli`), and not known |
@@ -71,7 +74,8 @@ The lines are not whole, and not all in them was seen:
   around it.
 - The words of `toolUseResult` are the tool's own, and `reasonCode` differs by the
   tool too: allowed by a hook, a Bash call had `bashMiss:no-rule-match`, a Read
-  `workingDir`, and an Edit, a Write, a server's tool and a WebFetch `unknown`.
+  `workingDir`, and an Edit, a Write, a server's tool, a WebFetch, a question and a
+  plan `unknown`.
   `mcpCallNotReadOnly` is in the result of a server's tool that does not say it only
   reads.
 

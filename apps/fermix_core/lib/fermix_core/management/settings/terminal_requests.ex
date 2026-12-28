@@ -158,8 +158,8 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
 
   defp about({_machine, here}) do
     "When Claude Code asks for approval in a terminal on #{here}, your Fermix apps show " <>
-      "the request too, and you can allow it once or deny it there. Turning this on " <>
-      "installs a plugin in Claude Code."
+      "the request too, and you can answer it there. Turning this on installs a plugin " <>
+      "in Claude Code."
   end
 
   # --- how it stands ----------------------------------------------------------------

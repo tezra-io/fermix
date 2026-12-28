@@ -854,7 +854,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     card = card |> Jason.encode!() |> Jason.decode!()
     given = Map.put(answer(ctx, card), :expected_rev, row["revision"])
     put(ctx, "coding_answer", "answer", given)
-    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}, 10_000
+    assert_receive {:terminal_request, ^pears, {:answer, %{kind: :allow_once}}}, 10_000
     assert {said, %{"activity" => "needs_answer"} = row} = told(ctx, row["revision"])
     assert said == %{"status" => "needs_input"}
     :ok = TerminalRequests.unconfirmed(ctx.holder, pears)
@@ -922,6 +922,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
   # Every frame of the example the apps build from, in its order, played by the engine: two
   # requests wait in a terminal, an answer is taken, and another is not confirmed at once.
+  # Then a question is answered, a plan approved, and a rule looked at and saved.
   @tag :terminal
   test "the example exchange of a terminal's requests is the engine's own", ctx do
     {ctx, _first} = terminals(ctx)
@@ -940,14 +941,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     [one, two] = List.last(both)["result"]["pending"]
     given = &Map.put(answer(ctx, &1), :expected_rev, opened["result"]["revision"])
 
-    taken = [put(ctx, "coding_answer", "yes", given.(one))]
-    assert_receive {:terminal_request, ^pears, {:answer, :allow_once}}, 10_000
-    taken = taken ++ sent(ctx, 2)
-    :ok = ended(ctx, pears, :allowed, :app)
-    taken = taken ++ sent(ctx, 3)
+    {%{kind: :allow_once}, taken} = taken(ctx, pears, "yes", given.(one))
 
     unsure = [put(ctx, "coding_answer", "slow", given.(two))]
-    assert_receive {:terminal_request, ^prices, {:answer, :allow_once}}, 10_000
+    assert_receive {:terminal_request, ^prices, {:answer, %{kind: :allow_once}}}, 10_000
     unsure = unsure ++ sent(ctx, 2)
     :ok = TerminalRequests.unconfirmed(ctx.holder, prices)
     unsure = unsure ++ sent(ctx, 3) ++ exchanged(ctx, "coding_live", "waits", %{after_seq: 0})
@@ -955,10 +952,98 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     :ok = ended(ctx, prices, :allowed, :app)
     over = sent(ctx, 2) ++ exchanged(ctx, "coding_live", "over", %{after_seq: 0})
 
-    played = List.flatten([came, open, both, taken, unsure, again, over])
+    rest = question(ctx) ++ plan(ctx) ++ rule(ctx, opened["result"]["revision"])
+    played = List.flatten([came, open, both, taken, unsure, again, over, rest])
     example = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_terminal.jsonl")
     example = example |> File.stream!() |> Enum.map(&Jason.decode!/1)
     assert renamed(played) == renamed(example)
+  end
+
+  # A question of two parts, the second with several choices, answered by their options.
+  defp question(ctx) do
+    rows = [{"North", "The rows by the barn"}, {"South", "The rows by the road"}]
+    rows = part("Which rows do I count first?", "Rows", rows, false)
+    crates = [{"Full", "Packed to the top"}, {"Half full", "Still being packed"}]
+    crates = part("Which crates do I count?", "Crates", crates, true)
+
+    asked = %{"questions" => [rows, crates]}
+    {id, card, came} = asked(ctx, "toolu_01AskRows", "AskUserQuestion", asked, "question")
+    assert [%{"options" => [_, south]} = one, %{"options" => [full, half]} = two] = card["fields"]
+
+    answers = [
+      %{field_id: one["field_id"], value: south["id"]},
+      %{field_id: two["field_id"], value: [full["id"], half["id"]]}
+    ]
+
+    fields = Map.merge(answer(ctx, card), %{expected_rev: revision(came), answers: answers})
+    {given, taken} = taken(ctx, id, "chosen", fields)
+
+    assert %{kind: :submit, answers: answers} = given
+
+    assert answers == %{
+             "Which rows do I count first?" => "South",
+             "Which crates do I count?" => ["Full", "Half full"]
+           }
+
+    came ++ taken
+  end
+
+  defp part(question, header, options, multiple?) do
+    options = for {label, told} <- options, do: %{"label" => label, "description" => told}
+    asked = %{"question" => question, "header" => header, "options" => options}
+    Map.put(asked, "multiSelect", multiple?)
+  end
+
+  defp plan(ctx) do
+    plan = %{
+      "plan" => "# Count the pears\n\n1. Count the south rows.\n2. Add up the full crates."
+    }
+
+    {id, card, came} = asked(ctx, "toolu_01PlanCount", "ExitPlanMode", plan, "plan")
+    fields = Map.put(answer(ctx, card), :expected_rev, revision(came))
+    {%{kind: :allow_once}, taken} = taken(ctx, id, "approved", fields)
+    came ++ taken
+  end
+
+  # The terminal's own steps can move the row between the look at a rule and its answer.
+  defp rule(ctx, looked_at) do
+    where = %{"behavior" => "allow", "destination" => "localSettings"}
+    rules = [%{"toolName" => "Bash", "ruleContent" => "wc:*"}]
+    ctx = Map.put(ctx, :suggested, [Map.merge(%{"type" => "addRules", "rules" => rules}, where)])
+    asked = %{"command" => "wc -l crates.txt", "description" => "Count the crates"}
+    {id, card, came} = asked(ctx, "toolu_01CountCrates", "Bash", asked, "rule")
+    save = Enum.find(card["choices"], &(&1["kind"] == "save_rule"))
+    assert save["requires_confirmation"]
+    fields = Map.merge(answer(ctx, card), %{expected_rev: looked_at, choice_id: save["id"]})
+    [_, %{"result" => shown}] = look = exchanged(ctx, "coding_rule_preview", "look", fields)
+    assert %{"rule" => %{"match" => "Bash(wc:*)"}, "confirmation_id" => proof} = shown
+
+    refute looked_at == revision(came)
+    fields = Map.merge(fields, %{expected_rev: revision(came), confirmation_id: proof})
+    {%{kind: :save_rule}, taken} = taken(ctx, id, "saved", fields)
+    came ++ look ++ taken
+  end
+
+  # A request comes, and an app that shows the session reads its card.
+  defp asked(ctx, call, tool, input, request) do
+    id = TerminalSession.ask!(ctx, call, tool, input)
+    came = sent(ctx, 2) ++ exchanged(ctx, "coding_live", request, %{after_seq: 0})
+    assert %{"result" => %{"pending" => [%{"decision_id" => ^id} = card]}} = List.last(came)
+    {id, card, came}
+  end
+
+  defp revision(frames) do
+    [%{"rows" => [row]}] = of(frames, "coding_rows")
+    row["revision"]
+  end
+
+  # An app's answer, what the process that asked is given of it, and how the card ends.
+  defp taken(ctx, id, request, fields) do
+    put = put(ctx, "coding_answer", request, fields)
+    assert_receive {:terminal_request, ^id, {:answer, given}}, 10_000
+    claimed = sent(ctx, 2)
+    :ok = ended(ctx, id, :allowed, :app)
+    {given, [put] ++ claimed ++ sent(ctx, 3)}
   end
 
   defp put(ctx, type, id, fields) do
@@ -987,8 +1072,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     }
   end
 
-  @handles ~w(action_window active_turn_id change_cursor choice_id decision_id digest executor_id
-              folder_id folder_name from_cursor id project_id task_id turn_id)
+  @handles ~w(action_window active_turn_id change_cursor choice_id confirmation_id decision_id
+              digest executor_id field_id folder_id folder_name from_cursor id project_id task_id
+              turn_id)
   @clocks ~w(answered_at ended_at last_activity observed_at started_at updated_at)
 
   # Two exchanges that say the same, by where each handle recurs and not by its name, and
@@ -1008,6 +1094,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   end
 
   defp renamed(list, names) when is_list(list), do: Enum.map_reduce(list, names, &renamed/2)
+
+  # An answer names the options it takes by their handles.
+  defp renamed(value, names) when is_map_key(names, value), do: {{:handle, names[value]}, names}
   defp renamed(value, names), do: {value, names}
 
   defp renamed(key, value, names) when key in @handles and is_binary(value) do

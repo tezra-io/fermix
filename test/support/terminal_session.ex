@@ -25,10 +25,14 @@ defmodule FermixTestSupport.TerminalSession do
   @read "toolu_01ReadAllowedByHook00001"
   @server_read "toolu_01ServerReadByHook000001"
   @fetched "toolu_01WebFetchByHook00000001"
+  @question "toolu_01QuestionByHook00000001"
+  @plan "toolu_01PlanByHook000000000001"
   # Whose message each tool's call is shaped after, where it is not a command's.
   @calls %{
     "Read" => @read,
     "WebFetch" => @fetched,
+    "AskUserQuestion" => @question,
+    "ExitPlanMode" => @plan,
     "mcp__orchard__read_rows" => @server_read
   }
   @results %{
@@ -38,6 +42,11 @@ defmodule FermixTestSupport.TerminalSession do
     server_read_by_hook: @server_read,
     allowed_by_rule: "toolu_01AllowedByRule000000000",
     denied_by_hook: "toolu_01DeniedByHook0000000000",
+    question_by_hook: @question,
+    question_in_terminal: "toolu_01QuestionInTerminal0001",
+    question_denied: "toolu_01QuestionDenied00000001",
+    plan_by_hook: @plan,
+    plan_denied: "toolu_01PlanDenied000000000001",
     declined: "toolu_01DeclinedInTerminal0001",
     declined_before: "toolu_01DeclinedInOlderRecord1",
     stopped_before_run: "toolu_01StoppedBeforeRun000001",
@@ -179,13 +188,15 @@ defmodule FermixTestSupport.TerminalSession do
   @doc """
   Has the holder hold a request of that session for the calling process, call `call` of
   `tool` with `input`, and gives the ID of its card. The session's record is in the turn of
-  its one prompt, or in that of the prompt `ctx` has as `:prompt`.
+  its one prompt, or in that of the prompt `ctx` has as `:prompt`. What Claude Code suggests
+  with the request is what `ctx` has as `:suggested`.
   """
   @spec ask!(map(), String.t(), String.t(), map()) :: String.t()
   def ask!(ctx, call, tool \\ "Bash", input) when is_binary(call) and is_map(input) do
     on = [store: ctx.store, enabled?: fn -> true end]
     {:ok, session} = TerminalRequests.session("claude", ctx.native_id, on)
-    {:ok, event} = Approvals.terminal_card(tool, input, %{dir: ctx.folder, home: "/home"})
+    place = %{dir: ctx.folder, home: "/home"}
+    {:ok, event, _} = Approvals.terminal_card(tool, input, ctx[:suggested], place)
 
     {:ok, id} =
       TerminalRequests.hold(ctx.holder, %{
@@ -215,11 +226,15 @@ defmodule FermixTestSupport.TerminalSession do
       "context_window" => %{"context_window_size" => 1_000_000},
       "hook_event_name" => "PermissionRequest",
       "tool_name" => tool,
-      "tool_input" => input,
-      "permission_suggestions" => [suggested(tool)]
+      "tool_input" => input
     }
     |> Map.merge(server(tool))
+    |> Map.merge(suggestions(tool))
   end
+
+  # Claude Code suggests nothing with a question or with a plan, not even an empty list.
+  defp suggestions(tool) when tool in ["AskUserQuestion", "ExitPlanMode"], do: %{}
+  defp suggestions(tool), do: %{"permission_suggestions" => [suggested(tool)]}
 
   # Only a request for a connected server's tool names the server beside the tool.
   defp server("mcp__" <> named) do

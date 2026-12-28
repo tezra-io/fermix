@@ -672,6 +672,8 @@ defmodule FermixCore.Coding.HistoryTest do
 
       assert said == %{
                "toolu_01DeniedByHook0000000000" => "failed",
+               "toolu_01QuestionDenied00000001" => "failed",
+               "toolu_01PlanDenied000000000001" => "failed",
                "toolu_01DeclinedInTerminal0001" => "declined",
                "toolu_01StoppedBeforeRun000001" => "stopped",
                "toolu_01StoppedDuringRun000001" => "stopped",

@@ -5791,6 +5791,9 @@
           "answer": {
             "enum": [
               "allow_once",
+              "allow_session",
+              "save_rule",
+              "submit",
               "deny"
             ]
           },
