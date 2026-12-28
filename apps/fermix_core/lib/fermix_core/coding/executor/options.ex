@@ -465,7 +465,7 @@ defmodule FermixCore.Coding.Executor.Options do
     else
       source = Watcher.source(%{vendor: t.agent}, vendor_opts(s))
       session = %{t | native_id: t.native_id || t[:fork_of]}
-      Map.put(t, :inherited, picked(ObservedPolicy.known(source, session, :warning)))
+      Map.put(t, :inherited, ObservedPolicy.known(source, session, :warning))
     end
   end
 

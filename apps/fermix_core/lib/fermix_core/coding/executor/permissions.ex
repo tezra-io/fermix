@@ -62,12 +62,28 @@ defmodule FermixCore.Coding.Executor.Permissions do
     }
   end
 
-  @doc "`values` where they are one of the choices here, and nil where they are none."
+  @doc """
+  The choice here that is what another app runs a session with
+  (`ObservedPolicy`), nil where none is or it is not known. A choice says nothing
+  of the network, which Codex takes from its owner's settings: one that would
+  bring it where that app is not known to have it is another choice.
+  """
   @spec offered(String.t(), map(), map() | nil) :: map() | nil
-  def offered(agent, host, values) when is_binary(agent) and is_map(host) do
+  def offered(agent, host, nil) when is_binary(agent) and is_map(host), do: nil
+
+  def offered(agent, host, ran) when is_binary(agent) and is_map(host) and is_map(ran) do
     choices = choices(agent, host, reported(agent, host.config))
-    Enum.find(choices, &(&1 == values))
+
+    Enum.find(choices, fn choice ->
+      choice != %{} and choice == Map.take(ran, Map.keys(choice)) and
+        (ran["network"] == true or not networked?(choice, host.config))
+    end)
   end
+
+  defp networked?(%{"sandbox" => "workspace-write"}, config),
+    do: get_in(config, ["sandbox_workspace_write", "network_access"]) == true
+
+  defp networked?(_choice, _config), do: false
 
   @doc """
   What another app runs a session with (`ObservedPolicy`), in the words the

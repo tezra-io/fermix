@@ -475,6 +475,31 @@ defmodule FermixCore.Coding.OptionsTest do
     assert {:ok, %{driver: "codex"}, _host, _login} = Options.prepare(fork, send, s)
   end
 
+  # The network comes from the owner's Codex settings, never from the choice, so
+  # a choice of the same name can give a session more than its terminal did.
+  test "a Codex session is never started on a network its terminal did not have", ctx do
+    s = terminal(ctx.scope)
+    settings = &adjusted(s, %{config: %{"sandbox_workspace_write" => %{"network_access" => &1}}})
+
+    starts_on = fn s, ran ->
+      {req, _t, _file} = terminal_ran(ctx, s, "codex", ran)
+      assert {:ok, view} = Options.describe(s, req)
+      if choice = selected_choice(view), do: choice.label
+    end
+
+    for unlike <- [%{network_access: false}, %{}] do
+      ran = {"workspace-write", "on-request", unlike}
+      assert starts_on.(settings.(true), ran) == nil
+      assert starts_on.(settings.(false), ran) == "Workspace write · You"
+    end
+
+    ran = {"workspace-write", "on-request", %{network_access: true}}
+    assert starts_on.(settings.(true), ran) == "Workspace write · You"
+    assert starts_on.(settings.(false), ran) == "Workspace write · You"
+    # Read-only never has it, whatever the settings say of a workspace.
+    assert starts_on.(settings.(true), {"read-only", "on-request", %{}}) == "Read-only · You"
+  end
+
   test "what a terminal ran a session with that Code does not offer is the owner's to choose",
        ctx do
     s = terminal(ctx.scope)
@@ -568,10 +593,13 @@ defmodule FermixCore.Coding.OptionsTest do
   end
 
   # Codex names a record's type before what it holds, which no map keeps.
-  defp session_rows("codex", _id, cwd, {access, approval}) do
+  defp session_rows("codex", id, cwd, {access, approval}),
+    do: session_rows("codex", id, cwd, {access, approval, %{}})
+
+  defp session_rows("codex", _id, cwd, {access, approval, more}) do
     began = %{type: "task_started", turn_id: "t1"}
     context = %{turn_id: "t1", cwd: cwd, approval_policy: approval, approvals_reviewer: "user"}
-    context = Map.put(context, :sandbox_policy, %{type: access})
+    context = Map.put(context, :sandbox_policy, Map.put(more, :type, access))
 
     for {type, held} <- [{"event_msg", began}, {"turn_context", context}],
         do: ~s({"type":"#{type}","payload":#{Jason.encode!(held)}}\n)
