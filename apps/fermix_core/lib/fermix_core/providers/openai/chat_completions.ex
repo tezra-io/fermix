@@ -266,11 +266,11 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
   # withheld (`ProviderTelemetry.log_body/3`). An answer without `usage` is
   # one this adapter cannot read, as much as one without choices.
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}, ctx) do
-    case body do
-      %{"choices" => [_ | _], "usage" => _usage} ->
-        build_turn(body, ctx.model, ctx.prior_messages, ctx.capabilities)
-
-      _ ->
+    with %{"choices" => [_ | _], "usage" => _usage} <- body,
+         {:ok, turn} <- build_turn(body, ctx.model, ctx.prior_messages, ctx.capabilities) do
+      {:ok, turn}
+    else
+      _unread ->
         shown = ProviderTelemetry.log_body(body, ctx.correlation[:agent], :unexpected_response)
         Logger.error("Unexpected #{ctx.provider} Chat Completions response: 200 - #{shown}")
         {:error, "Unexpected response format"}
@@ -334,28 +334,53 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
          capabilities
        ) do
     message = choice["message"]
-    raw_tool_calls = message["tool_calls"] || []
-    normalized = Enum.map(raw_tool_calls, &normalize_tool_call/1)
-    assistant_message = build_assistant_message(message, raw_tool_calls)
 
-    # A refusal keeps the vendor's own words (`Adapter.provider_turn`).
-    refusal =
-      if is_binary(message["refusal"]) and message["refusal"] != "", do: message["refusal"]
+    with {:ok, text} <- answer_text(message["content"]) do
+      raw_tool_calls = message["tool_calls"] || []
+      normalized = Enum.map(raw_tool_calls, &normalize_tool_call/1)
+      assistant_message = build_assistant_message(message, raw_tool_calls)
 
-    {:ok,
-     %{
-       content: message["content"] || "",
-       tool_calls: normalized,
-       provider_state: %{
-         messages: prior_messages,
-         assistant: assistant_message,
-         capabilities: capabilities
-       },
-       usage: usage_map(usage),
-       model: body["model"] || choice["model"] || model
-     }
-     |> maybe_put(:refusal, refusal)}
+      # A refusal keeps the vendor's own words (`Adapter.provider_turn`).
+      refusal =
+        if is_binary(message["refusal"]) and message["refusal"] != "", do: message["refusal"]
+
+      {:ok,
+       %{
+         content: text,
+         tool_calls: normalized,
+         provider_state: %{
+           messages: prior_messages,
+           assistant: assistant_message,
+           capabilities: capabilities
+         },
+         usage: usage_map(usage),
+         model: body["model"] || choice["model"] || model
+       }
+       |> maybe_put(:refusal, refusal)}
+    end
   end
+
+  # The answer's text, which `Adapter.provider_turn` holds a string. Mistral's
+  # own API sends `content` as a list of parts: its reasoning (`thinking`)
+  # before the answer (`text`), and citation markers (`reference`) between the
+  # answer's text parts. The answer is the text parts, joined; the reasoning and
+  # the markers are no part of it. Content of any other shape is no answer this
+  # adapter reads (`:error`, the unexpected-response error).
+  defp answer_text(nil), do: {:ok, ""}
+  defp answer_text(text) when is_binary(text), do: {:ok, text}
+
+  defp answer_text(parts) when is_list(parts) do
+    if Enum.all?(parts, &answer_part?/1),
+      do: {:ok, Enum.join(for(%{"type" => "text", "text" => text} <- parts, do: text))},
+      else: :error
+  end
+
+  defp answer_text(_content), do: :error
+
+  defp answer_part?(%{"type" => "text", "text" => text}), do: is_binary(text)
+  defp answer_part?(%{"type" => "thinking"}), do: true
+  defp answer_part?(%{"type" => "reference"}), do: true
+  defp answer_part?(_part), do: false
 
   # `prompt_tokens_details.cached_tokens` is the cache-READ subset of
   # `prompt_tokens`, so it rides ALONGSIDE the totals rather than being

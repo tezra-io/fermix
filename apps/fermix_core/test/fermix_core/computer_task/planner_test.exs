@@ -306,7 +306,7 @@ defmodule FermixCore.ComputerTask.PlannerTest do
       end
     end
 
-    test "an answer of any other shape stops before input, and nothing raises" do
+    test "content of any other shape is a provider error before input, and nothing raises" do
       for content <- [
             42,
             %{"text" => good_answer()},
@@ -315,16 +315,24 @@ defmodule FermixCore.ComputerTask.PlannerTest do
           ] do
         route = route(:openrouter_qwen_4_35b, json(chat_body(%{"content" => content})))
 
-        assert {{:stop, :planner_failed, :malformed_answer, []}, _attempt} =
-                 plan("Expand Layout, then turn on Grid.", route),
-               inspect(content)
+        capture_log(fn ->
+          assert {{:stop, :planner_failed, :provider_error, []}, %{usage: nil}} =
+                   plan("Expand Layout, then turn on Grid.", route),
+                 inspect(content)
+        end)
       end
     end
 
-    test "content sent as a list of text parts is read as their text, joined" do
+    test "content sent as parts is read as its text parts, joined, and its reasoning is not" do
       {head, tail} = String.split_at(good_answer(), 20)
-      parts = [%{"type" => "text", "text" => head}, %{"type" => "text", "text" => tail}]
-      route = route(:openrouter_qwen_4_35b, json(chat_body(%{"content" => parts})))
+
+      parts = [
+        %{"type" => "thinking", "thinking" => [%{"type" => "text", "text" => "Layout first."}]},
+        %{"type" => "text", "text" => head},
+        %{"type" => "text", "text" => tail}
+      ]
+
+      route = route(:mistral_5_flash, json(chat_body(%{"content" => parts})))
 
       assert {{:ok, %Plan{goals: [%{id: 1, state: :expanded}, %{id: 2, state: :on}]}}, _} =
                plan("Expand Layout, then turn on Grid.", route)

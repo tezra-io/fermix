@@ -357,14 +357,7 @@ defmodule FermixCore.ComputerTask.Planner do
     do: failed(:output_budget)
 
   defp answer({:ok, %{content: content}}) when is_binary(content), do: parse(content)
-  defp answer({:ok, %{content: [_ | _] = parts}}), do: parts |> text_parts() |> parse()
   defp answer(_unread), do: failed(:malformed_answer)
-
-  # Content some providers send as a list of text parts: their text, joined.
-  defp text_parts(parts) do
-    texts = for %{"type" => "text", "text" => text} when is_binary(text) <- parts, do: text
-    if length(texts) == length(parts), do: Enum.join(texts), else: nil
-  end
 
   defp parse(content) when is_binary(content) do
     case Jason.decode(content) do
@@ -376,8 +369,6 @@ defmodule FermixCore.ComputerTask.Planner do
         failed(:malformed_answer)
     end
   end
-
-  defp parse(nil), do: failed(:malformed_answer)
 
   defp read_answer([], stop) when is_map_key(@model_stops, stop),
     do: {:stop, :model_stop, Map.fetch!(@model_stops, stop), []}

@@ -948,6 +948,53 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletionsTest do
     end
   end
 
+  describe "chat/3 — content sent as a list of parts" do
+    defp parts_chat(content) do
+      body =
+        put_in(text_response_body(), ["choices", Access.at(0), "message", "content"], content)
+
+      Req.Test.stub(__MODULE__, &Req.Test.json(&1, body))
+
+      ChatCompletions.chat([%{role: "user", content: "Hi"}], [],
+        api_key: "sk-test",
+        provider: :mistral,
+        model: "mistral-5-flash",
+        base_url: "https://api.mistral.ai/v1",
+        agent: "main",
+        req_options: [plug: {Req.Test, __MODULE__}]
+      )
+    end
+
+    test "the answer is the text parts, joined; reasoning and citation markers are no part of it" do
+      content = [
+        %{
+          "type" => "thinking",
+          "thinking" => [%{"type" => "text", "text" => "The owner greets me back."}]
+        },
+        %{"type" => "text", "text" => "Hi "},
+        %{"type" => "reference", "reference_ids" => [0]},
+        %{"type" => "text", "text" => "there"}
+      ]
+
+      assert {:ok, turn} = parts_chat(content)
+      assert turn.content == "Hi there"
+      assert {:ok, %{content: ""}} = parts_chat([])
+    end
+
+    test "a part of any other kind is the unexpected-response error, logged, and nothing raises" do
+      for content <- [
+            [%{"type" => "text", "text" => "Hi"}, %{"type" => "image_url", "image_url" => %{}}],
+            [%{"type" => "text", "text" => 42}],
+            42
+          ] do
+        {result, log} = ExUnit.CaptureLog.with_log(fn -> parts_chat(content) end)
+
+        assert result == {:error, "Unexpected response format"}, inspect(content)
+        assert log =~ "Unexpected mistral Chat Completions response: 200 -"
+      end
+    end
+  end
+
   describe "chat/3 — context overflow" do
     defp overflow_chat(respond) do
       Req.Test.stub(__MODULE__, respond)
