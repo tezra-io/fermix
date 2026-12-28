@@ -27,60 +27,15 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
   alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
+  alias FermixTestSupport.AppSettings
 
   setup do
+    :ok = AppSettings.restore_on_exit()
     fermix_home = System.get_env("FERMIX_HOME")
-    personalization = Application.get_env(:fermix_core, :personalization, [])
-    agent = Application.get_env(:fermix_core, :agent, [])
-    jobs = Application.get_env(:fermix_core, :jobs, [])
-    compaction = Application.get_env(:fermix_core, :compaction, [])
-    network = Application.get_env(:fermix_core, :network, [])
-    harness = Application.get_env(:fermix_core, :harness, [])
-    skill_curation = Application.get_env(:fermix_core, :skill_curation, [])
-    open_loops = Application.get_env(:fermix_core, :open_loops, [])
-    memory = Application.get_env(:fermix_core, :memory, [])
-    realtime = Application.get_env(:fermix_core, :realtime, [])
-    computer_use = Application.get_env(:fermix_core, :computer_use, [])
-    transcription = Application.get_env(:fermix_core, :transcription, [])
-    meetings = Application.get_env(:fermix_core, :meetings, [])
-    tools = Application.get_env(:fermix_core, :tools, [])
-    plugins = Application.get_env(:fermix_core, :plugins, [])
-    oauth = Application.get_env(:fermix_core, :oauth, %{})
-    sandbox = Application.get_env(:fermix_core, :sandbox)
-    mcp_servers = Application.get_env(:fermix_core, :mcp_servers, [])
-    secret_writer = Application.get_env(:fermix_core, :secret_writer)
-    mobile = Application.get_env(:fermix_channels, :mobile, [])
-    engine = Application.fetch_env(:fermix_core, :engine)
-    snapshots = Application.fetch_env(:fermix_core, :snapshots)
-    trace_retention = Application.fetch_env(:fermix_core, :trace_retention)
-
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
 
     on_exit(fn ->
-      Application.put_env(:fermix_core, :personalization, personalization)
-      Application.put_env(:fermix_core, :agent, agent)
-      Application.put_env(:fermix_core, :jobs, jobs)
-      Application.put_env(:fermix_core, :compaction, compaction)
-      Application.put_env(:fermix_core, :network, network)
-      Application.put_env(:fermix_core, :harness, harness)
-      Application.put_env(:fermix_core, :skill_curation, skill_curation)
-      Application.put_env(:fermix_core, :open_loops, open_loops)
-      Application.put_env(:fermix_core, :memory, memory)
-      Application.put_env(:fermix_core, :realtime, realtime)
-      Application.put_env(:fermix_core, :computer_use, computer_use)
-      Application.put_env(:fermix_core, :transcription, transcription)
-      Application.put_env(:fermix_core, :meetings, meetings)
-      Application.put_env(:fermix_core, :tools, tools)
-      Application.put_env(:fermix_core, :plugins, plugins)
-      Application.put_env(:fermix_core, :oauth, oauth)
-      restore_sandbox(sandbox)
-      Application.put_env(:fermix_core, :mcp_servers, mcp_servers)
-      restore_secret_writer(secret_writer)
-      Application.put_env(:fermix_channels, :mobile, mobile)
-      restore_engine(engine)
-      restore_snapshots(snapshots)
-      restore_trace_retention(trace_retention)
       FermixTestSupport.SecretWriterStub.reset()
 
       case fermix_home do
@@ -91,20 +46,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
     :ok
   end
-
-  defp restore_sandbox(nil), do: Application.delete_env(:fermix_core, :sandbox)
-  defp restore_sandbox(value), do: Application.put_env(:fermix_core, :sandbox, value)
-  defp restore_secret_writer(nil), do: Application.delete_env(:fermix_core, :secret_writer)
-  defp restore_secret_writer(value), do: Application.put_env(:fermix_core, :secret_writer, value)
-  defp restore_engine({:ok, value}), do: Application.put_env(:fermix_core, :engine, value)
-  defp restore_engine(:error), do: Application.delete_env(:fermix_core, :engine)
-  defp restore_snapshots({:ok, value}), do: Application.put_env(:fermix_core, :snapshots, value)
-  defp restore_snapshots(:error), do: Application.delete_env(:fermix_core, :snapshots)
-
-  defp restore_trace_retention({:ok, value}),
-    do: Application.put_env(:fermix_core, :trace_retention, value)
-
-  defp restore_trace_retention(:error), do: Application.delete_env(:fermix_core, :trace_retention)
 
   # Captures the opts each keyring read receives so the apply_snapshot/2 →
   # SecretStore → SecretWriter → CommandRunner threading is observable.

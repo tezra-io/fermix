@@ -7,9 +7,12 @@ defmodule Fermix.CLI.AuthCommandTest do
   alias FermixCore.Auth.Store
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.Wizard
+  alias FermixTestSupport.AppSettings
   alias FermixTestSupport.FakeDaemonSocket
 
   setup do
+    # A login or a logout saves the route it leaves.
+    :ok = AppSettings.restore_on_exit()
     dir = Path.join(System.tmp_dir!(), "fermix_auth_cli_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     prior = System.get_env("FERMIX_HOME")
@@ -587,14 +590,8 @@ defmodule Fermix.CLI.AuthCommandTest do
   describe "in the tree-less CLI world" do
     setup do
       providers = Application.get_env(:fermix_core, :providers, [])
-      writer = Application.get_env(:fermix_core, :secret_writer)
       FermixTestSupport.SecretWriterStub.reset()
-
-      on_exit(fn ->
-        Application.put_env(:fermix_core, :providers, providers)
-        restore_secret_writer(writer)
-        FermixTestSupport.SecretWriterStub.reset()
-      end)
+      on_exit(&FermixTestSupport.SecretWriterStub.reset/0)
 
       # The home keeps one provider key in the keychain, stored the way the
       # daemon stores one and read back when the verb's VM started.
@@ -793,9 +790,6 @@ defmodule Fermix.CLI.AuthCommandTest do
     |> Keyword.get(provider, [])
     |> Keyword.get(:auth_mode)
   end
-
-  defp restore_secret_writer(nil), do: Application.delete_env(:fermix_core, :secret_writer)
-  defp restore_secret_writer(value), do: Application.put_env(:fermix_core, :secret_writer, value)
 
   defp kept_model(:openai_codex, []), do: {:ok, %{model: "gpt-plan-one", changed?: false}}
 
