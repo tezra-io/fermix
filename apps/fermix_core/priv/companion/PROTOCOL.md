@@ -2943,7 +2943,9 @@ computer drops it: read the options again after one.
 Saving `coding_permission` updates only that agent's future default on that
 host.
 An existing session keeps its effective policy. A question that permits
-multiple selections accepts an array of unique option IDs.
+multiple selections accepts an array of unique option IDs. Where a field has
+`free_text`, a reply that the owner typed goes as one string, in place of an
+option's ID or of that array.
 
 The `binding` in `coding_options` includes computer and binding revision,
 agent, folder and grant revision and, on resume, task and revision. Show a single Permissions control. Each `permission_fields`
