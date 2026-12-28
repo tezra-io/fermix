@@ -466,7 +466,7 @@ defmodule FermixCore.Coding.Protocol do
       "This change cannot be shown here, such as a submodule or a link. Check it on that computer.",
     "expired_blob" => "This preview expired. Open the file again.",
     "wrong_digest" => "This file is not the one the preview opened. Open it again.",
-    "output_changed" => "This output changed since it was opened. Open it again.",
+    "output_changed" => "This step changed since it was opened. Open it again.",
     "item_too_large" =>
       "This history item is too large to show here. Open the session on that computer.",
     "spec_too_large" => "This specification is too large to approve here. Shorten it first.",

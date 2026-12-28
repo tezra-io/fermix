@@ -7,6 +7,8 @@ defmodule FermixCoding.Calls do
   outside, so no path above the folder leaves the computer. History and
   the live view both describe a call through this module.
   """
+  alias FermixCoding.FileName
+  alias FermixCoding.Text
 
   @max_bytes 160
   @categories ~w(run edit read search web mcp plan subagent other)
@@ -73,11 +75,15 @@ defmodule FermixCoding.Calls do
 
   defp claude_call(_, _, _), do: {"other", nil}
 
-  @doc "A Codex thread item that is a call. Any other item has no words."
-  @spec codex(map(), String.t() | nil) :: %{String.t() => String.t()}
+  @doc """
+  A Codex thread item that is a call. Any other item has no words. A command
+  that only reads files says how many (`count`), as each of Claude's reads
+  names its one.
+  """
+  @spec codex(map(), String.t() | nil) :: %{String.t() => String.t() | pos_integer()}
   def codex(%{"type" => "commandExecution"} = item, dir) do
     {category, subject} = command(item["commandActions"], item["command"], dir)
-    words(category, subject)
+    category |> words(subject) |> counted(category, item["commandActions"])
   end
 
   def codex(%{"type" => "fileChange", "changes" => changes}, dir) when is_list(changes) do
@@ -120,6 +126,15 @@ defmodule FermixCoding.Calls do
 
   defp command(_, _, _), do: {"run", nil}
 
+  defp counted(step, "read", actions) do
+    case for %{"path" => path} when is_binary(path) <- actions, uniq: true, do: path do
+      [] -> step
+      paths -> Map.put(step, "count", length(paths))
+    end
+  end
+
+  defp counted(step, _category, _actions), do: step
+
   defp words({"mcp", server}, subject) do
     case limit(server) do
       nil -> words("mcp", subject)
@@ -134,33 +149,11 @@ defmodule FermixCoding.Calls do
     end
   end
 
-  # A path inside the session folder is named from it; any other path by
-  # its last name only. A relative path is taken as already inside unless
-  # it climbs out or starts at a home (`~`). An absolute path is read with
-  # its `..` resolved, as text: the file system is never asked.
-  defp named(path, dir) when is_binary(path) and path != "" do
-    cond do
-      Path.type(path) != :absolute -> inside(path)
-      is_binary(dir) -> under(Path.expand(path), Path.expand(dir))
-      true -> Path.basename(path)
-    end
-  end
+  defp named(path, dir) when is_binary(path) and path != "", do: FileName.named(path, dir)
 
   defp named(_, _), do: nil
 
   defp joined(names), do: names |> Enum.reject(&is_nil/1) |> Enum.join(", ")
-
-  defp under(path, dir) do
-    if String.starts_with?(path, String.trim_trailing(dir, "/") <> "/"),
-      do: Path.relative_to(path, dir),
-      else: Path.basename(path)
-  end
-
-  defp inside("~" <> _ = path), do: Path.basename(path)
-
-  defp inside(path) do
-    if ".." in Path.split(path), do: Path.basename(path), else: path
-  end
 
   defp host(url) when is_binary(url) do
     case URI.parse(url) do
@@ -180,20 +173,8 @@ defmodule FermixCoding.Calls do
   @spec limit(term()) :: String.t() | nil
   def limit(text) when is_binary(text) do
     text = String.trim(text)
-
-    cond do
-      text == "" -> nil
-      byte_size(text) <= @max_bytes -> text
-      true -> cut(text)
-    end
+    if text != "", do: Text.cut(text, @max_bytes)
   end
 
   def limit(_), do: nil
-
-  defp cut(text) do
-    case :unicode.characters_to_binary(binary_part(text, 0, @max_bytes)) do
-      valid when is_binary(valid) -> :binary.copy(valid)
-      {_, valid, _} -> :binary.copy(valid)
-    end
-  end
 end

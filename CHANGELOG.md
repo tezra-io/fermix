@@ -94,6 +94,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sign-in and model. A session from before the update has a recap once it works
   again.
 
+- **See what an edit changed, in Code.** A step that edits a file now names
+  each file, how many lines it added and removed, and its first changed lines,
+  while the turn runs and in the session's history, on a phone too. **View
+  more** opens the rest of what that step changed, not the whole file. A file
+  that can hold secrets, such as `.env`, or that lies in a hidden folder shows
+  its name and totals only; its lines stay on the computer. A file changed by
+  a shell command shows no lines. It needs an app that draws it.
+
 ### Changed
 
 - **Claude Code and Codex are called coding harnesses.** What Fermix called a

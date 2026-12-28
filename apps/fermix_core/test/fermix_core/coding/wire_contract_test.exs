@@ -92,7 +92,9 @@ defmodule FermixCore.Coding.WireContractTest do
     "r81" => "coding_open_result",
     "r82" => "coding_changes_result",
     "r83" => "coding_open_result",
-    "r84" => "coding_open_result"
+    "r84" => "coding_open_result",
+    "r85" => "coding_history_result",
+    "r86" => "coding_live_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -178,7 +180,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 82
+    assert length(replies) == 84
 
     for frame <- replies do
       case frame do
@@ -460,7 +462,13 @@ defmodule FermixCore.Coding.WireContractTest do
         "type" => "user",
         "uuid" => "u-1",
         "session_id" => session,
-        "message" => %{"content" => [ran]}
+        "message" => %{"content" => [ran]},
+        "tool_use_result" => %{
+          "type" => "create",
+          "filePath" => "/project/totals.py",
+          "content" => "import csv\n",
+          "structuredPatch" => []
+        }
       },
       Map.put(
         say.("a-3", %{"content" => [%{"type" => "text", "text" => "Rate limited"}]}),
@@ -520,6 +528,41 @@ defmodule FermixCore.Coding.WireContractTest do
 
     refute errors(%{"kind" => "edit", "seq" => 1}, "coding_live_item") == []
     refute errors(%{"kind" => "reply", "text" => "no place"}, "coding_live_item") == []
+  end
+
+  # The examples show an edit as the engine tells it: what a step carries of
+  # its change is bounded, and only history says how to open the rest.
+  test "the examples show what an edit changed, live and in history" do
+    changes = fn id ->
+      for %{"change" => change} <- reply(id)["result"]["items"], do: change
+    end
+
+    assert [%{"file_count" => 4, "files" => files} = change] = changes.("r85")
+    assert Enum.map(files, & &1["change"]) == ~w(modified renamed deleted modified)
+    assert for(f <- files, do: is_map_key(f, "file_id")) == for(f <- files, do: f["more"] == true)
+    assert %{"name" => ".env", "withheld" => true} = secret = List.last(files)
+    refute is_map_key(secret, "lines") or is_map_key(secret, "more")
+
+    live = changes.("r86")
+
+    assert [%{"lines" => apart}, %{"lines" => [_, cut], "more" => true}] =
+             Enum.flat_map(live, & &1["files"])
+
+    assert Enum.map(apart, & &1["k"]) == ~w(same added gap same added)
+    assert %{"cut" => true} = cut
+    refute inspect(live) =~ "file_id"
+
+    [first | _] = files
+    more = Map.update!(first, "lines", &(&1 ++ [%{"k" => "gap"}]))
+
+    for bad <- [
+          Map.put(change, "files", []),
+          Map.put(change, "files", List.duplicate(secret, 9)),
+          Map.put(change, "files", [more]),
+          Map.put(change, "files", [Map.put(first, "path", "/project/lib/orders.ex")]),
+          Map.put(change, "files", [%{first | "lines" => [%{"k" => "added", "text" => "x"}]}])
+        ],
+        do: refute(errors(bad, "coding_step_change") == [], inspect(bad))
   end
 
   # Each kind's fields are its own: an item holds to the contract only with
@@ -601,7 +644,15 @@ defmodule FermixCore.Coding.WireContractTest do
         "type" => "fileChange",
         "id" => "f1",
         "status" => "completed",
-        "changes" => [%{"path" => "/project/totals.py"}]
+        "changes" => [
+          %{
+            "path" => "/project/totals.py",
+            "kind" => %{"type" => "update", "move_path" => "/project/sums.py"},
+            "diff" => "@@ -4,2 +4,2 @@\n import csv\n-import re\n+#{String.duplicate("é", 90)}\n"
+          },
+          %{"path" => "/project/.env", "kind" => %{"type" => "add"}, "diff" => "A=1\n"},
+          %{"path" => "/project/a.bin", "kind" => %{"type" => "delete"}, "diff" => <<0>>}
+        ]
       },
       %{
         "type" => "mcpToolCall",

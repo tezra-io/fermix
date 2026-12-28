@@ -3228,9 +3228,10 @@ item `coding_history` gives for the same record: the same `kind`,
 `item_id`, `turn_ref` and fields, so an app can keep what it followed live
 once the turn ends. A live item can also carry `phase` and `seq`, a Claude
 call its `status` (below) and a Codex helper its `calls`, which history
-does not keep. Only history, and a tail, which reads it, carry an
-`output_id`, the handle to a step's output: on a Codex `command`, and on
-the `tool_result` that answers a Claude call. History
+does not keep. Only history, and a tail, which reads it, carry the
+handles: an `output_id`, to a step's output, on a Codex `command` and on
+the `tool_result` that answers a Claude call, and the `file_id` of a file
+in a step's `change` (*What an edit changed*). History
 shows each of the owner's messages as a `user` item. On `coding_live`, a
 Fermix turn's view shows the message that started the turn and each accepted
 steer as one, without an `item_id` (*Reading a session at work*), and a tail shows a message the owner
@@ -3314,7 +3315,8 @@ engines sent it on `coding_live` as `text`, at most 256), a file change
 `files`, the names of up to 32 of the files it changed, and a step that
 names one file, such as an edit or a read, that file's name in `files`
 and `count` 1. A phone receives `count` and neither `command` nor
-`files`. Every live item of a turn carries the turn's `turn_ref`. A `gap`
+`files`. A Codex command that only reads files carries `count` too, on
+every client: how many files it read. Every live item of a turn carries the turn's `turn_ref`. A `gap`
 comes on `coding_live` as in history, in the place of an item too large
 to keep, with `reason` `item_too_large` and that item's `item_id` and
 `turn_ref`. An API error during a Claude turn is a `warning` item with
@@ -3343,6 +3345,46 @@ folder above the session's is named for it. The phone receives no
 live and in history, from either agent, and is not a call. It stands for
 the summary the agent carries forward, which Claude Code writes in the
 owner's voice: that summary is never a `user` item and never opens a turn.
+
+**What an edit changed.** The step that ends an edit well carries
+`change`, live and in history alike, on a phone as on a desktop: a Claude
+edit's `tool_result`, and a Codex `files` item once it is `completed`.
+
+```json
+{"file_count":2,"files":[
+  {"file_id":"…","name":"lib/orders.ex","change":"modified","added":4,"removed":1,"more":true,
+   "lines":[{"k":"same","old":41,"new":41,"text":"def total(order) do"},
+            {"k":"removed","old":42,"text":"  sum(order.lines)"},
+            {"k":"added","new":42,"text":"  order.lines"}]},
+  {"name":".env","change":"modified","added":1,"removed":1,"withheld":true}]}
+```
+
+`file_count` counts the step's files, and `files` holds the first 8. A
+file's `name` is from the session's folder, or its own name alone when it
+lies outside. `change` is `added`, `modified`, `deleted` or `renamed` (with
+`from`, its old name), as `coding_changed_files` says them: draw another as
+`modified`. `added` and `removed` count the lines of its whole change, and
+are absent for a file with no text.
+
+`lines` are the first lines of the change, for the first file that has any:
+at most 5, starting with the unchanged line before the first change. `k` is
+`same`, `removed`, `added`, or `gap` where lines between two places are left
+out; draw another as `same`. `old` and `new` number the line before and
+after the edit. `text` is at most 120 bytes, with `cut` when the line is
+longer.
+
+`more` is true when the file has changed lines that `lines` lacks, or one
+is cut. Its `file_id`, which only history and a tail give, opens the file's
+whole change: `coding_preview` with `view` `diff`, as for a file of the
+Changes list. A step followed live says `more` before it can be opened, so
+offer it once the item comes with its `file_id`. A change past 1 MiB has none.
+
+`withheld` marks a file whose lines stay on its computer: one of a name that
+`coding_files` never lists, such as `.env`, or under a folder of one,
+whether in the session's folder or outside it. Say so; nothing opens them.
+An edit that failed or was declined, a file changed by a shell command and an
+edit neither agent recorded lines for carry no `change`. It is what the step
+did, read from the agent's own record, so later edits leave it as it was.
 
 The agent's own checklist for a turn (Claude Code's todo list, Codex's
 turn plan) is a `checklist` item with `steps`, each `{text, state}` with
@@ -3442,7 +3484,10 @@ folder since gone) answers `invalid_directory`, and a page cursor sent as
 a `file_id` answers `invalid_reference`. Each entry carries `directory`
 and `size`; a directory's `size` is the computer's own figure for it, not
 its contents. `coding_preview` opens the named file, its unified diff
-against HEAD, or a history row’s `output_id` with `view = "output"`. A
+against HEAD, a history row’s `output_id` with `view = "output"`, or a file
+of a step’s `change` with `view = "diff"`, as that step changed it; the last
+two answer `output_changed` once the agent's record is no longer the one
+that was shown. A
 PNG or JPEG comes as its image, any text file as `text/plain`, an SVG
 included: show its source, never draw it. Any other file answers
 `unsupported_format`.

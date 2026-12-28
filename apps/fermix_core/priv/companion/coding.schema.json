@@ -1131,6 +1131,10 @@
               "type": "string",
               "minLength": 1,
               "x-max-bytes": 2048
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1
             }
           }
         },
@@ -1187,6 +1191,9 @@
             "count": {
               "type": "integer",
               "minimum": 0
+            },
+            "change": {
+              "$ref": "#/$defs/coding_step_change"
             }
           }
         },
@@ -1284,6 +1291,9 @@
               "type": "string",
               "minLength": 1,
               "x-max-bytes": 2048
+            },
+            "change": {
+              "$ref": "#/$defs/coding_step_change"
             }
           }
         },
@@ -1719,6 +1729,10 @@
               "type": "string",
               "minLength": 1,
               "x-max-bytes": 2048
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1
             }
           }
         },
@@ -1784,6 +1798,9 @@
             "count": {
               "type": "integer",
               "minimum": 0
+            },
+            "change": {
+              "$ref": "#/$defs/coding_step_change"
             }
           }
         },
@@ -1899,6 +1916,9 @@
               "type": "string",
               "minLength": 1,
               "x-max-bytes": 2048
+            },
+            "change": {
+              "$ref": "#/$defs/coding_step_change"
             }
           }
         },
@@ -2274,6 +2294,178 @@
                   ]
                 }
               ]
+            }
+          }
+        }
+      ]
+    },
+    "coding_step_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file_count",
+        "files"
+      ],
+      "properties": {
+        "file_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/coding_step_file"
+          }
+        }
+      }
+    },
+    "coding_step_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "change"
+      ],
+      "properties": {
+        "file_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,2048}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 1024
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 1024
+        },
+        "change": {
+          "enum": [
+            "added",
+            "modified",
+            "deleted",
+            "renamed"
+          ]
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "withheld": {
+          "const": true
+        },
+        "more": {
+          "const": true
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/coding_step_line"
+          }
+        }
+      }
+    },
+    "coding_step_line": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "k",
+            "old",
+            "new",
+            "text"
+          ],
+          "properties": {
+            "k": {
+              "const": "same"
+            },
+            "old": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "new": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "text": {
+              "type": "string",
+              "x-max-bytes": 120
+            },
+            "cut": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "k",
+            "old",
+            "text"
+          ],
+          "properties": {
+            "k": {
+              "const": "removed"
+            },
+            "old": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "text": {
+              "type": "string",
+              "x-max-bytes": 120
+            },
+            "cut": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "k",
+            "new",
+            "text"
+          ],
+          "properties": {
+            "k": {
+              "const": "added"
+            },
+            "new": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "text": {
+              "type": "string",
+              "x-max-bytes": 120
+            },
+            "cut": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "k"
+          ],
+          "properties": {
+            "k": {
+              "const": "gap"
             }
           }
         }

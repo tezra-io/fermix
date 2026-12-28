@@ -55,6 +55,13 @@ defmodule FermixCore.Coding.Executor.Preview do
          do: diff(s, t, id, ref)
   end
 
+  # A step's file is told by its agent's record of the step, never by the
+  # working file, which may have changed since.
+  defp diff(s, t, id, %{"position" => _, "file" => _}) do
+    with {:ok, ctx} <- Reference.context(s, t),
+         do: History.change(t, ctx, id, Keyword.get(s.opts, :vendor_opts, []))
+  end
+
   # A change list's deleted file has no working file: its diff removes
   # every line of the committed blob the list named while nothing is back
   # in its place. A renamed file compares with the committed blob it was.

@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.Executor.Files do
   @moduledoc "Read explicit checkout files on the executor. Never open a client-supplied path."
   require Logger
+  alias FermixCoding.FileName
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Reference
@@ -9,8 +10,6 @@ defmodule FermixCore.Coding.Executor.Files do
   alias FermixCore.Setup.ConfigStore
 
   @limit 4_194_304
-  @exclude ~w(node_modules _build .git .ssh .env .aws .claude .codex credentials.json id_rsa id_ed25519 auth.json)
-  @sensitive ~w(.pem .p12 .pfx .der .key .kdbx .sqlite .db .mobileprovision)
   @spec page(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def page(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
     # Fifty of the longest handles and escaped names fit a Code line.
@@ -19,7 +18,7 @@ defmodule FermixCore.Coding.Executor.Files do
     with {:ok, ctx} <- Reference.context(s, task),
          {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
          {:ok, entries} <- Folders.names(path),
-         names = entries |> Enum.filter(&visible?/1) |> order(),
+         names = entries |> Enum.filter(&FileName.visible?/1) |> order(),
          digest = sha256(:erlang.term_to_binary({dir, names})),
          {:ok, index} <- offset(ctx, digest, req["cursor"]) do
       items = entries(ctx, task, dir, Enum.slice(names, index, limit), s.opts)
@@ -200,7 +199,7 @@ defmodule FermixCore.Coding.Executor.Files do
     candidate = Path.join(dir, rel)
 
     with true <- Path.type(rel) == :relative and byte_size(rel) in 1..1024,
-         true <- Enum.all?(Path.split(rel), &visible?/1),
+         true <- FileName.visible?(rel),
          {:ok, ^candidate} <- PathPolicy.resolve_links(candidate),
          false <- protected?(candidate, opts),
          {:ok, stat} <- File.lstat(candidate, time: :posix),
@@ -229,14 +228,6 @@ defmodule FermixCore.Coding.Executor.Files do
     opts
     |> Keyword.put_new_lazy(:protected, fn -> PathPolicy.protected_paths(Config.current()) end)
     |> Keyword.put_new_lazy(:home, &ConfigStore.fermix_home/0)
-  end
-
-  @doc "Whether Code shows a file or folder of this name: no dot name, secret or excluded folder."
-  @spec visible?(String.t()) :: boolean()
-  def visible?(name) when is_binary(name) do
-    String.valid?(name) and byte_size(name) in 1..255 and not String.starts_with?(name, ".") and
-      not Regex.match?(~r/[\x00-\x1F\x7F]/, name) and String.downcase(name) not in @exclude and
-      String.downcase(Path.extname(name)) not in @sensitive
   end
 
   @doc """

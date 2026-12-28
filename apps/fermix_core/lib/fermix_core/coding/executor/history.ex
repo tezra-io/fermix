@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Executor.History do
   reads its own thread back. This interface has no launch or approval
   actions.
   """
+  alias FermixCoding.Change
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.CodexItems
   alias FermixCore.Coding.Executor.Files
@@ -112,11 +113,24 @@ defmodule FermixCore.Coding.Executor.History do
   @doc "Read again only the native record that advertised this output. Never splice a revised item."
   @spec output(map(), map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def output(task, ctx, id, opts)
+      when is_map(task) and is_map(ctx) and is_binary(id) and is_list(opts),
+      do: again(task, ctx, id, opts, "text/plain", fn row, _ref -> output_bytes(row) end)
+
+  @doc "The whole change of a file a step named, read again as `output/4` reads an output."
+  @spec change(map(), map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def change(task, ctx, id, opts)
       when is_map(task) and is_map(ctx) and is_binary(id) and is_list(opts) do
+    again(task, ctx, id, opts, "text/x-diff", fn
+      row, %{"file" => n} -> change_bytes(row, Enum.at(changed(task, row), n))
+      _row, _output -> nil
+    end)
+  end
+
+  defp again(task, ctx, id, opts, mime, read) do
     with {:ok, %{"position" => place, "item" => item, "sha" => hash} = ref} <-
            Reference.open(ctx, id),
          {:ok, row} <- native_row(Map.put(task, :helper, ref["helper"]), place, opts),
-         {^item, bytes} <- output_bytes(row),
+         {^item, bytes} <- read.(row, ref),
          ^hash <- Files.sha256(bytes) do
       {:ok,
        %{
@@ -124,7 +138,7 @@ defmodule FermixCore.Coding.Executor.History do
          native_id: task.native_id,
          sha256: hash,
          size: byte_size(bytes),
-         mime: "text/plain"
+         mime: mime
        }}
     else
       _ -> {:error, :output_changed}
@@ -322,16 +336,53 @@ defmodule FermixCore.Coding.Executor.History do
         do: row |> Items.claude(task.audience, place) |> Enum.map(&Protocol.worded/1),
         else: Items.codex(row, task.audience, place)
 
-    case {items, output_bytes(row)} do
-      {[entry], {item, bytes}} ->
-        shown = %{position: position, item: item, sha: Files.sha256(bytes), helper: task.helper}
-        id = Reference.issue(task.reference, shown)
-        if byte_size(id) <= 2048, do: [Map.put(entry, :output_id, id)], else: [entry]
+    case items do
+      [entry] ->
+        [entry |> output_handle(task, row, position) |> change_handles(task, row, position)]
 
       _ ->
         items
     end
   end
+
+  defp output_handle(entry, task, row, position) do
+    case handle(task, position, output_bytes(row), %{}) do
+      nil -> entry
+      id -> Map.put(entry, :output_id, id)
+    end
+  end
+
+  # A file a step shows only a part of opens whole. The step names its first
+  # files in their order (`Change.shown/1`).
+  defp change_handles(%{change: change} = entry, task, row, position) do
+    files =
+      for {{shown, file}, n} <- change.files |> Enum.zip(changed(task, row)) |> Enum.with_index() do
+        id = if shown[:more], do: handle(task, position, change_bytes(row, file), %{file: n})
+        if id, do: Map.put(shown, :file_id, id), else: shown
+      end
+
+    %{entry | change: %{change | files: files}}
+  end
+
+  defp change_handles(entry, _task, _row, _position), do: entry
+
+  # Names a part of a native record by where it is and what it said.
+  defp handle(_task, _position, nil, _part), do: nil
+
+  defp handle(task, position, {item, bytes}, part) do
+    said = %{position: position, item: item, sha: Files.sha256(bytes), helper: task.helper}
+    id = Reference.issue(task.reference, Map.merge(said, part))
+    if byte_size(id) <= 2048, do: id
+  end
+
+  defp changed(%{agent: "claude", cwd: dir}, row), do: Change.claude(row, dir)
+  defp changed(%{agent: "codex", cwd: dir}, item), do: Change.codex(item, dir)
+
+  defp change_bytes(_row, nil), do: nil
+  defp change_bytes(%{"type" => "fileChange", "id" => id}, file), do: text(id, Change.diff(file))
+
+  defp change_bytes(%{"message" => %{"content" => [%{"tool_use_id" => id}]}}, file),
+    do: text(id, Change.diff(file))
 
   defp output_bytes(%{"type" => "commandExecution", "id" => id, "aggregatedOutput" => bytes}),
     do: text(id, bytes)

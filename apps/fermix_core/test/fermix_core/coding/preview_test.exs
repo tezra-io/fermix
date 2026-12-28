@@ -6,7 +6,9 @@ defmodule FermixCore.Coding.PreviewTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Preview
+  alias FermixCore.Coding.Executor.Reference
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CatalogStub
@@ -271,6 +273,67 @@ defmodule FermixCore.Coding.PreviewTest do
 
     assert Preview.fetch(ctx.s, ctx.task, %{fetch | "offset" => 90_000}) ==
              {:error, :file_changed}
+  end
+
+  # What the step did stays readable once the file is another one, or gone.
+  test "a step's file opens as that step changed it, from the agent's own record", ctx do
+    old = Enum.map(1..4, &"-old #{&1}")
+    new = Enum.map(1..4, &"+new #{&1}")
+    ctx = edited(ctx, "docs/code.txt", old ++ new)
+    refute File.exists?(Path.join(ctx.dir, "docs/code.txt"))
+
+    assert %{files: [%{name: "docs/code.txt", more: true, file_id: id, lines: lines}]} =
+             change(ctx)
+
+    assert length(lines) == 5
+    fetch = opened(ctx, id, "diff")
+    assert {:ok, %{done: true, data: data}} = Preview.fetch(ctx.s, ctx.task, fetch)
+
+    assert Base.decode64!(data) ==
+             Enum.join(
+               ["--- a/docs/code.txt", "+++ b/docs/code.txt", "@@ -1,4 +1,4 @@"] ++ old ++ new,
+               "\n"
+             ) <>
+               "\n"
+
+    # It is no file of the folder's, and no output.
+    for view <- ["file", "output"],
+        do:
+          assert({:error, _} = Preview.open(ctx.s, ctx.task, %{"file_id" => id, "view" => view}))
+
+    rewritten = edited(ctx, "docs/code.txt", old)
+    asked = %{"file_id" => id, "view" => "diff"}
+    assert Preview.open(rewritten.s, rewritten.task, asked) == {:error, :output_changed}
+  end
+
+  # A Claude session whose one step gave `docs/code.txt` these lines.
+  defp edited(ctx, name, lines) do
+    id = "70000000-0000-4000-8000-000000000002"
+    config = Path.join(Path.dirname(ctx.dir), "claude")
+    file = Path.join([config, "projects/orders", id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(file))
+
+    row = %{
+      "type" => "user",
+      "uuid" => "u-1",
+      "sessionId" => id,
+      "message" => %{"content" => [%{"type" => "tool_result", "tool_use_id" => "e1"}]},
+      "toolUseResult" => %{
+        "filePath" => Path.join(ctx.dir, name),
+        "structuredPatch" => [%{"oldStart" => 1, "newStart" => 1, "lines" => lines}]
+      }
+    }
+
+    File.write!(file, Jason.encode!(row) <> "\n")
+    ctx = put_in(ctx.s.opts[:vendor_opts], claude_config_dir: config)
+    %{ctx | task: Map.merge(ctx.task, %{agent: "claude", native_id: id, source_path: file})}
+  end
+
+  defp change(ctx) do
+    assert {:ok, reference} = Reference.context(ctx.s, ctx.task)
+    opts = [reference: reference] ++ ctx.s.opts[:vendor_opts]
+    assert {:ok, %{items: [%{change: change}]}} = History.page(ctx.task, :phone, %{}, opts)
+    change
   end
 
   # `docs/code.txt` with `text` in the checkout's one commit.

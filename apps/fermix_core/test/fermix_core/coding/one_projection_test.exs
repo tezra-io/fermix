@@ -35,7 +35,10 @@ defmodule FermixCore.Coding.OneProjectionTest do
         use("h1", "Agent", %{"description" => "Find it", "subagent_type" => "Explore"})
       ]),
       assistant("a-5", [use("t1", "TodoWrite", %{"todos" => [todo("Fix", "in_progress")]})]),
-      user("u-1", [result("e1", false)], nil),
+      user("u-1", [result("e1", false)], %{
+        "filePath" => Path.join(ctx.root, "src/tip.ex"),
+        "structuredPatch" => [patch(~w(-a +b +c +d +e +f))]
+      }),
       user("u-2", [result("b1", true)], nil),
       user("u-3", [result("h1", false)], %{
         "status" => "completed",
@@ -69,7 +72,14 @@ defmodule FermixCore.Coding.OneProjectionTest do
         "non_execution_kind" => "user-rejected",
         "call_ended" => "stopped_during_run"
       }),
-      assistant("a-9", [%{"type" => "text", "text" => "Fixed."}])
+      assistant("a-9", [%{"type" => "text", "text" => "Fixed."}]),
+      assistant("a-10", [use("w1", "Write", %{"file_path" => Path.join(ctx.root, ".env")})]),
+      user("u-8", [result("w1", false)], %{
+        "type" => "create",
+        "filePath" => Path.join(ctx.root, ".env"),
+        "content" => "TOKEN=invented\n",
+        "structuredPatch" => []
+      })
     ]
 
     driver = %{Claude.new(%{"cwd" => ctx.root, "session_id" => @id}) | stage: :running}
@@ -97,7 +107,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
       native_id: @id,
       agent: "claude",
       source_path: file,
-      cwd: nil
+      cwd: ctx.root
     }
 
     for client <- [:desktop, :phone] do
@@ -105,6 +115,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
                History.page(task, client, %{}, claude_config_dir: ctx.root, reference: key())
 
       same!(live[client], items)
+      assert [%{lines: [_ | _], more: true}, %{withheld: true}] = edits(items)
     end
   end
 
@@ -115,7 +126,23 @@ defmodule FermixCore.Coding.OneProjectionTest do
       "command" => "/bin/zsh -lc 'mix test'"
     }
 
-    change = %{"type" => "fileChange", "id" => "f1", "changes" => [%{"path" => "/p/src/tip.ex"}]}
+    change = %{
+      "type" => "fileChange",
+      "id" => "f1",
+      "changes" => [
+        %{
+          "path" => Path.join(ctx.root, "src/tip.ex"),
+          "kind" => %{"type" => "update", "move_path" => nil},
+          "diff" => "@@ -1,1 +1,5 @@\n-a\n+b\n+c\n+d\n+e\n+f\n"
+        },
+        %{
+          "path" => Path.join(ctx.root, ".env"),
+          "kind" => %{"type" => "add"},
+          "diff" => "TOKEN=invented\n"
+        }
+      ]
+    }
+
     tool = %{"type" => "mcpToolCall", "id" => "x1", "server" => "docs", "tool" => "search"}
 
     helper = %{
@@ -175,26 +202,28 @@ defmodule FermixCore.Coding.OneProjectionTest do
     }
 
     opts = codex_history(ctx.root, %{"id" => "turn-1", "items" => [owner | done]})
-    task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
+    task = %{task_id: "t", native_id: "session", agent: "codex", cwd: ctx.root}
 
     for client <- [:desktop, :phone] do
       assert {:ok, %{items: items}} = History.page(task, client, %{}, opts)
       same!(live[client], items)
+      assert [%{lines: [_ | _], more: true}, %{withheld: true}] = edits(items)
     end
   end
 
   # Every history item but the owner's own words, which the live view shows
   # as they were sent and without an ID, is in the live view under its
   # kind and ID, in the order history gives, with history's fields. A helper's
-  # start and end are two history items under one ID and one live item.
+  # start and end are two history items under one ID and one live item. Only
+  # history has the handles that open a step's output and its changed files.
   defp same!(stream, history) do
     # How a streamed text grew stays in the view: a snapshot takes it out.
     shown =
       for item <- Enum.reverse(stream.items),
           item["kind"] not in @live_kinds,
-          do: Map.delete(item, "marks")
+          do: item |> Map.delete("marks") |> stringified()
 
-    heard = for item <- history, item.kind != "user", do: stringified(item)
+    heard = for item <- history, item.kind != "user", do: item |> unopened() |> stringified()
     keys = heard |> Enum.map(&{&1["kind"], &1["item_id"]}) |> Enum.uniq()
     assert Enum.map(shown, &{&1["kind"], &1["item_id"]}) == keys
 
@@ -211,8 +240,17 @@ defmodule FermixCore.Coding.OneProjectionTest do
     end
   end
 
+  defp unopened(%{change: %{files: files}} = item),
+    do: put_in(item.change.files, Enum.map(files, &Map.delete(&1, :file_id)))
+
+  defp unopened(item), do: item
+
+  defp edits(items), do: for(%{change: change} <- items, file <- change.files, do: file)
+  defp patch(lines), do: %{"oldStart" => 1, "newStart" => 1, "lines" => lines}
+
   defp key, do: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
 
+  # As the worker's pipe and an app's line carry it.
   defp stringified(item), do: item |> Jason.encode!() |> Jason.decode!()
 
   # What the live view keeps of a turn, as `Live` hands each item a driver

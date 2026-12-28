@@ -120,6 +120,31 @@ defmodule FermixCore.Coding.CodexHistoryTest do
     end
   end
 
+  test "a file a step shows in part opens whole from the thread, on a phone too", ctx do
+    ctx = put_in(ctx.task.cwd, "/work/orders")
+    text = Enum.map_join(1..9, &"line #{&1}\n")
+    step = wrote("f1", [{"/work/orders/short.txt", "one\n"}, {"/work/orders/long.txt", text}])
+    PagedCodex.write!(ctx.home, [{"turn-1", step}])
+
+    PagedCodex.write!(ctx.home, [{"turn-1", step} | for(n <- 1..60, do: {"turn-2", ran("d#{n}")})])
+
+    for client <- [:phone, :desktop] do
+      assert {:ok, items, _} = History.since(ctx.task, client, {0, nil}, ctx.opts)
+      assert %{change: %{file_count: 2, files: [short, long]}} = hd(items)
+      assert short.lines == [%{k: "added", new: 1, text: "one"}]
+      refute is_map_key(short, :file_id) or is_map_key(short, :more)
+      assert %{added: 9, removed: 0, more: true, file_id: id} = long
+      refute is_map_key(long, :lines)
+
+      assert {:ok, %{bytes: diff, mime: "text/x-diff"}} =
+               History.change(ctx.task, ctx.opts[:reference], id, ctx.opts)
+
+      assert diff ==
+               "--- a/long.txt\n+++ b/long.txt\n@@ -0,0 +1,9 @@\n" <>
+                 Enum.map_join(1..9, &"+line #{&1}\n")
+    end
+  end
+
   test "a helper's own thread is paged the same way, and its items have no turn", ctx do
     PagedCodex.write!(ctx.home, for(n <- 1..30, do: {"turn-1", ran("c#{n}")}))
     task = %{ctx.task | native_id: "parent"}
@@ -237,6 +262,14 @@ defmodule FermixCore.Coding.CodexHistoryTest do
   end
 
   defp reply(id), do: %{"type" => "agentMessage", "id" => id, "text" => "Twelve"}
+
+  defp wrote(id, files) do
+    changes =
+      for {path, text} <- files,
+          do: %{"path" => path, "kind" => %{"type" => "add"}, "diff" => text}
+
+    %{"type" => "fileChange", "id" => id, "status" => "completed", "changes" => changes}
+  end
 
   defp ran(id, output \\ nil) do
     %{

@@ -1658,6 +1658,14 @@ items at a time (`Executor.CodexItems`), never a turn at a time: one turn can
 hold thousands of items and tens of megabytes. Only a thread from before Codex
 kept items, which says so itself, is read in whole turns.
 
+What a step changed is read from the agent's own record of it, never from the
+working file: `FermixCoding.Change` turns Claude Code's patch and Codex's into
+one form, for the live view and for history. A step carries the totals and the
+first lines; history adds a handle to each file it shows only in part, which
+opens as a diff like a file of the Changes list (`Executor.History.change/4`).
+The lines of a file Code never lists (`FermixCoding.FileName`, the one rule for
+that) are dropped as the record is read. Fermix stores none of them.
+
 The agents of two sessions on one computer write to each other through the
 engine. Each session's CLI gets the two tools of `Executor.SessionTools`:
 Claude Code calls them through its driver, Codex at a listener on `127.0.0.1`

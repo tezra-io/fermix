@@ -112,12 +112,16 @@ defmodule FermixCoding.CallsTest do
     item = %{"type" => "commandExecution", "command" => "/bin/zsh -lc 'cat src/tip.py'"}
 
     assert Calls.codex(Map.put(item, "commandActions", read), @dir) ==
-             %{"category" => "read", "summary" => "src/tip.py"}
+             %{"category" => "read", "summary" => "src/tip.py", "count" => 1}
 
-    unnamed = read ++ [%{"type" => "read", "command" => "cat -", "path" => nil}]
+    # Each file is counted once, and one Codex could not name is not counted.
+    unnamed = [%{"type" => "read", "command" => "cat -", "path" => nil}]
+    two = [%{hd(read) | "path" => @dir <> "/src/tax.py"} | read ++ read ++ unnamed]
 
-    assert Calls.codex(Map.put(item, "commandActions", unnamed), @dir) ==
-             %{"category" => "read", "summary" => "src/tip.py"}
+    assert %{"category" => "read", "count" => 2} =
+             Calls.codex(Map.put(item, "commandActions", two), @dir)
+
+    assert Calls.codex(Map.put(item, "commandActions", unnamed), @dir) == %{"category" => "read"}
 
     search = [%{"type" => "search", "command" => "rg split", "query" => "split", "path" => nil}]
 

@@ -8,12 +8,14 @@ defmodule FermixCoding.Items do
   """
   alias FermixCoding.AttachedFiles
   alias FermixCoding.Calls
+  alias FermixCoding.Change
   alias FermixCoding.Checklist
   alias FermixCoding.Claude
   alias FermixCoding.Claude.PeerMessage
   alias FermixCoding.Codex
   alias FermixCoding.OwnerWords
   alias FermixCoding.SessionMessage
+  alias FermixCoding.Text
   alias FermixCoding.Wire
 
   # A message is shown whole. Its text is bounded only so that one item always
@@ -76,7 +78,7 @@ defmodule FermixCoding.Items do
     step = described(status(%{kind: "command"}, Codex.ended(item)), item, place)
 
     if is_binary(item["command"]),
-      do: [Map.put(step, :command, limit(Codex.shown_command(item["command"]), 2048))],
+      do: [Map.put(step, :command, Text.cut(Codex.shown_command(item["command"]), 2048))],
       else: [step]
   end
 
@@ -87,7 +89,7 @@ defmodule FermixCoding.Items do
 
     step = status(%{kind: "files", count: length(changes)}, item["status"])
     step = if names == [], do: step, else: Map.put(step, :files, names)
-    [described(step, item, place)]
+    [step |> described(item, place) |> changed(Change.codex(item, place[:dir]))]
   end
 
   # A helper's start and its end are two items under one ID, named for the
@@ -140,7 +142,8 @@ defmodule FermixCoding.Items do
 
   @doc """
   What a phone reads of an item: what kind of call ran, never its command,
-  files or words, and no reasoning summary or token count. Takes an item
+  files or words, and no reasoning summary or token count. What an edit
+  changed it reads as a desktop does (`FermixCoding.Change`). Takes an item
   with atom keys, as a page gives it, or string keys, as the live view keeps
   it.
   """
@@ -266,7 +269,7 @@ defmodule FermixCoding.Items do
          place
        ) do
     if typed_midway?(read),
-      do: content(read["prompt"], "user", Map.merge(place, of_row(row))),
+      do: content(read["prompt"], "user", of_row(row, place)),
       else: []
   end
 
@@ -295,7 +298,7 @@ defmodule FermixCoding.Items do
     if row["isMeta"] == true or row["isSidechain"] == true or row["isCompactSummary"] == true or
          synthetic?(row),
        do: [],
-       else: content(body, role, Map.merge(place, of_row(row)))
+       else: content(body, role, of_row(row, place))
   end
 
   defp claude_items(%{"type" => "system", "subtype" => "compact_boundary"}, _),
@@ -315,7 +318,10 @@ defmodule FermixCoding.Items do
   end
 
   # What a row says of every block in it.
-  defp of_row(row), do: %{at: time(row["timestamp"]), unfinished: unfinished(row)}
+  defp of_row(row, place) do
+    said = %{at: time(row["timestamp"]), unfinished: unfinished(row)}
+    place |> Map.merge(said) |> Map.put(:change, Change.claude(row, place[:dir]))
+  end
 
   defp api_error(row) do
     failure =
@@ -408,14 +414,15 @@ defmodule FermixCoding.Items do
       end
 
     words = Calls.claude(name, use["input"], place[:dir])
-    step = %{kind: kind, name: limit(name, 128)}
+    step = %{kind: kind, name: Text.cut(name, 128)}
     item = step |> call(use["id"]) |> said_as(words) |> Map.merge(facts(name, use["input"]))
     [item | checklist(name, use["input"])]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _, %{unfinished: word}) do
+  defp block(%{"type" => "tool_result"} = block, _, %{unfinished: word, change: files}) do
     status = if block["is_error"] == true, do: word, else: "completed"
-    [call(%{kind: "tool_result", status: status}, block["tool_use_id"])]
+    step = call(%{kind: "tool_result", status: status}, block["tool_use_id"])
+    [changed(step, files)]
   end
 
   defp block(_, _, _), do: []
@@ -507,8 +514,13 @@ defmodule FermixCoding.Items do
     do: Map.merge(step, Map.new(words, fn {key, value} -> {field(key), value} end))
 
   defp field("category"), do: :category
+  defp field("count"), do: :count
   defp field("summary"), do: :summary
   defp field("server"), do: :server
+
+  # What the step that ends an edit says it changed, live and in history.
+  defp changed(step, []), do: step
+  defp changed(step, files), do: Map.put(step, :change, Change.shown(files))
 
   # Calls made in one message answer in any order. A result names its call
   # as the live view's item_id does, so a client can pair the two.
@@ -520,7 +532,7 @@ defmodule FermixCoding.Items do
   # The desktop reads what a step ran or changed, as Codex's command
   # carries, and the file any other step names, such as a read.
   defp facts("Bash", %{"command" => command}) when is_binary(command),
-    do: %{command: limit(command, 2048)}
+    do: %{command: Text.cut(command, 2048)}
 
   defp facts("NotebookEdit", input), do: file(input, "notebook_path")
   defp facts(_, input), do: file(input, "file_path")
@@ -557,12 +569,12 @@ defmodule FermixCoding.Items do
   def whole(text) when is_binary(text) and byte_size(text) * 6 <= @json_bytes, do: {text, false}
 
   def whole(text) when is_binary(text) do
-    shown = limit(text, @text_bytes)
+    shown = Text.cut(text, @text_bytes)
 
     shown =
       if byte_size(Jason.encode!(shown)) <= @json_bytes,
         do: shown,
-        else: limit(shown, div(@json_bytes, 6))
+        else: Text.cut(shown, div(@json_bytes, 6))
 
     {shown, byte_size(shown) < byte_size(text)}
   end
@@ -583,18 +595,6 @@ defmodule FermixCoding.Items do
     else
       {shown, cut?} = whole(text)
       {shown, json, cut?}
-    end
-  end
-
-  defp limit(value, max) when byte_size(value) <= max, do: value
-
-  defp limit(value, max) do
-    prefix = binary_part(value, 0, max)
-
-    case :unicode.characters_to_binary(prefix) do
-      text when is_binary(text) -> :binary.copy(text)
-      {:incomplete, valid, _} -> :binary.copy(valid)
-      {:error, valid, _} -> :binary.copy(valid)
     end
   end
 

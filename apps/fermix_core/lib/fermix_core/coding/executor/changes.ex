@@ -22,6 +22,7 @@ defmodule FermixCore.Coding.Executor.Changes do
   the owner's apps their list changed.
   """
   require Logger
+  alias FermixCoding.FileName
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.ChangeReader
   alias FermixCore.Coding.Executor.Checkout
@@ -316,9 +317,7 @@ defmodule FermixCore.Coding.Executor.Changes do
   end
 
   defp listable(name) do
-    if name != "" and Enum.all?(Path.split(name), &Files.visible?/1) and
-         byte_size(Jason.encode!(name)) <= 1026,
-       do: name
+    if FileName.visible?(name) and byte_size(Jason.encode!(name)) <= 1026, do: name
   end
 
   # Only plain files are compared: a link or a submodule never is, and a
