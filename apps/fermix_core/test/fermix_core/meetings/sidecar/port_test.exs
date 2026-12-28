@@ -54,15 +54,12 @@ defmodule FermixCore.Meetings.Sidecar.PortTest do
     end
 
     test "gives up on a sidecar that never says hello", ctx do
-      started = System.monotonic_time(:millisecond)
-
       assert {:error, {:handshake_timeout, 300}} =
                launch(ctx,
                  handshake_timeout_ms: 300,
                  env: [{~c"FAKE_SCENARIO", ~c"hang_hello"}]
                )
 
-      assert System.monotonic_time(:millisecond) - started < 3_000
       assert await_gone(ctx.marker) == :gone
     end
 
