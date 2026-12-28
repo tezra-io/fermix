@@ -386,7 +386,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert [%{holder: "external", activity: "idle", restriction: nil}] = list(ctx, s)
   end
 
-  test "a turn runs in a folder where another app works in a session, and only it locks the folder",
+  test "a turn runs in a folder where another app works in a session, and so does another",
        ctx do
     s = %{ctx.source | vendor: "claude"}
     {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
@@ -421,17 +421,14 @@ defmodule FermixCore.Coding.CatalogTest do
     }
 
     begin = &MachineStore.operation({:turn, {:begin, &1}}, server: ctx.store)
-    review = {:config_review, {:pending, dir}}
     later = System.os_time(:second) + 60
     assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
-    assert {:ok, []} = MachineStore.operation(review, server: ctx.store)
     assert {:ok, {:new, _}} = begin.(claim)
 
     assert {:ok, %{thread_id: next, revision: rev}} = catalog(ctx, {:open, s, other})
     second = %{holder: next, expected_rev: rev, task_id: other, turn_id: "turn2"}
     second = Map.merge(second, %{generation: "lease2", request_id: "request2"})
-    assert {:error, {:workspace_locked, ^dir}} = begin.(Map.merge(claim, second))
-    assert {:error, :workspace_locked} = MachineStore.operation(review, server: ctx.store)
+    assert {:ok, {:new, _}} = begin.(Map.merge(claim, second))
   end
 
   test "a session Fermix keeps loaded stays Fermix's, whatever the live list or a read says",

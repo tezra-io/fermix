@@ -1,69 +1,152 @@
 defmodule FermixCore.Coding.Executor.ConfigReview do
   @moduledoc """
   The executor's half of the startup-file check: compare what a lost turn
-  left before the next launch in its folder, refuse that launch while a
-  check is pending, and show or accept the pending check for one approved
-  folder. It reaches the records only through `Harness.MachineStore`; the
+  left before the next launch in its folder, refuse that launch while the
+  folder's startup files hold a change nobody reviewed, and show or accept
+  such a change for one approved folder. Whoever else works in the folder is
+  no reason against a launch or a review. A rule an owner confirmed is no
+  change to anyone there: whoever reads the files first takes it into every
+  open check. It reaches the records only through `Harness.MachineStore`; the
   records themselves are `Coding.Store.ConfigReview`.
+
+  What is compared are files on a disk others write to. A hook written between
+  the last look before a launch and the CLI's own read of it is met only at the
+  prompt, as one from outside Fermix is, and so is one written by the process of
+  a run whose engine died, after the next start recorded that run's end. A rule
+  saved in the instant between a read and its record can ask for one review too
+  many, never for one too few.
   """
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.ConfigReview, as: Records
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
-  @spec before_launch(map(), map()) :: :ok | {:error, term()}
-  def before_launch(s, %{root: root}) when is_map(s) and is_binary(root) do
-    with {:ok, [_ | _]} <- command(s, {:pending, root}),
-         {:ok, compared} <- compare(s.store, root),
-         {:ok, records} <- command(s, {:pending, root}) do
-      told(s, compared, Records.guard(records))
-    else
-      {:ok, []} -> :ok
+  @doc "Whether a turn, a rename or a session's copy may start in `root` (`check/2`)."
+  @spec before_launch(map(), String.t()) :: :ok | {:error, term()}
+  def before_launch(s, root) when is_map(s) and is_binary(root) do
+    case check(s.store, root) do
+      {:ok, :clear, _compared} -> :ok
+      {:ok, :changed, compared} -> told(s, compared, {:error, :vendor_config_changed})
       {:error, reason} -> {:error, reason}
     end
   end
 
   @doc """
-  Whether a copy of a session, which writes nothing, may start in `root`.
-  Whoever works there is no reason against it. A startup file is, while it
-  holds anything but what the owner reviewed: what a turn that is over left,
-  and what one still at work, or lost with its process not yet proven gone,
-  has made of it so far, which nobody compares before that turn ends.
+  Whether the startup files under `root` hold a change the owner does not know
+  of, with how many checks of lost turns were compared for it. A turn or a run
+  that is over may have left one, and one still at work, or lost with its
+  process not yet proven gone, may have made one so far, which nobody compares
+  before it ends. Whatever launches there, a Code turn or a chat's run, asks
+  first.
   """
-  @spec before_copy(map(), String.t()) :: :ok | {:error, term()}
-  def before_copy(s, root) when is_map(s) and is_binary(root) do
-    with {:ok, compared} <- compare(s.store, root),
-         {:ok, checks} <- command(s, {:checks, root}) do
+  @spec check(GenServer.server(), String.t()) ::
+          {:ok, :clear | :changed, non_neg_integer()} | {:error, term()}
+  def check(store, root) when is_binary(root) do
+    with :ok <- settle(store, root),
+         {:ok, compared} <- compare(store, root),
+         {:ok, checks} <- command(%{store: store}, {:checks, root}) do
       if Enum.all?(checks, &untouched?/1),
-        do: :ok,
-        else: told(s, compared, {:error, :vendor_config_changed})
+        do: {:ok, :clear, compared},
+        else: {:ok, :changed, compared}
     end
   end
 
-  defp untouched?(["found", _directory, _root, _baseline]), do: false
+  # Read the way each check was: a run watches files a Code turn would refuse.
+  defp untouched?(%{"open" => false}), do: false
 
-  defp untouched?(["open", directory, root, baseline]),
+  defp untouched?(%{"source" => "one_shot", "directory" => directory, "baseline" => baseline}),
+    do: VendorConfig.files(directory) == baseline
+
+  defp untouched?(%{"directory" => directory, "root" => root, "baseline" => baseline}),
     do: files(root, [directory]) == %{directory => baseline}
 
+  @doc """
+  Whether the check of the running Code turn `turn` holds exactly `files`, as
+  read under `root`, by now: what the owner accepted, or a rule confirmed there,
+  while the turn went on with what it had read itself.
+  """
+  @spec holds(GenServer.server(), String.t(), String.t(), VendorConfig.fingerprint()) ::
+          {:ok, boolean()} | {:error, term()}
+  def holds(store, root, turn, files)
+      when is_binary(root) and is_binary(turn) and is_map(files) do
+    with :ok <- settle(store, root), do: command(%{store: store}, {:holds, turn, files})
+  end
+
+  @doc "What the checks of the running run `id` hold by now, empty where it has none."
+  @spec held(GenServer.server(), String.t()) ::
+          {:ok, VendorConfig.fingerprint()} | {:error, term()}
+  def held(store, id) when is_binary(id) do
+    s = %{store: store}
+
+    with {:ok, watched} <- command(s, {:held, id}),
+         :ok <- each(Map.keys(watched), &settle(store, &1)),
+         do: command(s, {:held, id})
+  end
+
+  # Takes the rules owners confirmed (`VendorConfig.saved_rule/4`) that Claude
+  # Code has saved under `root` by now into every open check there.
+  defp settle(store, root) do
+    s = %{store: store}
+
+    with {:ok, checks} <- command(s, {:checks, root}) do
+      checks
+      |> Enum.filter(& &1["open"])
+      |> Enum.group_by(& &1["directory"])
+      |> each(fn {directory, open} -> settle_in(s, directory, open) end)
+    end
+  end
+
+  defp settle_in(s, directory, open) do
+    case open |> Enum.flat_map(& &1["confirmed"]) |> Enum.uniq() do
+      [] -> :ok
+      rules -> take_saved(s, directory, Enum.uniq_by(open, & &1["baseline"]), rules)
+    end
+  end
+
+  # Each check that saw what the directory holds now without one of the rules.
+  defp take_saved(s, directory, open, rules) do
+    now = VendorConfig.files(directory)
+
+    found =
+      for %{"baseline" => before} <- open,
+          before != now,
+          %{"file" => file, "holds" => holds} = rule <- rules,
+          VendorConfig.rule_saved?(directory, before, now, %{file: file, holds: holds}),
+          do: {before, rule}
+
+    case Enum.unzip(found) do
+      {[], []} ->
+        :ok
+
+      {saw, saved} ->
+        with {:ok, _checks} <- command(s, {:absorb, directory, saw, now, saved}), do: :ok
+    end
+  end
+
+  defp each(all, work) do
+    Enum.reduce_while(all, :ok, fn one, :ok ->
+      case work.(one) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
   # A change just found is news to the rows of every session in the folder.
-  defp told(s, n, {:error, :vendor_config_changed} = refusal) when n > 0 do
+  defp told(s, n, refusal) when n > 0 do
     :ok = Activity.announce(s, {:coding_index, s.executor_id})
     refusal
   end
 
-  defp told(_s, _none, answer), do: answer
+  defp told(_s, _none, refusal), do: refusal
 
-  @doc """
-  A turn that got lost (its engine or worker died under it) ended with
-  nobody there to compare its startup files. Whatever launches next in
-  `root`, a Code turn or a chat's run, compares them first, once the lost
-  process is gone: left alone they ask the owner nothing, and a change waits
-  for a review as after any turn. Answers how many checks it made.
-  """
-  @spec compare(GenServer.server(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def compare(store, root) when is_binary(root) do
+  # A turn that got lost (its engine or worker died under it) ended with
+  # nobody there to compare its startup files. Whatever launches next in
+  # `root` compares them first, once the lost process is gone: left alone they
+  # ask the owner nothing, and a change waits for a review as after any turn.
+  # Answers how many checks it made.
+  defp compare(store, root) do
     s = %{store: store}
 
     with {:ok, lost} <- command(s, {:lost, root}) do
@@ -96,8 +179,9 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     with {:ok, %{approved: true} = folder} <-
            MachineStore.operation({:catalog, {:folder, s, id}}, server: s.store),
          {:ok, %{folder_id: ^id} = dir} <- Folders.folder(folder.cwd, s, s.opts),
-         {:ok, rows} <- command(s, {:pending, dir.root}),
-         {:ok, review} <- prepare(s, folder, dir.root, rows),
+         :ok <- settle(s.store, dir.root),
+         {:ok, rows} <- command(s, {:checks, dir.root}),
+         {:ok, review} <- summarize(s, folder, dir.root, rows),
          true <- s.authorized?.() do
       decide(s, dir.root, review, req)
     else
@@ -108,14 +192,6 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
 
   defp command(s, op), do: MachineStore.operation({:config_review, op}, server: s.store)
 
-  defp prepare(s, folder, root, rows) do
-    if Enum.any?(rows, &(&1["state"] == "watching")) do
-      {:error, :workspace_locked}
-    else
-      summarize(s, folder, root, rows)
-    end
-  end
-
   defp summarize(s, folder, root, rows) do
     directories = rows |> Enum.map(& &1["directory"]) |> Enum.uniq()
 
@@ -125,37 +201,44 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   end
 
   defp review(s, folder, root, rows, current) do
-    changes = Enum.flat_map(rows, &changes(&1, current, root)) |> Enum.uniq() |> Enum.sort()
+    shown = Map.new(rows, &{&1, changes(&1, current, root)})
+    changes = shown |> Map.values() |> Enum.concat() |> Enum.uniq() |> Enum.sort()
+    waiting = for {row, changed} <- shown, changed != [] or not row["open"], do: row["directory"]
     principal = Map.take(s, [:actor, :owner, :home, :executor_id, :binding_revision])
 
+    # What the owner is shown and takes, not who works there: a session that
+    # ends or starts while they read changes nothing of it.
     input = %{
       principal: principal,
       folder: folder.folder_id,
       grant: folder.revision,
-      records: rows,
-      current: current
+      changes: changes,
+      current: Map.take(current, waiting)
     }
 
     view = %{
       folder_id: folder.folder_id,
       revision: folder.revision,
-      pending: rows != [],
+      pending: waiting != [],
       changes: changes,
       digest: Protocol.digest(input)
     }
 
     if byte_size(Jason.encode!(view)) <= 28_000,
-      do: {:ok, %{rows: rows, view: view}},
+      do: {:ok, %{rows: rows, current: current, view: view}},
       else: {:error, :config_too_large}
   end
 
-  defp changes(%{"directory" => dir, "baseline" => baseline, "source" => source}, current, root) do
-    before =
-      if source == "code",
-        do: baseline,
-        else: Map.new(baseline, fn {key, c} -> {key, c["before"]} end)
+  # A run that ended left only the files it changed, each as it was before.
+  defp seen(%{"source" => "one_shot", "open" => false, "baseline" => left}, now) do
+    before = Map.new(left, fn {key, change} -> {key, change["before"]} end)
+    {before, Map.take(now, Map.keys(before))}
+  end
 
-    now = if source == "code", do: current[dir], else: Map.take(current[dir], Map.keys(before))
+  defp seen(%{"baseline" => baseline}, now), do: {baseline, now}
+
+  defp changes(%{"directory" => dir, "source" => source} = row, current, root) do
+    {before, now} = seen(row, current[dir])
 
     for name <- Enum.uniq(Map.keys(before) ++ Map.keys(now)), before[name] != now[name] do
       relative = Path.relative_to(Path.join(dir, name), root)
@@ -173,11 +256,11 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   defp difference(_, nil), do: "removed"
   defp difference(_, _), do: "modified"
 
-  defp decide(s, root, %{rows: [_ | _] = rows, view: %{changes: []} = view}, %{
+  defp decide(s, root, %{view: %{pending: true, changes: []} = view} = review, %{
          "type" => "coding_configuration"
        }) do
     # The folder is free again, which is news to the rows of every session in it.
-    with {:ok, %{accepted: true}} <- command(s, {:accept, s, root, rows, view}) do
+    with {:ok, %{accepted: true}} <- accept(s, root, review) do
       :ok = Activity.announce(s, {:coding_index, s.executor_id})
       {:ok, %{view | pending: false}}
     end
@@ -185,11 +268,14 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
 
   defp decide(_, _, review, %{"type" => "coding_configuration"}), do: {:ok, review.view}
 
-  defp decide(s, root, %{rows: rows, view: v}, %{"type" => "coding_acknowledge"} = req) do
+  defp decide(s, root, %{view: v} = review, %{"type" => "coding_acknowledge"} = req) do
     cond do
       v.revision != req["expected_rev"] -> {:error, {:stale_revision, v.revision}}
-      rows == [] or v.digest != req["digest"] -> {:error, :stale_config}
-      true -> command(s, {:accept, s, root, rows, v})
+      not v.pending or v.digest != req["digest"] -> {:error, :stale_config}
+      true -> accept(s, root, review)
     end
   end
+
+  defp accept(s, root, review),
+    do: command(s, {:accept, s, root, review.rows, review.current, review.view})
 end

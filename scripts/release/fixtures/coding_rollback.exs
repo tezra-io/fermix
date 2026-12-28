@@ -293,8 +293,8 @@ defmodule Fermix.CodingRollback do
   end
 
   defp verify_guards(store, root, turn) do
-    {:ok, [%{"operation" => "turn", "state" => "pending", "baseline" => %{}}]} =
-      machine(store, {:config_review, {:pending, root}})
+    {:ok, [%{"operation" => "turn", "open" => false, "baseline" => %{}}]} =
+      machine(store, {:config_review, {:checks, root}})
 
     {:error, :vendor_config_changed} =
       machine(store, {:reserve, %{turn | holder: "guard", request_id: "guard", digest: "guard"}})
@@ -306,6 +306,7 @@ defmodule Fermix.CodingRollback do
          %{
            turn
            | holder: "conflict",
+             source: :one_shot,
              roots: [root <> "-fenced"],
              request_id: "other",
              digest: "different"

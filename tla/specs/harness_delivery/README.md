@@ -85,11 +85,13 @@ send (`manager.ex:1271-1277`).
 **Not modelled:**
 - admission and its refusals, and the cloud rail;
 - the vendor-config tripwire (`Harness.VendorConfig`). Its fingerprint and its
-  gate belong to admission. Before each terminal write the Manager
-  re-fingerprints the run's directories in the same callback (file reads, and a
-  `git status` with a 5 s timeout where the config changed). The result is one
-  more ledger field of that write, and the lease clock starts after it
-  (`manager.ex:1384-1396`);
+  gate belong to admission. Before each terminal write the Manager asks this
+  machine's coding store what the run's checks hold by now and re-fingerprints
+  its directories, in the same callback (store calls bounded as Repo calls are,
+  file reads, and a `git status` with a 5 s timeout where the config changed).
+  A store that gives no answer leaves what the run was admitted on. The result
+  is one more ledger field of that write, and the lease clock starts after it
+  (`with_vendor_config_changes/4`);
 - the owner's cancel of a tracked run, and `/stop`, and the rest of the
   client-owned "no continuation" arm. A client-owned row that is
   tracking-stopped or depth-capped, or has no dispatcher, is dead-lettered

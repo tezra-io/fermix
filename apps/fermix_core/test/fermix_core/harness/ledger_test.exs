@@ -420,7 +420,7 @@ defmodule FermixCore.Harness.LedgerTest do
     assert id == run.id
 
     assert {:ok, store} = Repo.coding(:store, server: repo)
-    pending = {:config_review, {:pending, "/repo"}}
+    pending = {:config_review, {:checks, "/repo"}}
     assert {:ok, [%{"operation" => ^id}]} = MachineStore.operation(pending, server: store)
     assert {:ok, cleared} = Ledger.clear_vendor_config(run.id, server: repo)
     assert %DateTime{} = cleared.vendor_config_cleared_at

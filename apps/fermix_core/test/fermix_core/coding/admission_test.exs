@@ -225,9 +225,10 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert_receive {:coding_drained, ^rev}
     assert {:ok, [["preset", "boot_1", "worker", 321, "test-boot"]]} = exec(s, :fences)
     assert {:ok, :cancelled} = exec(s, {:restart, :cancel, rev, self()})
-    assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("other", :code, "/repo")})
+    other = run("other", :one_shot, "/repo")
+    assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, other})
     assert {:ok, :released} = exec(s, {:reaped, "preset", "boot_1", "worker", 321})
-    assert {:ok, {:new, "other"}} = exec(s, {:reserve, run("other", :code, "/repo")})
+    assert {:ok, {:new, "other"}} = exec(s, {:reserve, other})
   end
 
   test "boot recovers legacy preset claims only after proof that the process group is gone",
@@ -247,7 +248,7 @@ defmodule FermixCore.Coding.AdmissionTest do
     prove(ctx, 42, {:error, :esrch})
     assert {:ok, %{held: 0, released: 1}} = exec(s, :recheck_fences)
     assert {:ok, %{count: 0}} = exec(s, :restart_snapshot)
-    assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :code, "/repo")})
+    assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :one_shot, "/repo")})
   end
 
   test "a fence left while the engine runs is checked again until its group is gone", ctx do
@@ -477,20 +478,33 @@ defmodule FermixCore.Coding.AdmissionTest do
     refute {:process, self()} in remaining
   end
 
-  test "chat, Code and jobs share canonical roots but have independent capacity", %{store: s} do
+  test "chat and job runs keep out of each other's roots, Code of nobody's, and each has a capacity of its own",
+       %{store: s} do
     a = run("a", :code, "/repo", %{roots: ["/repo", "/extra"]})
-    b = run("b", :one_shot, "/extra/lib")
+    b = run("b", :one_shot, "/extra", %{roots: ["/extra", "/repo"]})
     assert {:ok, {:new, "a"}} = exec(s, {:reserve, a})
-    assert {:error, {:workspace_locked, "/extra/lib"}} = exec(s, {:reserve, b})
-    assert {:ok, {:new, "b"}} = exec(s, {:reserve, %{b | roots: ["/repo2"]}})
-    assert {:error, :max_active} = exec(s, {:reserve, run("c", :one_shot, "/c")})
+    assert {:ok, {:new, "b"}} = exec(s, {:reserve, b})
+    inside = run("c", :one_shot, "/extra/lib")
+    assert {:error, {:workspace_locked, "/extra/lib"}} = exec(s, {:reserve, inside})
+    assert {:error, :max_active} = exec(s, {:reserve, %{inside | roots: ["/c"]}})
     assert {:error, :code_capacity_full} = exec(s, {:reserve, run("d", :code, "/d")})
     assert {:ok, {:duplicate, "a"}} = exec(s, {:reserve, %{a | holder: "other"}})
     assert {:error, :request_conflict} = exec(s, {:reserve, %{a | digest: "changed"}})
   end
 
-  test "a single racing claim wins a workspace in either order", %{store: s} do
-    race = [run("a", :code, "/repo"), run("b", :one_shot, "/repo")]
+  test "any number of Code sessions work in one folder at once, beside a run there", %{store: s} do
+    assert {:ok, {:new, "job"}} = exec(s, {:reserve, run("job", :one_shot, "/repo")})
+
+    for id <- ~w(a b c), root = if(id == "c", do: "/repo/lib", else: "/repo") do
+      assert {:ok, {:new, ^id}} = exec(s, {:reserve, run(id, :code, root, %{limit: 3})})
+    end
+
+    assert {:error, :code_capacity_full} =
+             exec(s, {:reserve, run("d", :code, "/repo", %{limit: 3})})
+  end
+
+  test "a single racing run wins a workspace in either order", %{store: s} do
+    race = [run("a", :one_shot, "/repo"), run("b", :one_shot, "/repo")]
 
     results =
       race |> Task.async_stream(&exec(s, {:reserve, &1}), timeout: 15_000) |> Enum.to_list()
@@ -501,7 +515,7 @@ defmodule FermixCore.Coding.AdmissionTest do
 
   test "an uncertain outcome keeps the writer fenced across restart", ctx do
     a = run("a", :one_shot, "/repo/app", %{action: "preset"})
-    b = run("b", :code, "/repo")
+    b = run("b", :one_shot, "/repo")
     assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, a})
     assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, "a", "boot_1", "worker_1", 321})
     assert {:error, :stale_generation} = exec(ctx.store, {:finish_preset, "a", "prior"})
@@ -558,7 +572,7 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, _}} = exec(s, {:reserve, claim})
     assert {:ok, :dispatching} = exec(s, {:dispatch, "old", "boot_1", "worker_1", 321})
     assert {:ok, :fenced} = finish(s, "old")
-    other = run("other", :code, "/a")
+    other = run("other", :one_shot, "/a")
     assert {:error, {:workspace_locked, "/a"}} = exec(s, {:reserve, other})
     assert {:error, :stale_generation} = exec(s, {:reaped, "old", "boot_1", "wrong", 321})
     assert {:error, :stale_generation} = exec(s, {:reaped, "old", "boot_1", "worker_1", 322})
@@ -581,12 +595,9 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, "code2"}} = exec(s, {:reserve, run("code2", :code, "/d")})
   end
 
-  test "a retained session keeps its slot and its process but no roots, and its next turn reuses both",
+  test "a retained session keeps its slot and its process, and its next turn reuses both",
        %{store: s} do
     {%{generation: lease} = first, claim} = kept_session(s, "a", 321)
-    [root] = claim.roots
-    assert {:ok, {:new, "x"}} = exec(s, {:reserve, preset("x", :one_shot, root)})
-    assert {:ok, :released} = finish(s, "x")
     full = run("c", :code, "/c", %{displace: false})
     assert {:error, :code_capacity_full} = exec(s, {:reserve, full})
 
@@ -603,7 +614,6 @@ defmodule FermixCore.Coding.AdmissionTest do
     }
 
     assert {:ok, {:new, %{generation: ^lease} = second}} = begin(s, next)
-    assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("y", :one_shot, root)})
     assert {:error, :stale_generation} = exec(s, {:dispatch, "a", lease, "worker_2", 999})
     assert {:ok, :dispatching} = exec(s, {:dispatch, "a", lease, "worker_1", 321})
 
@@ -617,12 +627,6 @@ defmodule FermixCore.Coding.AdmissionTest do
        %{store: s} do
     {%{generation: lease}, _claim} = kept_session(s, "a", 321)
     b = run("b", :code, "/new")
-
-    # Roots are checked before any session is displaced.
-    assert {:ok, {:new, "o"}} = exec(s, {:reserve, preset("o", :one_shot, "/new")})
-    assert {:error, {:workspace_locked, "/new"}} = exec(s, {:reserve, b})
-    assert {:ok, :released} = finish(s, "o")
-    refute_received {:unload, _}
 
     # The store names the owner it watches and asks it in the same call.
     test = self()
@@ -683,7 +687,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   test "an invalid operation cannot crash the machine writer or erase a held checkout", %{
     store: s
   } do
-    assert {:ok, {:new, _}} = exec(s, {:reserve, run("a", :code, "/busy")})
+    assert {:ok, {:new, _}} = exec(s, {:reserve, run("a", :one_shot, "/busy")})
 
     assert {:error, :invalid_claim} =
              exec(s, {:turn, {:begin, %{action: "start", source: :code, roots: ["/busy"]}}})

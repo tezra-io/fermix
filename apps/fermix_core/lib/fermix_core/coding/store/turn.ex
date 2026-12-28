@@ -260,7 +260,7 @@ defmodule FermixCore.Coding.Store.Turn do
          :ok <- add_turn(conn, c),
          :ok <- Messages.claimed(conn, c),
          :ok <- Recaps.began(conn, c.task_id),
-         :ok <- ConfigReview.watch(conn, c),
+         :ok <- ConfigReview.watch(conn, :code, c.turn_id, c.vendor_config),
          {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
       {:ok, {:new, accepted}}
     end

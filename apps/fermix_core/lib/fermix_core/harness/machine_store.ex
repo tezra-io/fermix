@@ -135,6 +135,17 @@ defmodule FermixCore.Harness.MachineStore do
     end
   end
 
+  def operation(
+        {:one_shot, executor, {:start, %{vendor_config: %{} = before} = run, claim}},
+        opts
+      )
+      when is_list(opts) do
+    with {:ok, entries} <- ConfigReview.physical(before) do
+      start = {:start, %{run | vendor_config: entries}, claim}
+      call({:sql, :operation, [{:one_shot, executor, start}]}, opts)
+    end
+  end
+
   def operation({:one_shot, executor, {:finish, id, status, result, changes}}, opts)
       when is_map(changes) and is_list(opts) do
     with {:ok, entries} <- ConfigReview.physical(changes),
@@ -146,16 +157,21 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   def operation({:config_review, {under, root}}, opts)
-      when under in [:pending, :lost, :checks] and is_binary(root) and is_list(opts) do
+      when under in [:lost, :checks] and is_binary(root) and is_list(opts) do
     with {:ok, [dir]} <- Workspace.physical_roots([root]),
          do: call({:sql, :operation, [{:config_review, {under, dir}}]}, opts)
   end
 
-  def operation({:config_review, {:absorb, turn, dir, from, to}}, opts)
+  def operation({:config_review, {:confirm, turn, dir, rule}}, opts)
       when is_binary(dir) and is_list(opts) do
     with {:ok, [physical]} <- Workspace.physical_roots([dir]),
-         do:
-           call({:sql, :operation, [{:config_review, {:absorb, turn, physical, from, to}}]}, opts)
+         do: call({:sql, :operation, [{:config_review, {:confirm, turn, physical, rule}}]}, opts)
+  end
+
+  def operation({:config_review, {:holds, turn, files}}, opts)
+      when is_map(files) and is_list(opts) do
+    with {:ok, entries} <- ConfigReview.physical(files),
+         do: call({:sql, :operation, [{:config_review, {:holds, turn, entries}}]}, opts)
   end
 
   def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),

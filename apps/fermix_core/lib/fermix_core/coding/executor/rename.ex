@@ -67,7 +67,7 @@ defmodule FermixCore.Coding.Executor.Rename do
   # loads the folder's startup files as it starts.
   defp named(scope, %{agent: "claude"} = task, req) do
     with :ok <- here(task),
-         :ok <- ConfigReview.before_launch(scope, task),
+         :ok <- ConfigReview.before_launch(scope, task.root),
          do: held(scope, task, fn -> renamed(scope, task, req) end)
   end
 

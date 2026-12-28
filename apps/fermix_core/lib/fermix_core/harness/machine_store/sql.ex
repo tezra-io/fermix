@@ -68,7 +68,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # a column with no default that an engine without it never reads: floor 0. 36
   # keeps whether another app's hold lets no one else write, which an engine
   # without it neither reads nor sets and the next look at Codex's locks sets
-  # right, and indexes the list's order: floor 0.
+  # right, and indexes the list's order: floor 0. 37 keeps the rules an owner
+  # confirmed with a turn's open check of the startup files, and since it a run
+  # at work has such a check too. An engine from before it takes that for a turn
+  # writing in the folder and never closes it, so it is its own floor.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -104,7 +107,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {33, 33, &Schema.recaps/0},
     {34, 0, &Schema.carried_recaps/0},
     {35, 0, &Schema.work_ends/0},
-    {36, 0, &Schema.exclusive_holds/0}
+    {36, 0, &Schema.exclusive_holds/0},
+    {37, 37, &Schema.confirmed_rules/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

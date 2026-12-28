@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Executor.Live do
   No silence timer is armed for a running turn or a live question.
 
   A session whose turn completed with nothing left running stays loaded,
-  idle, for the next Send. It holds its slot and no write roots until a
+  idle, for the next Send. It holds its slot until a
   follow-up takes it, its idle time runs out, another session displaces it,
   access is revoked, coding is turned off or its profile signs out.
   """
@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
@@ -269,10 +270,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
     claim = Map.put(c, :observe, observation)
 
-    case MachineStore.operation({:turn, {:begin, claim}}, server: scope.store) do
-      {:error, {:workspace_locked, _}} -> {{:error, :workspace_locked}, c}
-      result -> {result, c}
-    end
+    {MachineStore.operation({:turn, {:begin, claim}}, server: scope.store), c}
   end
 
   defp refuse(c, reply) do
@@ -332,10 +330,7 @@ defmodule FermixCore.Coding.Executor.Live do
       binding: nil,
       seen: nil,
       rest: nil,
-      loaded: nil,
-      # The rule the owner confirmed that Claude Code has yet to be seen
-      # saving in the project's settings (`config/2`), in memory only.
-      saving: nil
+      loaded: nil
     }
   end
 
@@ -400,6 +395,8 @@ defmodule FermixCore.Coding.Executor.Live do
   # may not read, a store that could not answer, or a launch that failed for
   # any other reason, which the log names. A store fault is named as its
   # error replies name it (`Protocol.error/2`).
+  defp refused(_s, :vendor_config_changed), do: "access_changed"
+
   defp refused(_s, reason) when reason in [:access_changed, :folder_unreadable],
     do: Atom.to_string(reason)
 
@@ -1097,6 +1094,8 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp tasks(s), do: Keyword.get(s.scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
 
+  defp bind_failure(_s, :vendor_config_changed), do: "access_changed"
+
   defp bind_failure(_s, reason)
        when reason in [:access_changed, :folder_unreadable, :stale_spec, :binding_mismatch],
        do: Atom.to_string(reason)
@@ -1173,7 +1172,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # The reply and the state the turn goes on with: access checked again may
-  # have taken the rule the owner confirmed as the turn's own.
+  # have found settings the owner took meanwhile.
   defp answer(s, actor, req) do
     with {:ok, card} <- open_card(s, req["decision_id"]),
          {:ok, response} <- Decision.answer(card, req, actor),
@@ -1192,12 +1191,11 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp respond(s, card, choice, response) do
-    saving = saving(s, choice)
+    :ok = confirm(s, choice)
 
     case input(s, response) do
       :ok ->
-        answered = put_in(s.cards[card.id], Map.put(card, :answered, true))
-        {{:ok, %{accepted: true}}, %{answered | saving: saving}}
+        {{:ok, %{accepted: true}}, put_in(s.cards[card.id], Map.put(card, :answered, true))}
 
       {:error, _reason} ->
         send(self(), :answer_failed)
@@ -1205,32 +1203,32 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # A confirmed rule Claude Code saves in a watched project file: what that
-  # file holds, read just before the answer is relayed, from the update the
-  # driver relays. Any other answer leaves what was known before it.
-  defp saving(s, %{"kind" => "save_rule", "update" => update, "rule" => %{"match" => match}}) do
-    case VendorConfig.saved_rule(s.c.vendor_config, s.c.cwd, update, match) do
-      {:ok, saving} ->
-        saving
-
+  # A confirmed rule Claude Code saves in a watched project file is kept with
+  # the folder's check, from what that file holds just before the answer is
+  # relayed and the update the driver relays, so nobody there meets it as a
+  # change. Any other answer saves nothing.
+  defp confirm(s, %{"kind" => "save_rule", "update" => update, "rule" => %{"match" => match}}) do
+    with {:ok, dir, rule} <- VendorConfig.saved_rule(s.c.vendor_config, s.c.cwd, update, match),
+         {:ok, :confirmed} <- config_review(s, {:confirm, s.r.turn_id, dir, rule}) do
+      :ok
+    else
       :none ->
-        s.saving
+        :ok
 
       {:error, reason} ->
         Logger.warning(
-          "Coding turn #{s.r.turn_id}: the rule it saves cannot be checked (#{inspect(reason)}); a change to its settings is changed access"
+          "Coding turn #{s.r.turn_id}: the rule it saves cannot be checked (#{inspect(reason)}); once saved it waits for a settings review"
         )
-
-        s.saving
     end
   end
 
-  defp saving(s, _choice), do: s.saving
+  defp confirm(_s, _choice), do: :ok
 
   # Access is checked again before a launch, a resume, the prompt, a steer,
   # a rule preview and an answer. A folder or grant that changed
-  # (`@access_changes`), project settings that changed (`config/2`), or a
-  # grant withdrawn or moved on is changed access. Any other reason passes
+  # (`@access_changes`), or a grant withdrawn or moved on is changed access;
+  # project settings nobody reviewed (`config/2`) are the owner's to review,
+  # and end a turn that has yet to begin. Any other reason passes
   # as it came, for each caller to name: a store fault, a folder the
   # computer may not read, or settings it cannot verify, none of which is a
   # change of access. The turn goes on with the state the check returns.
@@ -1253,34 +1251,21 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # The project's settings as `files` finds them: as the turn last saw them,
-  # or differing by exactly the rule the owner confirmed in this turn, saved
-  # where Claude Code saves it, which the turn then takes as its own, in its
-  # settings review too. Any other difference is changed access.
+  # The project's settings as `files` finds them: as the turn last saw them, or
+  # as the folder's check holds them by now, since the owner accepted them or
+  # confirmed the rule that was saved there, in this session or another. Any
+  # other difference waits for the owner's review.
   defp config(s, files) do
-    cond do
-      Protocol.digest(files) == s.c.fingerprint -> {:ok, s}
-      saved?(s, files) -> adopt(s, files)
-      true -> {:error, :access_changed}
-    end
-  end
+    fingerprint = Protocol.digest(files)
 
-  defp saved?(%{saving: nil}, _files), do: false
-  defp saved?(s, files), do: VendorConfig.rule_saved?(s.c.vendor_config, files, s.saving)
-
-  defp adopt(%{saving: %{dir: dir}} = s, files) do
-    move = {:absorb, s.r.turn_id, dir, s.c.vendor_config[dir], files[dir]}
-
-    case MachineStore.operation({:config_review, move}, server: s.scope.store) do
-      {:ok, :absorbed} ->
-        c = %{s.c | vendor_config: files, fingerprint: Protocol.digest(files)}
-        {:ok, %{s | c: c, saving: nil}}
-
-      {:error, :stale_config} ->
-        {:error, :access_changed}
-
-      {:error, reason} ->
-        {:error, reason}
+    if fingerprint == s.c.fingerprint do
+      {:ok, s}
+    else
+      case ConfigReview.holds(s.scope.store, s.c.root, s.r.turn_id, files) do
+        {:ok, true} -> {:ok, %{s | c: %{s.c | vendor_config: files, fingerprint: fingerprint}}}
+        {:ok, false} -> {:error, :vendor_config_changed}
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 
@@ -1295,6 +1280,9 @@ defmodule FermixCore.Coding.Executor.Live do
   defp transition(s, event), do: operation(s, {:transition, s.r, event})
   defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)
   defp messages(s, op), do: MachineStore.operation({:message, op}, server: s.scope.store)
+
+  defp config_review(s, op),
+    do: MachineStore.operation({:config_review, op}, server: s.scope.store)
 
   defp halt(s, result, reason) do
     case WorkerManager.cancel(s.stream) do
@@ -1319,8 +1307,8 @@ defmodule FermixCore.Coding.Executor.Live do
   defp unconfirmed(s, why), do: settle(s, "unknown", why, :fence)
 
   # An incomplete comparison leaves the review pending, including after a
-  # crash. Settings that hold no more than the rule the owner confirmed are
-  # the turn's own first (`config/2`); any other change is the review's.
+  # crash. A rule the owner confirmed is taken into the folder's checks first
+  # (`config/2`); any other change is the review's.
   defp final_config(s) do
     case VendorConfig.project(s.c.root, s.c.cwd) do
       {:ok, files} -> {settled(s, files), files}
@@ -1333,12 +1321,12 @@ defmodule FermixCore.Coding.Executor.Live do
       {:ok, next} ->
         next
 
-      {:error, :access_changed} ->
+      {:error, :vendor_config_changed} ->
         s
 
       {:error, reason} ->
         Logger.warning(
-          "Coding turn #{s.r.turn_id}: the rule it saved could not be taken as its own (#{inspect(reason)}); its settings review shows the change"
+          "Coding turn #{s.r.turn_id}: the folder's settings check could not be read (#{inspect(reason)}); a rule saved there waits for a review"
         )
 
         s
@@ -1434,7 +1422,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # The outcome is recorded and nothing in the session runs: it stays loaded
-  # and idle, holding its slot and no write roots, for the next Send.
+  # and idle, holding its slot, for the next Send.
   defp retain(s) do
     s = record(s, "completed", nil, :idle)
     :ok = flush(s)
@@ -1459,8 +1447,7 @@ defmodule FermixCore.Coding.Executor.Live do
       loaded: loaded,
       cards: %{},
       activity_tick: nil,
-      positions: %{},
-      saving: nil
+      positions: %{}
     }
 
     {:noreply, Map.merge(Map.drop(s, [:phone, :desktop, :prompt]), kept)}

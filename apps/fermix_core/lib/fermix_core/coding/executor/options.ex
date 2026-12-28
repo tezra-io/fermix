@@ -303,7 +303,7 @@ defmodule FermixCore.Coding.Executor.Options do
   # after names those models in the CLI's own words. Sessions whose rows
   # that changed are read again by the apps showing the list.
   defp look(s, t) do
-    with :ok <- ConfigReview.before_launch(s, t),
+    with :ok <- ConfigReview.before_launch(s, t.root),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
          {:ok, login, opts} <- account(s, t),
          {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),

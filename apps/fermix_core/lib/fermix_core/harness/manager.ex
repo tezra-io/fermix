@@ -1207,7 +1207,7 @@ defmodule FermixCore.Harness.Manager do
     case Ledger.get(run_id, server: state.repo) do
       {:ok, %{rail: "local", status: status} = row} when status in ["starting", "running"] ->
         GenServer.reply(from, :ok)
-        outcome = with_vendor_config_changes(stranded_cancel_outcome(), row)
+        outcome = with_vendor_config_changes(stranded_cancel_outcome(), run_id, row, state)
         {:noreply, terminalize_and_notify(state, run_id, outcome, nil)}
 
       {:ok, %{rail: "cloud", status: status} = row} when status in ["submitting", "polling"] ->
@@ -1229,7 +1229,9 @@ defmodule FermixCore.Harness.Manager do
         log_unknown_report(run_id, state)
 
       run_info ->
-        outcome = with_vendor_config_changes(reported_outcome(status, fields), run_info)
+        outcome =
+          with_vendor_config_changes(reported_outcome(status, fields), run_id, run_info, state)
+
         terminalize_and_notify(state, run_id, outcome, run_info)
     end
   end
@@ -1256,7 +1258,7 @@ defmodule FermixCore.Harness.Manager do
         state
 
       run_info ->
-        outcome = with_vendor_config_changes(crash_outcome(), run_info)
+        outcome = with_vendor_config_changes(crash_outcome(), run_id, run_info, state)
         terminalize_and_notify(state, run_id, outcome, run_info)
     end
   end
@@ -1542,15 +1544,31 @@ defmodule FermixCore.Harness.Manager do
   # fingerprint of. A change rides the terminal write, so every notice
   # composed from the row (inline, retried or continued) names it. `source` is
   # the tracked run info or, for a run with no live process, its row; a cloud run
-  # and a row admitted before the tripwire carry no fingerprint.
-  defp with_vendor_config_changes(outcome, %{vendor_config: start}) when is_map(start) do
-    case VendorConfig.changes(start) do
-      changes when map_size(changes) == 0 -> outcome
-      changes -> put_in(outcome, [:ledger_fields, :vendor_config_changes], changes)
-    end
+  # and a row admitted before the tripwire carry no fingerprint. What the owner
+  # took meanwhile is no change of the run's; where the store cannot say, the
+  # whole difference is one, which asks them once more.
+  defp with_vendor_config_changes(outcome, id, %{vendor_config: start}, state)
+       when is_map(start) do
+    changes =
+      case Ledger.vendor_config_changes(id, start, server: state.repo) do
+        {:ok, changes} ->
+          changes
+
+        {:error, reason} ->
+          Logger.warning(
+            "harness run #{id}: its settings check could not be read (#{inspect(reason)}); " <>
+              "its startup files are compared with those it started on"
+          )
+
+          VendorConfig.changes(start)
+      end
+
+    if changes == %{},
+      do: outcome,
+      else: put_in(outcome, [:ledger_fields, :vendor_config_changes], changes)
   end
 
-  defp with_vendor_config_changes(outcome, _source), do: outcome
+  defp with_vendor_config_changes(outcome, _id, _source, _state), do: outcome
 
   # The owner's cancel of a row with no live Run records the owner's intent
   # (§12.1): `cancelled`, not reconciliation's `interrupted`, which a chat origin
@@ -1708,7 +1726,7 @@ defmodule FermixCore.Harness.Manager do
 
   defp reconcile_row(%{rail: "local", status: status} = row, state)
        when status in ["starting", "running"] do
-    outcome = with_vendor_config_changes(interrupted_outcome(), row)
+    outcome = with_vendor_config_changes(interrupted_outcome(), row.id, row, state)
     terminalize_and_notify(state, row.id, outcome, nil)
   end
 

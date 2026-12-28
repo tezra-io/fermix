@@ -815,8 +815,7 @@ defmodule FermixCore.Coding.Store.Pages do
 
   # Only while the process of the turn that got lost may still be at work,
   # which its fence says. Once it is proven gone the session is free, its last
-  # result still unknown, and the owner's next message continues it. A settings
-  # review it waits for cannot be read or approved before that either.
+  # result still unknown, and the owner's next message continues it.
   defp actions(%{last_result: "unknown", holder: "unknown", fenced: true}, _),
     do: {"outcome_unknown", ~w(open history)}
 

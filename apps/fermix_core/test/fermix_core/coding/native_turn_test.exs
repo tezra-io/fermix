@@ -180,20 +180,31 @@ defmodule FermixCore.Coding.NativeTurnTest do
     %{s: s, project: project, db: db, history: history}
   end
 
-  # A scripted turn's launch. Its Claude Code keeps a transcript.
-  defp scripted(ctx, agent, steps, extra),
-    do: CodingDriver.provider(agent, steps, Map.put(extra, :history, ctx.history))
+  # A scripted turn's launch. Its Claude Code keeps a transcript, and opens
+  # the session `extra` names, for a test with more than one.
+  defp scripted(ctx, agent, steps, extra) do
+    {id, extra} = Map.pop(extra, :session)
+    made = CodingDriver.provider(agent, steps, Map.put(extra, :history, ctx.history))
+
+    fn task, req, opts ->
+      with {:ok, launch} <- made.(task, req, opts), do: {:ok, naming(launch, id)}
+    end
+  end
+
+  defp naming(launch, nil), do: launch
+
+  defp naming(%{argv: [flag, script]} = launch, id),
+    do: %{launch | argv: [flag, String.replace(script, @session, id)], session_id: id}
 
   # Starts a turn for `agent` whose CLI is `steps` with the prompt `text`;
   # returns its receipt.
   defp start(ctx, agent, steps, text \\ "Check the totals", extra \\ %{}) do
     s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, scripted(ctx, agent, steps, extra))}
 
-    assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
-             Service.call(s, request(s, "folders"))
-
-    grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
-    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"folders" => folders}} = Service.call(s, request(s, "folders"))
+    assert %{"folder_id" => folder} = work = Enum.find(folders, &(&1["name"] == "work"))
+    grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => work["revision"]})
+    assert work["approved"] or match?({:ok, _}, Service.call(s, grant))
 
     turn = %{
       "text" => text,
@@ -481,7 +492,12 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, id)
     assert [first, _second] = lines(ctx, "answers")
     assert get_in(first, ~w(response response updatedPermissions)) == [@always]
-    # The kept session was loaded with the settings as they are now.
+    kept_as_now(ctx, id)
+  end
+
+  # The kept session goes by the settings as they are now, so the next message
+  # goes to it and not to a new process.
+  defp kept_as_now(ctx, id) do
     {pid, _} = owner(ctx, id)
     dir = PathPolicy.canonical_path(ctx.project)
     assert {:ok, files} = VendorConfig.project(dir, dir)
@@ -498,7 +514,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
       {:read, "answers"},
       saved([@rule]),
       tests_ran("b1"),
-      {:frame, claude_result()}
+      {:frame, claude_result()},
+      {:read, "next"}
     ]
 
     receipt = start(ctx, "claude", steps)
@@ -507,9 +524,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, id)
+    kept_as_now(ctx, id)
   end
 
-  test "settings that gain more than the rule the owner confirmed are changed access", ctx do
+  test "settings that gain more than the rule the owner confirmed wait for a review", ctx do
     steps = [
       :handshake,
       :started,
@@ -526,12 +544,12 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
-    assert {:error, :access_changed} = answer(ctx, receipt, "allow_once")
+    assert {:error, :vendor_config_changed} = answer(ctx, receipt, "allow_once")
     stop(ctx, receipt)
     assert %{"configuration_pending" => true} = detail(ctx, id)
   end
 
-  test "project settings that change with no rule confirmed are changed access", ctx do
+  test "project settings that change with no rule confirmed wait for a review", ctx do
     steps = [
       :handshake,
       :started,
@@ -548,9 +566,118 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
-    assert {:error, :access_changed} = answer(ctx, receipt, "allow_once")
+    assert {:error, :vendor_config_changed} = answer(ctx, receipt, "allow_once")
     stop(ctx, receipt)
     assert %{"configuration_pending" => true} = detail(ctx, id)
+  end
+
+  # A computer with room for several sessions.
+  defp roomy(ctx),
+    do: put_in(ctx.s.opts, Keyword.put(ctx.s.opts, :total_memory_bytes, 16 * 1024 ** 3))
+
+  @sessions %{
+    "other" => "11111111-1111-4111-8111-111111111111",
+    "third" => "33333333-3333-4333-8333-333333333333"
+  }
+
+  # A session of the same folder, at a question of its own.
+  defp beside(ctx, name) do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-#{name}", "b-#{name}", false),
+      {:read, name},
+      {:frame, claude_result()}
+    ]
+
+    id = start(ctx, "claude", steps, "Check the totals", %{session: @sessions[name]})["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    id
+  end
+
+  defp turn_of(ctx, id), do: %{"task_id" => id, "turn_id" => detail(ctx, id)["active_turn_id"]}
+
+  test "an Always allow confirmed in one session keeps out no other at work or to start in its folder",
+       ctx do
+    ctx = roomy(ctx)
+    other = beside(ctx, "other")
+
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"},
+      {:frame, claude_result()}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    # The rule is saved, and the session it was confirmed in has not looked since.
+    third = beside(ctx, "third")
+
+    for task <- [other, third, id] do
+      assert {:ok, %{"accepted" => true}} = answer(ctx, turn_of(ctx, task), "allow_once")
+      assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+      assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, task)
+    end
+  end
+
+  test "a startup file one session changes holds every session of its folder until it is reviewed, which waits for none",
+       ctx do
+    ctx = roomy(ctx)
+    other = beside(ctx, "other")
+
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", false),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"},
+      {:frame, claude_result()}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    folder = detail(ctx, id)["folder_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    for task <- [id, other],
+        do:
+          assert({:error, :vendor_config_changed} = answer(ctx, turn_of(ctx, task), "allow_once"))
+
+    late = %{"text" => "Hi", "intent" => "start", "agent" => "claude", "expected_rev" => 0}
+    late = request(ctx.s, "turn", Map.put(late, "folder_id", folder))
+    assert {:error, :vendor_config_changed} = Service.call(ctx.s, late)
+
+    look = request(ctx.s, "configuration", %{"folder_id" => folder})
+    assert {:ok, %{"pending" => true, "changes" => changes} = view} = Service.call(ctx.s, look)
+    assert [%{"name" => ".claude/settings.local.json", "change" => "created"}] = changes
+
+    accept = %{"expected_rev" => view["revision"], "digest" => view["digest"]}
+    accept = request(ctx.s, "acknowledge", Map.put(accept, "folder_id", folder))
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.s, accept)
+    assert {:ok, %{"pending" => false, "changes" => []}} = Service.call(ctx.s, look)
+
+    third = beside(ctx, "third")
+
+    for task <- [other, third, id] do
+      assert {:ok, %{"accepted" => true}} = answer(ctx, turn_of(ctx, task), "allow_once")
+      assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+      assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, task)
+    end
   end
 
   test "a Codex helper's approved command resolves its card and the turn completes", ctx do

@@ -569,7 +569,6 @@ defmodule FermixCore.Coding.JournalTest do
 
     File.write!(Path.join(ctx.root, ".mcp.json"), "{}")
     assert {:ok, 1} = machine(ctx, {:turn, :recover})
-    assert {:error, :workspace_locked} = machine(ctx, {:config_review, {:pending, ctx.root}})
     prove(ctx, 132, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(ctx, :recheck_fences)
 
@@ -583,10 +582,12 @@ defmodule FermixCore.Coding.JournalTest do
     }
 
     assert {:ok, [physical]} = Workspace.physical_roots([ctx.root])
-    assert {:ok, [%{"state" => "pending"}]} = machine(ctx, {:config_review, {:pending, ctx.root}})
+    # The record alone cannot say what changed: whoever launches next looks.
+    assert {:ok, [%{"open" => true}]} = machine(ctx, {:config_review, {:checks, ctx.root}})
+    assert {:ok, :changed, 1} = ConfigReview.check(ctx.store, ctx.root)
 
-    assert {:ok, [%{"directory" => ^physical}]} =
-             machine(ctx, {:config_review, {:pending, physical}})
+    assert {:ok, [%{"directory" => ^physical, "open" => false}]} =
+             machine(ctx, {:config_review, {:checks, physical}})
 
     assert {:error, :vendor_config_changed} = machine(ctx, {:reserve, chat})
   end
@@ -691,10 +692,14 @@ defmodule FermixCore.Coding.JournalTest do
       | holder: "writer2",
         task_id: "task2",
         turn_id: "next",
-        request_id: "next"
+        request_id: "next",
+        limit: 2
     }
 
-    assert {:error, {:workspace_locked, _}} = machine(ctx, {:turn, {:begin, other}})
+    # Only the session itself waits for that proof.
+    again = %{ctx.claim | request_id: "again", digest: "again"}
+    assert {:error, :holder_busy} = machine(ctx, {:reserve, again})
+    assert {:ok, {:new, _}} = machine(ctx, {:turn, {:begin, other}})
     assert {:ok, {:duplicate, ^r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
   end
 
@@ -715,11 +720,14 @@ defmodule FermixCore.Coding.JournalTest do
         request_id: "req2"
     }
 
+    again = %{c.claim | request_id: "again", digest: "again"}
+
     for proof <- [:ok, {:error, :eperm}] do
       prove(c, 222, proof)
       assert {:ok, %{released: 0, held: 1}} = machine(c, :recheck_fences)
       assert_received {:probe, 222}
-      assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, next}})
+      assert {:error, :holder_busy} = machine(c, {:reserve, again})
+      assert {:error, :code_capacity_full} = machine(c, {:turn, {:begin, next}})
     end
 
     prove(c, 222, {:error, :esrch})
@@ -736,7 +744,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, :released} = machine(c, {:reaped, r.thread_id, r.generation, "previous", 222})
     assert {:ok, "unknown"} = machine(c, {:turn, {:state, r}})
     third = %{next | holder: "third", task_id: "third", turn_id: "third", request_id: "req3"}
-    assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, third}})
+    assert {:error, :code_capacity_full} = machine(c, {:turn, {:begin, third}})
   end
 
   # No owner is left after a crash, so the store itself tells the apps.
@@ -849,7 +857,6 @@ defmodule FermixCore.Coding.JournalTest do
   # asks for no review of a change that may not be there.
   test "a lost turn that left its settings alone is free once its process is gone", c do
     s = lost_mid_turn(c, %{c.root => %{}})
-    task = %{root: c.root}
 
     held = %{
       configuration_pending: false,
@@ -858,27 +865,27 @@ defmodule FermixCore.Coding.JournalTest do
     }
 
     assert held == lost_row(c, s)
-    assert {:error, :workspace_locked} = ConfigReview.before_launch(s, task)
-    assert {:ok, 0} = ConfigReview.compare(c.store, c.root)
+    # Its process may still run, which keeps no one else out while the files
+    # are as they were, and is not compared yet.
+    assert {:ok, :clear, 0} = ConfigReview.check(c.store, c.root)
 
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     assert %{configuration_pending: false, restriction: nil} = free = lost_row(c, s)
     assert "turn" in free.allowed_actions
-    assert :ok = ConfigReview.before_launch(s, task)
-    assert {:ok, []} = machine(c, {:config_review, {:pending, c.root}})
+    assert {:ok, :clear, 1} = ConfigReview.check(c.store, c.root)
+    assert {:ok, []} = machine(c, {:config_review, {:checks, c.root}})
     refute_received {:coding_index, _}
   end
 
   test "the next launch after a lost turn finds the settings it changed, and every app hears",
        c do
     s = lost_mid_turn(c, %{c.root => %{}})
-    task = %{root: c.root}
     File.write!(Path.join(c.root, ".mcp.json"), "{}")
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     refute lost_row(c, s).configuration_pending
-    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, c.root)
     id = s.executor_id
     assert_received {:coding_index, ^id}
 
@@ -891,22 +898,23 @@ defmodule FermixCore.Coding.JournalTest do
     assert waiting == lost_row(c, s)
 
     # Found once: the next one is refused with nothing new to tell.
-    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, c.root)
     refute_received {:coding_index, _}
   end
 
-  # The folder is held until the process is gone, whether or not its session
-  # is still listed, and what it writes until then is its own.
+  # What the process writes until it is gone is its own, whether or not its
+  # session is still listed.
   for {how, forget?} <- [{"stays listed", false}, {"was forgotten", true}] do
     test "a lost turn whose session #{how} is compared only once its process is gone", c do
       s = lost_mid_turn(c, %{c.root => %{}})
       if unquote(forget?), do: forgotten(c, s)
-      assert {:ok, 0} = ConfigReview.compare(c.store, c.root)
+      assert {:ok, :clear, 0} = ConfigReview.check(c.store, c.root)
       File.write!(Path.join(c.root, ".mcp.json"), "{}")
+      # What it has made of them so far keeps a launch out already.
+      assert {:ok, :changed, 0} = ConfigReview.check(c.store, c.root)
       prove(c, 222, {:error, :esrch})
       assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-      task = %{root: c.root}
-      assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+      assert {:ok, :changed, 1} = ConfigReview.check(c.store, c.root)
     end
   end
 
@@ -934,8 +942,7 @@ defmodule FermixCore.Coding.JournalTest do
     File.ln_s!(shared, own)
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    task = %{root: c.root}
-    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, c.root)
   end
 
   test "a launch in a folder inside the lost turn's compares that folder and leaves the rest",
@@ -945,7 +952,7 @@ defmodule FermixCore.Coding.JournalTest do
     s = lost_mid_turn(c, %{c.root => %{}, web => %{}})
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    assert :ok = ConfigReview.before_launch(s, %{root: web})
+    assert :ok = ConfigReview.before_launch(s, web)
     assert {:ok, [physical]} = Workspace.physical_roots([c.root])
     assert {:ok, [["turn", ^physical, _]]} = machine(c, {:config_review, {:lost, c.root}})
     refute lost_row(c, s).configuration_pending
@@ -956,8 +963,7 @@ defmodule FermixCore.Coding.JournalTest do
     File.write!(Path.join(c.root, ".mcp.json"), String.duplicate("x", 300_000))
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    task = %{root: c.root}
-    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, c.root)
     assert %{configuration_pending: true} = lost_row(c, s)
   end
 

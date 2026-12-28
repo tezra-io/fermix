@@ -2304,7 +2304,7 @@ was sent) or `unknown`, when the computer lost track of how it ended, as
 after a crash. A turn whose agent gave its result keeps that
 outcome, and with a failure the agent's words, even when the computer cannot
 confirm that the agent's process ended: the row's `holder` is then `unknown`
-and its folder stays reserved until the computer proves that process gone.
+and the session takes no turn until the computer proves that process gone.
 A Claude session's hold
 follows Claude Code's live list, which the computer reads when the session
 opens and every five seconds while it stays open, that is until
@@ -2319,9 +2319,10 @@ has not finished. One another app holds at its prompt reads `idle` with
 terminal keeps its own conversation: Fermix's turn is a branch the
 terminal does not show, and typing in both at once interleaves the
 transcript. Should that app start working before the turn is sent, the
-turn fails `external_writer`. A session another app holds or works in
-locks no folder: a turn on any other session there, or a run, starts beside
-it. `workspace_locked` names Fermix's own turn or run writing there.
+turn fails `external_writer`. No session locks its folder, whether Fermix or
+another app runs it: a turn on any other session there, and a run, start
+beside it. A computer on an older engine can still answer `workspace_locked`,
+while a Fermix turn or run writes there.
 A Codex session's hold follows the lock Codex keeps on each session a process
 has open and that session's newest turn, which the computer looks at every five
 seconds, whether or not an app has the session open. Codex lets no one else
@@ -2713,12 +2714,16 @@ the computer. An exact revert clears the warning on inspection.
 For `config_unverifiable` or `config_too_large`, resolve unreadable files,
 out-of-project links, or an incomplete scan on the host, then inspect again.
 The app cannot accept an incomplete fingerprint.
+What a turn, or a chat's or job's run, still at work has made of these files
+counts too: until the review, nothing new starts in the folder, and its
+running turns take no steer or answer.
 
 For a change the owner trusts, send `coding_acknowledge` with the same
 folder and digest, the returned revision as `expected_rev`, a fresh
 request ID and the current action window. A change to the files, grant,
-actor or computer requires a fresh review. A pending or uncertain writer
-prevents acknowledgement. Acceptance never answers a permission card,
+actor or computer requires a fresh review. A review waits for no session or
+run: those at work in the folder go on from what was accepted, and a later
+change is a new one. Acceptance never answers a permission card,
 marks a notice read, changes the chat approval or launches another turn.
 Fetch fresh options before the next explicit Send.
 
@@ -2969,10 +2974,12 @@ whose access the computer's coding database could not check fails
 `store_unavailable`, never `access_changed`. The computer checks access
 again as a turn starts, before it sends the prompt, and before each steer,
 rule preview or answer: `access_changed` means the folder moved, went or became one
-Code never opens, its project startup settings changed, or its grant was
-withdrawn or changed. A persistent rule the owner confirmed in that turn,
-saved by the agent exactly as previewed, is not a settings change, there
-or at the end of the turn. A folder it may not read there, such as behind a
+Code never opens, or its grant was withdrawn or changed, and for a turn that
+starts or sends its prompt also that the project startup settings changed. A
+steer, preview or answer says `vendor_config_changed` for that one: review the
+settings, then send it again. A persistent rule the owner confirmed in a turn
+of that folder, saved by the agent exactly as previewed, is not a settings
+change for any session there, nor at the end of a turn. A folder it may not read there, such as behind a
 permission error, fails the turn `folder_unreadable`. Any other fault, such
 as project startup settings it cannot verify, fails it `launch_failed` as
 it starts and `input_failed` at the prompt, and the computer's log names
@@ -3084,8 +3091,7 @@ task or its folder cannot be used; and `driver_unavailable` that the
 rename could not hold the session. For a Claude Code session, which the
 CLI resumes in its folder, `external_writer` means another app works in
 it (one holding it at its prompt does not refuse), and
-`vendor_config_changed` or `workspace_locked` refuse it as they refuse a
-Send. `rename_refused` means the CLI answered the name with an error,
+`vendor_config_changed` refuses it as it refuses a Send. `rename_refused` means the CLI answered the name with an error,
 and `cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
 `worker_unavailable` that the CLI could not be asked. While a Claude Code
 session's rename runs, a Send to it is refused `turn_active`; a Codex
@@ -3695,7 +3701,7 @@ each agent to end, which ends the commands that agent runs, and ends with
 them; the turn is `unknown` with `failure` `worker_lost` once the engine is
 back. An interrupted engine cannot use a previously saved process ID to stop
 a process. Check group presence without signalling it. If the old group
-could still exist, the workspace remains reserved. Once it is gone the
+could still exist, the session takes no turn. Once it is gone the
 outcome can still be `unknown`. Only a matching current sign-in, session,
 checkout and positive native terminal record can correct that result. A turn
 the agent itself recorded as interrupted is then `stopped`, and its `failure`

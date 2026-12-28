@@ -132,9 +132,9 @@ defmodule FermixCore.Coding.SessionToolsTest do
       r = running(ctx, ctx.boats)
       assert {text, false} = write(ctx, ctx.boats, "Is the hull done?")
       assert text =~ "takes it in"
-      # The two sessions share a folder, where one works at a time.
+      # The two sessions share a folder, where both can work at once.
       assert {text, false} = write(ctx, ctx.ropes, "Are the ropes done?")
-      assert text =~ "folder is free"
+      assert text =~ "starts on it now"
       question = {:question, "q1", "digest", "worker"}
       {:ok, _} = operation(ctx, {:turn, {:transition, r, question}})
       assert {text, false} = write(ctx, ctx.boats, "And the mast?")

@@ -591,11 +591,15 @@ defmodule FermixCore.Coding.RenameTest do
     assert %{title: "Fig count"} = stored(ctx, codex)
   end
 
-  test "a Claude rename refuses a checkout whose startup files a turn is watching", ctx do
+  test "a Claude rename goes on beside a turn in its folder, unless that turn changed a startup file",
+       ctx do
     id = listed(ctx, "claude", @session)
     review(ctx, id, "watching")
-    assert {:error, :workspace_locked} = rename(ctx, id, "Fig count")
+    File.write!(Path.join(stored(ctx, id).root, ".mcp.json"), "{}")
+    assert {:error, :vendor_config_changed} = rename(ctx, id, "Fig count")
     refute started?(ctx, "launches")
+    SafeRm.rm!(Path.join(stored(ctx, id).root, ".mcp.json"))
+    assert {:ok, _} = rename(ctx, id, "Fig count")
   end
 
   test "a name the CLI took is the owner's, whatever changed the session while it ran", ctx do

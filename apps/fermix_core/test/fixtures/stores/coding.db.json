@@ -4,7 +4,8 @@
     2,
     26,
     29,
-    33
+    33,
+    37
   ],
   "tables": {
     "coding_agent_marks": {
@@ -39,7 +40,8 @@
       "observed": "TEXT",
       "decision": "TEXT",
       "actor": "TEXT",
-      "resolved_at": "INTEGER"
+      "resolved_at": "INTEGER",
+      "confirmed": "TEXT"
     },
     "coding_executor": {
       "singleton": "INTEGER PRIMARY KEY 1",
@@ -357,7 +359,7 @@
       "triggers": {}
     },
     "coding_config_reviews": {
-      "sql": "CREATE TABLE coding_config_reviews (\n  source TEXT NOT NULL CHECK(source IN ('one_shot','code')),\n  operation TEXT NOT NULL, directory TEXT NOT NULL, baseline TEXT,\n  state TEXT NOT NULL CHECK(state IN ('watching','pending','accepted','reverted')),\n  observed TEXT, decision TEXT, actor TEXT, resolved_at INTEGER,\n  PRIMARY KEY(source,operation,directory)\n)",
+      "sql": "CREATE TABLE coding_config_reviews (\n  source TEXT NOT NULL CHECK(source IN ('one_shot','code')),\n  operation TEXT NOT NULL, directory TEXT NOT NULL, baseline TEXT,\n  state TEXT NOT NULL CHECK(state IN ('watching','pending','accepted','reverted')),\n  observed TEXT, decision TEXT, actor TEXT, resolved_at INTEGER, confirmed TEXT,\n  PRIMARY KEY(source,operation,directory)\n)",
       "indexes": {
         "coding_pending_configs": "CREATE INDEX coding_pending_configs ON coding_config_reviews(state,directory)"
       },

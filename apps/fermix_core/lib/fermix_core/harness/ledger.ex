@@ -14,6 +14,7 @@ defmodule FermixCore.Harness.Ledger do
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
@@ -41,8 +42,8 @@ defmodule FermixCore.Harness.Ledger do
 
   Reads `Config.max_active/0` and passes it to the machine’s `BEGIN IMMEDIATE`
   admission. Returns `{:error, :max_active}` at capacity or
-  `{:error, {:workspace_locked, root}}` when an active run already holds a lock
-  root.
+  `{:error, {:workspace_locked, root}}` when another active run already holds a
+  lock root. A Code session at work there holds none.
   """
   @spec admit(map(), keyword()) ::
           {:ok, map()}
@@ -55,19 +56,20 @@ defmodule FermixCore.Harness.Ledger do
     with :ok <- ensure_admit_status(attrs),
          {:ok, roots} <- Workspace.physical_roots(attrs.lock_roots),
          {:ok, context} <- Cutover.ensure(opts),
-         :ok <- compared(roots, context.store) do
+         :ok <- reviewed(roots, context.store) do
       run = Map.put_new_lazy(attrs, :id, &generate_id/0)
       claim = OneShot.claim(run, context.home, Config.max_active())
       reserve(context, run, %{claim | roots: roots}, opts)
     end
   end
 
-  # A Code turn that got lost in one of the roots left its startup files
-  # uncompared; the admission below reads the answer.
-  defp compared(roots, store) do
+  # A changed startup file nobody reviewed refuses the run: what a turn left in
+  # one of the roots, or what a Code turn at work there has made of it so far.
+  defp reviewed(roots, store) do
     Enum.reduce_while(roots, :ok, fn root, :ok ->
-      case ConfigReview.compare(store, root) do
-        {:ok, _checks} -> {:cont, :ok}
+      case ConfigReview.check(store, root) do
+        {:ok, :clear, _compared} -> {:cont, :ok}
+        {:ok, :changed, _compared} -> {:halt, {:error, :vendor_config_changed}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
@@ -191,6 +193,32 @@ defmodule FermixCore.Harness.Ledger do
     else
       {:error, {:invalid_terminal_status, status}}
     end
+  end
+
+  @doc """
+  What a run that ends changed in the startup files it watched (`start`, its
+  row's): from what they held at admission, or from what the owner has taken
+  there since, in a Code session or its settings review.
+  """
+  @spec vendor_config_changes(String.t(), VendorConfig.fingerprint(), keyword()) ::
+          {:ok, VendorConfig.changes()} | {:error, term()}
+  def vendor_config_changes(id, start, opts \\ [])
+      when is_binary(id) and is_map(start) and is_list(opts) do
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, held} <- ConfigReview.held(context.store, id),
+         {:ok, known} <- known(start, held),
+         do: {:ok, VendorConfig.changes(known)}
+  end
+
+  # The run's checks name its directories as this computer does, its row as the
+  # run did, which is what the row's change and its notice go by.
+  defp known(start, held) do
+    Enum.reduce_while(start, {:ok, %{}}, fn {dir, files}, {:ok, known} ->
+      case Workspace.physical_roots([dir]) do
+        {:ok, [physical]} -> {:cont, {:ok, Map.put(known, dir, Map.get(held, physical, files))}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp outcome_fields(status, status, fields), do: fields

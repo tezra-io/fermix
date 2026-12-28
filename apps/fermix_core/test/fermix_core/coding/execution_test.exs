@@ -1078,8 +1078,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert %{"task_id" => id} = send!(s, start)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
 
-    # The turn Fermix runs there does lock the folder.
-    assert {:error, :workspace_locked} = Service.call(s, %{start | "request_id" => "second"})
+    # Nor does the turn Fermix runs there keep another out.
+    s = %{s | opts: Keyword.put(s.opts, :total_memory_bytes, 8 * 1024 ** 3)}
+    beside = %{start | "request_id" => "second", "agent" => "claude"}
+    assert %{"task_id" => second} = send!(s, beside)
+    assert_receive {:coding_activity, _, ^second, :needs_input}, 15_000
+    assert %{"activity" => "needs_answer"} = detail(s, id)
   end
 
   # A Codex CLI on the real path: the account check, the settings probe and

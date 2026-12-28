@@ -1593,9 +1593,9 @@ and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 `Continuation` or `Harness.Delivery`.
 
 `Harness.MachineStore` owns `device/coding.db`. Its single writer checks
-the receipt, all physical write roots and the appropriate capacity in one
-transaction. Interactive and one-shot work have separate limits and the
-same checkout locks. `Memory.Repo` keeps the home route, continuation and
+the receipt, a run's physical write roots and the appropriate capacity in one
+transaction. Interactive and one-shot work have separate limits. One-shot runs
+keep out of each other's checkout; a Code session locks none. `Memory.Repo` keeps the home route, continuation and
 delivery projection. `Coding.Home.Cutover` freezes the legacy inventory and
 verifies the machine commit before enabling admission. Rollback goes back
 only to a floor-aware release: it refuses `coding.db` by the ledger move's
@@ -1745,7 +1745,7 @@ The switch stands last in the executor's tree with a restart budget of its own.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns
-`idle`, keeps its slot and gives up its write roots, and a follow-up Send
+`idle` and keeps its slot, and a follow-up Send
 with the same choices runs in the same CLI process once the workspace
 and access are checked again and the CLI is still signed in to the account
 it loaded under; after a switch the Send loads the session afresh. Claude

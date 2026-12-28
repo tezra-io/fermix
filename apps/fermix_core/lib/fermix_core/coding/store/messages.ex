@@ -21,7 +21,6 @@ defmodule FermixCore.Coding.Store.Messages do
   next one in which that session's agent runs, and starts none by itself.
   """
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.StoreSql, as: DB
 
@@ -568,19 +567,8 @@ defmodule FermixCore.Coding.Store.Messages do
   defp at(_conn, %{active_turn_id: turn}) when is_binary(turn),
     do: {:ok, {:waits, "turn_active"}}
 
-  defp at(conn, task) do
-    if elsewhere?(task),
-      do: {:ok, {:waits, "external_writer"}},
-      else: folder(conn, task)
-  end
-
-  defp folder(conn, task) do
-    case Admission.quiescent(conn, task.root) do
-      :ok -> {:ok, :idle}
-      {:error, word} when is_atom(word) -> {:ok, {:waits, Atom.to_string(word)}}
-      {:error, reason} -> {:error, reason}
-    end
-  end
+  defp at(_conn, task),
+    do: {:ok, if(elsewhere?(task), do: {:waits, "external_writer"}, else: :idle)}
 
   # The oldest message that can go to session `to` now, or nil: none can, or
   # one is being handed over. One that has waited too long goes before all

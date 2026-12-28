@@ -89,7 +89,7 @@ defmodule FermixCore.Coding.Executor.Execution do
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, task),
-         :ok <- ConfigReview.before_launch(s, task),
+         :ok <- ConfigReview.before_launch(s, task.root),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program, host, login} <- prepare(s, task, req),
          true <- s.authorized?.(),

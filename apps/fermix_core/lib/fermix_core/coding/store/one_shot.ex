@@ -113,13 +113,20 @@ defmodule FermixCore.Coding.Store.OneShot do
   defp start(conn, run, claim) do
     with :ok <- recheck(conn, run),
          {:ok, {:new, _}} <- Admission.reserve(conn, claim),
-         :ok <- insert(conn, run, claim) do
+         :ok <- insert(conn, run, claim),
+         :ok <- watch(conn, run) do
       {:ok, :reserved}
     else
       {:ok, {:duplicate, _}} -> {:error, :duplicate_run}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # A run on another computer, and one refused before it starts, watch nothing here.
+  defp watch(conn, %{id: id, vendor_config: %{} = files}),
+    do: ConfigReview.watch(conn, :one_shot, id, files)
+
+  defp watch(_conn, _run), do: :ok
 
   defp insert(conn, run, claim) do
     sql = """

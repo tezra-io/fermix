@@ -818,12 +818,13 @@ defmodule FermixCore.Coding.MessagesTest do
     assert %{standing: :idle} = send!(ctx, r, ctx.boats, "Hello.")
     reader = running(ctx, ctx.ropes)
     assert %{standing: :running} = send!(ctx, r, ctx.ropes, "Hello.")
-    assert %{standing: {:waits, "workspace_locked"}} = send!(ctx, r, ctx.boats, "Hello.")
+    # A session at work keeps no message from another in its folder.
+    assert %{standing: :idle} = send!(ctx, r, ctx.boats, "Hello.")
     settled(ctx, reader)
     assert %{standing: :idle} = next(ctx, ctx.ropes)
     seen(ctx, "ropes", in_dir(%{title: "Splice the ropes", holder: "external"}, ctx))
     assert %{standing: {:waits, "external_writer"}} = next(ctx, ctx.ropes)
-    # Another app at work in one session keeps no message from another in its folder.
+    # Nor does another app at work in one.
     assert %{standing: :idle} = next(ctx, ctx.boats)
   end
 

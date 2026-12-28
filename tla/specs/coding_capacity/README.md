@@ -6,7 +6,7 @@ task's live owner (`Coding.Executor.Live`), the Send that admits a
 session (`Coding.Executor.Execution`), and the worker that holds each
 session's CLI process group (`Coding.Executor.WorkerManager`). A session whose
 turn completed with nothing running stays loaded and idle, holding its slot
-and no write roots, until a follow-up reuses it, its idle time runs out,
+until a follow-up reuses it, its idle time runs out,
 access is revoked, or a Send at the limit displaces it.
 
 Two sessions, one slot, two cold starts each and two worker generations cover
@@ -105,9 +105,8 @@ callbacks, the worker's kill, the store's reap, the fence check and the
 worker's restart. A Send, a follow-up, an answer, a Stop, a revoke, a CLI's own
 exit, a worker's death and an orphan's end are never fair.
 
-**Not modelled:** write roots and the workspace lock (only Fermix's own writers
-take one, whatever another app does in the folder; an idle row holds none,
-and the roots check runs before a displacement in the same transaction;
+**Not modelled:** write roots and the workspace lock (only chat and job runs
+take one, against each other; a Code session shares its folder with everyone;
 `admission_test` covers it); one-shot reservations (their own count, under the
 same rule that a fenced row counts, `admission_test`); the launch's own steps; a
 follow-up's begin racing its process's exit; process-group id reuse; the

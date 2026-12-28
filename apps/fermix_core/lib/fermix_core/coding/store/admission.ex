@@ -4,9 +4,12 @@ defmodule FermixCore.Coding.Store.Admission do
   The holder identifies a resident thread or a one-shot run. Request IDs
   identify individual actions, so reusing a resident never reuses a receipt.
 
-  The caller resolves physical roots before the transaction. A conflict is
-  also an ancestor or descendant of an extra writable root. Reservations
-  survive lost connections. Only proof of exit releases a fenced writer.
+  Code sessions share a folder freely, with each other, with a chat's or a
+  job's run and with a terminal, as Claude Code and Codex let them. Only one
+  chat or job run at a time writes in a folder: the caller resolves its
+  physical roots before the transaction, and a conflict is also an ancestor or
+  descendant of an extra writable root. Reservations survive lost connections.
+  Only proof of exit releases a fenced writer.
   """
 
   alias FermixCore.Coding.Store.ConfigReview
@@ -244,11 +247,11 @@ defmodule FermixCore.Coding.Store.Admission do
   def reserve(conn, claim) when is_map(claim) do
     with :ok <- valid(claim),
          :new <- receipt(conn, claim),
-         :ok <- unlocked(conn, claim.roots),
+         :ok <- unlocked(conn, claim),
          :ok <- ConfigReview.eligible(conn, claim),
          :ok <- capacity(conn, claim),
          :ok <- occupy(conn, claim),
-         :ok <- write_roots(conn, claim.holder, claim.roots),
+         :ok <- write_roots(conn, claim),
          :ok <- remember(conn, claim) do
       {:ok, {:new, claim.holder}}
     end
@@ -285,24 +288,9 @@ defmodule FermixCore.Coding.Store.Admission do
     end
   end
 
-  @doc """
-  A configuration approval must wait until earlier checkout writers have
-  actually exited.
-  """
-  @spec quiescent(term(), String.t()) :: :ok | {:error, :workspace_locked | term()}
-  def quiescent(conn, root) when is_binary(root) do
-    case unlocked(conn, [root]) do
-      {:error, {:workspace_locked, _}} -> {:error, :workspace_locked}
-      result -> result
-    end
-  end
+  defp unlocked(_conn, %{source: :code}), do: :ok
 
-  defp unlocked(_conn, []), do: :ok
-
-  # Only Fermix's own writers lock a checkout. A session another app holds or
-  # works in never does: Claude Code and Codex let any number of sessions work
-  # in one folder.
-  defp unlocked(conn, roots) do
+  defp unlocked(conn, %{roots: roots}) do
     with {:ok, rows} <- DB.query_all(conn, "SELECT root FROM coding_writes", []) do
       case Enum.find(roots, &conflict?(&1, rows)) do
         nil -> :ok
@@ -376,7 +364,9 @@ defmodule FermixCore.Coding.Store.Admission do
     ])
   end
 
-  defp write_roots(conn, holder, roots) do
+  defp write_roots(_conn, %{source: :code}), do: :ok
+
+  defp write_roots(conn, %{holder: holder, roots: roots}) do
     Enum.reduce_while(Enum.uniq(roots), :ok, fn root, :ok ->
       case DB.execute(conn, "INSERT INTO coding_writes(root,holder) VALUES(?,?)", [root, holder]) do
         :ok -> {:cont, :ok}
@@ -407,9 +397,9 @@ defmodule FermixCore.Coding.Store.Admission do
   end
 
   @doc """
-  Release only the original generation. Idle frees its roots but keeps its
-  slot and its loaded process group; a turn whose CLI already exited
-  leaves nothing loaded and is released. A release whose proof gave a
+  Release only the original generation. Idle keeps its slot and its loaded
+  process group; a turn whose CLI already exited leaves nothing loaded and is
+  released. A release whose proof gave a
   session its next turn back answers `:freed`, for the store to tell the
   apps; any other answers `:released`.
   """
@@ -455,7 +445,6 @@ defmodule FermixCore.Coding.Store.Admission do
 
     case DB.execute_changes(conn, sql, [holder, generation]) do
       {:ok, 0} -> {:error, :stale_generation}
-      {:ok, 1} when op == :idle -> idle(conn, holder)
       {:ok, 1} -> {:ok, result}
       {:error, reason} -> {:error, reason}
     end
@@ -480,11 +469,6 @@ defmodule FermixCore.Coding.Store.Admission do
     do: {"UPDATE coding_reservations SET state='idle', updated_at=unixepoch()", :idle}
 
   defp retirement(:fence), do: {"UPDATE coding_reservations SET state='fenced'", :fenced}
-
-  defp idle(conn, holder) do
-    with :ok <- DB.execute(conn, "DELETE FROM coding_writes WHERE holder=?", [holder]),
-         do: {:ok, :idle}
-  end
 
   # The end of a close its owner recorded (`:closing`), or of a process that
   # ended by itself or with the engine. When that one ended nobody knows, so

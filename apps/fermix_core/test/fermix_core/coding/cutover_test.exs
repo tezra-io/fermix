@@ -87,11 +87,11 @@ defmodule FermixCore.Coding.CutoverTest do
     }
   end
 
-  test "the existing one-shot tools and Code cannot reserve the same root in either order", ctx do
+  test "a chat's run and a preset cannot reserve the same root in either order", ctx do
     opts = [server: ctx.repo]
     assert {:ok, %{home: home}} = Cutover.ensure(opts)
     # A writer the product frees by name: a preset's, finished below.
-    claim = %{code_claim(home) | action: "preset"}
+    claim = %{code_claim(home) | action: "preset", source: :one_shot}
 
     assert {:ok, _} = Ledger.admit(attrs("chat1"), opts)
 
@@ -109,7 +109,7 @@ defmodule FermixCore.Coding.CutoverTest do
     assert {:ok, _} = Ledger.admit(attrs("chat3"), opts)
   end
 
-  test "aliases and extra writable folders cannot claim another session's root", ctx do
+  test "aliases and extra writable folders cannot claim another run's root", ctx do
     root = Path.dirname(ctx.db)
     real = Path.join(root, "checkout")
     link = Path.join(root, "alias")
@@ -117,7 +117,7 @@ defmodule FermixCore.Coding.CutoverTest do
     File.ln_s!(real, link)
     assert {:ok, %{home: home}} = Cutover.ensure(server: ctx.repo)
     assert {:ok, _} = Ledger.admit(%{attrs("alias") | lock_roots: [link]}, server: ctx.repo)
-    claim = %{code_claim(home) | roots: [real]}
+    claim = %{code_claim(home) | roots: [real], source: :one_shot}
 
     assert {:error, {:workspace_locked, _}} =
              MachineStore.operation({:reserve, claim}, server: ctx.store)

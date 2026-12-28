@@ -89,7 +89,7 @@ defmodule FermixCore.Coding.Executor.Recap do
   defp on_its_model(_job), do: :ok
 
   defp reviewed(s, job) do
-    case ConfigReview.before_copy(s, job.root || job.cwd) do
+    case ConfigReview.before_launch(s, job.root || job.cwd) do
       {:error, :vendor_config_changed} -> :later
       answer -> answer
     end

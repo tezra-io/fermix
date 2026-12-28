@@ -22,20 +22,22 @@ defmodule FermixCore.Harness.VendorConfig do
       `/confirm` flow, or the file is reverted or committed.
 
   Whole files, never keys. A key-level allowlist would go stale with every
-  vendor release, and harness runs are serialized per lock root, so a whole-file
-  diff across one run window flags no more of the owner's own edits than a key
-  diff would. A file planted deeper than the run's cwd, for a later run started
-  further down the tree, is outside the watch.
+  vendor release. Several Code sessions and a run may work in one folder at
+  once, so a change is no proof of who made it: whoever ends or starts there
+  asks for the same review, which answers for them all
+  (`Coding.Store.ConfigReview`). A file planted deeper than the run's cwd, for a
+  later run started further down the tree, is outside the watch.
 
-  One change is not flagged, in a Code turn alone: the "Always allow" rule the
-  owner has just confirmed, which Claude Code saves into
+  One change is not flagged: the "Always allow" rule the owner of a Code turn
+  has just confirmed, which Claude Code saves into
   `.claude/settings.local.json` or `.claude/settings.json` in its cwd. The turn
-  reads that file just before it relays the answer (`saved_rule/4`), and takes
-  a changed fingerprint as its own only when that one file alone changed and
-  now holds exactly what it held plus that one rule in `permissions.allow`
-  (`rule_saved?/3`). This is still a whole-file comparison, against the one
-  content the owner approved a moment before, so any other edit in the same
-  window, to that file or another, is still a change.
+  reads that file just before it relays the answer and keeps what it will hold
+  with the folder's check (`saved_rule/4`). A changed directory is taken as
+  known only when that one file alone changed and now holds exactly what it
+  held plus that one rule in `permissions.allow` (`rule_saved?/4`). This is
+  still a whole-file comparison, against the one content the owner approved a
+  moment before, so any other edit in the same window, to that file or another,
+  is still a change.
 
   A fingerprint is `%{dir => %{relative_path => entry}}`, where an entry is a
   content hash for a regular file (a symlink is followed, as the CLI follows it)
@@ -79,20 +81,16 @@ defmodule FermixCore.Harness.VendorConfig do
   @file_max_bytes 262_144
   @git_timeout_ms 5_000
 
-  @type fingerprint :: %{String.t() => %{String.t() => String.t()}}
+  @type files :: %{String.t() => String.t()}
+  @type fingerprint :: %{String.t() => files()}
   @type change :: %{String.t() => String.t() | boolean() | nil}
   @type changes :: %{String.t() => %{String.t() => change()}}
   @type unresolved :: %{run_id: String.t(), changes: changes()}
   @typedoc """
-  A rule Claude Code is to save: its directory and file, the rule as it
-  writes it, and the file's JSON object just before (`:absent` for none).
+  A rule Claude Code is to save: its file in its directory, and what that file
+  holds once the rule is in it, as a digest of its settings and never the text.
   """
-  @type saved_rule :: %{
-          dir: String.t(),
-          file: String.t(),
-          rule: String.t(),
-          before: map() | :absent
-        }
+  @type saved_rule :: %{file: String.t(), holds: String.t()}
 
   @doc """
   Fingerprints the auto-executing vendor config a run in `cwd` could obey: in
@@ -158,14 +156,14 @@ defmodule FermixCore.Harness.VendorConfig do
 
   @doc """
   What Claude Code saves for an "Always allow" whose own permission `update`
-  adds the one rule `match` to a watched file in `cwd`: that file with its
-  JSON object as `fingerprint` (a `project/2` result) holds it. `:none` for
-  an update that saves no one rule in a watched file (this session, the
-  user's own settings, another vendor's); an error when the file cannot be
+  adds the one rule `match` to a watched file in `cwd`: the directory, and the
+  file as `fingerprint` (a `project/2` result) holds it with that rule added.
+  `:none` for an update that saves no one rule in a watched file (this session,
+  the user's own settings, another vendor's); an error when the file cannot be
   bound to that fingerprint. Reads one file.
   """
   @spec saved_rule(fingerprint(), String.t(), map(), String.t()) ::
-          {:ok, saved_rule()} | :none | {:error, atom()}
+          {:ok, String.t(), saved_rule()} | :none | {:error, atom()}
   def saved_rule(
         fingerprint,
         cwd,
@@ -187,8 +185,9 @@ defmodule FermixCore.Harness.VendorConfig do
          :ok <- check(is_map_key(fingerprint, dir), :config_unverifiable),
          {:ok, held, digest} <- settings(Path.join(dir, file)),
          :ok <- check(digest == fingerprint[dir][file], :config_changed),
-         {:ok, before} <- object(held) do
-      {:ok, %{dir: dir, file: file, rule: rule, before: before}}
+         {:ok, before} <- object(held),
+         {:ok, allowed} <- allowed(before) do
+      {:ok, dir, %{file: file, holds: settings_digest(before, [rule | allowed])}}
     end
   end
 
@@ -197,23 +196,21 @@ defmodule FermixCore.Harness.VendorConfig do
       do: :none
 
   @doc """
-  Whether `now` differs from `before` (both `project/2` results) by exactly
-  the rule `saved` names: only its one file in its one directory changed,
-  and that file now holds the JSON object it held with the rule added to
-  `permissions.allow`, every other key and value as it was. A file that was
-  absent holds that rule alone. Reads that one file.
+  Whether what `dir` holds `now` differs from what it held `before` (both one
+  directory's files of a fingerprint) by exactly the rule `saved` names: only
+  its one file changed, and that file now holds the settings it held with the
+  rule added to `permissions.allow`, every other key and value as it was. A file
+  that was absent holds that rule alone. Reads that one file.
   """
-  @spec rule_saved?(fingerprint(), fingerprint(), saved_rule()) :: boolean()
-  def rule_saved?(before, now, %{dir: dir, file: file, rule: rule, before: was})
-      when is_map(before) and is_map(now) and is_binary(rule) do
-    with true <- Map.delete(before, dir) == Map.delete(now, dir),
-         %{^dir => old} <- before,
-         %{^dir => new} <- now,
-         true <- Map.delete(old, file) == Map.delete(new, file),
-         {:ok, held, digest} <- settings(Path.join(dir, file)),
-         true <- digest == new[file],
-         {:ok, %{} = content} <- object(held) do
-      holds_rule?(content, was, rule)
+  @spec rule_saved?(String.t(), files(), files(), saved_rule()) :: boolean()
+  def rule_saved?(dir, before, now, %{file: file, holds: holds})
+      when is_binary(dir) and is_map(before) and is_map(now) and is_binary(holds) do
+    with true <- Map.delete(before, file) == Map.delete(now, file),
+         {:ok, bytes, digest} <- settings(Path.join(dir, file)),
+         true <- digest == now[file],
+         {:ok, %{} = content} <- object(bytes),
+         {:ok, allowed} <- allowed(content) do
+      settings_digest(content, allowed) == holds
     else
       _ -> false
     end
@@ -259,27 +256,31 @@ defmodule FermixCore.Harness.VendorConfig do
     end
   end
 
-  # Set membership for `permissions.allow` alone, where Claude Code may put
-  # the rule anywhere. Every other key and value is compared whole.
-  defp holds_rule?(content, :absent, rule),
-    do: content == %{"permissions" => %{"allow" => [rule]}}
+  # A file that was absent allows nothing yet.
+  defp allowed(:absent), do: {:ok, []}
 
-  defp holds_rule?(%{"permissions" => %{"allow" => allow} = granted} = content, was, rule)
-       when is_list(allow) do
-    case Map.get(was, "permissions", %{}) do
-      %{} = held ->
-        allowed = Map.get(held, "allow", [])
-
-        is_list(allowed) and MapSet.new(allow) == MapSet.put(MapSet.new(allowed), rule) and
-          Map.delete(granted, "allow") == Map.delete(held, "allow") and
-          Map.delete(content, "permissions") == Map.delete(was, "permissions")
-
-      _ ->
-        false
+  defp allowed(settings) do
+    with %{} = permissions <- Map.get(settings, "permissions", %{}),
+         allow when is_list(allow) <- Map.get(permissions, "allow", []) do
+      {:ok, allow}
+    else
+      _ -> {:error, :invalid_settings}
     end
   end
 
-  defp holds_rule?(_content, _was, _rule), do: false
+  # The settings with `allow` as their rules, in no order, since Claude Code may
+  # put a rule anywhere. Every other key and value counts as it is.
+  defp settings_digest(:absent, allow), do: settings_digest(%{}, allow)
+
+  defp settings_digest(settings, allow) do
+    permissions = settings |> Map.get("permissions", %{}) |> Map.put("allow", Enum.uniq(allow))
+    sorted = Map.update!(permissions, "allow", &Enum.sort/1)
+
+    settings
+    |> Map.put("permissions", sorted)
+    |> :erlang.term_to_binary([:deterministic])
+    |> hash()
+  end
 
   @doc """
   Re-fingerprints the directories of `start` and returns what changed since, per
@@ -416,6 +417,10 @@ defmodule FermixCore.Harness.VendorConfig do
     |> Enum.scan(&Path.join(&2, &1))
     |> Enum.filter(fn dir -> Enum.any?(lock_roots, &(dir == &1 or under?(dir, &1))) end)
   end
+
+  @doc "The fingerprint of one directory. Reads files."
+  @spec files(String.t()) :: files()
+  def files(dir) when is_binary(dir), do: dir_fingerprint(dir)
 
   defp entries(dir), do: @files ++ Enum.flat_map(@trees, &tree_files(dir, &1))
 

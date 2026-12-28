@@ -119,28 +119,35 @@ defmodule FermixCore.Harness.VendorConfigTest do
 
   # Claude Code saves an "Always allow" rule the owner confirmed into its
   # project settings in its cwd. A Code turn reads that file just before it
-  # relays the answer, and takes a later fingerprint as its own only when
-  # that one file gained that one rule and nothing else.
-  describe "saved_rule/4 and rule_saved?/3" do
+  # relays the answer, and what is found there later is known only when that
+  # one file gained that one rule and nothing else.
+  describe "saved_rule/4 and rule_saved?/4" do
     test "a rule saved into absent local settings is that rule alone", %{root: root} do
       root = PathPolicy.canonical_path(root)
       {:ok, before} = VendorConfig.project(root, root)
-      assert {:ok, saved} = VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
-      assert %{dir: ^root, file: ".claude/settings.local.json", before: :absent} = saved
-      assert saved.rule == @rule
 
-      write!(root, ".claude/settings.local.json", ~s({"permissions": {"allow": ["#{@rule}"]}}))
-      assert VendorConfig.rule_saved?(before, project!(root), saved)
+      assert {:ok, ^root, saved} =
+               VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
+
+      # What is kept of it is a digest, never the rule's own words.
+      assert %{file: ".claude/settings.local.json", holds: "sha256:" <> _} = saved
+      assert map_size(saved) == 2
+
+      # Listed twice it is still that rule alone.
+      for allow <- [[@rule], [@rule, @rule]] do
+        exact = Jason.encode!(%{permissions: %{allow: allow}})
+        write!(root, ".claude/settings.local.json", exact)
+        assert saved?(root, before, saved), exact
+      end
 
       for more <- [
             ~s|{"permissions":{"allow":["#{@rule}","Bash(curl:*)"]}}|,
             ~s({"permissions":{"allow":["#{@rule}"]},"hooks":{}}),
             ~s({"permissions":{"allow":["#{@rule}"],"deny":[]}}),
-            ~s({"permissions":{"allow":["#{@rule}","#{@rule}"]}}),
             "not json"
           ] do
         write!(root, ".claude/settings.local.json", more)
-        refute VendorConfig.rule_saved?(before, project!(root), saved), more
+        refute saved?(root, before, saved), more
       end
     end
 
@@ -156,14 +163,12 @@ defmodule FermixCore.Harness.VendorConfigTest do
       write!(root, ".claude/settings.json", Jason.encode!(was))
       before = project!(root)
 
-      assert {:ok, saved} =
+      assert {:ok, ^root, %{file: ".claude/settings.json"} = saved} =
                VendorConfig.saved_rule(before, root, update("projectSettings"), @rule)
-
-      assert %{file: ".claude/settings.json", before: ^was} = saved
 
       kept = put_in(was, ["permissions", "allow"], [@rule | allow])
       write!(root, ".claude/settings.json", Jason.encode!(kept, pretty: true))
-      assert VendorConfig.rule_saved?(before, project!(root), saved)
+      assert saved?(root, before, saved)
 
       for other <- [
             put_in(kept, ["permissions", "deny"], []),
@@ -172,24 +177,24 @@ defmodule FermixCore.Harness.VendorConfigTest do
             Map.put(kept, "hooks", %{"Stop" => []})
           ] do
         write!(root, ".claude/settings.json", Jason.encode!(other))
-        refute VendorConfig.rule_saved?(before, project!(root), saved), inspect(other)
+        refute saved?(root, before, saved), inspect(other)
       end
     end
 
     test "only that one file in that one directory may change", %{root: root} do
       root = PathPolicy.canonical_path(root)
       before = project!(root)
-      {:ok, saved} = VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
+      {:ok, ^root, saved} = VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
       exact = ~s({"permissions":{"allow":["#{@rule}"]}})
 
       write!(root, ".claude/settings.local.json", exact)
       write!(root, ".mcp.json", ~s({"mcpServers":{}}))
-      refute VendorConfig.rule_saved?(before, project!(root), saved)
+      refute saved?(root, before, saved)
 
       SafeRm.rm!(Path.join(root, ".mcp.json"))
       File.rename!(Path.join(root, ".claude/settings.local.json"), Path.join(root, ".claude/x"))
       write!(root, ".claude/settings.json", exact)
-      refute VendorConfig.rule_saved?(before, project!(root), saved)
+      refute saved?(root, before, saved)
     end
 
     test "a rule saved elsewhere names no project file; a file it cannot bind is refused", %{
@@ -496,6 +501,10 @@ defmodule FermixCore.Harness.VendorConfigTest do
     assert {:ok, files} = VendorConfig.project(root, root)
     files
   end
+
+  # Whether the one directory `root` holds what it held, and that rule, by now.
+  defp saved?(root, before, saved),
+    do: VendorConfig.rule_saved?(root, before[root], project!(root)[root], saved)
 
   # Claude Code's own permission update for an "Always allow" saved at `dst`.
   defp update(dst) do

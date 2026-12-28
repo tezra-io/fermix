@@ -327,7 +327,7 @@ defmodule FermixCore.Coding.Protocol do
     "config_unverifiable" =>
       "Check that startup files are readable and stay inside the approved project on this computer.",
     "vendor_config_changed" =>
-      "Review the changed project startup settings before another harness can load them.",
+      "The project's startup settings changed. Review them before a session goes on there.",
     "stale_config" => "These startup settings changed again. Review the current changes.",
     "workspace_locked" =>
       "Another operation may be writing to this checkout. Check its status first.",
