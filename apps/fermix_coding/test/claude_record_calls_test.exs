@@ -12,6 +12,11 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
   @call "toolu_01Call000000000000000001"
   @edit "toolu_01Edit000000000000000001"
   @declined "toolu_01DeclinedInTerminal0001"
+  @read "toolu_01ReadAllowedByHook00001"
+  @server_read "toolu_01ServerReadByHook000001"
+  @server_tool "toolu_01ServerToolByHook000001"
+  @fetch "toolu_01WebFetchByHook00000001"
+  @stopped "toolu_01StoppedDuringRun000001"
   @input %{
     "command" => "python3 count_pears.py --row 12",
     "description" => "Count the pears in row 12"
@@ -19,16 +24,20 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
   # What each result of the fixture says of its call.
   @said %{
-    "toolu_01AllowedInTerminal00001" => {:ended, :person},
-    "toolu_01AllowedByHook000000000" => {:ended, :hook},
-    "toolu_01AllowedByRule000000000" => {:ended, :settings},
+    "toolu_01AllowedInTerminal00001" => {:allowed, :another},
+    "toolu_01AllowedByHook000000000" => {:allowed, :hook},
+    @read => {:allowed, :hook},
+    @server_read => {:allowed, :hook},
+    @server_tool => {:allowed, :hook},
+    @fetch => {:allowed, :hook},
+    "toolu_01AllowedByRule000000000" => {:allowed, :another},
     "toolu_01DeniedByHook0000000000" => :denied,
     @declined => :declined,
     "toolu_01DeclinedInOlderRecord1" => :declined,
-    "toolu_01StoppedBeforeRun000001" => :stopped,
-    "toolu_01StoppedDuringRun000001" => :stopped,
+    "toolu_01StoppedBeforeRun000001" => :stopped_before_run,
+    @stopped => :stopped_during_run,
     "toolu_01RefusedInFermix0000001" => :declined,
-    "toolu_01OnlyBeforeRun000000000" => {:ended, nil}
+    "toolu_01OnlyBeforeRun000000000" => :ended
   }
 
   describe "the call a request is for" do
@@ -48,15 +57,16 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
       for {id, _said} <- @said do
         before = call(id, "Bash", @input)
-        assert RecordCalls.call_of([before, line(id)], "Bash", @input) == :none
-        assert RecordCalls.call_of([before, line(id), again], "Bash", @input) == {:ok, "again"}
-        assert RecordCalls.call_of([before, again, line(id)], "Bash", @input) == {:ok, "again"}
+        ended = result_line(id)
+        assert RecordCalls.call_of([before, ended], "Bash", @input) == :none
+        assert RecordCalls.call_of([before, ended, again], "Bash", @input) == {:ok, "again"}
+        assert RecordCalls.call_of([before, again, ended], "Bash", @input) == {:ok, "again"}
       end
     end
 
-    test "is none when two are open, and one again once one of them has its result" do
+    test "is not told from another open one, and is again once that has its result" do
       rows = [call(@declined, "Bash", @input), call("twin", "Bash", @input)]
-      assert RecordCalls.call_of(rows, "Bash", @input) == :none
+      assert RecordCalls.call_of(rows, "Bash", @input) == :several
       assert RecordCalls.call_of(rows ++ [line(@declined)], "Bash", @input) == {:ok, "twin"}
     end
 
@@ -84,7 +94,7 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
     test "is one of several in a message, and one call when its line is there twice" do
       both = put_in(line(@call), ["message", "content"], blocks(["a", "b"]))
-      assert RecordCalls.call_of([both], "Bash", @input) == :none
+      assert RecordCalls.call_of([both], "Bash", @input) == :several
 
       done = put_in(line(@declined), ["message", "content"], [result("a")])
       assert RecordCalls.call_of([both, done], "Bash", @input) == {:ok, "b"}
@@ -108,19 +118,57 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
     test "each result, by what came of the call and who decided it" do
       for {id, said} <- @said do
-        assert RecordCalls.said_of(line(id), id) == said, id
-        assert RecordCalls.said_of(line(id), @call) == nil, id
+        assert RecordCalls.said_of(result_line(id), id) == said, id
+        assert RecordCalls.said_of(result_line(id), @call) == nil, id
       end
     end
 
+    # The record has no line that says such a call began: its result is all it says, so
+    # one that was stopped as it ran has no other word that it did.
+    test "a call that only reads is its request's, and only its result says of it" do
+      page = %{
+        "url" => "https://pears.example/rows",
+        "prompt" => "How many rows does this page name?"
+      }
+
+      for {id, tool, input, said} <- [
+            {@read, "Read", %{"file_path" => "/invented/barn/ladders.txt", "limit" => 3},
+             {:allowed, :hook}},
+            {@server_read, "mcp__orchard__read_rows", %{"row" => 12}, {:allowed, :hook}},
+            {@fetch, "WebFetch", page, {:allowed, :hook}},
+            {@stopped, "mcp__orchard__read_rows", %{"row" => 13}, :stopped_during_run}
+          ] do
+        assert RecordCalls.call_of([line(id)], tool, input) == {:ok, id}
+        assert said_in_turn(id) == [{"user", said}]
+      end
+    end
+
+    test "a server's tool that can change something has a line that it began" do
+      made = [line(@server_tool)]
+
+      assert RecordCalls.call_of(made, "mcp__orchard__mark_rows", %{"row" => 12}) ==
+               {:ok, @server_tool}
+
+      assert said_in_turn(@server_tool) == [
+               {"call-started", :started},
+               {"user", {:allowed, :hook}}
+             ]
+    end
+
+    defp said_in_turn(id),
+      do: for(row <- @rows, said = RecordCalls.said_of(row, id), do: {row["type"], said})
+
     test "a stop is not the person's No, and a mark that is neither names no one" do
       declined = line(@declined)
-      stopped = Map.put(declined, "toolCallEnded", "stopped_before_run")
-      assert RecordCalls.said_of(Map.delete(stopped, "toolDenialByPerson"), @declined) == :stopped
+
+      for how <- ["stopped_before_run", "stopped_during_run"] do
+        stopped = Map.put(declined, "toolCallEnded", how)
+        assert RecordCalls.said_of(stopped, @declined) == String.to_existing_atom(how)
+      end
 
       for other <- [nil, false, "true"] do
         unsaid = Map.put(declined, "toolDenialByPerson", other)
-        assert RecordCalls.said_of(unsaid, @declined) == {:ended, nil}
+        assert RecordCalls.said_of(unsaid, @declined) == :ended
       end
     end
 
@@ -134,36 +182,70 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
       older = "toolu_01DeclinedInOlderRecord1"
       by_rule = put_in(line(older), ["permissionDecision", "reasonType"], "rule")
-      assert RecordCalls.said_of(by_rule, older) == {:ended, nil}
+      assert RecordCalls.said_of(by_rule, older) == :refused
 
       refused = "toolu_01RefusedInFermix0000001"
       unmarked = Map.delete(line(refused), "toolDenialByPerson")
       assert RecordCalls.said_of(unmarked, refused) == :declined
     end
 
-    # A Yes for longer than once, or an end this code does not know, is still the
-    # call's result.
-    test "a result whose decider is not known says only that the call has it" do
+    # A Yes for longer than once is one, and so is one of a decider yet to come.
+    test "a result that says accept was allowed, by a hook or by another than one" do
       id = "toolu_01AllowedInTerminal00001"
       by = &Map.put(line(id), "permissionDecision", &1)
 
-      for decision <- [
-            %{"decision" => "accept", "source" => "orchard"},
-            %{"decision" => "accept"},
-            %{"source" => 7},
-            "accept",
-            nil
-          ],
-          do: assert(RecordCalls.said_of(by.(decision), id) == {:ended, nil}, inspect(decision))
+      for source <- ["user_permanent", "orchard", "", nil, 7] do
+        accepted = by.(%{"decision" => "accept", "source" => source})
+        assert RecordCalls.said_of(accepted, id) == {:allowed, :another}, inspect(source)
+      end
 
-      odd = Map.merge(line(id), %{"toolCallEnded" => "orchard", "toolDenialKind" => "orchard"})
-      assert RecordCalls.said_of(odd, id) == {:ended, :person}
+      assert RecordCalls.said_of(by.(%{"decision" => "accept"}), id) == {:allowed, :another}
+
+      for marks <- [%{}, %{"toolCallEnded" => "orchard", "toolDenialKind" => "orchard"}] do
+        accepted = by.(%{"decision" => "accept", "source" => "hook"}) |> Map.merge(marks)
+        assert RecordCalls.said_of(accepted, id) == {:allowed, :hook}
+      end
     end
 
-    test "a hook's deny is told by who refused, and a rule's refusal is no hook's" do
+    test "a result that says reject was refused, by a hook, by the person or by neither" do
       id = "toolu_01DeniedByHook0000000000"
-      by_rule = put_in(line(id), ["permissionDecision", "source"], "config")
-      assert RecordCalls.said_of(by_rule, id) == {:ended, :settings}
+      by = &Map.put(line(id), "permissionDecision", &1)
+
+      for reject <- [
+            %{"decision" => "reject", "source" => "config", "reasonType" => "rule"},
+            %{"decision" => "reject", "source" => "orchard"},
+            %{"decision" => "reject"}
+          ],
+          do: assert(RecordCalls.said_of(by.(reject), id) == :refused, inspect(reject))
+
+      # Who refused is told by the source alone.
+      for kind <- [nil, "orchard", "user-rejected"] do
+        unkind = Map.put(line(id), "toolDenialKind", kind)
+        assert RecordCalls.said_of(unkind, id) == :denied, inspect(kind)
+      end
+    end
+
+    # None of these was seen on one line: what stopped or declined the call came last.
+    test "a stop, or the person's No, is what came of a call that was allowed as well" do
+      for source <- ["hook", "user_temporary"],
+          {marks, said} <- [
+            {%{"toolCallEnded" => "stopped_before_run"}, :stopped_before_run},
+            {%{"toolCallEnded" => "stopped_during_run"}, :stopped_during_run},
+            {%{"toolDenialByPerson" => true}, :declined}
+          ] do
+        accepted = %{"permissionDecision" => %{"decision" => "accept", "source" => source}}
+        row = @fetch |> result_line() |> Map.merge(accepted) |> Map.merge(marks)
+        assert {source, RecordCalls.said_of(row, @fetch)} == {source, said}
+      end
+    end
+
+    test "a result with no decision this code knows says only that the call has it" do
+      id = "toolu_01AllowedInTerminal00001"
+
+      for decision <- [%{"source" => "hook"}, %{"decision" => "orchard"}, "accept", nil] do
+        row = Map.put(line(id), "permissionDecision", decision)
+        assert RecordCalls.said_of(row, id) == :ended, inspect(decision)
+      end
     end
 
     test "nothing: a line this code does not read" do
@@ -187,7 +269,7 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
       decided = ~w(decision source reasonType)
 
       for {id, said} <- @said do
-        bare = line(id) |> Map.take(read) |> put_in(["message", "content"], [result(id)])
+        bare = result_line(id) |> Map.take(read) |> put_in(["message", "content"], [result(id)])
 
         bare =
           if is_map(bare["permissionDecision"]),
@@ -202,18 +284,19 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
   # What a card is settled by, and what history says of the step, are read from the
   # same marks by two readers, for whatever of them stand on one line.
   test "history says declined of the same results, and stopped where this does" do
-    by = &%{"decision" => "reject", "source" => &1, "reasonType" => &2}
+    by = &%{"decision" => &1, "source" => &2, "reasonType" => &3}
 
-    refusals =
-      [nil, by.("user_reject", nil), by.("user_reject", "rule"), by.("hook", "hook")] ++
-        [by.("config", "rule")]
+    decisions =
+      [nil, by.("reject", "user_reject", nil), by.("reject", "user_reject", "rule")] ++
+        [by.("reject", "hook", "hook"), by.("reject", "config", "rule")] ++
+        [by.("accept", "hook", "hook"), by.("accept", "user_temporary", nil)]
 
-    for refusal <- refusals,
+    for decision <- decisions,
         ended <- [nil, "refused", "stopped_before_run", "stopped_during_run", "orchard"],
         kind <- [nil, "user-rejected", "permission-rule"],
         person <- [nil, true] do
       marks = %{
-        "permissionDecision" => refusal,
+        "permissionDecision" => decision,
         "toolCallEnded" => ended,
         "toolDenialKind" => kind,
         "toolDenialByPerson" => person
@@ -223,13 +306,15 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
       assert [%{kind: "tool_result", status: status}] = Items.claude(row, :phone)
       said = RecordCalls.said_of(row, @declined)
       assert {marks, said == :declined} == {marks, status == "declined"}
-      if said == :stopped, do: assert(status == "stopped", inspect(marks))
+      stopped? = said in [:stopped_before_run, :stopped_during_run]
+      if stopped?, do: assert(status == "stopped", inspect(marks))
       if said == :denied, do: assert(status == "failed", inspect(marks))
     end
   end
 
-  # The message that makes the call, or that holds its result.
+  # The first line of a call: the message that makes it, or else its result.
   defp line(id), do: Enum.find(@rows, &(&1["type"] in ~w(assistant user) and id in ids(&1)))
+  defp result_line(id), do: Enum.find(@rows, &(&1["type"] == "user" and id in ids(&1)))
   defp started, do: Enum.find(@rows, &(&1["type"] == "call-started"))
   defp declined_call, do: Enum.find(@rows, &(&1["type"] == "declined-call"))
 

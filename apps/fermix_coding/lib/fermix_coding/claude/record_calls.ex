@@ -9,32 +9,38 @@ defmodule FermixCoding.Claude.RecordCalls do
   a word in one, that this module does not know says nothing.
   """
 
-  # Who let a call run, or refused it, in Claude Code's words.
-  @deciders %{"user_temporary" => :person, "hook" => :hook, "config" => :settings}
-  @stops ~w(stopped_before_run stopped_during_run)
-
   @typedoc """
   What a line says of a call.
 
-  `:started`: it began to run, after something had asked about it. `:declined`:
-  the person said No to it, or left its question with Esc, which the record does
-  not tell apart. `:denied`: a hook refused it. `:stopped`: the person stopped the
-  session, before the call ran or while it did. `{:ended, by}`: the call has its
-  result, and `by` is who let it run or refused it, nil where the line names no
-  one this module knows.
+  `:started`: it began to run, after something had asked about it. That line was seen
+  for a call that can change something: a command, an edit, a connected server's tool.
+  Of one that only reads, such as a page to fetch or a server's tool that says it only
+  reads, the record says nothing before its result, however long it runs.
+
+  The others are what the call's result says. `{:allowed, by}`: it was let run by a
+  `:hook`, or by `:another`, which is anyone else: the person at the terminal's
+  question, their settings, or one this module does not know. `:declined`: the person
+  said No to it, or left its question with Esc, which the record does not tell apart.
+  `:denied`: a hook refused it. `:refused`: someone else did, such as a rule in the
+  settings. `:stopped_before_run` and `:stopped_during_run`: the person stopped the
+  session. The second is all the record says of a call that only reads and had begun.
+  `:ended`: none of these, so only that the call is over.
   """
   @type said ::
           :started
+          | {:allowed, :hook | :another}
           | :declined
           | :denied
-          | :stopped
-          | {:ended, :person | :hook | :settings | nil}
+          | :refused
+          | :stopped_before_run
+          | :stopped_during_run
+          | :ended
 
   @doc """
   The ID of the call that a request for `tool` with `input` is for: the one with
-  both that has no result yet. `:none` when there is none, and when there are two,
-  since what became of one could be read as the other's. `rows` are the newest of
-  the session's record, in the record's order. A helper's calls are not among them:
+  both that has no result yet. `:none` when there is none, and `:several` when there
+  are two, since what became of one could be read as the other's. `rows` are the newest
+  of the session's record, in the record's order. A helper's calls are not among them:
   its rows are the helper's own.
 
   `:none` is the usual answer at first, and the caller reads the record again: a
@@ -48,14 +54,15 @@ defmodule FermixCoding.Claude.RecordCalls do
   sent, in `wireToolInputs` beside that block and in `api-request-blob` lines. That
   lacks what Claude Code adds, such as `replace_all` of an Edit, and a request has it.
   """
-  @spec call_of([map()], String.t(), map()) :: {:ok, String.t()} | :none
+  @spec call_of([map()], String.t(), map()) :: {:ok, String.t()} | :none | :several
   def call_of(rows, tool, input) when is_list(rows) and is_binary(tool) and is_map(input) do
     ended = Enum.flat_map(rows, &results/1)
     called = rows |> Enum.flat_map(&calls(&1, tool, input)) |> Enum.uniq()
 
     case called -- ended do
       [id] -> {:ok, id}
-      _none_or_several -> :none
+      [] -> :none
+      [_, _ | _] -> :several
     end
   end
 
@@ -92,18 +99,19 @@ defmodule FermixCoding.Claude.RecordCalls do
   # rule in their settings refuses in their name too, with its reason.
   defp result(%{"toolCallEnded" => "refused"}), do: :declined
 
-  defp result(%{"permissionDecision" => %{"decision" => "reject"} = decision} = row),
-    do: refused(decision["source"], decision["reasonType"], row["toolDenialKind"])
+  defp result(%{"permissionDecision" => %{"decision" => "reject"} = decision}),
+    do: refused(decision["source"], decision["reasonType"])
 
-  defp result(%{"toolCallEnded" => ended}) when ended in @stops, do: :stopped
+  defp result(%{"toolCallEnded" => "stopped_before_run"}), do: :stopped_before_run
+  defp result(%{"toolCallEnded" => "stopped_during_run"}), do: :stopped_during_run
   defp result(%{"toolDenialByPerson" => true}), do: :declined
 
-  defp result(%{"permissionDecision" => %{"source" => source}}),
-    do: {:ended, @deciders[source]}
+  defp result(%{"permissionDecision" => %{"decision" => "accept"} = decision}),
+    do: {:allowed, if(decision["source"] == "hook", do: :hook, else: :another)}
 
-  defp result(_row), do: {:ended, nil}
+  defp result(_row), do: :ended
 
-  defp refused("user_reject", nil, _kind), do: :declined
-  defp refused("hook", _reason, "permission-rule"), do: :denied
-  defp refused(source, _reason, _kind), do: {:ended, @deciders[source]}
+  defp refused("user_reject", nil), do: :declined
+  defp refused("hook", _reason), do: :denied
+  defp refused(_source, _reason), do: :refused
 end

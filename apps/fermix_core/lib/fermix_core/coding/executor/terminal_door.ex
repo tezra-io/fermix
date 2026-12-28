@@ -35,7 +35,8 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.SocketPath
 
-  @num_acceptors 2
+  # Each acceptor counts its own connections: with one, the door has room for this many.
+  @num_acceptors 1
   @num_connections 64
   # How long a connection may say nothing while it is read.
   @read_timeout_ms 30_000
@@ -43,7 +44,10 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   @drain_ms 1_000
   # How long a socket file already there has to answer as another door's.
   @probe_ms 500
+  # A connection is one question: it can wait for hours, and no second is read
+  # behind it.
   @http_1_options [
+    max_requests: 1,
     max_request_line_length: 2_048,
     max_header_length: 8_192,
     max_header_count: 64
@@ -54,8 +58,9 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   @tries 1_440
 
   @doc """
-  Answers once the door listens, or with why it cannot. Options: `:fermix_home`
-  (this engine's), `:schedule` (`(message, ms) -> term`) and `:name`.
+  Answers once the door listens, or with why it cannot. `:source` is who answers a
+  request (`TerminalDoorRouter`), a module and its options, and is required. Others:
+  `:fermix_home` (this engine's), `:schedule` (`(message, ms) -> term`) and `:name`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
@@ -90,6 +95,7 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
 
     state = %{
       path: socket_path(home),
+      source: Keyword.fetch!(opts, :source),
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
       listener: nil,
       retry: nil,
@@ -155,7 +161,7 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
     with :ok <- SocketPath.check(path),
          :ok <- folder(Path.dirname(path)),
          :ok <- clear_stale(path),
-         {:ok, listener} <- step(:listen, start_listener(path)),
+         {:ok, listener} <- step(:listen, start_listener(path, state.source)),
          :ok <- private(path, listener) do
       {:ok, %{state | listener: listener, delay_ms: @first_retry_ms, left: @tries}}
     end
@@ -208,12 +214,12 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   defp step(_step, {:ok, value}), do: {:ok, value}
   defp step(step, {:error, reason}), do: {:error, {step, reason}}
 
-  defp start_listener(path) do
+  defp start_listener(path, source) do
     Bandit.start_link(
       scheme: :http,
       ip: {:local, path},
       port: 0,
-      plug: TerminalDoorRouter,
+      plug: {TerminalDoorRouter, source: source},
       startup_log: false,
       thousand_island_options: [
         transport_module: TerminalDoorTransport,

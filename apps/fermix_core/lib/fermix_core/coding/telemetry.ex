@@ -2,7 +2,8 @@ defmodule FermixCore.Coding.Telemetry do
   @moduledoc """
   One content-free harness trace per interactive turn, and points for what
   outlives one or belongs to none: a notice, a message between two sessions, a
-  session asked for its recap, and a terminal's requests turned on or off.
+  session asked for its recap, a terminal's requests turned on or off, and each
+  request a terminal makes.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
@@ -79,6 +80,27 @@ defmodule FermixCore.Coding.Telemetry do
              outcome in [:on, :off, :not_working, :refused, :cut_off] do
     meta = %{agent: "code", asked: asked, outcome: outcome, reason: word(reason)}
     :telemetry.execute([:fermix, :code, :terminal_switch], %{count: 1}, meta)
+  end
+
+  @doc """
+  A point for each step of a request for approval that a session makes in the
+  owner's terminal, all with its `request_id`: `:asked` as it comes, `:held` once
+  it has a card, `:answer_refused` for each answer of an app that was not taken,
+  `:answer_unconfirmed` where one was sent and nothing says yet that the CLI took it,
+  and one `:ended`, with its outcome, or `:no_card` and why. An answer to a card nobody
+  holds names no request. IDs and Fermix's own words: never what is asked, a path, or
+  a word of the CLI's.
+  """
+  @spec terminal_request(map()) :: :ok
+  def terminal_request(%{request_id: id, vendor: _, state: state, waited_ms: ms} = point)
+      when (is_binary(id) or (is_nil(id) and state == :answer_refused)) and is_integer(ms) and
+             state in [:asked, :held, :answer_refused, :answer_unconfirmed, :ended] do
+    meta =
+      point
+      |> Map.take([:request_id, :vendor, :state, :task_id, :decision_id, :outcome, :by])
+      |> Map.merge(%{agent: "code", reason: word(point[:reason])})
+
+    :telemetry.execute([:fermix, :code, :terminal_request], %{waited_ms: ms}, meta)
   end
 
   # Fermix's own word for why, never what a fault carries with it.

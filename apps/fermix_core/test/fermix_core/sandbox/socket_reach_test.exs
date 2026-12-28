@@ -110,7 +110,8 @@ defmodule FermixCore.Sandbox.SocketReachTest do
   end
 
   test "the agent's shell command gets no answer from the terminal door", ctx do
-    start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home})
+    door = [name: nil, fermix_home: ctx.home, source: FermixTestSupport.TerminalSource.new()]
+    start_supervised!({TerminalDoor, door})
 
     File.write!(
       Path.join(ctx.workspace, "t.req"),

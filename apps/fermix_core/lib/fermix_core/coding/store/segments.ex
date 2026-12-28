@@ -60,10 +60,24 @@ defmodule FermixCore.Coding.Store.Segments do
     """
 
     case DB.query_all(conn, sql, [seg.task, seg.thread, seg.native, seg.cursor]) do
-      {:ok, []} -> :ok
+      {:ok, []} -> named(conn, seg)
       {:ok, [last]} -> record(conn, seg, last)
       {:error, why} -> {:error, why}
     end
+  end
+
+  # A turn that was recorded by its ID alone takes the model of the first look that
+  # says one.
+  defp named(_conn, %{native: native, model: model}) when is_nil(native) or is_nil(model),
+    do: :ok
+
+  defp named(conn, seg) do
+    sql = """
+    UPDATE coding_turns SET observed_model=? WHERE task_id=? AND thread_id=? AND native_turn=?
+      AND intent='external' AND observed_model IS NULL
+    """
+
+    DB.execute(conn, sql, [seg.model, seg.task, seg.thread, seg.native])
   end
 
   # A late file write can still belong to the last driven turn.

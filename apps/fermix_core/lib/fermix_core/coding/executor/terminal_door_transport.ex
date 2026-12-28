@@ -5,6 +5,11 @@ defmodule FermixCore.Coding.Executor.TerminalDoorTransport do
   (`FermixCore.SocketPeer.admit/2`). The peer is judged in its connection's own
   process, before a byte of it is read, and one that is refused is closed
   unanswered. Every other call is the stock one.
+
+  A request here can wait for hours, and whoever asked can go before it is
+  answered. HTTP says nothing of that, so the process that serves a connection can
+  ask its socket (`watch/0`, `gone?/1`). It serves one request, and reads no other
+  after it.
   """
   @behaviour ThousandIsland.Transport
 
@@ -14,7 +19,14 @@ defmodule FermixCore.Coding.Executor.TerminalDoorTransport do
 
   @impl Transport
   @spec handshake(Transport.socket()) :: Transport.on_handshake()
-  def handshake(socket), do: admitted(socket, &SocketPeer.admit/1)
+  def handshake(socket) do
+    with {:ok, socket} <- admitted(socket, &SocketPeer.admit/1) do
+      # In the connection's own process, which is the one that asks: a request
+      # comes to it with no socket.
+      _none_before = Process.put(__MODULE__, socket)
+      {:ok, socket}
+    end
+  end
 
   @impl Transport
   @spec handshake(Transport.socket(), timeout()) :: Transport.on_handshake()
@@ -33,6 +45,25 @@ defmodule FermixCore.Coding.Executor.TerminalDoorTransport do
         {:error, :closed}
     end
   end
+
+  @doc """
+  Has the socket of the calling process tell it, once, when the one who asked hangs
+  up, which `gone?/1` knows by its message. An error is one that has already.
+  """
+  @spec watch() :: :ok | {:error, :inet.posix()}
+  def watch, do: __MODULE__ |> Process.get() |> TCP.setopts(active: :once)
+
+  @doc """
+  Whether `message` says that the caller of this process's connection is gone. One
+  that says more after its request waits for no answer to it either.
+  """
+  @spec gone?(term()) :: boolean()
+  def gone?({:tcp_closed, socket}), do: own?(socket)
+  def gone?({:tcp_error, socket, _reason}), do: own?(socket)
+  def gone?({:tcp, socket, _more}), do: own?(socket)
+  def gone?(_message), do: false
+
+  defp own?(socket), do: Process.get(__MODULE__) == socket
 
   @impl Transport
   @spec listen(:inet.port_number(), Transport.listen_options()) :: Transport.on_listen()

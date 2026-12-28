@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.Messages
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
+  alias FermixCore.Coding.Store.TerminalRequests
   alias FermixCore.Coding.Telemetry
   alias FermixCore.StoreSql, as: DB
 
@@ -101,6 +102,8 @@ defmodule FermixCore.Coding.Store.Turn do
 
   def execute(conn, {:abandon, r}) when is_map(r),
     do: transaction(conn, r, fn -> abandon(conn, r) end)
+
+  def execute(conn, {:terminal, op}), do: TerminalRequests.execute(conn, op)
 
   def execute(conn, :recover), do: recover(conn)
 

@@ -232,7 +232,13 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   defp named_row(_conn, _r, nil), do: :ok
   defp named_row(conn, r, _model), do: same_row(conn, r)
 
-  defp change(conn, r, id, kind) do
+  @doc """
+  Moves the session's revision for card `id`, which opened (`request`) or ended
+  (`resolved`), and records it for the home, which tells the owner's phones.
+  """
+  @spec change(term(), map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def change(conn, r, id, kind)
+      when is_map(r) and is_binary(id) and kind in ~w(request resolved) do
     sql = """
     UPDATE coding_tasks SET revision=revision+1 WHERE task_id=?1 RETURNING owner,revision,
       CASE WHEN ?2 THEN (SELECT vendor FROM coding_threads WHERE thread_id=primary_thread) END,

@@ -93,6 +93,61 @@ defmodule FermixOpik.AggregationTest do
     assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
   end
 
+  test "what a terminal asks approval for is a point at each step, by what came of it" do
+    assert [:fermix, :code, :terminal_request] in FermixOpik.Reporter.events()
+    of = %{agent: "code", request_id: "opaque", vendor: "claude", detail: "private"}
+    asked = Map.merge(of, %{state: :asked, reason: nil})
+
+    ended =
+      Map.merge(of, %{
+        state: :ended,
+        task_id: "session",
+        decision_id: "card",
+        outcome: :unanswered,
+        by: nil,
+        reason: :hung_up
+      })
+
+    event = [:fermix, :code, :terminal_request]
+    {state, closed} = run([{event, %{waited_ms: 0}, asked}, {event, %{waited_ms: 900}, ended}])
+    assert [%{trace: first, spans: []}, %{trace: last, spans: []}] = closed
+    assert first.name == "code_terminal_request:asked"
+
+    assert first.metadata ==
+             %{request_id: "opaque", vendor: "claude", reason: nil, waited_ms: 0}
+
+    assert last.name == "code_terminal_request:unanswered"
+
+    assert last.metadata == %{
+             request_id: "opaque",
+             vendor: "claude",
+             task_id: "session",
+             decision_id: "card",
+             by: nil,
+             reason: :hung_up,
+             waited_ms: 900
+           }
+
+    # One whose answer nothing confirms yet, and an answer to a card that nobody holds,
+    # which has no request to name.
+    unconfirmed = Map.merge(of, %{state: :answer_unconfirmed, decision_id: "card", reason: nil})
+    nobody = %{state: :answer_refused, request_id: nil, vendor: nil, reason: :inactive}
+
+    {^state, [%{trace: waits}, %{trace: refused}]} =
+      run([
+        {event, %{waited_ms: 10_000}, unconfirmed},
+        {event, %{waited_ms: 0}, Map.merge(of, nobody)}
+      ])
+
+    assert waits.name == "code_terminal_request:answer_unconfirmed"
+    assert %{request_id: "opaque", decision_id: "card", waited_ms: 10_000} = waits.metadata
+    assert refused.name == "code_terminal_request:answer_refused"
+    assert refused.metadata == %{request_id: nil, vendor: nil, reason: :inactive, waited_ms: 0}
+
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   test "a message between Code sessions is a point of its own, without its words" do
     assert [:fermix, :code, :message] in FermixOpik.Reporter.events()
 

@@ -30,6 +30,32 @@ defmodule FermixCoding.Claude.Approvals do
 
   def receive_request(_, _), do: {:error, :unsupported_decision}
 
+  @doc """
+  The card of what a session that Fermix does not run asks in the owner's own
+  terminal: in the words of a turn's own card, to allow once or to deny. The hook it
+  is asked through takes no more: not the answer to a question or to a plan, which
+  have no card here, and there is no turn of Fermix's to stop. One that could not be
+  shown whole has none either. `item_id` is nil, since the request names no call.
+  """
+  @spec terminal_card(String.t(), map(), %{dir: String.t(), home: String.t() | nil}) ::
+          {:ok, map()} | {:error, :question | :plan | :too_long_to_show | :nothing_to_show}
+  def terminal_card("AskUserQuestion", input, _place) when is_map(input), do: {:error, :question}
+  def terminal_card("ExitPlanMode", input, _place) when is_map(input), do: {:error, :plan}
+
+  def terminal_card(tool, input, %{dir: _, home: _} = place)
+      when is_binary(tool) and is_map(input) do
+    {title, detail} = words(tool, input, %{}, [], place)
+    choices = [{"allow_once", "Allow once", :allow}, {"deny", "Deny", :deny}]
+    info = %{title: title, detail: detail, choices: choices, item_id: nil}
+    {card, _answers} = Driver.question(kind(tool), info, %{}, [])
+
+    cond do
+      card["blocked_reason"] -> {:error, :too_long_to_show}
+      String.trim(detail) == "" -> {:error, :nothing_to_show}
+      true -> {:ok, card}
+    end
+  end
+
   # The step a request gates. The main agent's call is its own step, whose
   # item carries the call's ID when one of 1 to 128 bytes
   # (`FermixCoding.Items`). A helper's steps never come on the live view, so
@@ -96,13 +122,15 @@ defmodule FermixCoding.Claude.Approvals do
         do: @deny,
         else: options
 
-    {title, detail} =
-      case readable(tool, input, place) do
-        {:ok, title, detail} -> {title, detail}
-        :error -> {tool, raw(tool, input, call, updates)}
-      end
-
+    {title, detail} = words(tool, input, call, updates, place)
     {:ok, kind(tool), %{title: title, detail: detail, choices: permitted}, []}
+  end
+
+  defp words(tool, input, call, updates, place) do
+    case readable(tool, input, place) do
+      {:ok, title, detail} -> {title, detail}
+      :error -> {tool, raw(tool, input, call, updates)}
+    end
   end
 
   defp raw(tool, input, call, updates) do

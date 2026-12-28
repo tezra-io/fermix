@@ -119,6 +119,10 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalPlugin do
     Enum.join(List.flatten(words) ++ [mark], "-")
   end
 
+  @doc "How long a request may wait for a person, in seconds, before Claude Code ends it."
+  @spec answer_s() :: pos_integer()
+  def answer_s, do: @answer_s
+
   @doc "The folder of the marketplace, under the Fermix home (`:fermix_home`, else this engine's)."
   @spec dir(keyword()) :: Path.t()
   def dir(opts \\ []) when is_list(opts),

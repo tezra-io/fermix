@@ -1740,8 +1740,8 @@ listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has th
 plugin that `Executor.ClaudeTerminalPlugin` writes under
 `device/claude_terminal_plugin` and installs with Claude Code's own commands. Its
 one hook runs the script `ask`, which sends the door what Claude Code says and
-prints the answer: today no decision (`TerminalDoorRouter`), and nothing at all
-when the door is shut, so the terminal decides. A CLI that Fermix starts carries
+prints the answer (below), and nothing at all when the door is shut or has none, so
+the terminal decides. A CLI that Fermix starts carries
 `FERMIX_STARTED_CLI` (`Harness.Env.mark/0`), and the script leaves those alone.
 The switch only holds how that stands. To turn it on, to turn it off and to look
 are three functions of `Executor.ClaudeTerminalSteps`, each with its own undo, run
@@ -1757,6 +1757,28 @@ An asker with a limit of its own (`refresh_within/1`) is told that a look runs, 
 the look goes on. Each turn, and a look that turned it off by itself, is a point of
 telemetry by its outcome (`Coding.Telemetry.terminal_switch/3`).
 The switch stands last in the executor's tree with a restart budget of its own.
+
+`Executor.ClaudeTerminalRequest` answers what the door is sent, in the connection's
+own process (`TerminalDoorRouter`). The session is the one Fermix has under the ID
+the request names, and its record the file Fermix has for it, never a file the
+request names. The request names no call, so the call is looked for in that record,
+which has its line a moment later. `Executor.TerminalRequests` then holds the card,
+eight for a session and 32 in all, and names no harness: it shows the open cards of
+a session, hands an app's answer to the process that asked, and tells the one ending
+of each. An app hears that its answer was taken only once the session's record says
+that the call began, or, in its result, that a hook let it run or refused it. The
+record says at once that a call which can change something began, and nothing of one
+that only reads before its result. So after ten seconds without a word the app hears
+that the outcome is unknown, and the card waits on, apart from the open ones and
+counted with them, while the record is read for ten minutes more. A request that can
+have no card is answered `{}` at once, and one that Fermix can say nothing to is
+answered 503, of which the script prints nothing: the terminal's own question stands
+either way.
+Cards are in memory alone. `coding_questions` has a row for each, under a turn
+outside Fermix, and a holder that starts ends the rows an earlier one left, whose
+connections are gone. No app shows these cards yet. The holder stands before the
+switch in the executor's tree, with a restart budget of its own, and each step of a
+request is a point of telemetry (`Coding.Telemetry.terminal_request/1`).
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

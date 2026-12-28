@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   require Logger
 
   alias FermixCore.Coding.Executor.ClaudeTerminalPlugin
+  alias FermixCore.Coding.Executor.ClaudeTerminalRequest
   alias FermixCore.Coding.Executor.ClaudeTerminalSwitch
   alias FermixCore.Coding.Executor.TerminalDoor
   alias FermixCore.Setup.ConfigStore
@@ -208,7 +209,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   end
 
   defp new_door(opts) do
-    door = {TerminalDoor, Keyword.take(opts, [:fermix_home])}
+    source = {ClaudeTerminalRequest, Keyword.take(opts, [:home, :claude_config_dir])}
+    door = {TerminalDoor, [source: source] ++ Keyword.take(opts, [:fermix_home])}
     # Not opened again by its supervisor: the switch says that it ended.
     spec = Supervisor.child_spec(door, restart: :temporary)
 

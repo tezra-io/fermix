@@ -1,6 +1,7 @@
 defmodule FermixCoding.ClaudeTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Claude
+  alias FermixCoding.Claude.Approvals
   alias FermixCoding.Driver
   alias FermixCoding.Items
 
@@ -171,6 +172,62 @@ defmodule FermixCoding.ClaudeTest do
 
     assert Enum.map(card["choices"], & &1["kind"]) == ~w(deny cancel)
     assert card["blocked_reason"] == "action_too_large"
+  end
+
+  # A session in the owner's own terminal asks through a hook, which takes an allow
+  # or a deny and no more.
+  describe "the card of a request a terminal's session makes" do
+    @place %{dir: "/project", home: "/invented/owner"}
+
+    test "says what a turn's own card says, and is answered once or denied" do
+      edit = %{"file_path" => "/project/rows.txt", "old_string" => "a", "new_string" => "b"}
+
+      for {tool, input} <- [
+            {"Bash", %{"command" => "mix test", "description" => "Run the tests"}},
+            {"Edit", Map.put(edit, "replace_all", false)},
+            {"Write", %{"file_path" => "/project/new.txt", "content" => ""}},
+            {"mcp__orchard__count", %{"row" => 12}}
+          ] do
+        assert {:ok, card} = Approvals.terminal_card(tool, input, @place)
+        own = asked_in_a_turn(tool, input)
+        same = ~w(type kind title detail fields)
+        assert Map.take(card, same) == Map.take(own, same)
+        assert String.trim(card["detail"]) != ""
+        assert card["item_id"] == nil
+
+        assert Enum.map(card["choices"], &{&1["kind"], &1["label"]}) ==
+                 [{"allow_once", "Allow once"}, {"deny", "Deny"}]
+      end
+    end
+
+    test "is none for a question and a plan, whose answer needs more than an allow" do
+      ask = %{"questions" => [%{"question" => "Which?", "options" => [%{"label" => "One"}]}]}
+      assert Approvals.terminal_card("AskUserQuestion", ask, @place) == {:error, :question}
+      assert Approvals.terminal_card("ExitPlanMode", %{"plan" => "Go"}, @place) == {:error, :plan}
+    end
+
+    test "is none when it could not be shown whole, or would show nothing" do
+      long = %{"command" => String.duplicate("a", 42_000)}
+      assert Approvals.terminal_card("Bash", long, @place) == {:error, :too_long_to_show}
+      blank = %{"command" => " \n"}
+      assert Approvals.terminal_card("Bash", blank, @place) == {:error, :nothing_to_show}
+    end
+
+    defp asked_in_a_turn(tool, input) do
+      {s, _} = running()
+      s = %{s | home: @place.home}
+
+      call = %{
+        "subtype" => "can_use_tool",
+        "tool_name" => tool,
+        "tool_use_id" => "use",
+        "input" => input
+      }
+
+      request = %{"type" => "control_request", "request_id" => "r", "request" => call}
+      assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
+      card
+    end
   end
 
   test "a saved Claude rule names the requested destination and preserves its exact match" do

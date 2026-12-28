@@ -495,6 +495,24 @@ defmodule FermixOpik.Aggregation do
     {state, [%{trace: trace, spans: []}]}
   end
 
+  # A terminal's request can wait for hours, in a session Fermix runs no turn of,
+  # so each step of one is a point, told together by its `request_id`.
+  def apply_event(state, [:fermix, :code, :terminal_request], meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_terminal_request:#{stringify(meta[:outcome] || meta.state)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata:
+        meta
+        |> Map.take([:request_id, :vendor, :task_id, :decision_id, :by, :reason])
+        |> Map.put(:waited_ms, meas.waited_ms)
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its

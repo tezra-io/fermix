@@ -120,6 +120,31 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     refute inspect(result) =~ "private"
   end
 
+  # The notice records it by its ID alone, before the list has looked again.
+  test "a turn that ended before the list knew it takes its model from the next look", c do
+    put(c.rollout, %{type: "event_msg", payload: %{type: "task_started", turn_id: "turn-next"}})
+    assert {:ok, %{"armed" => true}} = notify(c, c.task["revision"], true)
+    ended = %{type: "task_complete", turn_id: "turn-next", completed_at: 9}
+    put(c.rollout, %{type: "event_msg", payload: ended})
+    assert {:ok, 1} = NativeOutcomes.refresh(c.source, c.store)
+
+    newest = fn ->
+      {:ok, %{"revision" => revision, "turns" => [turn | _]}} =
+        Service.call(c.s, request(c.s, "details", %{"task_id" => c.task["task_id"]}))
+
+      {revision, turn["status"], turn["observed_model"]}
+    end
+
+    assert {before, "completed", nil} = newest.()
+    look = %{c.entry | native_turn: "turn-next"} |> Map.put(:model, "gpt-5.6-codex")
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:delta, c.source, [look]}}, server: c.store)
+
+    assert {revision, "completed", "gpt-5.6-codex"} = newest.()
+    assert revision > before
+  end
+
   # Its newest turn can read as one that never ended, such as one whose process
   # was killed: at the prompt nothing runs that could be followed.
   test "a session another app has open at its prompt has no turn to follow", c do

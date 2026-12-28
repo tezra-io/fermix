@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.TerminalSource
   alias FermixTestSupport.WatchedProcess
 
   @table "fermix_core.harness"
@@ -938,7 +939,8 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     end
 
     test "a home with no room for a socket, or with a door already, is a reason", ctx do
-      start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home})
+      door = [name: nil, fermix_home: ctx.home, source: TerminalSource.new()]
+      start_supervised!({TerminalDoor, door})
       start(ctx)
       other = ctx.socket
 

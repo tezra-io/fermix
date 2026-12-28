@@ -281,6 +281,78 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
     assert is_integer(entry["duration_ms"])
   end
 
+  # Each point of one request has its ID, so what became of it is read as one story.
+  test "what a terminal asks approval for is an agent_event trace of what came of it", %{
+    dir: dir,
+    server: server
+  } do
+    asked = %{request_id: "opaque", vendor: "claude", waited_ms: 0, state: :asked}
+    held = %{asked | state: :held, waited_ms: 150}
+    held = Map.merge(held, %{task_id: "session", decision_id: "card"})
+    CodingTelemetry.terminal_request(asked)
+    CodingTelemetry.terminal_request(held)
+    CodingTelemetry.terminal_request(%{held | state: :answer_refused} |> Map.put(:reason, :stale))
+    CodingTelemetry.terminal_request(%{held | state: :answer_unconfirmed, waited_ms: 8_000})
+    ended = %{held | state: :ended, waited_ms: 9_000}
+    CodingTelemetry.terminal_request(Map.merge(ended, %{outcome: :allowed, by: :app}))
+
+    # What a fault carries stays out, as does all that is not the event's own.
+    fault = {:file, "/an/invented/folder", :enoent}
+    refused = %{outcome: :no_card, reason: fault, detail: "an invented command"}
+    CodingTelemetry.terminal_request(Map.merge(%{asked | state: :ended}, refused))
+
+    # An answer to a card that nobody holds: there is no request to name.
+    nobody = %{request_id: nil, vendor: nil, waited_ms: 0, state: :answer_refused}
+    CodingTelemetry.terminal_request(Map.put(nobody, :reason, :inactive))
+    sync(server)
+
+    entries =
+      for %{"event" => "code_terminal_request"} = entry <- read_entries(dir, :agent_event),
+          do: Map.drop(entry, ["ts", "type", "event"])
+
+    same = %{
+      "agent" => "code",
+      "vendor" => "claude",
+      "request_id" => "opaque",
+      "reason" => nil
+    }
+
+    card = %{"task_id" => "session", "decision_id" => "card"}
+
+    assert entries == [
+             Map.merge(same, %{"state" => "asked", "waited_ms" => 0}),
+             same |> Map.merge(card) |> Map.merge(%{"state" => "held", "waited_ms" => 150}),
+             same
+             |> Map.merge(card)
+             |> Map.merge(%{"state" => "answer_refused", "waited_ms" => 150, "reason" => "stale"}),
+             same
+             |> Map.merge(card)
+             |> Map.merge(%{"state" => "answer_unconfirmed", "waited_ms" => 8_000}),
+             same
+             |> Map.merge(card)
+             |> Map.merge(%{
+               "state" => "ended",
+               "waited_ms" => 9_000,
+               "outcome" => "allowed",
+               "by" => "app"
+             }),
+             Map.merge(same, %{
+               "state" => "ended",
+               "waited_ms" => 0,
+               "outcome" => "no_card",
+               "reason" => "file"
+             }),
+             %{
+               "agent" => "code",
+               "vendor" => nil,
+               "request_id" => nil,
+               "state" => "answer_refused",
+               "waited_ms" => 0,
+               "reason" => "inactive"
+             }
+           ]
+  end
+
   # The reason comes with a path, or with Claude Code's words: only its kind goes on.
   test "a terminal's requests turned on or off are an agent_event trace of kinds alone", %{
     dir: dir,

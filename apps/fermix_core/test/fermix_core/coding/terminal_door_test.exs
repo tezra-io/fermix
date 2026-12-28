@@ -1,9 +1,9 @@
 defmodule FermixCore.Coding.TerminalDoorTest do
   @moduledoc """
   Where a CLI the owner runs in a terminal asks Fermix for an approval: who is
-  heard, what is answered today, and the life of the socket file.
+  heard, how what its source says goes back, and the life of the socket file.
   """
-  # async: false: two tests read the whole log for words that must not be in it.
+  # async: false: a test counts how often the whole log says a thing.
   use ExUnit.Case, async: false
 
   import Bitwise
@@ -15,12 +15,15 @@ defmodule FermixCore.Coding.TerminalDoorTest do
   alias FermixCore.SocketPath
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.TerminalSource
   alias FermixTestSupport.WatchedProcess
 
   @path "/permission-request"
   @body_bytes 4_194_304
   # The bound on one exchange with the door, on a busy runner.
   @answer_ms 10_000
+  # The bound on a connection the door has no room for, which it holds for five seconds.
+  @full_ms 30_000
 
   # A name as short as it can be: the socket's whole path has 103 bytes.
   setup do
@@ -30,8 +33,10 @@ defmodule FermixCore.Coding.TerminalDoorTest do
     %{home: home, socket: TerminalDoor.socket_path(home)}
   end
 
-  defp open(ctx, opts \\ []),
-    do: start_supervised!({TerminalDoor, [name: nil, fermix_home: ctx.home] ++ opts})
+  defp open(ctx, opts \\ []), do: start_supervised!({TerminalDoor, door(ctx.home) ++ opts})
+
+  defp door(home, says \\ nil),
+    do: [name: nil, fermix_home: home, source: TerminalSource.new(says)]
 
   defp connect(ctx),
     do: :gen_tcp.connect({:local, ctx.socket}, 0, [:binary, active: false], @answer_ms)
@@ -75,14 +80,64 @@ defmodule FermixCore.Coding.TerminalDoorTest do
 
   defp stop_listener(door), do: :ok = Supervisor.stop(:sys.get_state(door).listener)
 
-  test "a request is answered with no decision", ctx do
+  test "a request is its source's to answer, which has it whole", ctx do
     open(ctx)
     assert {200, headers, "{}"} = ask(ctx, ~s({"tool_name":"Bash"}))
+    assert_received {:asked, _conn, %{"tool_name" => "Bash"}}
     assert "content-type: application/json; charset=utf-8" in headers
     # The largest request heard, whole.
     largest = ~s({"a":") <> String.duplicate("a", @body_bytes - 8) <> ~s("})
     assert byte_size(largest) == @body_bytes
     assert {200, _, "{}"} = ask(ctx, largest)
+  end
+
+  test "what is left to do is done once the answer is on its way, on its connection", ctx do
+    test = self()
+    left = fn how -> send(test, {:done, self(), how}) && :ok end
+    start_supervised!({TerminalDoor, door(ctx.home, {:reply, %{"a" => 1}, left})})
+    assert {200, _, ~s({"a":1})} = ask(ctx, "{}")
+    assert_received {:asked, conn, %{}}
+    assert_receive {:done, ^conn, :sent}
+  end
+
+  test "an answer that found nobody at the other end is known not to have been sent", ctx do
+    test = self()
+    left = fn how -> send(test, {:done, self(), how}) && :ok end
+    start_supervised!({TerminalDoor, door(ctx.home, :when_told)})
+
+    log =
+      capture_log(fn ->
+        socket = send_request(ctx, "POST", @path, [], "{}")
+        assert_receive {:asked, conn, %{}}
+        served = WatchedProcess.monitor!(conn)
+        :ok = :gen_tcp.close(socket)
+        send(conn, {:say, {:reply, %{"a" => 1}, left}})
+        assert_receive {:done, ^conn, :unsent}
+        assert_receive {:DOWN, ^served, :process, _, _}
+      end)
+
+    # A script that Claude Code ended is no fault of the door's.
+    refute log =~ "[error]"
+  end
+
+  # The script prints only what comes with a 200.
+  test "a source that has nothing to say is no answer", ctx do
+    start_supervised!({TerminalDoor, door(ctx.home, :drop)})
+    assert {503, _, answer} = ask(ctx, "{}")
+    assert Jason.decode!(answer) == %{"error" => "Fermix has no answer."}
+  end
+
+  # The second is there to be read before the first has its answer.
+  test "a connection asks once, and what comes behind its request is not read", ctx do
+    start_supervised!({TerminalDoor, door(ctx.home, :when_told)})
+    kept = [{"connection", "keep-alive"}]
+    socket = send_request(ctx, "POST", @path, kept, "{}")
+    assert_receive {:asked, conn, %{}}
+    again = "POST #{@path} HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\n{}"
+    :ok = :gen_tcp.send(socket, again)
+    send(conn, {:say, {:reply, %{}, fn :sent -> :ok end}})
+    assert [_, _] = String.split(read(socket, ""), "HTTP/1.1 200")
+    refute_received {:asked, _, _}
   end
 
   test "it listens on a socket file that is the owner's alone, and nowhere else", ctx do
@@ -112,13 +167,20 @@ defmodule FermixCore.Coding.TerminalDoorTest do
 
     over = [{"content-length", "#{@body_bytes + 1}"}]
     assert {413, _, _} = ask(ctx, "POST", @path, over, "")
+    assert_received {:refused, :too_large}
     unsaid = [{"content-length", nil}, {"transfer-encoding", "chunked"}]
     assert {411, _, _} = ask(ctx, "POST", @path, unsaid, "0\r\n\r\n")
+    assert_received {:refused, :no_length}
 
     for body <- ["", "pears", "[]", ~s([{"a":1}]), ~s("{}"), "null", ~s({"a":), "{}{}"] do
       assert {400, _, answer} = ask(ctx, body)
       assert Jason.decode!(answer) == %{"error" => "Send one JSON object."}
+      assert_received {:refused, :malformed}
     end
+
+    # What asks at another address, or in another way, was no request.
+    refute_received {:refused, _}
+    refute_received {:asked, _, _}
   end
 
   test "a request whose body never all arrives is not one", ctx do
@@ -132,11 +194,14 @@ defmodule FermixCore.Coding.TerminalDoorTest do
     long = Plug.Test.conn(:post, @path, String.duplicate(" ", @body_bytes) <> "{}")
     said = Plug.Conn.put_req_header(long, "content-length", "2")
     assert %{status: 408} = call_router(said)
+    assert_received {:refused, :cut_short}
   end
 
   # In a process of its own: the router marks the one it runs in as sensitive.
-  defp call_router(conn),
-    do: Task.await(Task.async(fn -> TerminalDoorRouter.call(conn, []) end), @answer_ms)
+  defp call_router(conn) do
+    source = TerminalDoorRouter.init(source: TerminalSource.new())
+    Task.await(Task.async(fn -> TerminalDoorRouter.call(conn, source) end), @answer_ms)
+  end
 
   # A request may wait for hours once a person answers it, and one that is
   # still arriving waits here: neither the door nor another request does.
@@ -151,6 +216,25 @@ defmodule FermixCore.Coding.TerminalDoorTest do
 
   # The gate itself is the kernel's to answer (`SocketPeerTest`), and a command
   # in the real sandbox asks at this door in `SocketReachTest`.
+  # The server counts the connections of each of its acceptors by itself. One that comes
+  # behind the last is held for a place, and is closed when none was free in five seconds.
+  test "it has room for 64 connections at once, and for no more", ctx do
+    start_supervised!({TerminalDoor, door(ctx.home, :when_told)})
+    for _ <- 1..64, do: send_request(ctx, "POST", @path, [], "{}")
+    conns = for _ <- 1..64, do: assert_receive({:asked, _conn, %{}})
+    {:ok, late} = connect(ctx)
+    assert {:error, :closed} = :gen_tcp.recv(late, 0, @full_ms)
+
+    # A place is free again once one of them has its answer.
+    [{:asked, conn, _} | others] = conns
+    served = WatchedProcess.monitor!(conn)
+    send(conn, {:say, :drop})
+    assert_receive {:DOWN, ^served, :process, _, _}
+    send_request(ctx, "POST", @path, [], "{}")
+    assert_receive {:asked, last, %{}}, @answer_ms
+    for {:asked, conn, _} <- [{:asked, last, %{}} | others], do: send(conn, {:say, :drop})
+  end
+
   test "a peer that is not admitted is closed unanswered, and the log says why", ctx do
     TelemetryCapture.attach([[:thousand_island, :listener, :start]], local_port: ctx.socket)
     open(ctx)
@@ -296,7 +380,7 @@ defmodule FermixCore.Coding.TerminalDoorTest do
   test "a door that cannot listen does not start, and says why", ctx do
     Process.flag(:trap_exit, true)
     File.write!(Path.join(ctx.home, "device"), "")
-    start = fn home -> TerminalDoor.start_link(name: nil, fermix_home: home) end
+    start = fn home -> TerminalDoor.start_link(door(home)) end
     assert {:error, {:mkdir, reason}} = start.(ctx.home)
     assert reason in [:eexist, :enotdir]
 
@@ -311,7 +395,7 @@ defmodule FermixCore.Coding.TerminalDoorTest do
   # nothing answers at the file, and the next door listens in its place.
   test "the file of a door that was killed leads nowhere, and the next replaces it", ctx do
     door =
-      start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home}, restart: :temporary)
+      start_supervised!({TerminalDoor, door(ctx.home)}, restart: :temporary)
 
     listener = WatchedProcess.monitor!(:sys.get_state(door).listener)
     Process.exit(door, :kill)
@@ -328,7 +412,7 @@ defmodule FermixCore.Coding.TerminalDoorTest do
     assert :ok = TerminalDoor.clear(ctx.home)
 
     door =
-      start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home}, restart: :temporary)
+      start_supervised!({TerminalDoor, door(ctx.home)}, restart: :temporary)
 
     assert {:error, {:another_terminal_door_running, _}} = TerminalDoor.clear(ctx.home)
     listener = WatchedProcess.monitor!(:sys.get_state(door).listener)
@@ -380,35 +464,17 @@ defmodule FermixCore.Coding.TerminalDoorTest do
     end)
 
     assert_received {:retry, retry}
-    other = {TerminalDoor, name: nil, fermix_home: ctx.home}
+    other = {TerminalDoor, door(ctx.home)}
     start_supervised!(Supervisor.child_spec(other, id: :other))
     socket = ctx.socket
 
     assert {:error, {:another_terminal_door_running, ^socket}} =
-             TerminalDoor.start_link(name: nil, fermix_home: ctx.home)
+             TerminalDoor.start_link(door(ctx.home))
 
     # The one that lost its listener finds it taken, and stops with none.
     send(waiting, retry)
     assert_receive {:scheduled, _retry, 2_000}
     :ok = stop_supervised(TerminalDoor)
     assert {200, _, "{}"} = ask(ctx, "{}")
-  end
-
-  test "the log says a request came and nothing of what it asks", ctx do
-    Logger.put_module_level(TerminalDoorRouter, :debug)
-    on_exit(fn -> Logger.delete_module_level(TerminalDoorRouter) end)
-    asks = ~s({"session_id":"pear-session","cwd":"/pears","tool_input":{"command":"peel"}})
-
-    log =
-      capture_log(fn ->
-        open(ctx)
-        assert {200, _, "{}"} = ask(ctx, asks)
-        assert {400, _, answer} = ask(ctx, "[" <> asks <> "]")
-        assert {400, _, _} = ask(ctx, asks <> "pear")
-        refute answer =~ "pear"
-      end)
-
-    assert [_, _] = String.split(log, "A terminal asked for an approval")
-    for word <- ["pear", "peel"], do: refute(log =~ word)
   end
 end

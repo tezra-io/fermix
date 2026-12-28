@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
 
@@ -29,7 +30,8 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       )
 
   @spec start_link(keyword()) :: Supervisor.on_start()
-  def start_link([:discovery]), do: Supervisor.start_link(__MODULE__, [:discovery])
+  def start_link([part]) when part in [:discovery, :requests],
+    do: Supervisor.start_link(__MODULE__, [part])
 
   def start_link(opts) when is_list(opts) do
     Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
@@ -39,6 +41,11 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   def init([:discovery]) do
     children = [Index, Shown, CodexWatch]
     Supervisor.init(children, strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
+  end
+
+  @impl true
+  def init([:requests]) do
+    Supervisor.init([TerminalRequests], strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
   end
 
   @impl true
@@ -69,6 +76,9 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       Delivery,
       Recaps,
       Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index),
+      # Before what opens a terminal's door, whichever harness's it is: a door asks it,
+      # and it knows of no door.
+      Supervisor.child_spec({RestartGuard, {__MODULE__, [:requests]}}, id: TerminalRequests),
       FermixCore.Coding.Executor.ClaudeTerminalSupervisor
     ]
 

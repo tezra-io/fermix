@@ -62,6 +62,8 @@ defmodule FermixCore.Coding.Executor.Transcript do
         [path] -> {:ok, path}
         _ -> {:error, :missing_or_ambiguous}
       end
+    else
+      _unreadable_or_too_many -> {:error, :missing_or_ambiguous}
     end
   end
 

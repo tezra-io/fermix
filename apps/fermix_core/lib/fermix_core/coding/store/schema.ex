@@ -630,6 +630,18 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec confirmed_rules() :: String.t()
   def confirmed_rules, do: "ALTER TABLE coding_config_reviews ADD COLUMN confirmed TEXT;"
 
+  @doc """
+  The requests for approval that still wait, by their session: a start ends the
+  ones a terminal's session asked before it (`Store.TerminalRequests`), and reads
+  none of those that were answered to find them.
+  """
+  @spec waiting_requests() :: String.t()
+  def waiting_requests do
+    """
+    CREATE INDEX coding_waiting ON coding_questions(task_id) WHERE state IN ('pending','answering');
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

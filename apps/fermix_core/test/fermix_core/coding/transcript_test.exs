@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.TranscriptTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.RawFile
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-0000000000b1"
@@ -9,6 +11,23 @@ defmodule FermixCore.Coding.TranscriptTest do
     root = SafeRm.make_tmp_dir!("transcript")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     %{path: Path.join(root, @id <> ".jsonl")}
+  end
+
+  # Past the most folders it looks through, a session whose file is not known is not
+  # found, wherever it is.
+  test "a session is looked for in 2,048 project folders, and in no more", ctx do
+    home = Path.dirname(ctx.path)
+    [_ | rest] = folders = for n <- 1..2_048, do: Path.join([home, "projects", "p#{n}"])
+    Enum.each(folders, &(:ok = RawFile.mkdir_p(&1)))
+    path = Path.join(List.last(rest), @id <> ".jsonl")
+    said = %{type: "user", sessionId: @id, cwd: home, message: %{content: "Count the crates"}}
+    File.write!(path, Jason.encode!(said) <> "\n")
+    find = fn -> Transcript.resolve(%{native_id: @id, cwd: home}, claude_config_dir: home) end
+
+    {:ok, real} = PathPolicy.resolve_links(path)
+    assert find.() == {:ok, real}
+    :ok = RawFile.mkdir_p(Path.join([home, "projects", "one-more"]))
+    assert find.() == {:error, :history_unavailable}
   end
 
   test "a place's turn is the last prompt before it, and where that prompt is", ctx do

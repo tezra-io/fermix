@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
   alias FermixTestSupport.ClaudePluginCli
   alias FermixTestSupport.LaunchRecord
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TerminalSource
   alias FermixTestSupport.WatchedProcess
 
   # A stand-in for the door, which hands the test what it is sent and answers
@@ -328,8 +329,11 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
       said
     end
 
-    defp door(ctx, opts \\ []),
-      do: start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.fermix}, opts)
+    defp door(ctx, opts \\ []) do
+      {says, opts} = Keyword.pop(opts, :says)
+      door = [name: nil, fermix_home: ctx.fermix, source: TerminalSource.new(says)]
+      start_supervised!({TerminalDoor, door}, opts)
+    end
 
     defp stand_in(ctx, answer) do
       plug = {StandIn, {self(), answer}}
@@ -398,6 +402,12 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
       door(ctx)
       for not_one <- ["", "pears", "[#{@asks}]"], do: assert(hook(ctx, %{}, not_one) == "")
       assert hook(ctx) == "{}"
+    end
+
+    test "says nothing when the door has no answer", ctx do
+      door(ctx, says: :drop)
+      assert hook(ctx) == ""
+      assert_received {:asked, _conn, %{}}
     end
 
     test "says nothing of any answer but the door's own", ctx do

@@ -1,0 +1,934 @@
+defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
+  @moduledoc """
+  A request for approval of a Claude Code session in the owner's terminal, from the
+  script's connection to what Claude Code is told, as its own record has it. The
+  script and Claude Code are the test: it asks at a real door, writes the record's
+  lines, and hands the connection its own ticks, so no clock is waited for.
+  """
+  # async: false: the points of a request that got no card name no session to pin, and
+  # a test reads the whole log for words that must not be in it.
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias FermixCore.Coding.Executor.ClaudeTerminalRequest
+  alias FermixCore.Coding.Executor.Supervisor, as: Runtime
+  alias FermixCore.Coding.Executor.TerminalDoor
+  alias FermixCore.Coding.Executor.TerminalRequests
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.TerminalSession
+  alias FermixTestSupport.WatchedProcess
+
+  @moduletag :capture_log
+  @event [:fermix, :code, :terminal_request]
+  # The bound on one exchange with the door, on a busy runner.
+  @answer_ms 10_000
+  @call "toolu_01Pears0000000000000001"
+  @other "toolu_01Pears0000000000000002"
+  @input %{"command" => "wc -l pears.txt", "description" => "Count the pears"}
+  @ladders %{"file_path" => "/invented/barn/ladders.txt", "limit" => 3}
+  @baskets %{"file_path" => "/invented/barn/baskets.txt", "limit" => 3}
+  @rows %{"row" => 12}
+  @page %{"url" => "https://pears.example/rows", "prompt" => "How many rows are there?"}
+  @allow %{"behavior" => "allow"}
+  @deny %{"behavior" => "deny", "message" => "The owner declined."}
+
+  setup do
+    ctx = TerminalSession.list!()
+    registry = :"claude-terminal-request-#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    clock = :counters.new(1, [])
+    now = fn -> :counters.get(clock, 1) end
+    holder = {TerminalRequests, name: nil, store: ctx.store, registry: registry, now: now}
+    holder = start_supervised!(holder, restart: :temporary)
+    TelemetryCapture.attach([@event], agent: "code")
+    :ok = TerminalRequests.listen(scope(ctx), registry: registry)
+
+    # A name as short as it can be: the socket's whole path has 103 bytes.
+    home = Path.join(System.tmp_dir!(), "td-#{System.unique_integer([:positive, :monotonic])}")
+    SafeRm.mark!(home)
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    ctx = Map.merge(ctx, %{holder: holder, scope: scope(ctx), home: home, clock: clock, now: now})
+    Map.put(ctx, :door, open(ctx))
+  end
+
+  defp scope(ctx),
+    do: %{home: "home1", owner: "owner", executor_id: ctx.source.executor_id}
+
+  defp open(ctx) do
+    test = self()
+
+    opts = [
+      store: ctx.store,
+      holder: ctx.holder,
+      enabled?: fn -> true end,
+      home: Path.dirname(ctx.profile),
+      claude_config_dir: ctx.profile,
+      hint: fn path -> send(test, {:look_again, path}) && :ok end,
+      now: ctx.now,
+      # The connection's own message, for the test to hand it.
+      schedule: fn message, ms -> send(test, {:scheduled, self(), message, ms}) end
+    ]
+
+    door = {TerminalDoor, name: nil, fermix_home: ctx.home, source: {ClaudeTerminalRequest, opts}}
+    start_supervised!(door, restart: :temporary)
+  end
+
+  # --- the script -------------------------------------------------------------------
+
+  defp ask(ctx, request) when is_map(request), do: ask(ctx, Jason.encode!(request))
+
+  defp ask(ctx, body) do
+    address = {:local, TerminalDoor.socket_path(ctx.home)}
+    {:ok, socket} = :gen_tcp.connect(address, 0, [:binary, active: false], @answer_ms)
+    head = "POST /permission-request HTTP/1.1\r\nhost: localhost\r\n"
+    kind = "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n\r\n"
+    :ok = :gen_tcp.send(socket, [head, kind, body])
+    socket
+  end
+
+  # It reads the body's own length and goes, as `curl` does: the door may still work.
+  defp told(socket) do
+    {head, body} = head(socket, "")
+    ["HTTP/1.1 " <> <<status::binary-size(3)>> <> _ | lines] = String.split(head, "\r\n")
+    "content-length: " <> size = Enum.find(lines, &String.starts_with?(&1, "content-length: "))
+    {String.to_integer(status), Jason.decode!(rest(socket, body, String.to_integer(size)))}
+  end
+
+  defp head(socket, read) do
+    case String.split(read, "\r\n\r\n", parts: 2) do
+      [head, body] -> {head, body}
+      [_] -> head(socket, read <> more(socket))
+    end
+  end
+
+  defp rest(_socket, body, size) when byte_size(body) == size, do: body
+  defp rest(socket, body, size), do: rest(socket, body <> more(socket), size)
+
+  defp more(socket) do
+    {:ok, more} = :gen_tcp.recv(socket, 0, @answer_ms)
+    more
+  end
+
+  # The door closes a connection once it has done all it had to do for it.
+  defp over(socket), do: assert({:error, :closed} = :gen_tcp.recv(socket, 0, @answer_ms))
+
+  defp decision(told), do: %{"hookSpecificOutput" => said(told)}
+  defp said(told), do: %{"hookEventName" => "PermissionRequest", "decision" => told}
+
+  # --- the record -------------------------------------------------------------------
+
+  defp request(ctx, input \\ @input), do: TerminalSession.request(ctx, tool(input), input)
+
+  defp call(ctx, id \\ @call, input \\ @input),
+    do: TerminalSession.call(ctx, id, tool(input), input)
+
+  defp tool(%{"file_path" => _}), do: "Read"
+  defp tool(%{"row" => _}), do: "mcp__orchard__read_rows"
+  defp tool(%{"url" => _}), do: "WebFetch"
+  defp tool(_input), do: "Bash"
+
+  # The next look of the connection that asked, which reads the record as it is now.
+  defp look(ms \\ 100) do
+    assert_receive {:scheduled, conn, {:look, _token} = tick, ^ms}
+    send(conn, tick)
+    conn
+  end
+
+  defp looks(n, ms \\ 100), do: for(_ <- 1..n, do: look(ms))
+
+  # The next look of one of several connections, after `ms`.
+  defp look_of(conn, ms) do
+    assert_receive {:scheduled, ^conn, {:look, _token} = tick, ^ms}
+    send(conn, tick)
+  end
+
+  # A look that finds nothing, over once the next is asked for: the record can be
+  # written on. Gives that next one, for the test to hand over.
+  defp look_in_vain(ms \\ 100) do
+    conn = look(ms)
+    assert_receive {:scheduled, ^conn, {:look, _token} = tick, ^ms}
+    fn -> send(conn, tick) end
+  end
+
+  # A request with a card: its call's line comes after it, as it was seen to.
+  defp waiting(ctx, input \\ @input, id \\ @call) do
+    socket = ask(ctx, request(ctx, input))
+    assert_receive {:scheduled, conn, {:look, _token} = tick, 100}
+    TerminalSession.write!(ctx, call(ctx, id, input))
+    send(conn, tick)
+    assert_receive {:coding_terminal_request, %{state: :open, decision_id: card}}
+    assert_receive {:scheduled, ^conn, {:limit, _token}, _ms}
+    %{socket: socket, conn: conn, card: card}
+  end
+
+  defp answer(ctx, card, kind) do
+    req = req(ctx, card, kind)
+    Task.async(fn -> TerminalRequests.answer(ctx.holder, ctx.scope, "phone", req) end)
+  end
+
+  defp req(ctx, card, kind) do
+    {:ok, %{turn_id: turn, cards: cards}} =
+      TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+
+    shown = Enum.find(cards, &(&1.decision_id == card))
+
+    %{
+      "type" => "coding_answer",
+      "task_id" => ctx.task_id,
+      "turn_id" => turn,
+      "decision_id" => card,
+      "digest" => shown.digest,
+      "choice_id" => Enum.find(shown.choices, &(&1.kind == kind)).id,
+      "request_id" => "answer-#{System.unique_integer([:positive])}"
+    }
+  end
+
+  # How card `id` ended, told once.
+  defp ended(id) do
+    assert_receive {:coding_terminal_request, %{state: :ended, decision_id: ^id} = told}
+    assert_receive {:telemetry, @event, _, %{state: :ended, decision_id: ^id} = point}
+    assert Map.take(point, [:outcome, :by]) == Map.take(told, [:outcome, :by])
+    {point.outcome, point.by, point.reason}
+  end
+
+  # Why the request that was asked got no card, which it was told `waited` ms later.
+  defp no_card(waited \\ 0) do
+    assert_receive {:telemetry, @event, %{waited_ms: 0}, %{state: :asked, request_id: id}}
+    assert_receive {:telemetry, @event, %{waited_ms: ^waited}, %{request_id: ^id} = point}
+    assert %{state: :ended} = point
+    assert %{outcome: :no_card, vendor: "claude"} = point
+    refute is_map_key(point, :decision_id)
+    point.reason
+  end
+
+  defp questions(ctx) do
+    {:ok, [[n]]} = TerminalSession.read(ctx, "SELECT count(*) FROM coding_questions")
+    n
+  end
+
+  # --- answered ---------------------------------------------------------------------
+
+  test "an app's allow is Claude Code's, and is reported once the call began", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+
+    {:ok, %{cards: [shown]}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    assert %{kind: "command", detail: detail, task_id: _, turn_id: _} = shown
+    assert detail =~ "wc -l pears.txt"
+
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(@allow)}
+    # Claude Code has the answer, and nothing says yet that it took it.
+    look_again = look_in_vain()
+    refute Task.yield(answer, 0)
+    refute_received {:coding_terminal_request, %{state: :ended}}
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    look_again.()
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:allowed, :app, nil}
+
+    # One story: every point of it has the request's own ID.
+    assert_received {:telemetry, @event, _, %{state: :asked, request_id: id}}
+    assert_received {:telemetry, @event, _, %{state: :held, request_id: ^id}}
+  end
+
+  test "an app's deny is Claude Code's, and is reported once it says a hook refused", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    answer = answer(ctx, card, "deny")
+    assert told(socket) == {200, decision(@deny)}
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :denied_by_hook, @call))
+    look()
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:denied, :app, nil}
+  end
+
+  test "an answer that nothing in the record confirms is not reported as taken", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(@allow)}
+    # Ten seconds of looks, after which the app hears so, and ten minutes of more.
+    unconfirmed(ctx, answer, card)
+    look_again = look_in_vain(1_000)
+    refute_received {:coding_terminal_request, %{state: :ended}}
+    look_again.()
+    looks(598, 1_000)
+    assert ended(card) == {:unanswered, nil, :unconfirmed}
+    assert {:ok, %{unconfirmed: []}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    refute_received {:scheduled, _, {:look, _token}, _}
+  end
+
+  # The looks that find nothing of an answer, as the app that gave it is told.
+  defp unconfirmed(ctx, answer, card) do
+    # The tick from before the answer came is none of the looks after it.
+    assert_received {:scheduled, _conn, {:look, _token}, 1_000}
+    looks(100)
+    assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
+    assert_receive {:telemetry, @event, _, %{state: :answer_unconfirmed, decision_id: ^card}}
+    {:ok, view} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    assert %{cards: [], unconfirmed: [%{decision_id: ^card, actor: "phone"}]} = view
+  end
+
+  # As one was seen to run for 14 s: Claude Code had taken the allow, and its record said
+  # nothing of the call until its result.
+  test "a slow call that only reads ends its card allowed once its result is there", ctx do
+    %{socket: socket, card: card} = waiting(ctx, @rows)
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(@allow)}
+    unconfirmed(ctx, answer, card)
+    look_in_vain(1_000).()
+    look_again = look_in_vain(1_000)
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :server_read_by_hook, @call))
+    look_again.()
+    assert ended(card) == {:allowed, :app, nil}
+    refute_received {:telemetry, @event, _, %{state: :answer_refused}}
+    refute_received {:scheduled, _, {:look, _token}, _}
+  end
+
+  # The record is looked at once more, as it is while anything else is waited for in it.
+  test "a door that closes on an answer that nothing confirms reads the record once more", ctx do
+    for {line, ending} <- [
+          {nil, {:unanswered, nil, :unconfirmed}},
+          {:server_read_by_hook, {:allowed, :app, nil}}
+        ] do
+      input = %{"row" => System.unique_integer([:positive])}
+      %{socket: socket, conn: conn, card: card} = waiting(ctx, input, "toolu_01Pears#{line}")
+      answer = answer(ctx, card, "allow_once")
+      assert told(socket) == {200, decision(@allow)}
+      unconfirmed(ctx, answer, card)
+      gone = WatchedProcess.monitor!(conn)
+      line = if line, do: TerminalSession.result(ctx, line, "toolu_01Pears#{line}"), else: ""
+      TerminalSession.write!(ctx, line)
+      :ok = stop_supervised(TerminalDoor)
+      assert_receive {:DOWN, ^gone, :process, _, _}
+      assert ended(card) == ending
+      open(ctx)
+    end
+  end
+
+  test "a holder that goes leaves an answer that nothing confirms to the next one", ctx do
+    %{socket: socket, conn: conn, card: card} = waiting(ctx, @rows)
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(@allow)}
+    unconfirmed(ctx, answer, card)
+    gone = WatchedProcess.monitor!(conn)
+    Process.exit(ctx.holder, :kill)
+    assert_receive {:DOWN, ^gone, :process, _, _}
+    refute_received {:telemetry, @event, _, %{state: :ended, decision_id: ^card}}
+    sql = "SELECT state FROM coding_questions"
+    assert TerminalSession.read(ctx, sql) == {:ok, [["answering"]]}
+  end
+
+  test "a card is settled by the first line that says something of its call", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    TerminalSession.write!(ctx, TerminalSession.prompt(ctx, "p", "And the plums"))
+    look_again = look_in_vain(1_000)
+    refute_received {:coding_terminal_request, %{state: :ended}}
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    look_again.()
+    assert told(socket) == {200, %{}}
+    assert ended(card) == {:allowed, :terminal, nil}
+  end
+
+  @by_app {:allowed, :app, nil}
+  @allowed {:allowed, :terminal, nil}
+  @denied {:denied, :terminal, nil}
+  @over {:unanswered, nil, :call_over}
+
+  # What the record says of the call, and how its card ends where Claude Code was told an
+  # app's allow, an app's deny, and nothing.
+  for {line, allow, deny, nothing} <- [
+        {:started, @by_app, @allowed, @allowed},
+        {:allowed_by_hook, @by_app, @allowed, @allowed},
+        {:read_by_hook, @by_app, @allowed, @allowed},
+        {:allowed_in_terminal, @allowed, @allowed, @allowed},
+        {:allowed_by_rule, @allowed, @allowed, @allowed},
+        {:allowed_by_orchard, @allowed, @allowed, @allowed},
+        {:denied_by_hook, @denied, {:denied, :app, nil}, @denied},
+        {:declined, @denied, @denied, @denied},
+        {:declined_before, @denied, @denied, @denied},
+        {:stopped_before_run, @denied, @denied, @denied},
+        {:stopped_during_run, @by_app, @allowed, @allowed},
+        {:accepted_and_stopped_before_run, @denied, @denied, @denied},
+        {:accepted_and_stopped_during_run, @by_app, @allowed, @allowed},
+        {:accepted_and_declined, @denied, @denied, @denied},
+        {:refused_by_rule, @denied, @denied, @denied},
+        {:only_before_run, @over, @over, @over}
+      ] do
+    @endings %{"allow_once" => allow, "deny" => deny, nil => nothing}
+    test "how a card ends by what the record says of its call: #{line}", ctx do
+      for {{told, ending}, n} <- Enum.with_index(@endings) do
+        id = "toolu_01Pears000000000000001#{n}"
+        waiting = waiting(ctx, %{"command" => "wc -l row-#{n}.txt"}, id)
+        said = said_line(ctx, unquote(line), id)
+        assert {told, over(ctx, waiting, told, said)} == {told, ending}
+      end
+    end
+  end
+
+  # Ends the card that waits: Claude Code is told `kind`, or nothing, and then the record
+  # has `line`.
+  defp over(ctx, %{socket: socket, conn: conn, card: card}, nil, line) do
+    TerminalSession.write!(ctx, line)
+    look_of(conn, 1_000)
+    assert told(socket) == {200, %{}}
+    ended(card)
+  end
+
+  defp over(ctx, %{socket: socket, conn: conn, card: card}, kind, line) do
+    answer = answer(ctx, card, kind)
+    assert told(socket) == {200, decision(if(kind == "deny", do: @deny, else: @allow))}
+    TerminalSession.write!(ctx, line)
+    look_of(conn, 100)
+    ending = {_outcome, by, _reason} = ended(card)
+
+    # The app that answered hears whose answer counted, or that nobody knows.
+    heard = %{
+      app: {:ok, %{accepted: true}},
+      terminal: {:error, :already_resolved},
+      nil: {:error, :outcome_unknown}
+    }
+
+    assert Task.await(answer, @answer_ms) == heard[by]
+    ending
+  end
+
+  defp said_line(ctx, :started, id), do: TerminalSession.started(ctx, id)
+
+  # Two deciders that Claude Code can name one day, or names already.
+  defp said_line(ctx, :allowed_by_orchard, id) do
+    decided = %{"decision" => "accept", "source" => "orchard"}
+    TerminalSession.result(ctx, :allowed_by_hook, id, %{"permissionDecision" => decided})
+  end
+
+  defp said_line(ctx, :refused_by_rule, id) do
+    decided = %{"decision" => "reject", "source" => "config", "reasonType" => "rule"}
+    TerminalSession.result(ctx, :denied_by_hook, id, %{"permissionDecision" => decided})
+  end
+
+  # Marks that were not seen on one line.
+  defp said_line(ctx, :accepted_and_stopped_before_run, id),
+    do: accepted(ctx, id, %{"toolCallEnded" => "stopped_before_run"})
+
+  defp said_line(ctx, :accepted_and_stopped_during_run, id),
+    do: accepted(ctx, id, %{"toolCallEnded" => "stopped_during_run"})
+
+  defp said_line(ctx, :accepted_and_declined, id),
+    do: accepted(ctx, id, %{"toolDenialByPerson" => true})
+
+  defp said_line(ctx, how, id), do: TerminalSession.result(ctx, how, id)
+
+  defp accepted(ctx, id, marks), do: TerminalSession.result(ctx, :allowed_by_hook, id, marks)
+
+  # Claude Code asks at once for the reads of one message, writes both calls after both
+  # requests, and takes an answer to one while the other waits. Its record has no line
+  # that says a read began.
+  test "of two calls that wait at once each is answered and settled on its own", ctx do
+    asked =
+      for input <- [@ladders, @baskets] do
+        socket = ask(ctx, request(ctx, input))
+        assert_receive {:scheduled, conn, {:look, _token} = tick, 100}
+        %{socket: socket, conn: conn, tick: tick}
+      end
+
+    TerminalSession.write!(ctx, [call(ctx, @call, @ladders), call(ctx, @other, @baskets)])
+
+    [first, second] =
+      for %{conn: conn, tick: tick} = one <- asked do
+        send(conn, tick)
+        assert_receive {:coding_terminal_request, %{state: :open, decision_id: card}}
+        Map.put(one, :card, card)
+      end
+
+    answer = answer(ctx, second.card, "allow_once")
+    assert told(second.socket) == {200, decision(@allow)}
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :read_by_hook, @other))
+    # What the record says of the second is nothing of the first.
+    look_of(first.conn, 1_000)
+    look_of(second.conn, 100)
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(second.card) == {:allowed, :app, nil}
+
+    {:ok, %{cards: [shown]}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    assert shown.decision_id == first.card
+    answer = answer(ctx, first.card, "deny")
+    assert told(first.socket) == {200, decision(@deny)}
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :denied_by_hook, @call))
+    look_of(first.conn, 100)
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(first.card) == {:denied, :app, nil}
+  end
+
+  test "an app that answers after the terminal did gives Claude Code nothing", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    answer = answer(ctx, card, "deny")
+    assert told(socket) == {200, %{}}
+    assert Task.await(answer, @answer_ms) == {:error, :already_resolved}
+    assert ended(card) == {:allowed, :terminal, nil}
+  end
+
+  # The app's answer was given, and the person's came first all the same.
+  test "a No in the terminal that beat an app's allow is the terminal's", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(@allow)}
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :declined, @call))
+    look()
+    assert Task.await(answer, @answer_ms) == {:error, :already_resolved}
+    assert ended(card) == {:denied, :terminal, nil}
+  end
+
+  # What an app can show of a tool that Fermix has no words of its own for, and of a page:
+  # an app offers no allow for a card that says nothing.
+  test "a connected server's tool and a page to fetch have cards that say what is asked", ctx do
+    shown =
+      for {input, id} <- [{@rows, @call}, {@page, @other}] do
+        %{card: card} = waiting(ctx, input, id)
+        {:ok, %{cards: cards}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+        Enum.find(cards, &(&1.decision_id == card))
+      end
+
+    for card <- shown do
+      assert card.kind == "tool"
+      assert Enum.map(card.choices, & &1.kind) == ["allow_once", "deny"]
+    end
+
+    [server, page] = shown
+    assert server.title == "mcp__orchard__read_rows"
+
+    assert Jason.decode!(server.detail) ==
+             %{"tool" => server.title, "input" => @rows, "reason" => nil, "rules" => []}
+
+    assert page.title == "Fetch pears.example"
+    assert page.detail == @page["url"] <> "\n\n" <> @page["prompt"]
+  end
+
+  # --- the caller goes --------------------------------------------------------------
+
+  test "a script that Claude Code ended is asked no more, and the record says why", ctx do
+    %{socket: socket, conn: conn, card: card} = waiting(ctx)
+    gone = WatchedProcess.monitor!(conn)
+    :ok = :gen_tcp.close(socket)
+    assert_receive {:scheduled, ^conn, {:look, _token} = tick, 100}
+    # No app can answer it now.
+    assert {:ok, %{cards: []}} = TerminalRequests.open(ctx.holder, ctx.scope, ctx.task_id)
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    send(conn, tick)
+    assert ended(card) == {:allowed, :terminal, nil}
+    assert_receive {:DOWN, ^gone, :process, _, _}
+  end
+
+  # The person answered as the owner did: Claude Code had ended the script already.
+  test "an app's answer that the script was not there to take is not said to be it", ctx do
+    %{socket: socket, conn: conn, card: card} = waiting(ctx)
+    true = :erlang.suspend_process(conn)
+    send(conn, {:terminal_request, card, {:answer, :allow_once}})
+    :ok = :gen_tcp.close(socket)
+    true = :erlang.resume_process(conn)
+    assert_receive {:scheduled, ^conn, {:look, _token} = tick, 100}
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    send(conn, tick)
+    assert ended(card) == {:allowed, :terminal, nil}
+  end
+
+  test "a script that went for no reason in the record leaves its card unanswered", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    # Its tick from before the hang-up is no look of the ones after it.
+    assert_receive {:scheduled, conn, {:look, _token} = stale, 1_000}
+    :ok = :gen_tcp.close(socket)
+    assert_receive {:scheduled, ^conn, {:look, _token} = first, 100}
+    send(conn, stale)
+    send(conn, first)
+    looks(19)
+    assert ended(card) == {:unanswered, nil, :hung_up}
+    refute_received {:scheduled, _, _, 100}
+  end
+
+  test "one that goes before its call is found gets no card", ctx do
+    socket = ask(ctx, request(ctx))
+    assert_receive {:scheduled, _conn, {:look, _token}, 100}
+    :counters.put(ctx.clock, 1, 90)
+    :ok = :gen_tcp.close(socket)
+    assert no_card(90) == :hung_up
+    assert questions(ctx) == 0
+  end
+
+  test "a request is given up a minute before Claude Code ends its script", ctx do
+    TerminalSession.write!(ctx, call(ctx))
+    socket = ask(ctx, request(ctx))
+    assert_receive {:scheduled, conn, {:limit, _token} = limit, ms}
+    assert ms == 12 * 60 * 60 * 1_000 - 60_000
+    assert_receive {:coding_terminal_request, %{state: :open, decision_id: card}}
+    send(conn, limit)
+    assert told(socket) == {200, %{}}
+    assert ended(card) == {:unanswered, nil, :limit}
+  end
+
+  # --- what goes under it -----------------------------------------------------------
+
+  test "without its holder a session that waits is given no answer at all", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    down = WatchedProcess.monitor!(ctx.holder)
+    Process.exit(ctx.holder, :kill)
+    assert_receive {:DOWN, ^down, :process, _, _}
+    assert {503, %{"error" => _}} = told(socket)
+    refute_received {:telemetry, @event, _, %{state: :ended, decision_id: ^card}}
+
+    # Nor is one that asks while there is none, which is held by nobody.
+    TerminalSession.write!(ctx, call(ctx, @other, %{"command" => "wc -l plums.txt"}))
+    socket = ask(ctx, request(ctx, %{"command" => "wc -l plums.txt"}))
+    assert {503, _} = told(socket)
+    assert_received {:telemetry, @event, _, %{state: :asked}}
+    assert no_card() == :holder_unavailable
+  end
+
+  # Such an answer has no request to be a point of, and says why all the same.
+  test "an answer to a card that nobody holds is a point that says why", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    late = %{"task_id" => ctx.task_id, "turn_id" => "t", "digest" => "d", "choice_id" => "c"}
+    late = Map.merge(late, %{"decision_id" => card, "request_id" => "a"})
+    answered = &TerminalRequests.answer(ctx.holder, ctx.scope, "phone", Map.merge(late, &1))
+    assert answered.(%{"decision_id" => "no-card"}) == {:error, :inactive}
+    assert unheld() == :inactive
+
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    look(1_000)
+    assert told(socket) == {200, %{}}
+    assert ended(card) == {:allowed, :terminal, nil}
+    assert answered.(%{}) == {:error, :already_resolved}
+    assert unheld() == :already_resolved
+
+    # The holder goes while an answer is on its way, and then there is none.
+    %{socket: socket, card: card} = waiting(ctx, %{"command" => "wc -l plums.txt"}, @other)
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, decision(@allow)}
+    down = WatchedProcess.monitor!(ctx.holder)
+    Process.exit(ctx.holder, :kill)
+    assert_receive {:DOWN, ^down, :process, _, _}
+    assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
+    assert unheld() == :outcome_unknown
+    assert answered.(%{}) == {:error, :inactive}
+    assert unheld() == :inactive
+  end
+
+  defp unheld do
+    assert_receive {:telemetry, @event, _, %{state: :answer_refused, request_id: nil} = point}
+    refute is_map_key(point, :decision_id)
+    point.reason
+  end
+
+  # A point has one word for every fault of the store's.
+  test "an answer that the store could not take is refused, and the log says why", ctx do
+    %{card: card} = waiting(ctx)
+    req = req(ctx, card, "allow_once")
+    answer = &TerminalRequests.answer(ctx.holder, ctx.scope, "phone", Map.merge(req, &1))
+    TerminalSession.change!(ctx, "ALTER TABLE coding_questions RENAME TO away")
+
+    # To a card that is held, and to one that nobody holds.
+    for more <- [%{}, %{"decision_id" => "no-card"}] do
+      log = capture_log(fn -> assert {:error, _why} = answer.(more) end)
+      assert log =~ ~r/answer to a request for approval was not taken: .*coding_questions/
+      refute log =~ "pears"
+    end
+
+    assert_receive {:telemetry, @event, _, %{state: :answer_refused, decision_id: ^card} = point}
+    assert point.reason == :operation_failed
+    assert unheld() == :operation_failed
+
+    # What an app got wrong has a word of its own, which the point has.
+    TerminalSession.change!(ctx, "ALTER TABLE away RENAME TO coding_questions")
+    log = capture_log(fn -> assert answer.(%{"digest" => "no"}) == {:error, :changed_action} end)
+    refute log =~ "not taken"
+  end
+
+  test "a door that closes gives a session that waits no answer at all", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    pairing = ask(ctx, request(ctx, %{"command" => "wc -l plums.txt"}))
+    assert_receive {:scheduled, _conn, {:look, _token}, 100}
+    :ok = stop_supervised(TerminalDoor)
+    for asked <- [socket, pairing], do: assert({503, %{"error" => _}} = told(asked))
+    assert ended(card) == {:unanswered, nil, :door_closed}
+    assert_received {:telemetry, @event, _, %{state: :asked}}
+    assert no_card() == :door_closed
+  end
+
+  # The runtime a daemon has, which holds the holder beside the switch: with no session
+  # it was started on, so nothing in it asks a coding CLI.
+  test "in the coding runtime a holder that dies takes nothing with it", ctx do
+    children = runtime(ctx)
+    kept = Map.take(ctx, [:home, :now])
+    ctx = Map.merge(TerminalSession.list!(store: MachineStore), kept)
+    ctx = Map.merge(ctx, %{holder: TerminalRequests, scope: scope(ctx)})
+    :ok = TerminalRequests.listen(ctx.scope)
+    :ok = stop_supervised(TerminalDoor)
+    open(ctx)
+
+    %{socket: socket, card: card} = waiting(ctx)
+    holder = Process.whereis(TerminalRequests)
+    Process.exit(holder, :kill)
+    assert {503, _} = told(socket)
+    # The next one ends the card, and holds what is asked from here on.
+    assert ended(card) == {:unanswered, nil, :lost}
+    assert Process.whereis(TerminalRequests) not in [nil, holder]
+    %{socket: socket, card: card} = waiting(ctx, %{"command" => "wc -l plums.txt"}, @other)
+    assert Supervisor.which_children(Runtime) == children
+
+    # Four in a minute, which would end the runtime itself were they its own.
+    guard = for {TerminalRequests, guard, _, _} <- children, do: guard
+    retry = give_up(guard)
+    assert {503, _} = told(socket)
+    assert {503, _} = told(ask(ctx, request(ctx, %{"command" => "wc -l plums.txt"})))
+    send(hd(guard), retry)
+    assert ended(card) == {:unanswered, nil, :lost}
+    for _ <- 1..3, do: send(hd(guard), give_up(guard))
+    assert %{child: _again} = :sys.get_state(hd(guard))
+    assert is_pid(Process.whereis(TerminalRequests))
+    assert Supervisor.which_children(Runtime) == children
+  end
+
+  # Its store is there before it starts, as on a computer with a coding CLI.
+  defp runtime(ctx) do
+    before = Application.fetch_env(:fermix_core, :harness)
+    previous = System.get_env("FERMIX_HOME")
+    System.put_env("FERMIX_HOME", ctx.home)
+    Application.put_env(:fermix_core, :harness, [])
+
+    on_exit(fn ->
+      with {:ok, value} <- before, do: Application.put_env(:fermix_core, :harness, value)
+      if before == :error, do: Application.delete_env(:fermix_core, :harness)
+
+      if previous,
+        do: System.put_env("FERMIX_HOME", previous),
+        else: System.delete_env("FERMIX_HOME")
+    end)
+
+    store = {MachineStore, name: nil, path: MachineStore.path(ctx.home), open?: true}
+    start_supervised!(Supervisor.child_spec(store, id: :first))
+    :ok = stop_supervised(:first)
+    start_supervised!(Runtime)
+    Supervisor.which_children(Runtime)
+  end
+
+  # Ends what the guard owns as its supervisor does once its limit is spent, and
+  # answers with what the guard waits to be told.
+  defp give_up([guard]) do
+    %{child: tree} = :sys.get_state(guard)
+    1 = :erlang.trace(guard, true, [:receive])
+    :ok = Supervisor.stop(tree, :shutdown)
+    assert_receive {:trace, ^guard, :receive, {:EXIT, ^tree, :shutdown}}
+    1 = :erlang.trace(guard, false, [:receive])
+    assert %{retry: token} = :sys.get_state(guard)
+    {:retry, token}
+  end
+
+  # --- another request for the same call ---------------------------------------------
+
+  # Any program of the account can ask first, in the words of a real request.
+  test "the second to ask for a call gets no card, and no answer is reported as its", ctx do
+    %{socket: forged, card: card} = waiting(ctx)
+    assert_receive {:telemetry, @event, _, %{state: :asked}}
+    real = ask(ctx, request(ctx))
+    # At once: the call's line is there. The terminal asks its person, as ever.
+    assert told(real) == {200, %{}}
+    assert no_card() == :already_asked
+    assert questions(ctx) == 1
+
+    # The owner's answer goes to the one that came first. Claude Code never had it,
+    # so its record has nothing of it, and the owner is not told that it was taken.
+    answer = answer(ctx, card, "allow_once")
+    assert told(forged) == {200, decision(@allow)}
+    unconfirmed(ctx, answer, card)
+    looks(600, 1_000)
+    assert ended(card) == {:unanswered, nil, :unconfirmed}
+
+    # The real one could ask again and be heard.
+    again = ask(ctx, request(ctx))
+    assert_receive {:coding_terminal_request, %{state: :open, decision_id: next}}
+    assert next != card
+    :ok = :gen_tcp.close(again)
+  end
+
+  test "one that forged a request and left does not stand in the real one's way", ctx do
+    %{socket: forged, card: card} = waiting(ctx)
+    :ok = :gen_tcp.close(forged)
+    looks(20)
+    assert ended(card) == {:unanswered, nil, :hung_up}
+    _real = ask(ctx, request(ctx))
+    assert_receive {:coding_terminal_request, %{state: :open}}
+  end
+
+  test "a card whose call is no longer the only one of its kind ends unanswered", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    TerminalSession.write!(ctx, call(ctx, @other))
+    answer = answer(ctx, card, "allow_once")
+    assert told(socket) == {200, %{}}
+    assert Task.await(answer, @answer_ms) == {:error, :outcome_unknown}
+    assert ended(card) == {:unanswered, nil, :several_calls}
+  end
+
+  # --- no card ----------------------------------------------------------------------
+
+  test "a call whose line never comes gets no card, after two seconds of looks", ctx do
+    socket = ask(ctx, request(ctx))
+    looks(20)
+    assert told(socket) == {200, %{}}
+    assert no_card() == :call_not_found
+    refute_received {:scheduled, _, _, _}
+    assert questions(ctx) == 0
+  end
+
+  test "nor does one of two open calls that ask the same, or one that runs already", ctx do
+    TerminalSession.write!(ctx, [call(ctx), call(ctx, @other)])
+    assert told(ask(ctx, request(ctx))) == {200, %{}}
+    assert no_card() == :several_calls
+
+    # The one that runs was allowed before: this request is of another call, whose
+    # line did not come.
+    TerminalSession.write!(ctx, TerminalSession.result(ctx, :declined, @other))
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    socket = ask(ctx, request(ctx))
+    looks(20)
+    assert told(socket) == {200, %{}}
+    assert no_card() == :already_decided
+    assert questions(ctx) == 0
+  end
+
+  # Its own call is in the helper's record: here is one of the session's that asks the
+  # same, and it is not that one's request.
+  test "nor does one of the session's helpers, whose request says that it is one's", ctx do
+    TerminalSession.write!(ctx, call(ctx))
+    assert refused(ctx, TerminalSession.helper_request(ctx, "Bash", @input)) == :subagent
+  end
+
+  # Whoever writes to the door can write any length. What names a session, a record, a
+  # tool or a helper is refused before it is looked up where no real one is so long.
+  test "nor a request that says a name longer than any, which is not looked up", ctx do
+    unknown = %{request(ctx) | "session_id" => "no-session-of-this-list"}
+
+    for {field, most, within} <- [
+          {"transcript_path", 4_096, :unknown_session},
+          {"session_id", 128, :unknown_session},
+          {"tool_name", 256, :unknown_session},
+          {"agent_id", 128, :subagent}
+        ] do
+      named = &Map.put(unknown, field, "/" <> String.duplicate("p", &1 - 1))
+      assert {field, refused(ctx, named.(most))} == {field, within}
+      assert {field, refused(ctx, named.(most + 1))} == {field, :malformed}
+
+      for odd <- ["", 7, ["p"]],
+          do: assert({field, refused(ctx, %{named.(1) | field => odd})} == {field, :malformed})
+    end
+  end
+
+  # To look for the links in this one takes longer than the test waits.
+  test "nor one that names a path of 400,000 folders, and it is told so at once", ctx do
+    long = String.duplicate("/p", 400_000) <> ".jsonl"
+    assert refused(ctx, %{request(ctx) | "transcript_path" => long}) == :malformed
+  end
+
+  # Why a request that is told `{}` got no card.
+  defp refused(ctx, request) do
+    socket = ask(ctx, request)
+    assert told(socket) == {200, %{}}
+    over(socket)
+    no_card()
+  end
+
+  test "nor a request that is no session's of Fermix's, or that it may not show", ctx do
+    TerminalSession.write!(ctx, call(ctx))
+    own = request(ctx)
+    refused = &{{200, %{}}, refused(ctx, &1)}
+
+    # What it was, and what it was not.
+    assert refused.(%{}) == {{200, %{}}, :malformed}
+    assert refused.(%{own | "hook_event_name" => "PreToolUse"}) == {{200, %{}}, :malformed}
+    assert refused.(%{own | "tool_input" => "wc"}) == {{200, %{}}, :malformed}
+    assert refused.(%{own | "tool_name" => "AskUserQuestion"}) == {{200, %{}}, :question}
+    assert refused.(%{own | "tool_name" => "ExitPlanMode"}) == {{200, %{}}, :plan}
+    long = %{"command" => String.duplicate("wc pears; ", 60_000)}
+    assert refused.(%{own | "tool_input" => long}) == {{200, %{}}, :too_long_to_show}
+
+    # A request may name any file. Only the session's own record is read.
+    other = TerminalSession.add!(ctx, "7b0c2f1a-0000-4e19-9a52-000000000001", approved: false)
+    File.write!(other.path, File.read!(ctx.path))
+    assert refused.(%{own | "transcript_path" => other.path}) == {{200, %{}}, :other_record}
+    outside = Path.join(ctx.folder, Path.basename(ctx.path))
+    File.write!(outside, File.read!(ctx.path))
+    assert refused.(%{own | "transcript_path" => outside}) == {{200, %{}}, :other_record}
+
+    assert refused.(request(other)) == {{200, %{}}, :not_approved}
+    TerminalSession.change!(ctx, "UPDATE coding_tasks SET archived=1")
+    assert refused.(own) == {{200, %{}}, :archived}
+    TerminalSession.change!(ctx, "UPDATE coding_tasks SET archived=0")
+    TerminalSession.change!(ctx, "UPDATE coding_threads SET holder='managed'")
+    assert refused.(own) == {{200, %{}}, :fermix_turn}
+    refute_received {:look_again, _}
+    assert questions(ctx) == 0
+  end
+
+  # What the list does with the file is the list's to say, as with any that changed.
+  test "a session that is not listed yet is listed by the record its request names", ctx do
+    id = "7b0c2f1a-0000-4e19-9a52-000000000009"
+    path = Path.join(Path.dirname(ctx.path), id <> ".jsonl")
+    File.write!(path, "{}\n")
+    named = &%{request(ctx) | "session_id" => id, "transcript_path" => &1}
+
+    # None is looked for where the named one is no record of this account's.
+    for other <- ["/elsewhere/" <> id <> ".jsonl", Path.rootname(path), "/barn\0/p.jsonl"] do
+      assert refused(ctx, named.(other)) == :unknown_session
+      refute_received {:look_again, _}
+    end
+
+    assert refused(ctx, named.(path)) == :unknown_session
+    {:ok, real} = PathPolicy.resolve_links(path)
+    assert_receive {:look_again, ^real}
+  end
+
+  test "a record that is gone gives no card, and ends one there is", ctx do
+    %{socket: socket, card: card} = waiting(ctx)
+    text = File.read!(ctx.path)
+    SafeRm.rm!(ctx.path)
+    look(1_000)
+    assert told(socket) == {200, %{}}
+    assert ended(card) == {:unanswered, nil, :record_unreadable}
+    assert_received {:telemetry, @event, _, %{state: :asked}}
+    assert told(ask(ctx, request(ctx))) == {200, %{}}
+    assert no_card() == :record_unavailable
+
+    # One that holds no prompt names no turn for a card to be under.
+    [_prompt, call, ""] = String.split(text, "\n")
+    File.write!(ctx.path, call <> "\n")
+    assert told(ask(ctx, request(ctx))) == {200, %{}}
+    assert no_card() == :no_turn
+  end
+
+  test "what is no request is refused, and its story ends there", ctx do
+    assert {400, _} = told(ask(ctx, "pears"))
+    assert no_card() == :malformed
+  end
+
+  test "the log says why there is no card, and nothing of what was asked", ctx do
+    Logger.put_module_level(ClaudeTerminalRequest, :debug)
+    on_exit(fn -> Logger.delete_module_level(ClaudeTerminalRequest) end)
+
+    log =
+      capture_log(fn ->
+        assert told(ask(ctx, %{request(ctx) | "tool_name" => "ExitPlanMode"})) == {200, %{}}
+        assert no_card() == :plan
+        assert {400, _} = told(ask(ctx, "wc -l pears.txt"))
+        assert no_card() == :malformed
+        %{socket: socket} = waiting(ctx)
+        TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+        look(1_000)
+        assert told(socket) == {200, %{}}
+        over(socket)
+      end)
+
+    assert log =~ "no card: :plan"
+    assert log =~ "no card: :malformed"
+    for word <- ["pears", "wc -l", ctx.native_id, "orchard"], do: refute(log =~ word)
+  end
+end

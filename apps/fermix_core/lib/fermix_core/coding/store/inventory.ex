@@ -564,7 +564,8 @@ defmodule FermixCore.Coding.Store.Inventory do
     SELECT h.observed_at,t.updated_at,#{@at_rest} AND (#{Pages.outside()}),#{Pages.working()},#{Pages.written()},
       #{@at_rest} AND (#{Pages.written()}),h.holder,h.quiet,h.model,
       (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
-      (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
+      (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1),
+      (SELECT observed_model FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?3 WHERE t.task_id=?2
     """
 
