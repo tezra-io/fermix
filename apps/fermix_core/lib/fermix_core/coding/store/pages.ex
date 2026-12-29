@@ -96,6 +96,13 @@ defmodule FermixCore.Coding.Store.Pages do
   # The sessions the list has first. What this says of one, the row says
   # (`@status`), and no session is in two parts of the list or in none.
   @needs_answer "(v.status IS 'needs_input' OR #{@asks})"
+  # A session a program started (`claude -p`, the SDK, `codex exec`) that the owner
+  # has not taken up: they ran nothing in it from Fermix, and neither pinned nor
+  # named it. One that asks them something is never left out of a list for it.
+  @automated """
+  (h.source IN ('automation','exec') AND t.pinned=0 AND t.named=0 AND NOT #{@asks} AND NOT EXISTS (
+    SELECT 1 FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external'))
+  """
   @status "CASE WHEN #{@asks} THEN 'needs_input' WHEN v.status='observed' THEN #{@holder} ELSE v.status END"
 
   @attributes """
@@ -117,12 +124,12 @@ defmodule FermixCore.Coding.Store.Pages do
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for},h.exclusive,#{@carded}
+    #{@waiting_for},h.exclusive,#{@carded},#{@automated}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    exclusive terminal_cards)a
+    exclusive terminal_cards automated)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -158,7 +165,7 @@ defmodule FermixCore.Coding.Store.Pages do
   def page(conn, %{home: home, owner: owner} = scope, query, now)
       when is_map(query) and is_integer(now) do
     limit = Map.get(query, :limit, 50)
-    filters = Map.take(query, [:project_id, :archived, :filter, :search])
+    filters = Map.take(query, [:project_id, :archived, :filter, :search, :automated])
     key = Protocol.digest(%{home: home, owner: owner, filters: filters, list: true})
 
     with true <- limit in 1..50,
@@ -370,7 +377,8 @@ defmodule FermixCore.Coding.Store.Pages do
   # by the time its work last started or ended (`updated_at`), the task ID
   # breaking ties. A session keeps its place while the work goes on, so two at
   # work do not swap with each write. It is read part by part, each in the order
-  # of an index, so a page costs the rows it shows, whatever the list's length.
+  # of an index, so a page costs the rows it shows and those among them it was
+  # asked to leave out, whatever the list's length.
   defp rows(conn, scope, query, after_place, limit, now) do
     parts = query[:filter] |> parts() |> places(after_place)
 
@@ -408,14 +416,19 @@ defmodule FermixCore.Coding.Store.Pages do
       AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
       AND (?7 IS NULL OR ?7='attention' OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR
         (?7='active' AND (v.status IN ('reserved','dispatching','running','needs_input','stopping') OR #{working()})))
+      AND (?12 IS NULL OR #{@automated}=?12)
       AND (?9 IS NULL OR (-t.pinned,-t.updated_at,t.task_id)>(-?9,-?10,?11))
     ORDER BY t.pinned DESC,t.updated_at DESC,t.task_id LIMIT ?8
     """
 
-    archived = if query[:archived], do: 1, else: 0
+    archived = flag(query[:archived] || false)
     asked = [query[:project_id], archived, query[:search], query[:filter], most]
-    DB.query_all(conn, sql, [now, scope.home, scope.owner] ++ asked ++ place)
+    args = [now, scope.home, scope.owner] ++ asked ++ place ++ [flag(query[:automated])]
+    DB.query_all(conn, sql, args)
   end
+
+  defp flag(nil), do: nil
+  defp flag(asked) when is_boolean(asked), do: if(asked, do: 1, else: 0)
 
   # `INDEXED BY` holds each part to its index: without it the read fails instead
   # of walking every session. The few that wait are found by the turns that run
@@ -609,6 +622,7 @@ defmodule FermixCore.Coding.Store.Pages do
         exclusive: data.exclusive == 1,
         fenced: data.fenced == 1,
         terminal_cards: data.terminal_cards == 1,
+        automated: data.automated == 1,
         git: GitState.read(data.git)
     }
 

@@ -122,7 +122,8 @@ defmodule FermixCore.Coding.Executor do
       cursor: request["cursor"],
       archived: request["archived"],
       filter: request["filter"],
-      search: request["search"]
+      search: request["search"],
+      automated: request["automated"]
     }
 
     with {:ok, page} <- catalog(scope, {:list, scope, opts}) do

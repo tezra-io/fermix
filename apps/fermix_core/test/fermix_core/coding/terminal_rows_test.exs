@@ -115,6 +115,19 @@ defmodule FermixCore.Coding.TerminalRowsTest do
     end
   end
 
+  # Left out of the list, its request would wait where nobody looks.
+  test "a session a program started is in the list while a request in it waits", ctx do
+    source = "UPDATE coding_threads SET source='automation' WHERE native_id='#{ctx.native_id}'"
+    TerminalSession.change!(ctx, source)
+    without = %{automated: false}
+    assert row(ctx).automated and is_nil(row(ctx, without))
+    one = asked(ctx, "card-1")
+    assert %{activity: "needs_answer", automated: false} = row(ctx, without)
+    claimed(ctx, one)
+    ended(ctx, one)
+    assert row(ctx).automated and is_nil(row(ctx, without))
+  end
+
   test "a card that is answered leaves the row to one that waits still", ctx do
     first = asked(ctx, "card-1")
     {_, %{turn_id: turn}} = second = asked(ctx, "card-2")

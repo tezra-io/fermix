@@ -135,6 +135,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the price of a long call in mind. What each call cost is still counted and
   kept. A `config.toml` that sets `max_estimated_cost_cents_per_session` loads
   as before; the key does nothing, and the next settings save drops it.
+- **Runs a program started stand apart in the sessions list.** A run of
+  `claude -p`, of the Agent SDK or of `codex exec`, as a test or a script
+  starts them, no longer stands among your own sessions: the list leaves them
+  out, and a filter shows them. One comes back once you write in it from
+  Fermix, pin it or rename it, and while a request in it waits for you. It
+  needs an app that asks for it.
 - **A coding session opens with its menus ready.** The model, effort and
   permission menus, and Send with them, waited most of a second or more for
   Claude Code to say which account it is signed in to. They now show at once

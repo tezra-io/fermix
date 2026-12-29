@@ -755,7 +755,7 @@ defmodule FermixCore.Coding.Protocol do
 
   defp valid?({"filter", value}), do: value in ~w(active attention ungrouped pinned)
   defp valid?({"clear", value}), do: is_boolean(value)
-  defp valid?({"archived", value}), do: is_boolean(value)
+  defp valid?({key, value}) when key in ["archived", "automated"], do: is_boolean(value)
 
   defp valid?({"search", value}),
     do:

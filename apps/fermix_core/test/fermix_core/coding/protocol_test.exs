@@ -736,12 +736,15 @@ defmodule FermixCore.Coding.ProtocolTest do
         "type" => "coding_list",
         "archived" => true,
         "search" => "One project",
-        "filter" => "active"
+        "filter" => "active",
+        "automated" => false
       })
 
     assert :ok = Protocol.validate(list)
 
-    for {key, value} <- [{"archived", 1}, {"filter", "deleted"}, {"search", <<0>>}, {"limit", 51}] do
+    wrong = [{"archived", 1}, {"filter", "deleted"}, {"search", <<0>>}, {"limit", 51}]
+
+    for {key, value} <- [{"automated", "no"} | wrong] do
       assert {:error, :invalid_field} = Protocol.validate(Map.put(list, key, value))
     end
 

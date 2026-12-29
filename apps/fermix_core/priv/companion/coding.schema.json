@@ -782,6 +782,9 @@
         "archived": {
           "type": "boolean"
         },
+        "automated": {
+          "type": "boolean"
+        },
         "children": {
           "type": "integer"
         },
@@ -7087,6 +7090,9 @@
     "archived": {
       "type": "boolean"
     },
+    "automated": {
+      "type": "boolean"
+    },
     "search": {
       "type": "string",
       "minLength": 1,
@@ -7466,6 +7472,9 @@
         },
         "archived": {
           "$ref": "#/$defs/archived"
+        },
+        "automated": {
+          "$ref": "#/$defs/automated"
         },
         "filter": {
           "$ref": "#/$defs/filter"

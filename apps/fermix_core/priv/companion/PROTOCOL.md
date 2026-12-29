@@ -2036,6 +2036,14 @@ an opaque cursor. Only rows too long for one Code line end a page early:
 page while `next_cursor` is there, never by a count.
 The `filter` `active` lists each session whose `activity` is not `idle`:
 one only open in another app is not among them.
+Give `automated` as `false` to leave out the sessions a program started, as
+`claude -p`, the SDK and `codex exec` do, and as `true` to get only those;
+without it every session comes. Every row says which it is in its own
+`automated`, so a changed row finds its place with no read, and one without
+the field is `false`. A session stops being one once the owner takes it up
+(they send something in it from Fermix, pin it or rename it) and is none
+while a request in it waits for them. Take the row's word and work it out
+from nothing else.
 Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
 sessions change: a row that moved since comes in the changes from the
@@ -2159,10 +2167,11 @@ CLI as a name. A session takes the agent's latest title until the owner
 renames it; an owner's title stays, also when Claude Code's lands after it.
 Pinning, archiving or grouping a session leaves its title to the agent.
 A row no longer carries `source`, the agent's own word for where a session
-came from; a helper's row from `coding_children` keeps it. `holder` is one
-of `managed`, `external`, `idle` and `unknown`. `external` means another
-app holds the session, whether it works there or sits at its prompt: read
-which from `activity` and `restriction`, and render controls from
+came from (`automated` says whether a program started it); a helper's row
+from `coding_children` keeps it. `holder` is one of `managed`, `external`,
+`idle` and `unknown`. `external` means another app holds the session,
+whether it works there or sits at its prompt: read which from `activity` and
+`restriction`, and render controls from
 `allowed_actions`, never from `holder` alone. An app that keys its composer
 on `holder` keys it on `turn` in `allowed_actions` first. `coding.schema.json`
 holds the shape of a row (`coding_row`), an item (`coding_item`, its
@@ -2191,9 +2200,9 @@ is an item as history gives it, with its `seq`; a `progress` or `usage`
 item, a reply still streaming, or the `user` item of the message that
 started the turn or of an accepted steer, has no `item_id`, and neither has
 a `gap` in place of one of these.
-Beside the row's fields, all but `restricted`, `pinned` and `archived`, the
-`coding_open` reply carries `mode`, the agent's permission mode or sandbox;
-`effective`, the permissions the agent confirmed when Fermix last launched
+Beside the row's fields, all but `restricted`, `pinned`, `archived` and
+`automated`, the `coding_open` reply carries `mode`, the agent's permission
+mode or sandbox; `effective`, the permissions the agent confirmed when Fermix last launched
 it (the values `coding_options` reports as `effective`); `observed_policy`,
 where another app ran the newest turn (below); `observed_model`,
 `started_at`, `last_activity` and `ended_at` of the latest turn, in Unix

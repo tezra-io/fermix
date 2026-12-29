@@ -742,6 +742,60 @@ defmodule FermixCore.Coding.CatalogTest do
     end
   end
 
+  # A run of `claude -p`, of the SDK or of `codex exec` is a program's until the
+  # owner takes it up: writes in it from Fermix, pins it or names it.
+  test "sessions a program started are left out of a list that asks for that, or come alone",
+       ctx do
+    home = SafeRm.make_tmp_dir!("code-automated")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    path = MachineStore.path(home)
+    child = {MachineStore, name: nil, path: path, open?: true}
+    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :automated))}
+    s = ctx.source
+    from = fn n -> Enum.at(~w(exec cli automation exec automation vscode exec), rem(n, 7)) end
+    rows = for n <- 1..21, do: %{entry(n, ctx) | title: "Row #{n}", source: from.(n)}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 21} = catalog(ctx, {:page, s, rows, nil, :complete})
+    listed = all(ctx, s, %{limit: 50})
+    started = for n <- 1..21, from.(n) in ~w(exec automation), do: "Row #{n}"
+    told = fn rows -> for %{automated: true} = row <- rows, do: row.title end
+    assert length(listed) == 21 and Enum.sort(told.(listed)) == Enum.sort(started)
+
+    for limit <- 1..4 do
+      asked = &all(ctx, s, Map.put(&1, :limit, limit))
+      assert asked.(%{automated: false}) == Enum.reject(listed, & &1.automated)
+      assert asked.(%{automated: true}) == Enum.filter(listed, & &1.automated)
+      found = Enum.filter(listed, &(&1.automated and String.starts_with?(&1.title, "Row 1")))
+      assert asked.(%{automated: true, search: "row 1"}) == found
+    end
+
+    # A page of a list read one way is no place in the other.
+    assert {:ok, %{next_cursor: next}} = catalog(ctx, {:list, s, %{limit: 2, automated: false}})
+    other = %{limit: 2, automated: true, cursor: next}
+    assert {:error, :stale_page} = catalog(ctx, {:list, s, other})
+
+    # Row 2 is pinned, Row 3 named, Row 4 written in, and Row 7 a terminal's only.
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      UPDATE coding_tasks SET pinned=1 WHERE title='Row 2';
+      UPDATE coding_tasks SET named=1 WHERE title='Row 3';
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+      SELECT 'turn-'||task_id,task_id,1,primary_thread,'owner',
+        CASE title WHEN 'Row 7' THEN 'external' ELSE 'continue' END,'completed',1,2 FROM coding_tasks
+        WHERE title IN ('Row 4','Row 7');
+      """)
+
+    :ok = Exqlite.Sqlite3.close(db)
+    taken_up = ["Row 2", "Row 3", "Row 4"]
+    assert Enum.all?(taken_up ++ ["Row 7"], &(&1 in started))
+    rows = all(ctx, s, %{automated: true})
+    assert Enum.sort(told.(rows)) == Enum.sort(started -- taken_up)
+    normal = for row <- all(ctx, s, %{automated: false}), do: row.title
+    assert taken_up -- normal == [] and "Row 7" not in normal
+  end
+
   # A list that never ends fails here, a page past the most its rows can fill.
   defp all(ctx, s, query, pages \\ 20) do
     assert pages > 0
