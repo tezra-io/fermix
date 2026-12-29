@@ -1182,7 +1182,7 @@ def _plan_lines(manifest, entries, repeat, rendered, environ, run_dir) -> list[s
              f"engine: rendered {len(manifest.cases)} commands through Planning.withheld/3, "
              f"Planner.request/3 and the matcher arm; every one of the {labelled} labelled plans "
              f"passes the planner's checks with some answer, and so does the matcher's plan for "
-             f"each of the {matched} commands it plans; offered list: {engine['offered'] or 'empty'}",
+             f"each of the {matched} commands it plans; offered list: {', '.join(engine['offered']) or 'empty'}",
              f"  request wording {engine['wording_digest'][:12]}; largest request "
              f"{max(sizes.values(), default=0)} bytes"]
     lines += _withheld_lines(manifest, withheld_cases(rendered))

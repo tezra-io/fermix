@@ -1506,8 +1506,8 @@ uv run bin/run_screen_eval.py --provider openai
 ### The planner screen (`make capability-planner-screen`)
 
 A planner model may read a window command in the matcher's place (M119 step 6), and an
-entry joins the planner model list (`ComputerTask.PlannerModels`, offered list empty
-until one passes) only by passing this screen in a reviewed change that cites the run.
+entry joins the planner model list (`ComputerTask.PlannerModels`) only once this screen
+has measured it, in a reviewed change that cites the run.
 `bin/run_planner_screen.py` sends each command of a frozen, versioned manifest
 (`suites/capability/fixtures/window_control/planner_cases.yaml`: the first look's 43
 commands over three invented windows, 14 over the reviewed fixture window, and 8

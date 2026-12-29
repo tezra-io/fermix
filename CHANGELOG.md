@@ -108,14 +108,26 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window whose file name fits in about 55 characters can be changed, and on a
   Mac set to a language other than English the sections go by other names and
   nothing is changed. Fermix knows Finder by Apple's own signature, never by
-  its name, and reads your words itself, with no model call. It needs
-  Computer Use on and not set to look only, and for the helper Screen
+  its name, and reads your words itself, with no model call unless you chose
+  a planner model and Fermix could not read them. It needs Computer Use on
+  and not set to look only, and for the helper Screen
   Recording (for the window list) and, on macOS 27.3 and later, Finder
   allowed under **System & App Protection Override** in System Settings, set
   to **At Any Time** (Accessibility on earlier macOS). It has no switch of its
   own and needs no **Work inside one window**. It needs a Mac app release
   that carries the window picker, and the computer use helper compux 0.13.3,
   which reads the sections' names.
+- **Choose a planner model for window control.** Settings > Computer >
+  **Planner model** now offers Claude Haiku 5.5 on Anthropic or OpenRouter,
+  GPT-6.1 Terra on OpenAI or OpenRouter, and Qwen 4 35B on OpenRouter, each
+  only while that provider is set up with an API key. None stays the default,
+  and with None Fermix reads every window command itself. A chosen model is
+  asked at most once per window task, and only when Fermix could not read the
+  words. It gets the instruction and the window's control names and the states
+  they can take, never a screenshot, and its provider may charge for each
+  request. Its plan meets the same checks as Fermix's own. Each was measured on
+  Fermix's planner benchmark, 51 window commands asked 20 times on each route:
+  Terra and Qwen made no wrong plan, and Haiku made three, all on one command.
 
 - **Where each coding project stands.** Four
   minutes after a Code or terminal session of Codex or Claude Code goes quiet,

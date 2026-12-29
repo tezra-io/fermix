@@ -740,10 +740,10 @@ defmodule FermixCore.Management.ProtocolContractTest do
     end
   end
 
-  # M119 S6b: the computer use section carries the planner model row, which a
-  # build offers no model in until one passes the benchmark screen, so the
-  # golden is the daemon's own answer for a fresh machine exactly: both
-  # switches off, and the planner row's None alone, with its disclosure.
+  # M119 S6b: the computer use section carries the planner model row, and a
+  # fresh machine has no planner provider set up, so the golden is the
+  # daemon's own answer for it exactly: both switches off, and the planner
+  # row's None alone, with its disclosure.
   test "the golden computer use section is the one a fresh machine publishes" do
     snapshot =
       Map.update(ConfigStore.current_snapshot(), :fermix_core, [], fn core ->

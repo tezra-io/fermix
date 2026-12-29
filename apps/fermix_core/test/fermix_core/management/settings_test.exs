@@ -2819,13 +2819,11 @@ defmodule FermixCore.Management.SettingsTest do
   end
 
   # M119 S6b, section 08: the planner model a window task asks when the matcher
-  # cannot read a command. The offered list is handed in (`planner_offered:`);
-  # the build's own list stays empty until a model passes the benchmark screen.
+  # cannot read a command. The offered list is handed in (`planner_offered:`),
+  # except where the build's own list is the subject.
   describe "the planner model row" do
-    test "the build offers no model yet, so the live row is None alone" do
-      Application.put_env(:fermix_core, :computer_use, enabled: true)
-
-      row = row("computer_use", "computer_use_window_planner")
+    test "with no planner provider set up, the build's row is None alone" do
+      row = build_planner_row([])
 
       assert row["kind"] == "choice"
       assert row["label"] == "Planner model"
@@ -2833,6 +2831,33 @@ defmodule FermixCore.Management.SettingsTest do
       assert row["restart"] == false
       assert [%{"value" => "", "label" => "None", "disabled" => false}] = row["options"]
       assert is_binary(row["footer"]) and row["footer"] != ""
+    end
+
+    test "the build offers each route on its list once its provider is set up" do
+      openai = build_planner_row(openai: [api_key: "sk-test"])
+
+      assert Enum.map(openai["options"], &{&1["value"], &1["label"]}) == [
+               {"", "None"},
+               {"openai_terra_6_1", "OpenAI · GPT-6.1 Terra"}
+             ]
+
+      every =
+        build_planner_row(
+          anthropic: [api_key: "sk-ant-test"],
+          openai: [api_key: "sk-test"],
+          openrouter: [api_key: "sk-or-test"],
+          mistral: [api_key: "mistral-test"],
+          vercel: [api_key: "vck-test"]
+        )
+
+      assert Enum.map(every["options"], & &1["value"]) == [
+               "",
+               "anthropic_haiku_5_5",
+               "openrouter_haiku_5_5",
+               "openai_terra_6_1",
+               "openrouter_terra_6_1",
+               "openrouter_qwen_4_35b"
+             ]
     end
 
     test "an offered entry is offered once its provider is set up, never before" do
@@ -2915,6 +2940,15 @@ defmodule FermixCore.Management.SettingsTest do
     assert {:ok, %{"rows" => rows}} =
              Settings.get("computer_use", snapshot: snapshot, planner_offered: offered)
 
+    Enum.find(rows, &(&1["key"] == "computer_use_window_planner")) || flunk("no planner row")
+  end
+
+  # The row as the build offers it: no `planner_offered:`, so the list is the
+  # build's own.
+  defp build_planner_row(providers) do
+    snapshot = %{fermix_core: [computer_use: [enabled: true], providers: providers]}
+
+    assert {:ok, %{"rows" => rows}} = Settings.get("computer_use", snapshot: snapshot)
     Enum.find(rows, &(&1["key"] == "computer_use_window_planner")) || flunk("no planner row")
   end
 

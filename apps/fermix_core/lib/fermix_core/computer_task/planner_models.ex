@@ -13,9 +13,9 @@ defmodule FermixCore.ComputerTask.PlannerModels do
   own, so each entry is one provider and one model, and a trace names the
   entry by that pair.
 
-  `offered/0` is what an owner may choose, and it starts empty: an entry joins
-  only by passing the benchmark screen on its own route, in a reviewed change
-  that cites the run, and leaves the same way.
+  `offered/0` is what an owner may choose: an entry joins only once the
+  benchmark screen has measured it on its own route, by the owner's choice in a
+  reviewed change that cites the run, and leaves the same way.
 
   ## Ready and the route
 
@@ -111,9 +111,26 @@ defmodule FermixCore.ComputerTask.PlannerModels do
   @entries Keyword.keys(@candidates)
   @providers @candidates |> Keyword.values() |> Enum.map(& &1.provider) |> Enum.uniq()
 
-  # An entry joins only by passing the benchmark screen on its own route, in a
-  # reviewed change that cites the run; none has yet.
-  @offered []
+  # An entry joins only once the benchmark screen has measured it on its own
+  # route, by the owner's choice in a reviewed change that cites the run. The
+  # owner chose these five on 29 December from run 20261228T015308Z (engine
+  # e1fd2a7d6, which reached dev as b44db5e45; request wording 307442087e4e and
+  # manifest planner_screen v4 a2d7f5c6a922, both unchanged since). Right of
+  # 1,020 answers (51 commands, 20 times each): Haiku 974 on Anthropic and 958
+  # on OpenRouter (2 and 1 wrong plans, all on one must-stop command), Terra 982
+  # on OpenAI and 994 on OpenRouter, Qwen 935, Terra and Qwen with no wrong
+  # plan. On the 37 commands with a plan to make, only Terra's routes reach the
+  # 98% section 10 proposes (99.3% and 100%; Haiku 97.0% and 95.5%, Qwen 95.0%),
+  # and its end-to-end run on GPT Live and Grok is still owed. Mistral 5 Flash
+  # made 21 and 26 wrong plans, OpenRouter refused Gemini 4 Hydrogen, and no
+  # Vercel route was run.
+  @offered [
+    :anthropic_haiku_5_5,
+    :openrouter_haiku_5_5,
+    :openai_terra_6_1,
+    :openrouter_terra_6_1,
+    :openrouter_qwen_4_35b
+  ]
 
   @type entry ::
           :anthropic_haiku_5_5

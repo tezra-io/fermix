@@ -892,7 +892,7 @@
       "method": "settings.get:computer_use",
       "field": "rows:computer_use_window_planner",
       "kind": "engine_only",
-      "why": "M119 adds the planner model choice for a voice call's window tasks to the computer-use section, None by default and the only option until a model passes the benchmark. The draft predates it, so the app re-vendors this export before it can render the row; until then the engine publishes one row the app does not draw."
+      "why": "M119 adds the planner model choice for a voice call's window tasks to the computer-use section, None by default, beside the models the engine offers whose provider is set up. The draft predates it, so the app re-vendors this export before it can render the row; until then the engine publishes one row the app does not draw."
     },
     {
       "method": "settings.get:generate_image",

@@ -206,7 +206,7 @@ defmodule FermixCore.Agents.WindowControlTurnTest do
               )
     @nothing_changed "I can only turn named checkboxes on or off and open or close named " <>
                        "sections in this window. I didn't change anything."
-    # The matcher reads every clip: no planner model is offered (M119 S6b).
+    # The matcher reads every clip: no planner model is chosen (M119 S6b).
     @clip_outcomes %{
       "turn_off_the_sidebar" =>
         {%{status: :verified, reason: nil, planner: :matcher}, "I turned off Sidebar."},

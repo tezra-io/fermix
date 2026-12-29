@@ -2416,8 +2416,9 @@ Notes that the shapes alone do not carry:
   engine's offered list whose provider is set up with a key that loaded, by
   its entry ID (`openrouter_haiku_5_5`) and labelled with provider and model
   ("OpenRouter · Claude Haiku 5.5"); one whose provider is not set up is
-  not offered. The list is empty until a model passes the engine's
-  benchmark, so today the row offers None alone. A saved model that can no
+  not offered. The list holds only models the engine's benchmark has
+  measured, so with none of their providers set up the row offers None
+  alone. A saved model that can no
   longer run stays the value, disabled with its hint, so the value is always
   an option: "Set up OpenRouter first." while its provider is not set up,
   "Fermix no longer offers this model. Choose another one." once a

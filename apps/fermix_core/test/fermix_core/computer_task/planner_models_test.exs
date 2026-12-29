@@ -67,9 +67,17 @@ defmodule FermixCore.ComputerTask.PlannerModelsTest do
       assert length(Enum.uniq(pairs)) == length(pairs)
     end
 
-    test "the offered list starts empty: an entry joins only by passing the benchmark" do
-      assert PlannerModels.offered() == []
-      refute Enum.any?(PlannerModels.candidates(), &PlannerModels.offered?/1)
+    test "the offered list is the five screened routes the owner chose, and no other" do
+      passed = [
+        :anthropic_haiku_5_5,
+        :openrouter_haiku_5_5,
+        :openai_terra_6_1,
+        :openrouter_terra_6_1,
+        :openrouter_qwen_4_35b
+      ]
+
+      assert PlannerModels.offered() == passed
+      assert Enum.filter(PlannerModels.candidates(), &PlannerModels.offered?/1) == passed
     end
   end
 

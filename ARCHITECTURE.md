@@ -2123,8 +2123,8 @@ an admission check just before the call finds the entry still
 offered and its provider set up (`PlannerModels.chosen/3`, the same test
 the settings row offers by). `Planner` then makes that one call; its plan
 meets the same validator and `Backing`'s check that the owner's words back
-each goal. `PlannerModels` holds the candidates and the offered list, empty
-until an entry passes the benchmark screen.
+each goal. `PlannerModels` holds the candidates and the offered list, screened
+entries the owner chose.
 
 `ComputerTask.Executor` is the effectful half: it admits, offers, plans,
 resolves and acts goal by goal, and verifies against a final fresh view, every

@@ -298,10 +298,9 @@ defmodule FermixCore.Management.CopyTest do
       end
     end
 
-    # The planner model row offers nothing in this build (M119 S6b), so its
-    # offered entries, and a saved one that cannot run, are walked with every
-    # candidate offered: ready, its provider not set up, dropped by a release,
-    # and an ID this engine does not know. A provider's name in a hint is
+    # The planner model row's offered entries, and a saved one that cannot run,
+    # are walked with every candidate offered: ready, its provider not set up,
+    # dropped by a release, and an ID this engine does not know. A provider's name in a hint is
     # interpolated, so it is declared.
     test "every planner model row state obeys the rules" do
       names = Enum.map(Descriptor.all(), & &1.label)
@@ -311,7 +310,12 @@ defmodule FermixCore.Management.CopyTest do
         snapshot = %{
           fermix_core: [
             computer_use: [window_planner: saved],
-            providers: [openrouter: [api_key: "sk-or-test"], vercel: [api_key: "vck-test"]]
+            providers: [
+              anthropic: [api_key: "sk-ant-test"],
+              openai: [api_key: "sk-test"],
+              openrouter: [api_key: "sk-or-test"],
+              vercel: [api_key: "vck-test"]
+            ]
           ]
         }
 

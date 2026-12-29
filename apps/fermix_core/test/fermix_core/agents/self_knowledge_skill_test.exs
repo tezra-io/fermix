@@ -938,7 +938,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   # change in that window, read by Fermix itself, and anything else waits,
   # so "why didn't you send the file while you had my window?" has an answer.
   # S6b: a planner model the owner chose may read what Fermix could not; it
-  # is None by default and none is offered yet, which the reference says.
+  # is None by default, which the reference says.
   test "says what a task does while a call controls a window" do
     voice = File.read!(reference_path("voice"))
     computer_use = File.read!(reference_path("computer_use"))
@@ -947,6 +947,17 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     [_before, section] = String.split(computer_use, "## Window control in a voice call", parts: 2)
 
     refute voice =~ "runs as any other task does, not confined to that window"
+
+    # The planner model list is no longer empty, so no self-knowledge text may
+    # tell the owner that none can be chosen.
+    for {name, text} <- [
+          {"SKILL.md", File.read!(self_knowledge_path())},
+          {"voice", voice},
+          {"computer_use", computer_use}
+        ] do
+      refute text =~ ~r/none (is )?offered yet|none has passed yet/i,
+             "the #{name} self-knowledge still says no planner model is offered"
+    end
 
     for required <- [
           "checkbox",
@@ -965,7 +976,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
           "**Planner model**",
           "None by default",
           "at most once per task",
-          "none has passed yet"
+          "Fermix's planner benchmark"
         ] do
       assert section =~ required, "the computer_use reference does not say #{required}"
     end
