@@ -2,6 +2,7 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarterTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Capabilities.MCP.AnubisStarter
+  alias FermixCore.Capabilities.MCP.Server, as: McpServer
 
   # Anubis keys its per-client ETS cache (`Anubis.Client.Cache`, the tool
   # validator table) by `client_info["name"]` and creates that table protected,
@@ -21,9 +22,17 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarterTest do
       refute tesla["name"] == obsidian["name"]
       assert is_binary(tesla["version"]) and tesla["version"] != ""
     end
+
+    # The window alone decides how long a first start may take: a client that
+    # gave up on its `initialize` sooner would never be ready after it.
+    test "the client waits for its handshake longer than a first start may take" do
+      assert client_options_for("tesla").timeout > McpServer.first_connection_ms()
+    end
   end
 
-  defp client_info_for(server_name) do
+  defp client_info_for(server_name), do: client_options_for(server_name).client_info
+
+  defp client_options_for(server_name) do
     %{children: [client, _transport]} =
       AnubisStarter.Default.child_specs_for(
         %{
@@ -41,6 +50,6 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarterTest do
       )
 
     %{start: {GenServer, :start_link, [_callbacks, options, _name]}} = client
-    options.client_info
+    options
   end
 end

@@ -3,7 +3,7 @@
 # through a real OS process, so a library upgrade or a transport change is
 # proven on the wire instead of through stubs.
 #
-#   elixir mcp_stdio_server.exs [PROTOCOL_VERSION] [MODE] [DELAY_MS]
+#   elixir mcp_stdio_server.exs [PROTOCOL_VERSION] [MODE] [FILE]
 #
 # It answers `initialize` with PROTOCOL_VERSION (default 2025-11-25), so a test
 # can stand in for an older server. Two tools: `echo` returns its text, and
@@ -16,8 +16,9 @@
 #   * `crash`: writes 30 numbered lines to stderr and exits with status 3
 #     before it reads anything.
 #   * `silent`: reads its input and never answers.
-#   * `slow`: serves once DELAY_MS have passed since it started, as a first
-#     `uvx` or `npx -y` start downloads its package before it reads anything.
+#   * `held`: serves once FILE is there, as a first `uvx` or `npx -y` start
+#     downloads its package before it reads anything. It exits with status 5
+#     when FILE has not come in a minute.
 #   * `reject`: answers `initialize` with an error, as a server that refuses
 #     the handshake, and nothing else.
 #   * `nameless`: answers `initialize` with a result that leaves out the
@@ -92,10 +93,18 @@ defmodule McpStdioFixture do
     serve(protocol_version, tools)
   end
 
-  def run(protocol_version, "slow", delay_ms) do
-    {since_start_ms, _since_last_call} = :erlang.statistics(:wall_clock)
-    Process.sleep(max(String.to_integer(delay_ms) - since_start_ms, 0))
+  def run(protocol_version, "held", file) do
+    wait_for(file, 1_200)
     serve(protocol_version, @tools)
+  end
+
+  defp wait_for(_file, 0), do: System.halt(5)
+
+  defp wait_for(file, looks) do
+    if not File.exists?(file) do
+      Process.sleep(50)
+      wait_for(file, looks - 1)
+    end
   end
 
   defp serve(protocol_version, tools) do
@@ -186,5 +195,5 @@ case System.argv() do
   [] -> McpStdioFixture.run("2025-11-25", "serve")
   [protocol_version] -> McpStdioFixture.run(protocol_version, "serve")
   [protocol_version, mode] -> McpStdioFixture.run(protocol_version, mode)
-  [protocol_version, mode, delay_ms] -> McpStdioFixture.run(protocol_version, mode, delay_ms)
+  [protocol_version, mode, file] -> McpStdioFixture.run(protocol_version, mode, file)
 end

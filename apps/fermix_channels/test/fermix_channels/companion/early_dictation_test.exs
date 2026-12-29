@@ -191,8 +191,8 @@ defmodule FermixChannels.Companion.EarlyDictationTest do
       :ok = Dictation.prepare_again(dictation)
       line = VendorSocket.accept()
       begin(dictation)
-      assert %{session: session} = settle(line, dictation)
-      assert session == line.session
+      await_session(dictation, line.session)
+      refute_dialled(dictation)
     end
 
     test "while it is being made is ended as soon as it is there", ctx do
@@ -313,8 +313,7 @@ defmodule FermixChannels.Companion.EarlyDictationTest do
       assert_ended(line)
 
       begin(dictation)
-      assert %{session: session} = settle(next, dictation)
-      assert session == next.session
+      await_session(dictation, next.session)
       refute_dialled(dictation)
     end
 
@@ -440,6 +439,7 @@ defmodule FermixChannels.Companion.EarlyDictationTest do
           await_none(dictation)
           :ok = Dictation.prepare_again(dictation)
           line = VendorSocket.accept()
+          await_session(dictation, line.session)
 
           for _sign <- 1..2 do
             VendorSocket.pongs(line)

@@ -40,6 +40,9 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   # CI leg under load (the bound `AnubisStdioTest` uses).
   @bound_ms 20_000
 
+  # `MCP.Server`'s `max_discovery_attempts`, for a server with no window.
+  @tries_by_count 5
+
   @secret "fixture-secret-7f3a9c41"
 
   # What starts the fixture sets for itself: the shell the transport starts the
@@ -408,16 +411,26 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
   describe "the handshake" do
     # A first `uvx` or `npx -y` start downloads its package before the program
-    # reads anything, here for most of the window. The client's own timeout
-    # for its `initialize` must not end the handshake before the window does;
-    # the case shrinks both, keeping the daemon's ratio (`start_server/3`).
+    # reads anything. This one serves when the test says so: after more tries
+    # than a server that is counted by them gets, in a window of the daemon's
+    # own length. That the client's `initialize` lasts as long as the window is
+    # `AnubisStarterTest`'s.
     test "a program that serves late in its first-connection window is ready", ctx do
-      name = "slow#{ctx.suffix}"
+      name = "held#{ctx.suffix}"
       source = {:operator, name}
-      spec = spec(ctx, name, "slow", %{args: [@fixture, "2025-11-25", "slow", "2400"]})
+      dir = SafeRm.make_tmp_dir!("stdio_transport_held")
+      on_exit(fn -> SafeRm.rm_rf!(dir) end)
+      serve = Path.join(dir, "serve")
+      spec = spec(ctx, name, "held", %{args: [@fixture, "2025-11-25", "held", serve]})
+
+      pin = [source_id: "operator:" <> name, phase: :discover, attempt: @tries_by_count + 1]
+      TelemetryCapture.attach([[:fermix, :mcp_client, :lifecycle]], pin)
 
       %{client: client} =
-        start_server(ctx, spec, await: false, discovery: true, first_connection_ms: 4_000)
+        start_server(ctx, spec, await: false, discovery: true, retry_base_ms: 20)
+
+      assert_receive {:telemetry, _event, _measurements, %{result: :error}}, @bound_ms
+      File.touch!(serve)
 
       assert :ok = Anubis.Client.await_ready(client, timeout: @bound_ms)
       assert eventually(fn -> match?({:ok, %{status: :ready}}, fetch(ctx, source)) end)
@@ -510,7 +523,6 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
     transport_opts = Keyword.get(opts, :transport, [])
     children = Enum.map(children, &with_transport_opts(&1, transport_opts))
-    children = Enum.map(children, &with_window(&1, opts))
     children = children ++ discovery(ctx, spec, client, opts)
 
     subtree =
@@ -539,22 +551,6 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
   defp with_transport_opts(child, _extra), do: child
 
-  # A case that shrinks the first-connection window shrinks the client's own
-  # request timeout by the same factor, so the two keep the daemon's ratio.
-  defp with_window(%{id: {:anubis_client, _source}} = child, opts) do
-    case Keyword.fetch(opts, :first_connection_ms) do
-      {:ok, window_ms} -> update_in(child.start, &scale_timeout(&1, window_ms))
-      :error -> child
-    end
-  end
-
-  defp with_window(child, _opts), do: child
-
-  defp scale_timeout({GenServer, :start_link, [module, options, gen_opts]}, window_ms) do
-    timeout = div(options.timeout * window_ms, McpServer.first_connection_ms())
-    {GenServer, :start_link, [module, %{options | timeout: timeout}, gen_opts]}
-  end
-
   defp discovery(ctx, spec, client, opts) do
     if Keyword.get(opts, :discovery, false) do
       on_exit(fn -> Enum.each(~w(echo refuse), &Naming.unregister("mcp_#{spec.name}_#{&1}")) end)
@@ -568,7 +564,7 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
           runtime_status: ctx.status,
           main_agent: nil,
           realtime_supervisor: nil,
-          retry_base_ms: 200
+          retry_base_ms: Keyword.get(opts, :retry_base_ms, 200)
         ] ++ Keyword.take(opts, [:first_connection_ms])
 
       [
