@@ -246,8 +246,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   one.** On a computer without `cosign`, the program that checks signatures,
   Settings said that the download did not match its signature. It now says what
   is missing. The Mac app and the Linux packages bring `cosign` with them.
-- **GitHub, Notion and X can be disconnected again.** A sign-in that carries no
-  email address showed no **Disconnect** in Settings.
+- **GitHub, Notion, X and Tesla can be disconnected again.** A sign-in that
+  carries no email address showed no **Disconnect**, in Settings or on the
+  browser setup page.
 - **A provider sign-in that renews itself no longer reads Reconnect needed.**
   Settings said so of a Claude or SpaceXAI sign-in whose short-lived token had
   run out, though Fermix renews it by itself, and called one that did have to be

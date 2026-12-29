@@ -291,19 +291,23 @@ defmodule FermixCore.Management.Plugins.Row do
   defp helper("local_stdio", context), do: Map.fetch!(context, :live)
   defp helper(_kind, _context), do: nil
 
-  # A credential sits behind this plugin. For an OAuth plugin the stored session
-  # is the credential; for an api_key plugin it is the keychained token. This is
-  # published rather than left to be inferred from `account_label`, which an
-  # api_key plugin never has and a sign-in has only where its provider gives an
-  # email: inferring it there hides the credential that is actually stored and
-  # takes Disconnect off the row that most needs it.
-  defp credential_present?(%Plugin{auth: %{type: :oauth2}} = plugin),
+  @doc """
+  Whether a credential sits behind this plugin, which is what Disconnect
+  forgets. For an OAuth plugin the stored session is the credential; for an
+  api_key plugin it is the keychained token. This is published rather than left
+  to be inferred from `account_label`, which an api_key plugin never has and a
+  sign-in has only where its provider gives an email: inferring it there hides
+  the credential that is actually stored and takes Disconnect off the row that
+  most needs it.
+  """
+  @spec credential_present?(Plugin.t()) :: boolean()
+  def credential_present?(%Plugin{auth: %{type: :oauth2}} = plugin),
     do: match?({:ok, _entry}, AuthStore.read(Config.auth_profile(plugin)))
 
-  defp credential_present?(%Plugin{auth: %{type: :api_key}, name: name}),
+  def credential_present?(%Plugin{auth: %{type: :api_key}, name: name}),
     do: Config.plugin_secret(name) not in [nil, ""]
 
-  defp credential_present?(%Plugin{}), do: false
+  def credential_present?(%Plugin{}), do: false
 
   defp catalog_status(%{compat: {:error, _reason}}), do: :incompatible
   defp catalog_status(_entry), do: :available

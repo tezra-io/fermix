@@ -3787,10 +3787,7 @@ defmodule FermixWebWeb.SetupLive.Components do
           <.icon name="hero-check-circle" class="size-3.5" /> Check
         </button>
         <button
-          :if={
-            !@oauth_unset? && @plugin.enabled? &&
-              (@plugin.account || (@plugin.auth_type == :api_key && @plugin.status == :ready))
-          }
+          :if={!@oauth_unset? && @plugin.enabled? && @plugin.credential_present?}
           type="button"
           class="btn btn-ghost btn-xs"
           phx-click="plugin_disconnect"

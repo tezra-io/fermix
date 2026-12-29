@@ -27,6 +27,7 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.IMessage.Control, as: IMessageControl
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.Plugins, as: ManagementPlugins
+  alias FermixCore.Management.Plugins.Row, as: PluginRow
   alias FermixCore.Management.Protocol, as: ManagementProtocol
   alias FermixCore.Management.Settings, as: ManagementSettings
   alias FermixCore.Management.Settings.Voice, as: VoiceSettings
@@ -3063,6 +3064,7 @@ defmodule FermixWebWeb.SetupLive do
       auth_type: plugin.auth.type,
       secret_prompt: Map.get(plugin.auth, :prompt),
       account: PluginStatus.account_label(plugin),
+      credential_present?: PluginRow.credential_present?(plugin),
       enabled?: enabled?,
       status: status,
       # What runs for it, beside its own setup: the badge and the sentence are

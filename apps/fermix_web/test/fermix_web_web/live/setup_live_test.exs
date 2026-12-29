@@ -7031,6 +7031,40 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert Keyword.get(github, :client_secret) == "gh-secret"
     end
 
+    # GitHub gives no email for an account that keeps it private, and Notion, X
+    # and Tesla give none at all: the sign-in is there to forget all the same.
+    test "a sign-in that names no account can be disconnected", %{
+      conn: conn,
+      tmp_home: tmp_home,
+      fixtures: fixtures
+    } do
+      install_github_plugin(tmp_home, fixtures)
+      Application.put_env(:fermix_core, :plugins, enabled: ["github"])
+      client = [client_id: "Iv1.invented", client_secret: "invented-secret"]
+      Application.put_env(:fermix_core, :oauth, %{"github" => client})
+      disconnect = ~s|button[phx-click="plugin_disconnect"][phx-value-name="github"]|
+
+      refute conn |> open_plugins() |> has_element?(disconnect)
+
+      {:ok, plugin} = PluginRegistry.find("github")
+      profile = PluginConfig.auth_profile(plugin)
+
+      :ok =
+        Store.write(profile, %{
+          auth_mode: "oauth_pkce",
+          provider: "github",
+          tokens: %{access_token: "AT-invented", refresh_token: nil},
+          scopes: ["repo"],
+          expires_at: nil,
+          last_refresh: nil
+        })
+
+      view = open_plugins(conn)
+      assert view |> element(disconnect) |> render_click() =~ "Plugin disconnected."
+      assert {:error, _absent} = Store.read(profile)
+      refute has_element?(view, disconnect)
+    end
+
     test "a catalog-only github plugin renders a GitHub client form that persists", %{
       conn: conn,
       tmp_home: tmp_home,
