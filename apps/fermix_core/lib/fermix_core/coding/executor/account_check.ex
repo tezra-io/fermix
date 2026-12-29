@@ -91,16 +91,18 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
       when is_key(key) and is_list(vendor_opts) and is_binary(folder) and is_function(record, 1) do
     marks = marks(key, vendor_opts, opts)
 
-    check = fn known ->
-      with %{} = found <- asked(key, known ++ vendor_opts, opts),
-           :ok <- if(counts?(key, marks, opts), do: record.(found), else: :ok),
-           do: found
-    end
+    check = fn known -> recorded(key, marks, known ++ vendor_opts, opts, record) end
 
     if marks == @none,
       do: check.([]),
       else:
         GenServer.call(server(opts), {:shown, key, marks, check, told(scope, folder)}, :infinity)
+  end
+
+  defp recorded(key, marks, vendor_opts, opts, record) do
+    with %{} = found <- asked(key, vendor_opts, opts),
+         :ok <- if(counts?(key, marks, opts), do: record.(found), else: :ok),
+         do: found
   end
 
   # One a newer answer overtook, or a turn that found the CLI signed out, says
