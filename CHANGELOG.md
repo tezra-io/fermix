@@ -153,7 +153,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a chat or a job, until you close it in the terminal, as a Codex session
   already did. **Fork** goes on in a copy at any time. Code shows within a few
   seconds that a terminal opened or closed a session, whichever screen you are
-  on.
+  on, and within half a minute that a turn there ended, where a short one used
+  to read as running for a minute more.
 - **Reach from anywhere runs on iroh 1.7.0.** The `fermix-iroh` helper every
   build carries is now 0.5.0. Two ends that both run it, such as a computer
   and its Always On server, now agree their connection's keys with a

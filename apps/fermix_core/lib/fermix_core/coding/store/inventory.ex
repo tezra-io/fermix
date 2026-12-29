@@ -674,7 +674,9 @@ defmodule FermixCore.Coding.Store.Inventory do
   app wrote to since the last read. Neither hold lets a turn in
   (`Store.Pages.hold/1`). An `:unsaid` one keeps the hold it has, free or not.
   The end of another app's work is kept (`rested_at`): its last write, read
-  later, opens no minute of another app's writes. A session with a turn of
+  later, opens no minute of another app's writes, and a minute open for a write
+  the list is newer than ends once the list says `:quiet`, which is all that
+  tells of a turn shorter than the time between two reads. A session with a turn of
   Fermix's or a rename at its CLI in flight, or one that ended or that Fermix
   closed since the list was read, keeps its hold until the next read: the list is
   older than what Fermix knows of it. Another app's turn makes no list too old.
@@ -692,10 +694,11 @@ defmodule FermixCore.Coding.Store.Inventory do
 
     sql = """
     UPDATE coding_threads SET holder=#{held},quiet=#{quiet},
-      rested_at=CASE WHEN holder='external' AND quiet=0 THEN ?7 ELSE rested_at END
+      rested_at=CASE WHEN #{quiet} OR (holder='external' AND quiet=0) THEN ?7 ELSE rested_at END
     WHERE vendor=?6 AND role='primary' AND native_id IS NOT NULL
       AND holder IN ('idle','external','unknown')
-      AND (holder!=#{held} OR quiet!=#{quiet})
+      AND (holder!=#{held} OR quiet!=#{quiet} OR (#{quiet} AND observed_at<=?4
+        AND observed_at>MAX(?7-#{Pages.written_s()},COALESCE(rested_at,0)+#{Pages.own_tail_s()})))
       AND native_id NOT IN (SELECT value FROM json_each(?8))
       AND (closed_at IS NULL OR closed_at<?4)
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2

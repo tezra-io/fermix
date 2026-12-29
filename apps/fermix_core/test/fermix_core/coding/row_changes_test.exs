@@ -332,6 +332,34 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert %{updated_at: ^last, activity: "idle", restriction: "held_elsewhere"} = only(ctx)
   end
 
+  # A turn shorter than the time between two reads of the list is over before
+  # one names it, and only the write told of it.
+  test "a session at its prompt again is idle once the list says so, whatever it wrote", ctx do
+    read = fn live, read_at -> catalog(ctx, {:holders, ctx.source, live, read_at}) end
+    assert [_] = read.(%{"native-1" => :quiet}, now(ctx))
+    later(ctx, 30)
+    assert 1 = wrote(ctx, %{holder: nil})
+    wrote_at = now(ctx)
+    assert %{activity: "open_elsewhere", holder: "external"} = only(ctx)
+
+    # A list from before that write says nothing of it.
+    assert [] = read.(%{"native-1" => :quiet}, wrote_at - 1)
+    assert %{activity: "open_elsewhere"} = only(ctx)
+
+    before = page(ctx)
+    later(ctx, 3)
+    assert [_] = read.(%{"native-1" => :quiet}, now(ctx))
+    assert %{updated_at: ^wrote_at, activity: "idle", holder: "external"} = only(ctx)
+    {now, _} = page(ctx)
+    assert {:named, ^now, _} = caught_up(ctx, before)
+    assert [] = read.(%{"native-1" => :quiet}, now(ctx))
+
+    # Its next stretch of work shows as it writes.
+    later(ctx, 30)
+    assert 1 = wrote(ctx, %{holder: nil})
+    assert %{activity: "open_elsewhere", holder: "external"} = only(ctx)
+  end
+
   test "work the live list ends long after its last write takes that write's time", ctx do
     assert 1 = wrote(ctx, %{holder: "external"})
     later(ctx, 30)

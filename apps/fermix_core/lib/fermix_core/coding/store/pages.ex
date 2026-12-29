@@ -806,6 +806,10 @@ defmodule FermixCore.Coding.Store.Pages do
          do: {:ok, result}
   end
 
+  @doc "How long another app's write keeps a session at work, in seconds."
+  @spec written_s() :: pos_integer()
+  def written_s, do: @written_s
+
   @doc "How long after Fermix's own write to a session the agent's rows are still Fermix's, in seconds."
   @spec own_tail_s() :: pos_integer()
   def own_tail_s, do: @own_tail_s

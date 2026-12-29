@@ -2286,10 +2286,11 @@ five seconds after Fermix's own last turn there ended, since the agent
 writes a few rows after its own result, and the row changes again when
 that minute ends, at the revision it had, so what an app composed meanwhile
 still goes: take a row at the revision you hold as you take a newer one. What
-Codex wrote by the end of a turn the computer followed
-in another app (below) opens no such minute: the session is `idle` once that
-turn is over. A session that keeps growing changes its row only when what
-the row shows changes: its activity, hold, model, title or turns. `updated_at`
+another app wrote by the end of a turn the computer saw end there (below) opens
+no such minute, and one already open ends with it: the session is `idle` as soon
+as the computer sees that app at rest in it, whichever agent it is. A session
+that keeps growing changes its row only when what the row shows changes: its
+activity, hold, model, title or turns. `updated_at`
 is when the session's work last started or ended, and the list's order:
 sessions with `needs_input` first, then pinned ones, then the latest
 `updated_at`, then the lowest `task_id`. It holds still while the work goes on,
@@ -2352,14 +2353,19 @@ next one.
 No session locks its folder, whether Fermix or another app runs it: a turn on any
 other session there, and a run, start beside it. A computer on an older engine can
 still answer `workspace_locked`, while a Fermix turn or run writes there.
-So an app tells a session at work elsewhere from one only open elsewhere by
-`activity` and `restriction`, and never by `holder`: the first is
-`open_elsewhere`, or `needs_answer` with `holder` `external` while it waits for
-an answer, the second `idle` with `held_elsewhere`.
-Say that another app is running a turn in a session only where
-`allowed_actions` offers `notify`. `open_elsewhere` without it says that
-another app wrote there in the last minute, and not
-that anything runs.
+So an app tells what another app does in a session by `activity` and `holder`
+together, in a list and in the session, for a row with any `restriction`:
+
+- `open_elsewhere` with `holder` `external`: another app is at work there. Show it
+  as running.
+- `needs_answer` with `holder` `external`: that work waits for an answer.
+- `idle` with `holder` `external`: another app has it open and rests. Mark it as
+  open in a terminal.
+- `open_elsewhere` with any other `holder`: another app wrote there in the last
+  minute, and none is known to have it open. Show neither.
+
+Never read `allowed_actions` for a word or a mark: it says only what the owner
+can do now.
 A Claude turn that hands work to a helper in the background stays
 `running` until Claude has answered the helper's report, which it does in
 a turn of its own that Fermix counts as part of the same one; a stop ends it
