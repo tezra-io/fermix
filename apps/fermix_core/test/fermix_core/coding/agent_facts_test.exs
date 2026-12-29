@@ -206,7 +206,8 @@ defmodule FermixCore.Coding.AgentFactsTest do
   end
 
   # Claude Code writes the settings it fetched again at a sync, most often as
-  # they were, in a new file put in the old one's place.
+  # they were. Here in a new file, whose stat differs without waiting for a
+  # clock; Claude Code writes in place, and only the file's times change.
   for {what, agent, path} <- [
         {"the settings Claude Code fetched", :claude, "claude/remote-settings.json"},
         {"the managed Claude Code settings on Linux", :claude,
