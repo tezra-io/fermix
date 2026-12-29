@@ -30,6 +30,7 @@ defmodule FermixCore.Management.Plugins do
   alias FermixCore.Capabilities.MCP.RuntimeStatus
   alias FermixCore.ComputerUse.SidecarInstaller
   alias FermixCore.Management.Jobs
+  alias FermixCore.Management.Plugins.Connection
   alias FermixCore.Management.Plugins.Discovery
   alias FermixCore.Management.Plugins.Row
   alias FermixCore.Plugins.Auth, as: PluginAuth
@@ -444,52 +445,59 @@ defmodule FermixCore.Management.Plugins do
     do: {:error, {:unavailable, install_sentence(reason)}}
 
   defp check_run(name, opts) do
-    check = Keyword.get(opts, :check, &Health.check/2)
-
     fn _job_id, report ->
       report.({:phase, "probing"})
-      finish_check(name, check.(name, full?: true), opts)
+
+      case Registry.find(name) do
+        {:ok, plugin} -> check_plugin(plugin, opts)
+        :error -> {:error, {:refused, "No installed plugin has that name."}}
+        {:error, reason} -> {:error, check_failure(name, reason)}
+      end
     end
   end
 
-  # The check asks the plugin's own service, which says nothing of a connection
-  # or a helper that ended here. The row does, so its sentence is the answer.
-  defp finish_check(name, {:ok, result}, opts) do
-    case ended_sentence(name, opts) do
-      nil -> passed_check(name, result)
-      sentence -> {:error, {:refused, sentence}}
+  # The plugin's own health check, then what the daemon runs for it.
+  defp check_plugin(%Plugin{name: name} = plugin, opts) do
+    check = Keyword.get(opts, :check, &Health.check/2)
+
+    with {:ok, result} <- check.(name, full?: true),
+         :ok <- Connection.settle(plugin, opts) do
+      {:ok,
+       %{
+         "name" => name,
+         "status" => Atom.to_string(result.status),
+         "live_probe" => Map.get(result, :live_probe?, false)
+       }}
+    else
+      {:error, {:ended, entry}} -> {:error, {:unavailable, ended_sentence(plugin, entry, opts)}}
+      {:error, reason} -> {:error, check_failure(name, reason)}
     end
   end
 
-  defp finish_check(name, {:error, {:not_ready, status}}, _opts),
-    do: {:error, {:refused, Row.check_sentence(status, name)}}
+  # The row's own words for how it ended, from the entry that recorded it.
+  defp ended_sentence(plugin, entry, opts) do
+    runtime = %{{:plugin, plugin.name} => entry}
+    context = context(plugin, Config.enabled_plugins(), runtime, %{}, opts)
+    Row.installed(plugin, context)["status_sentence"]
+  end
+
+  defp check_failure(name, {:not_ready, status}),
+    do: {:refused, Row.check_sentence(status, name)}
+
+  defp check_failure(_name, :starting), do: {:unavailable, "It is still starting."}
+
+  defp check_failure(_name, :turned_off),
+    do: {:unavailable, "It was turned off during the check."}
+
+  defp check_failure(_name, :not_started),
+    do: {:unavailable, "Fermix could not start it. See the daemon log."}
 
   # A reason that gets this far is the probe's own internal term: it names files
   # on the operator's disk, so it goes to the daemon log and the sentence a
   # client renders stays fixed.
-  defp finish_check(_name, {:error, reason}, _opts) do
+  defp check_failure(_name, reason) do
     Logger.error("management plugins: the check did not finish: #{Redaction.format(reason)}")
-    {:error, {:unavailable, "The check did not finish. See the daemon log."}}
-  end
-
-  defp ended_sentence(name, opts) do
-    with {:ok, plugin} <- Registry.find(name),
-         context = context(plugin, Config.enabled_plugins(), runtime_entries(opts), %{}, opts),
-         %{live: %{status: status}} <- context,
-         true <- RuntimeStatus.terminal?(status) do
-      Row.installed(plugin, context)["status_sentence"]
-    else
-      _nothing_ended -> nil
-    end
-  end
-
-  defp passed_check(name, result) do
-    {:ok,
-     %{
-       "name" => name,
-       "status" => to_string(Map.get(result, :status)),
-       "live_probe" => Map.get(result, :live_probe?, false)
-     }}
+    {:unavailable, "The check did not finish. See the daemon log."}
   end
 
   defp discover_run(plugin, opts) do

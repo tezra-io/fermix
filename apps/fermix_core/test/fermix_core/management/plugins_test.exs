@@ -33,6 +33,8 @@ defmodule FermixCore.Management.PluginsTest do
   alias FermixCore.Setup.RestartState
   alias FermixTestSupport.DistFixtures
   alias FermixTestSupport.DistVerifierStub
+  alias FermixTestSupport.NamedAgent
+  alias FermixTestSupport.NamedTest
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
@@ -43,6 +45,50 @@ defmodule FermixCore.Management.PluginsTest do
   @regional "regiondemo"
   @runtime_gated "rtgatedemo"
   @host_runtime "nodedemo"
+
+  # A job's end is read off its view: how long a busy runner has to reach it,
+  # and how often the test looks.
+  @arrival_ms 10_000
+  @poll_ms 10
+
+  @helper_status :management_plugins_helper_status
+  @helper_script :management_plugins_helper_script
+  @helper_test :management_plugins_helper_test
+
+  # Stands in for `MCP.Supervisor`: each start takes the next step of the test's
+  # script, registers an owner as a transport does, and tells the test.
+  defmodule HelperTree do
+    @moduledoc false
+
+    alias FermixCore.Capabilities.MCP.RuntimeStatus
+
+    @status :management_plugins_helper_status
+    @script :management_plugins_helper_script
+
+    def subtree_alive?(_source_id), do: Agent.get(@script, & &1.alive?)
+
+    def restart_server(source_id, spec) do
+      case Agent.get_and_update(@script, fn %{steps: [step | rest]} = script ->
+             {step, %{script | steps: rest}}
+           end) do
+        {:error, reason} -> {:error, reason}
+        step -> start(step, source_id, spec)
+      end
+    end
+
+    defp start(step, source_id, spec) do
+      owner = Process.whereis(@script)
+      {:ok, generation} = RuntimeStatus.register_owner(@status, source_id, owner)
+      :ok = settle(step, source_id, generation)
+      send(:management_plugins_helper_test, {:helper_started, spec, generation})
+      {:ok, owner}
+    end
+
+    defp settle(:connecting, _source_id, _generation), do: :ok
+
+    defp settle({:exited, tail}, source_id, generation),
+      do: RuntimeStatus.put_exited(@status, source_id, generation, tail)
+  end
 
   # A target no host is, so the daemon's own probe never finds this fixture's
   # vendored binary and `mix test` cannot spawn an MCP child.
@@ -705,26 +751,132 @@ defmodule FermixCore.Management.PluginsTest do
 
       assert helper_row(ended(:exited, ["no folder at /tmp/gone"]))["status"] == "ready"
     end
+  end
 
-    test "a check is refused in the row's own words" do
-      entry = ended(:exited, ["no folder at /tmp/gone"])
-      passed = fn _name, _opts -> {:ok, %{status: :ready, live_probe?: false}} end
-      opts = [jobs: jobs(), check: passed] ++ helper_opts(entry)
-
-      assert {:ok, view} = Plugins.check_start(@runtime_gated, opts)
-
-      assert %{"failure" => %{"code" => "refused", "sentence" => sentence}} = await(view, jobs())
-      assert sentence == helper_row(entry)["status_sentence"]
+  # --- "Check again" on what the daemon runs --------------------------------
+  #
+  # The one button a stopped helper's row leads with. A check that only read the
+  # helper's last end back would leave the owner who put the folder right
+  # nothing to press, so it starts the helper again and waits for how that goes.
+  describe "a check of a plugin's helper program" do
+    setup %{home: home} do
+      install_runtime_gated(home)
+      helper_wanted("true")
+      start_supervised!({RuntimeStatus, name: @helper_status})
+      true = NamedTest.register!(@helper_test)
+      :ok
     end
 
-    test "a check of one that is still starting passes" do
-      entry = %{status: :connecting, detail: nil, stderr_tail: []}
-      passed = fn _name, _opts -> {:ok, %{status: :ready, live_probe?: false}} end
-      opts = [jobs: jobs(), check: passed] ++ helper_opts(entry)
+    test "starts one that stopped again, from its spec, and waits for it" do
+      _generation = helper_entry(:exited, ["no folder at /tmp/gone"])
+      script_helper([:connecting])
 
-      assert {:ok, view} = Plugins.check_start(@runtime_gated, opts)
-      assert %{"result" => %{"status" => "ready"}} = await(view, jobs())
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+
+      assert_receive {:helper_started, spec, generation}, @arrival_ms
+      assert spec.source_id == {:plugin, @runtime_gated}
+      assert String.ends_with?(spec.command, "/bin/#{@runtime_target}/rtgatedemo-helper")
+      :ok = helper_put(generation, :ready)
+
+      assert %{"status" => "completed", "result" => %{"status" => "ready"}} = await(view, jobs())
     end
+
+    test "that stopped again answers with what this one said" do
+      _generation = helper_entry(:exited, ["no folder at /tmp/gone"])
+      script_helper([{:exited, ["still no folder"]}])
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+
+      assert %{"failure" => failure} = await(view, jobs())
+
+      assert failure == %{
+               "code" => "unavailable",
+               "sentence" =>
+                 "Turned on, but its helper program stopped. " <>
+                   "The last thing it said: still no folder"
+             }
+
+      # The app shows a sentence it reads in both places once.
+      {:ok, entry} = RuntimeStatus.fetch(@helper_status, {:plugin, @runtime_gated})
+      assert failure["sentence"] == helper_row(entry)["status_sentence"]
+    end
+
+    test "leaves one that runs alone" do
+      generation = helper_entry(:connecting)
+      :ok = helper_put(generation, :ready)
+      script_helper([], alive?: true)
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+
+      assert %{"status" => "completed"} = await(view, jobs())
+      refute_received {:helper_started, _spec, _generation}
+    end
+
+    # Its subtree starts a helper that exited again by itself, and each start is
+    # a generation of its own: the check answers for the one that came up.
+    test "follows one that was started again meanwhile" do
+      _generation = helper_entry(:exited, [])
+      script_helper([:connecting])
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+      assert_receive {:helper_started, _spec, _generation}, @arrival_ms
+
+      # A new owner releases the check's wait on the start it knows of.
+      next = helper_entry(:connecting)
+      :ok = helper_put(next, :ready)
+      assert %{"status" => "completed"} = await(view, jobs())
+    end
+
+    test "says so when it is still starting once the check has waited" do
+      _generation = helper_entry(:exited, [])
+      script_helper([:connecting])
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check(connection_wait_ms: 50))
+
+      assert await(view, jobs())["failure"]["sentence"] == "It is still starting."
+    end
+
+    test "says so when the plugin was turned off meanwhile" do
+      _generation = helper_entry(:exited, [])
+      script_helper([:connecting])
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+      assert_receive {:helper_started, _spec, _generation}, @arrival_ms
+      :ok = RuntimeStatus.clear(@helper_status, {:plugin, @runtime_gated})
+
+      assert await(view, jobs())["failure"]["sentence"] == "It was turned off during the check."
+    end
+
+    test "says so when it could not be started at all" do
+      script_helper([{:error, :not_serving}])
+
+      log =
+        capture_log(fn ->
+          {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+
+          assert await(view, jobs())["failure"]["sentence"] ==
+                   "Fermix could not start it. See the daemon log."
+        end)
+
+      assert log =~ "not_serving"
+    end
+
+    test "starts nothing while the plugin's own switch is off" do
+      helper_wanted("false")
+      script_helper([])
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+
+      assert %{"status" => "completed"} = await(view, jobs())
+      refute_received {:helper_started, _spec, _generation}
+    end
+  end
+
+  test "a check of a plugin that is not installed says so" do
+    {:ok, view} = Plugins.check_start("nosuchplugin", jobs: jobs())
+
+    assert %{"code" => "refused", "sentence" => "No installed plugin has that name."} =
+             await(view, jobs())["failure"]
   end
 
   describe "oauth_client_set/5" do
@@ -1323,11 +1475,6 @@ defmodule FermixCore.Management.PluginsTest do
     :management_plugins_discovery
   end
 
-  # A job's end is read off its view: how long a busy runner has to reach it,
-  # and how often the test looks.
-  @arrival_ms 10_000
-  @poll_ms 10
-
   defp await(view, jobs_opts),
     do: await(view["job_id"], jobs_opts, div(@arrival_ms, @poll_ms))
 
@@ -1511,6 +1658,39 @@ defmodule FermixCore.Management.PluginsTest do
 
   defp ended(detail, tail),
     do: %{status: :remote_unreachable, detail: detail, stderr_tail: tail}
+
+  # What a check of the helper is handed: the stand-in for the supervisor, and a
+  # status table of the test's own.
+  defp helper_check(extra \\ []) do
+    [
+      jobs: jobs(),
+      probe: [target: @runtime_target],
+      check: fn _name, _opts -> {:ok, %{status: :ready, live_probe?: false}} end,
+      mcp_supervisor: HelperTree,
+      runtime_status: @helper_status
+    ] ++ extra
+  end
+
+  defp script_helper(steps, opts \\ []) do
+    alive? = Keyword.get(opts, :alive?, false)
+    NamedAgent.start!(@helper_script, fn -> %{steps: steps, alive?: alive?} end)
+  end
+
+  defp helper_entry(:connecting) do
+    source = {:plugin, @runtime_gated}
+    {:ok, generation} = RuntimeStatus.register_owner(@helper_status, source, self())
+    generation
+  end
+
+  defp helper_entry(:exited, tail) do
+    generation = helper_entry(:connecting)
+    source = {:plugin, @runtime_gated}
+    :ok = RuntimeStatus.put_exited(@helper_status, source, generation, tail)
+    generation
+  end
+
+  defp helper_put(generation, status),
+    do: RuntimeStatus.put(@helper_status, {:plugin, @runtime_gated}, generation, status)
 
   defp helper_opts(entry) do
     entries = %{{:plugin, @runtime_gated} => entry}

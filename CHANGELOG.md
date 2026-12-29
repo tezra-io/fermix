@@ -224,10 +224,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A plugin whose helper program stopped says so.** Obsidian and Tesla run a
   small program of their own on your computer. One that quit as it started,
   because the vault folder had moved, say, left its plugin reading **Ready to
-  use** with no tools behind it. Settings, **Check again** and `fermix doctor`
-  now say that it stopped, and Settings repeats the last thing it said. The
-  program also gets only the settings its plugin declares, where it used to get
-  everything in Fermix's own environment.
+  use** with no tools behind it. Settings and `fermix doctor` now say that it
+  stopped, and Settings repeats the last thing it said. **Check again** starts
+  it again, and a hosted plugin's lost connection too, and says how that went.
+  The program also gets only the settings its plugin declares, where it used to
+  get everything in Fermix's own environment.
 - **A secret that is missing from the keychain is asked for again.** After a
   move to another computer, say, a plugin's token or a sign-in's client secret
   could be named in Fermix's settings and not be in the keychain. Settings

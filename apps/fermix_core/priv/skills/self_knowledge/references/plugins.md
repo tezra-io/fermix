@@ -42,7 +42,7 @@ One daemon gate decides every call to a marked tool, on every path that runs too
 
 ## Local helper programs
 
-An mcp plugin with a program of its own (Obsidian, Tesla) runs it on this computer as a separate process, with a basic environment, the login shell's PATH and only the settings and variables its manifest declares. A helper that exits leaves the plugin `remote_unreachable/exited`: Settings and **Check again** give the last line it wrote (a vault folder that is gone, say), `fermix doctor` names the status, and all it wrote is in `~/.fermix/logs/mcp/plugin-<name>.stderr`. Correcting the setting it complains about starts it again, and so does turning the plugin off and on.
+An mcp plugin with a program of its own (Obsidian, Tesla) runs it on this computer as a separate process, with a basic environment, the login shell's PATH and only the settings and variables its manifest declares. A helper that exits leaves the plugin `remote_unreachable/exited`: Settings give the last line it wrote (a vault folder that is gone, say), `fermix doctor` names the status, and all it wrote is in `~/.fermix/logs/mcp/plugin-<name>.stderr`. **Check again** starts it again and says how that went; correcting the setting it complains about starts it again too.
 
 ## Remote (hosted) MCP plugins
 

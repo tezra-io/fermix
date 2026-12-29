@@ -1133,7 +1133,7 @@ daemon onto anything else.
 | `auth.logout` | `provider` | Forgets one provider's local session and reverts the route it fed. Nothing is revoked upstream, except for `openai_codex`: its sign-out revokes the ChatGPT session and forgets the registration, so the next sign-in asks which account and workspace to use. `mcp:<name>` forgets one MCP server's sign-in, revokes nothing upstream, and starts the server again without it; a client its sign-in registered is kept for the next one. Minimum version `2`. |
 | `plugins.list` | none | Every integration this daemon can show, installed or not, in one row shape, plus one entry per sign-in client a published plugin needs, each carrying the account region it is bound to and the regions this daemon offers for it. Every word on a row is the daemon's. Minimum version `2`. |
 | `plugins.install.start` | `name` | Fetches, verifies and activates one catalog plugin. A job. Minimum version `2`. |
-| `plugins.check.start` | `name` | Runs one plugin's own health check, live probe included. A job. Minimum version `2`. |
+| `plugins.check.start` | `name` | Runs one plugin's own health check, live probe included, and starts its connection or helper program again if that had ended. A job. Minimum version `2`. |
 | `plugins.workspaces.discover.start` | `name` | Lists the workspaces a hosted plugin's stored credential can reach. A job; what it finds is republished on the plugin's row rather than in the job result. Minimum version `2`. |
 | `plugins.workspace.select.start` | `name`, `profile`, `workspace_id`, `label` | Binds one hosted plugin to one workspace under one access profile, and answers only once the replacement client is connected and contract-checked. A job. Minimum version `2`. |
 | `plugins.enable` | `name` | Turns one installed plugin on and answers with its row. Minimum version `2`. |
@@ -1904,8 +1904,11 @@ Notes that the shapes alone do not carry:
 - **A plugin that can start also answers for what the daemon started.** For a
   `remote_mcp` plugin that is its connection, for a `local_stdio` one its
   helper program: `connecting`, `ready`, or what ended it. The sentence of a
-  helper that exited ends with the last line it wrote, and `plugins.check` on
-  either kind is refused with the row's sentence once it has ended.
+  helper that exited ends with the last line it wrote. `plugins.check.start` on
+  either kind looks again: one that ended or is not running is started anew, one
+  that is starting is waited for, and the job completes once it is ready or
+  fails with how it ended this time. That failure's `sentence` is the row's
+  `status_sentence`, word for word, so a client showing both can show it once.
 - **After a move from another system the new primary installs the plugins
   again.** A plugin it could not install again is `reinstall_failed`, enabled
   or not, and leads with `install`; one the catalog has no build of for that
