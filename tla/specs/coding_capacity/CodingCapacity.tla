@@ -97,8 +97,8 @@ CONSTANTS
   OwnersCanStop,      \* the owner's Stop while a decision waits
   WorkerCanDie,       \* the worker BEAM dies while sessions are kept or unloading
   ProcessesCanExit,   \* a kept CLI exits on its own
-  AccessCanBeRevoked, \* revoke, coding off, a sign-out or another process at work
-                      \* in it (Live.revoke, Live.release, Live.yield)
+  AccessCanBeRevoked, \* revoke, coding off, a sign-out or another app that has it
+                      \* open too (Live.revoke, Live.release, Live.yield)
   \* Mechanism switches: TRUE is the code.
   CountUnderLock,       \* admission counts and inserts in one store transaction (admission.ex capacity/2, count/2)
   IdleOnly,             \* only an idle Code row is displaced (admission.ex displace/2)
