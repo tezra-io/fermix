@@ -335,7 +335,10 @@ its agent is still at work in its own terminal, a change to a startup file of
 its folder waits for the owner's review, or the CLI on this computer is too old
 to give a recap, which is found out once for each CLI), `moved` (the
 session worked again meanwhile), `gone` (the session or its project's switch
-went meanwhile) and `unsaved`. It carries the opaque task ID,
+went meanwhile) and `unsaved`. With the reason `recap_timeout`, an agent that took
+the question and had not answered in ten minutes, whether its answer is too long
+or the line was slow, the session is not asked for six hours, unless that was
+`unsaved`. The event carries the opaque task ID,
 the agent, the model that gave the recap, which attempt it was and Fermix's own
 word for a failure, and as measurements `duration_ms` and what the copy spent
 (`input_tokens`, `cached_tokens`, `output_tokens`). No provider call of

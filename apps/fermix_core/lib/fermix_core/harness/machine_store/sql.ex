@@ -75,7 +75,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # indexes the requests for approval that still wait, which an engine without it
   # keeps up and never names: floor 0. 39 keeps which call of a terminal's an app
   # denied, a column with no default that an engine without it never reads, and
-  # its index: floor 0.
+  # its index: floor 0. 40 keeps until when a session is asked for no recap, a
+  # column with no default that an engine without it never reads: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -114,7 +115,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {36, 0, &Schema.exclusive_holds/0},
     {37, 37, &Schema.confirmed_rules/0},
     {38, 0, &Schema.waiting_requests/0},
-    {39, 0, &Schema.denied_calls/0}
+    {39, 0, &Schema.denied_calls/0},
+    {40, 0, &Schema.held_recaps/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

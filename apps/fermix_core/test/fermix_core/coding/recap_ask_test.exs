@@ -6,11 +6,28 @@ defmodule FermixCore.Coding.RecapAskTest do
   """
   use ExUnit.Case, async: true
 
+  defmodule Refusing do
+    @moduledoc "A worker that starts nothing and says what it was asked to start."
+    use GenServer
+
+    def start_link(test), do: GenServer.start_link(__MODULE__, test)
+
+    @impl true
+    def init(test), do: {:ok, test}
+
+    @impl true
+    def handle_call({:launch, spec, _lease}, _from, test) do
+      send(test, {:launch, spec})
+      {:reply, {:error, :worker_unavailable}, test}
+    end
+  end
+
   alias FermixCore.Coding
   alias FermixCore.Coding.Executor.Recap
   alias FermixCore.Coding.Executor.RecapQuestion
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingStore
@@ -287,7 +304,35 @@ defmodule FermixCore.Coding.RecapAskTest do
 
   test "a copy that never answers is given up", c do
     File.write!(Path.join(c.host, "reply"), "")
-    assert {:error, :rpc_timeout} = ask(c, job(c, "claude"), answer_ms: 50)
+    assert {:error, :recap_timeout} = ask(c, job(c, "claude"), answer_ms: 50)
+
+    says(c, [])
+    assert {:error, :recap_timeout} = ask(c, job(c, "codex"), answer_ms: 50)
+  end
+
+  # It was asked nothing yet, so what it ran out of is no answer's time.
+  test "a CLI slow to start is no session that ran out of time", c do
+    File.write!(Path.join(c.host, "codex"), String.replace(codex_cli(), "thread/fork", "none"))
+    assert {:error, :rpc_timeout} = ask(c, job(c, "codex"), network_ms: 50)
+    refute Enum.any?(frames(c), &(&1["method"] == "turn/start"))
+  end
+
+  test "a CLI that ends while it is asked is no session that ran out of time", c do
+    ends = &String.replace(&1, &2, "exit 3")
+    File.write!(Path.join(c.host, "claude"), ends.(claude_cli(), ~S(reply="$HOME/reply")))
+    File.write!(Path.join(c.host, "codex"), ends.(codex_cli(), ~S(cat "$HOME/answer")))
+    for agent <- ~w(claude codex), do: assert({:error, :cli_exited} = ask(c, job(c, agent)))
+  end
+
+  # Long sessions' answers were cut at a minute and a half, each paid for and lost.
+  test "an answer has minutes, and ends before its session is handed out again", c do
+    worker = start_supervised!({Refusing, self()})
+
+    for agent <- ~w(claude codex) do
+      assert {:error, :worker_unavailable} = ask(c, job(c, agent), worker: worker)
+      assert_receive {:launch, %{timeout_ms: limit}}
+      assert limit in 600_000..(Recaps.asking_s() * 1_000 - 120_000)//1
+    end
   end
 
   test "a Claude session at work in a terminal is asked later, and none is started", c do

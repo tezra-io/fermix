@@ -165,6 +165,21 @@ defmodule FermixCore.Coding.RecapsTest do
     assert_receive {:asked, "one", _}
   end
 
+  test "a session is not asked beside its own ask, though that outlasts its hold", c do
+    wrote(c, "one", 10)
+    at(c, 310)
+    pid = start(c)
+    tick(pid)
+    assert_receive {:asked, "one", _asked}
+
+    # The one place left goes to the session last used of those that are due.
+    wrote(c, "two", 400)
+    wrote(c, "one", 900)
+    at(c, 50_000)
+    tick(pid)
+    assert_receive {:asked, "two", _}
+  end
+
   test "one that fails is tried once more, then left until its next turn", c do
     wrote(c, "one", 10)
     capture(c)
@@ -186,6 +201,27 @@ defmodule FermixCore.Coding.RecapsTest do
     assert {:ok, []} = op(c, {:recaps, {:claim, 1}})
   end
 
+  test "one whose answer never came is left alone for hours, whatever it works on", c do
+    wrote(c, "one", 10)
+    capture(c)
+    pid = start(c)
+    at(c, 310)
+    tick(pid)
+    assert_receive {:asked, "one", asked}
+    send(asked, {:answer, {:error, :recap_timeout}})
+    assert {_, %{state: :retry, reason: :recap_timeout}} = settled()
+    rest(c, pid)
+
+    wrote(c, "one", 1_000)
+    at(c, 20_000)
+    tick(pid)
+    rest(c, pid)
+    refute_received {:asked, _id, _ask}
+    at(c, 22_000)
+    tick(pid)
+    assert_receive {:asked, "one", _again}
+  end
+
   test "an ask that dies counts as a try and holds nothing up", c do
     wrote(c, "one", 10)
     at(c, 310)
@@ -196,7 +232,7 @@ defmodule FermixCore.Coding.RecapsTest do
     Process.exit(asked, :kill)
     assert_receive {:DOWN, ^ref, :process, _, :killed}
     rest(c, pid)
-    at(c, 610)
+    at(c, 1_210)
     tick(pid)
     assert_receive {:asked, "one", _again}
   end

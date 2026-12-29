@@ -23,9 +23,13 @@ defmodule FermixCore.Coding.Executor.Recap do
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.Vendors
 
-  # How long Codex may think and answer, once it took the question, and how many
-  # lines that may take: it streams what it thinks and says in small parts.
-  @answer_ms 90_000
+  # What an ask takes beside its answer at the most: the looks before it, and its
+  # CLI's start and end. The answer has the rest of what the store gives an ask.
+  # Long sessions' answers were cut at a minute and a half, each paid for and
+  # lost, so that is far more.
+  @around_s 300
+  # How many lines Codex's answer may take: it streams what it thinks and says in
+  # small parts.
   @answer_lines 65_536
   # A Codex session's file can say its turn still runs. One that has written
   # nothing for this long has stopped, or waits on one long command.
@@ -65,11 +69,14 @@ defmodule FermixCore.Coding.Executor.Recap do
   before the copy does. Whoever else works in the folder holds nothing back: a
   copy writes nothing. The question carries what the agent
   wrote before (`job.last`). `:recap_unsupported` is a CLI too old to give one,
-  whatever the session.
+  whatever the session. `:recap_timeout` is an agent that took the question and
+  had not answered when its time was over.
   """
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
       when agent in ~w(claude codex) and is_binary(id) and is_list(opts) do
+    opts = Keyword.put_new(opts, :answer_ms, (Recaps.asking_s() - @around_s) * 1_000)
+
     with :ok <- on_its_model(job),
          {:ok, last} <- Recap.from_kept(job.last),
          {:ok, exe} <- Vendors.binary(agent, opts),
@@ -149,7 +156,7 @@ defmodule FermixCore.Coding.Executor.Recap do
     do: ClaudeHost.aside(job, exe, question, opts)
 
   defp answered(%{agent: "codex"} = job, exe, question, opts) do
-    limit = Keyword.get(opts, :answer_ms, @answer_ms)
+    limit = Keyword.fetch!(opts, :answer_ms)
     session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(2, 1) + limit)
 
     with {:ok, conn} <- CodexRPC.open(exe, session) do
@@ -224,7 +231,8 @@ defmodule FermixCore.Coding.Executor.Recap do
         %{text: text} -> listen(conn, copy, until, %{heard | text: text})
       end
     else
-      false -> {:error, :rpc_timeout}
+      false -> {:error, :recap_timeout}
+      {:error, :rpc_timeout} -> {:error, :recap_timeout}
       {:error, reason} -> {:error, reason}
     end
   end

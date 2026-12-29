@@ -100,7 +100,6 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
            --permission-prompt-tool stdio --permission-prompts host --permission-mode manual
            --fork-session --no-session-persistence --strict-mcp-config)
   @copied %{crossSessionInbound: "refuse", disableAllHooks: true}
-  @answer_ms 90_000
 
   @doc """
   What a session's agent answers `question`, with the whole session in view and
@@ -114,13 +113,16 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   tool or its provider refused it, Claude Code answers in words of its own and
   says so (`synthetic`): `{:recap_refused, words}`. One that knows no side
   question gives none (`:recap_unsupported`).
+
+  The answer comes whole, with no sign of life before it, and may take
+  `answer_ms`: one that has not come by then is `:recap_timeout`.
   """
   @spec aside(map(), Path.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def aside(%{native_id: id, cwd: cwd}, exe, question, opts)
       when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_binary(question) and
              is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
-    wait = Keyword.get(opts, :answer_ms, @answer_ms)
+    wait = Keyword.fetch!(opts, :answer_ms)
     argv = @copy ++ ["--resume", id, "--settings", Jason.encode!(@copied)]
 
     with {:ok, spec} <- Native.setup("claude", exe, argv, opts),
@@ -140,10 +142,17 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp asked(conn, question, wait) do
     with {:ok, _, conn} <- request(conn, "initialize"),
          {before, conn} = used(conn),
-         {:ok, answer, conn} <- exchange(conn, "side_question", %{question: question}, wait),
+         {:ok, answer, conn} <- side_question(conn, question, wait),
          {:ok, text} <- answered(answer) do
       {now, _conn} = used(conn)
       {:ok, before |> spent(now) |> Map.put(:text, text)}
+    end
+  end
+
+  defp side_question(conn, question, wait) do
+    case exchange(conn, "side_question", %{question: question}, wait) do
+      {:error, :rpc_timeout} -> {:error, :recap_timeout}
+      answer -> answer
     end
   end
 

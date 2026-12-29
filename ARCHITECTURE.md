@@ -1706,7 +1706,13 @@ nothing: every hook and MCP server is off. Both are asked the same (`Executor.Re
 recap of the whole session, which replaces the one before, and what was settled
 since, a line each, which are only added to. A compacted session no longer holds
 what its first recaps told of, so the question carries the last recap and the
-newest 16 KB of the settled lines, and says how many older ones are kept. The answer is
+newest 16 KB of the settled lines, and says how many older ones are kept. Claude Code
+gives its answer whole, with no sign of life before it, and a long session's agent can
+think for minutes, so an answer has ten. The store hands a session out once in the
+fifteen minutes that an ask may take in all, though a turn of it ends meanwhile
+(`not_before`), and never one still being asked. It leaves one that ran out of time
+alone for six hours, whatever the reason was: a slow line, once, costs a session as
+much as an answer too long. The answer is
 cleaned whole before it is read for its parts, as a secret can stretch over lines
 (`Coding.Recap`; one over 32 KB is refused, never cut), then written to
 the session's journal, so it reaches the

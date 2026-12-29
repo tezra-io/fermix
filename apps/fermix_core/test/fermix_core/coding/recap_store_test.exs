@@ -13,6 +13,9 @@ defmodule FermixCore.Coding.RecapStoreTest do
   @start 1_800_000_000
   @quiet 240
   @retry 300
+  # How long an ask may take, and how long a session that ran out of it rests.
+  @asking 900
+  @rest 21_600
   @answer %{
     text: "The pears are counted.",
     next_step: nil,
@@ -267,7 +270,8 @@ defmodule FermixCore.Coding.RecapStoreTest do
   test "an ask that never came back counts as one try", c do
     wrote(c, "one", 10)
     [_lost] = jobs(c, 10 + @quiet)
-    assert [again] = jobs(c, 10 + @quiet + @retry)
+    assert jobs(c, 10 + @quiet + @asking - 1) == []
+    assert [again] = jobs(c, 10 + @quiet + @asking)
     assert {:ok, :given_up} = recaps(c, {:failed, again})
   end
 
@@ -275,19 +279,98 @@ defmodule FermixCore.Coding.RecapStoreTest do
   test "asks that never come back end with the second", c do
     wrote(c, "one", 10)
     [_lost] = jobs(c, 10 + @quiet)
-    [%{attempts: 2}] = jobs(c, 10 + @quiet + @retry)
-    assert jobs(c, 10 + @quiet + 2 * @retry) == []
+    [%{attempts: 2}] = jobs(c, 10 + @quiet + @asking)
+    assert jobs(c, 10 + @quiet + 2 * @asking) == []
     assert jobs(c, 90_000) == []
 
     wrote(c, "one", 90_001)
     assert [%{attempts: 1}] = jobs(c, 90_001 + @quiet)
   end
 
+  # An answer can take minutes: another ask beside it would be paid for twice,
+  # and the older answer could be the last to come.
+  test "a session is never asked twice at once, though a turn of it ends meanwhile", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    wrote(c, "one", 320)
+    assert jobs(c, 320 + @quiet) == []
+    assert jobs(c, 10 + @quiet + @asking - 1) == []
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    assert [%{turn_at: turn, attempts: 1}] = jobs(c, 10 + @quiet + @asking - 1)
+    assert turn == @start + 320
+  end
+
+  test "a second try is not given up while it is still asked", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    at(c, 400)
+    assert {:ok, :retry} = recaps(c, {:failed, job})
+    [second] = jobs(c, 400 + @retry)
+    assert jobs(c, 400 + @retry + @asking - 1) == []
+    assert {:ok, :given_up} = recaps(c, {:failed, second})
+  end
+
+  # Whatever made it run out of time is likely still there, and each ask is paid for.
+  test "a session that ran out of time rests, whatever turns it has meanwhile", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    at(c, 850)
+    assert {:ok, :retry} = recaps(c, {:timed_out, job})
+    for at <- [1_000, 9_000, 20_000], do: wrote(c, "one", at)
+    assert jobs(c, 850 + @rest - 1) == []
+    assert [%{attempts: 1, turn_at: turn} = job] = jobs(c, 850 + @rest)
+    assert turn == @start + 20_000
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+
+    wrote(c, "one", 30_000)
+    assert [_] = jobs(c, 30_000 + @quiet)
+  end
+
+  test "one left alone after it ran out of time is asked once more, then waits for a turn", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    at(c, 850)
+    assert {:ok, :retry} = recaps(c, {:timed_out, job})
+    assert [%{attempts: 2} = second] = jobs(c, 850 + @rest)
+    at(c, 23_000)
+    assert {:ok, :given_up} = recaps(c, {:timed_out, second})
+    assert jobs(c, 90_000) == []
+
+    wrote(c, "one", 90_001)
+    assert [%{attempts: 1}] = jobs(c, 90_001 + @quiet)
+  end
+
+  test "a session that ran out of time rests though it worked again while it was asked", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    wrote(c, "one", 320)
+    at(c, 850)
+    assert {:ok, :moved} = recaps(c, {:timed_out, job})
+    assert jobs(c, 850 + @rest - 1) == []
+    assert [%{attempts: 1}] = jobs(c, 850 + @rest)
+  end
+
   test "the sessions of an agent that is left out stay owed", c do
     wrote(c, "one", 10)
     at(c, 10 + @quiet)
-    assert {:ok, []} = recaps(c, {:claim, 5, ["codex"]})
-    assert {:ok, [%{native_id: "one", attempts: 1}]} = recaps(c, {:claim, 5, ["claude"]})
+    assert {:ok, []} = recaps(c, {:claim, 5, %{agents: ["codex"], asked: []}})
+
+    assert {:ok, [%{native_id: "one", attempts: 1}]} =
+             recaps(c, {:claim, 5, %{agents: ["claude"], asked: []}})
+  end
+
+  # The hold is a time of day, and an ask lasts longer than that on a computer
+  # that slept meanwhile.
+  test "a session still asked is left as it is, however late it is", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    at(c, 400)
+    assert {:ok, :retry} = recaps(c, {:failed, job})
+    [second] = jobs(c, 400 + @retry)
+    at(c, 50_000)
+    left = %{agents: [], asked: [second.task_id]}
+    assert {:ok, []} = recaps(c, {:claim, 5, left})
+    assert {:ok, :given_up} = recaps(c, {:failed, second})
   end
 
   test "a turn that ends while its session is asked is asked for too", c do

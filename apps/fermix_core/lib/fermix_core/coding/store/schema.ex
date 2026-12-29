@@ -601,6 +601,14 @@ defmodule FermixCore.Coding.Store.Schema do
   end
 
   @doc """
+  Until when a session is asked for no recap, whatever it is owed, in seconds:
+  one is asked now, or its last ask ran out of time (`Store.Recaps`). NULL, or a
+  time gone by, holds nothing back.
+  """
+  @spec held_recaps() :: String.t()
+  def held_recaps, do: "ALTER TABLE coding_recaps ADD COLUMN not_before INTEGER;"
+
+  @doc """
   When another app's work in a Codex session was seen to end, in seconds: Codex
   says that a turn is over, so what it wrote by then is no sign of work
   (`Pages.written/0`). NULL until it was seen.

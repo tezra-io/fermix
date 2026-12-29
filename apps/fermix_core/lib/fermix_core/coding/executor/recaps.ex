@@ -86,7 +86,8 @@ defmodule FermixCore.Coding.Executor.Recaps do
 
   defp look(%{look: nil, jobs: jobs, opts: opts} = state) when map_size(jobs) < @at_once do
     free = @at_once - map_size(jobs)
-    %{ref: ref} = Task.Supervisor.async_nolink(state.tasks, fn -> due(opts, free) end)
+    asked = Map.values(jobs)
+    %{ref: ref} = Task.Supervisor.async_nolink(state.tasks, fn -> due(opts, free, asked) end)
     %{state | look: ref}
   end
 
@@ -114,11 +115,11 @@ defmodule FermixCore.Coding.Executor.Recaps do
     %{state | jobs: Map.put(state.jobs, ref, job.task_id)}
   end
 
-  defp due(opts, free) do
+  defp due(opts, free, asked) do
     with true <- Keyword.get(opts, :enabled?, &Config.enabled?/0).(),
          {:ok, unable} <- store(opts, {:recaps, :unable}) do
-      except = for {agent, cli} <- unable, cli(agent, opts) == cli, do: agent
-      store(opts, {:recaps, {:claim, free, except}})
+      agents = for {agent, cli} <- unable, cli(agent, opts) == cli, do: agent
+      store(opts, {:recaps, {:claim, free, %{agents: agents, asked: asked}}})
     else
       false -> {:ok, []}
       {:error, reason} -> {:error, reason}
@@ -194,7 +195,8 @@ defmodule FermixCore.Coding.Executor.Recaps do
 
   defp kept({:error, reason}, job, opts) do
     Logger.info("No recap of coding session #{job.task_id} yet: #{inspect(reason)}")
-    settled({:failed, job}, reason, job, opts)
+    came = if reason == :recap_timeout, do: :timed_out, else: :failed
+    settled({came, job}, reason, job, opts)
   end
 
   defp settled(op, why, job, opts) do

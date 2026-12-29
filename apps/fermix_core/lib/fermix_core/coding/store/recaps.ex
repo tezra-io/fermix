@@ -16,7 +16,11 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   An ask is counted as it is handed out (`{:claim, ...}`), so one the engine
   never heard back from is a try like any other. The second is the last until
-  the session's next turn, however it ended.
+  the session's next turn, however it ended. While one is out the session is
+  handed out to no other, though a turn of it ends meanwhile, and one that ran
+  out of time leaves it alone for hours, whatever turns it has (`not_before`).
+  Why it ran out of time is not known: a slow line, once, costs a session those
+  hours just as an answer too long does.
 
   A CLI that can't give recaps is noted with its agent's sources, by what tells
   it from the CLI an update brings.
@@ -29,6 +33,12 @@ defmodule FermixCore.Coding.Store.Recaps do
   # that comes after them pays for reading all of it again.
   @quiet_s 240
   @retry_s 300
+  # How long an ask may take, its CLI's start and end with it. One that is not
+  # heard back from by then is lost.
+  @asking_s 900
+  # A session that ran out of time, for whatever reason, may do so again, and each
+  # ask is paid for: at most four a day.
+  @rest_s 21_600
   # The furthest the time the home has of a session at work falls behind.
   @told_s 300
   @tries 2
@@ -66,6 +76,10 @@ defmodule FermixCore.Coding.Store.Recaps do
   @asked_at "CASE WHEN h.native_id IS NOT NULL THEN ?2+#{@quiet_s} END"
 
   @one "FROM coding_recaps WHERE task_id=?"
+
+  @doc "How long an ask may take, in seconds, before its session can be handed out again."
+  @spec asking_s() :: pos_integer()
+  def asking_s, do: @asking_s
 
   @doc "The most projects one `{:projects, ...}` names."
   @spec max_projects() :: pos_integer()
@@ -177,12 +191,17 @@ defmodule FermixCore.Coding.Store.Recaps do
     DB.in_transaction(conn, fn -> projects(conn, s, Jason.encode!(drops), now) end)
   end
 
-  def execute(conn, {:claim, limit}, now), do: execute(conn, {:claim, limit, []}, now)
+  def execute(conn, {:claim, limit}, now),
+    do: execute(conn, {:claim, limit, %{agents: [], asked: []}}, now)
 
-  # The sessions of the agents `except` names stay owed.
-  def execute(conn, {:claim, limit, except}, now)
-      when limit in 1..10 and is_list(except) and is_integer(now),
-      do: DB.in_transaction(conn, fn -> claim(conn, limit, Jason.encode!(except), now) end)
+  # What stays as it is: the sessions of these `agents`, and those still `asked`.
+  # Their hold is a time of day, which goes on while a computer sleeps, and an
+  # ask's own time does not.
+  def execute(conn, {:claim, limit, %{agents: agents, asked: asked}}, now)
+      when limit in 1..10 and is_list(agents) and is_list(asked) and is_integer(now) do
+    left = Enum.map([agents, asked], &Jason.encode!/1)
+    DB.in_transaction(conn, fn -> claim(conn, limit, left, now) end)
+  end
 
   # The agents whose CLI can't give a recap, each with that CLI.
   def execute(conn, :unable, _now) do
@@ -201,33 +220,18 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   # The session was not asked, for a reason that says nothing of it, such as
   # its agent still at work in its own terminal: the try is given back.
-  def execute(conn, {:later, job}, now) when is_map(job) and is_integer(now) do
-    sql = """
-    UPDATE coding_recaps SET due=?3,attempts=attempts-1
-    WHERE task_id=?1 AND turn_at=?2 AND due IS NOT NULL
-    """
+  def execute(conn, {:later, job}, now) when is_map(job) and is_integer(now),
+    do: over(conn, job, nil, fn -> later(conn, job, now + @retry_s) end)
 
-    with {:ok, n} <- DB.execute_changes(conn, sql, [job.task_id, job.turn_at, now + @retry_s]),
-         do: {:ok, if(n == 1, do: :waiting, else: :moved)}
-  end
+  def execute(conn, {:failed, job}, now) when is_map(job) and is_integer(now),
+    do: over(conn, job, nil, fn -> failed(conn, job, now + @retry_s) end)
 
-  def execute(conn, {:failed, job}, now) when is_map(job) and is_integer(now) do
-    sql = """
-    UPDATE coding_recaps SET due=CASE WHEN attempts<#{@tries} THEN ?3 END
-    WHERE task_id=?1 AND turn_at=?2 AND due IS NOT NULL RETURNING due
-    """
-
-    case DB.query_all(conn, sql, [job.task_id, job.turn_at, now + @retry_s]) do
-      {:ok, [[nil]]} -> {:ok, :given_up}
-      {:ok, [[_due]]} -> {:ok, :retry}
-      {:ok, []} -> {:ok, :moved}
-      {:error, reason} -> {:error, reason}
-    end
-  end
+  def execute(conn, {:timed_out, job}, now) when is_map(job) and is_integer(now),
+    do: over(conn, job, now + @rest_s, fn -> failed(conn, job, now + @rest_s) end)
 
   def execute(conn, {:answered, job, %{text: text} = answer}, now)
       when is_map(job) and is_binary(text) and is_integer(now),
-      do: DB.in_transaction(conn, fn -> answered(conn, job, answer, now) end)
+      do: over(conn, job, nil, fn -> answered(conn, job, answer, now) end)
 
   def execute(_conn, _op, _now), do: {:error, :invalid_recap}
 
@@ -259,11 +263,15 @@ defmodule FermixCore.Coding.Store.Recaps do
          do: {:ok, :kept}
   end
 
-  # Those last used come first, and never one a turn of Fermix's runs in. One
-  # whose last try nobody reported on is asked no more: it may have been
-  # answered, and paid for, each time.
-  defp claim(conn, limit, except, now) do
-    lost = "UPDATE coding_recaps SET due=NULL WHERE due<=? AND attempts>=#{@tries}"
+  # Those last used come first, and never one a turn of Fermix's runs in, nor one
+  # held back. One whose last try nobody reported on is asked no more: it may have
+  # been answered, and paid for, each time.
+  defp claim(conn, limit, [_agents, asked] = left, now) do
+    lost = """
+    UPDATE coding_recaps SET due=NULL
+    WHERE due<=?1 AND attempts>=#{@tries} AND COALESCE(not_before,0)<=?1
+      AND task_id NOT IN (SELECT value FROM json_each(?2))
+    """
 
     sql = """
     SELECT t.task_id,t.home,t.owner,h.vendor,h.native_id,h.source_path,r.root,t.worktree_root,
@@ -271,13 +279,15 @@ defmodule FermixCore.Coding.Store.Recaps do
         AND v.thread_id=h.thread_id ORDER BY v.seq DESC LIMIT 1),h.model),
       h.holder,c.turn_at,c.outcome,c.attempts+1,?1-c.turn_at,c.last
     #{@asked} JOIN coding_recaps c ON c.task_id=t.task_id
-    WHERE c.due<=?1 AND h.vendor NOT IN (SELECT value FROM json_each(?3))
+    WHERE c.due<=?1 AND COALESCE(c.not_before,0)<=?1
+      AND h.vendor NOT IN (SELECT value FROM json_each(?3))
+      AND c.task_id NOT IN (SELECT value FROM json_each(?4))
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)
     ORDER BY c.turn_at DESC,t.task_id LIMIT ?2
     """
 
-    with :ok <- DB.execute(conn, lost, [now]),
-         {:ok, rows} <- DB.query_all(conn, sql, [now, limit, except]),
+    with :ok <- DB.execute(conn, lost, [now, asked]),
+         {:ok, rows} <- DB.query_all(conn, sql, [now, limit | left]),
          jobs = Enum.map(rows, &job/1),
          :ok <- count(conn, Enum.map(jobs, & &1.task_id), now),
          do: {:ok, jobs}
@@ -293,11 +303,45 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   defp count(conn, ids, now) do
     sql = """
-    UPDATE coding_recaps SET attempts=attempts+1,due=?1
+    UPDATE coding_recaps SET attempts=attempts+1,not_before=?1
     WHERE task_id IN (SELECT value FROM json_each(?2))
     """
 
-    DB.execute(conn, sql, [now + @retry_s, Jason.encode!(ids)])
+    DB.execute(conn, sql, [now + @asking_s, Jason.encode!(ids)])
+  end
+
+  # An ask came back, whatever turns its session had meanwhile: the session is
+  # held back `until` then, or no more, and `fun` keeps what came of the ask.
+  defp over(conn, job, until, fun) do
+    sql = "UPDATE coding_recaps SET not_before=?2 WHERE task_id=?1"
+
+    DB.in_transaction(conn, fn ->
+      with :ok <- DB.execute(conn, sql, [job.task_id, until]), do: fun.()
+    end)
+  end
+
+  defp later(conn, job, due) do
+    sql = """
+    UPDATE coding_recaps SET due=?3,attempts=attempts-1
+    WHERE task_id=?1 AND turn_at=?2 AND due IS NOT NULL
+    """
+
+    with {:ok, n} <- DB.execute_changes(conn, sql, [job.task_id, job.turn_at, due]),
+         do: {:ok, if(n == 1, do: :waiting, else: :moved)}
+  end
+
+  defp failed(conn, job, due) do
+    sql = """
+    UPDATE coding_recaps SET due=CASE WHEN attempts<#{@tries} THEN ?3 END
+    WHERE task_id=?1 AND turn_at=?2 AND due IS NOT NULL RETURNING due
+    """
+
+    case DB.query_all(conn, sql, [job.task_id, job.turn_at, due]) do
+      {:ok, [[nil]]} -> {:ok, :given_up}
+      {:ok, [[_due]]} -> {:ok, :retry}
+      {:ok, []} -> {:ok, :moved}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp answered(conn, job, answer, now) do
