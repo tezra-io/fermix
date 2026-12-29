@@ -1019,6 +1019,23 @@ defmodule FermixCore.Management.PluginsTest do
                "The download did not match the signature it was published with."
     end
 
+    # A check that never ran says nothing about the download, so it must not
+    # read as one that failed.
+    test "a signature that could not be checked is not called a wrong one" do
+      for {reason, sentence} <- [
+            {:cosign_not_installed,
+             "Fermix could not check the download's signature: it needs `cosign` for that, " <>
+               "and it is not on the daemon's PATH."},
+            {{:cosign_timeout, 30_000},
+             "Fermix could not check the download's signature in time. Try again."}
+          ] do
+        install = fn _name, _opts -> {:error, {:verification_failed, reason}} end
+
+        assert {:ok, view} = Plugins.install_start("notion", jobs: jobs(), install: install)
+        assert await(view, jobs())["failure"]["sentence"] == sentence
+      end
+    end
+
     # M85 §04: Fermix keeps the checklist name for its own list tools.
     test "a plugin named for the list tools is refused in the registry's own sentence" do
       install = fn _name, _opts -> {:error, {:reserved_name, "checklist_pro"}} end

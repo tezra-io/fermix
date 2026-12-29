@@ -233,6 +233,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could be named in Fermix's settings and not be in the keychain. Settings
   called it present, and Fermix sent the service a placeholder in its place. The
   plugin now says what it waits for, and the other sign-ins are untouched.
+- **A plugin download that could not be checked is no longer called a wrong
+  one.** On a computer without `cosign`, the program that checks signatures,
+  Settings said that the download did not match its signature. It now says what
+  is missing. The Mac app and the Linux packages bring `cosign` with them.
 - **GitHub, Notion and X can be disconnected again.** A sign-in that carries no
   email address showed no **Disconnect** in Settings.
 - **A provider sign-in that renews itself no longer reads Reconnect needed.**

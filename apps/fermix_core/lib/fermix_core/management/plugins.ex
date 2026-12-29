@@ -567,6 +567,14 @@ defmodule FermixCore.Management.Plugins do
   defp install_sentence({:host_runtime_failed, kind, path, _reason}),
     do: "It needs #{kind}, and the one at `#{path}` failed its version check."
 
+  defp install_sentence({:verification_failed, :cosign_not_installed}) do
+    "Fermix could not check the download's signature: it needs `cosign` for that, " <>
+      "and it is not on the daemon's PATH."
+  end
+
+  defp install_sentence({:verification_failed, {:cosign_timeout, _ms}}),
+    do: "Fermix could not check the download's signature in time. Try again."
+
   defp install_sentence({:verification_failed, _reason}),
     do: "The download did not match the signature it was published with."
 
