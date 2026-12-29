@@ -156,6 +156,16 @@ defmodule FermixCore.Harness.Config do
     end
   end
 
+  @doc """
+  The block of a home that is not set up yet (it has no `config.toml`): chat and
+  jobs may start coding agents (`approved?/1`), by the owner's decision of
+  2026-12-29. The setup page and the apps show it so, and the home's first save
+  writes it into its machine file, so a later change of this default changes no home
+  that was set up before.
+  """
+  @spec new_home() :: t()
+  def new_home, do: [approved: true]
+
   @doc "The home's keys of a block (`normalize/1`'s shape), as `config.toml` holds them."
   @spec home_keyword(t()) :: t()
   def home_keyword(block) when is_list(block), do: Keyword.drop(block, @machine_keys)
@@ -214,8 +224,9 @@ defmodule FermixCore.Harness.Config do
   Owner consent to launch coding agents on this machine (the first-use gate,
   owner decision 2026-07-21; a setup decision since design §23.3). Independent of
   `enabled?/1`: `enabled` says the feature exists, `approved` says the owner has
-  consented on this host. Defaults `false` — until it is set (Setup → Coding
-  Agents, or this config key) the run tools neither advertise nor execute.
+  consented on this host. A new home starts with it set (`new_home/0`). Where a
+  settings file is and says nothing it is `false`, and until it is set (Setup →
+  Coding Harnesses, or this config key) the run tools neither advertise nor execute.
   """
   @spec approved?(t()) :: boolean()
   def approved?(config \\ Application.get_env(:fermix_core, :harness, [])) do

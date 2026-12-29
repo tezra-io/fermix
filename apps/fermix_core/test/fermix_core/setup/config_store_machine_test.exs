@@ -1004,6 +1004,40 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
                {:ok, "true"}
     end
 
+    # The owner's decision of 2026-12-29: on in a new home, and never turned on by
+    # an update in one that was set up before.
+    test "a new home has the approval on, and its first save writes it down", ctx do
+      assert loaded_harness() == [approved: true]
+      assert {:ok, new} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(new)
+
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, "fermix_core.harness", "approved") == {:ok, "true"}
+      refute File.read!(Path.join(ctx.home, "config.toml")) =~ "approved"
+      assert loaded_harness()[:approved] == true
+    end
+
+    test "a home set up before it, whose files say nothing of the approval, has it off", ctx do
+      File.write!(Path.join(ctx.home, "config.toml"), "[fermix_core.agent]\nname = \"Orchard\"\n")
+      refute HarnessConfig.approved?(loaded_harness())
+      assert {:ok, old} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(old)
+
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, "fermix_core.harness", "approved") == {:ok, "false"}
+    end
+
+    # A switch of this computer's is written alone, also before the first save.
+    test "a switch that is written before a new home's first save leaves the approval on", ctx do
+      pairs = [{"enabled", "true"}]
+      assert :ok = ConfigStore.put_machine_table(ctx.home, "fermix_core.computer_history", pairs)
+      refute File.exists?(Path.join(ctx.home, "config.toml"))
+      assert HarnessConfig.approved?(loaded_harness())
+
+      File.write!(MachineFile.path(ctx.home), "[fermix_core.harness]\napproved = false\n")
+      refute HarnessConfig.approved?(loaded_harness())
+    end
+
     # The marker: a save writes the approval even when it is off.
     test "a save with no approval writes it off, and it loads off", ctx do
       snapshot = %{

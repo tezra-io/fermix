@@ -158,8 +158,8 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
 
   defp about({_machine, here}) do
     "When Claude Code asks for approval in a terminal on #{here}, your Fermix apps show " <>
-      "the request too, and you can answer it there. Turning this on installs a plugin " <>
-      "in Claude Code."
+      "the request too, and you can answer it there. Fermix installs a plugin in " <>
+      "Claude Code for this."
   end
 
   # --- how it stands ----------------------------------------------------------------
@@ -179,9 +179,15 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
   defp said(%{failed: {:turn_on, reason}}, place), do: led(@not_on, why(reason, place))
   defp said(%{failed: {:turn_off, reason}}, place), do: led(@not_off, why(reason, place))
   defp said(%{state: {:off, note}}, place), do: noted(note, place)
+  defp said(%{state: {:waiting, :cli_unavailable}}, place), do: waits(place)
   defp said(%{}, _place), do: nil
 
   defp led(first, {text, advice, words}), do: {first <> " " <> text, advice, words}
+
+  defp waits(place) do
+    {text, nil, nil} = why(:cli_unavailable, place)
+    {text, "This works once Fermix finds it.", nil}
+  end
 
   @spec noted(ClaudeTerminalSwitch.note(), place()) :: saying()
   defp noted({:gone, :disabled}, _place) do
@@ -197,6 +203,11 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
   defp noted({:gone, :elsewhere}, {_machine, here}) do
     {"This went off because another Fermix home on #{here} took the plugin over.",
      "Turn this on to take it back.", nil}
+  end
+
+  defp noted({:taken, :elsewhere}, {_machine, here}) do
+    {"This is off because another Fermix home on #{here} has the plugin.",
+     "Turn this on to take it over.", nil}
   end
 
   defp noted({:left, {:command_failed, %{words: words}}}, _place), do: left(words)
@@ -285,7 +296,8 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
   defp sayings(place) do
     turning = for turn <- [:turning_on, :turning_off], do: said(%{state: {:busy, turn}}, place)
     gone = for how <- [:disabled, :absent, :elsewhere], do: noted({:gone, how}, place)
-    turning ++ gone ++ [left(nil)] ++ Enum.map(reasons(), &why(&1, place))
+    off = gone ++ [noted({:taken, :elsewhere}, place), left(nil)]
+    turning ++ off ++ [waits(place)] ++ Enum.map(reasons(), &why(&1, place))
   end
 
   defp reasons do

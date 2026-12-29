@@ -10,6 +10,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   the way there. Where that fails it stays, its script silent without a door, and
   Claude Code's words are logged, or answered by `turn_off/0`.
 
+  It is on by default: where neither on nor off is stored, a look turns it on once
+  the home is set up and Claude Code is on this computer, and stores that
+  (`ClaudeTerminalSteps.look/1`). Until then it waits, and looks again once a
+  minute. So it comes in a release alone (`@compiled_env`), whose homes are people's:
+  a development or an evaluation home would put its own plugin into the account's
+  Claude Code. Nor on a computer whose home is on its server: no app of the home is
+  shown what is asked there.
+
   What is stored is `machine.toml`'s to say and is read there each time. No other
   writer of the settings changes it (`Setup.ConfigStore.save_snapshot/2`).
 
@@ -21,7 +29,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   that a deadline, or a defect, cut off undoes nothing: it is said not to work, and
   the next look brings it in line.
 
-  Nothing looks by itself. A door that ends is told of here, and opened again by
+  Nothing else looks by itself. A door that ends is told of here, and opened again by
   the next look or turn; one that lives and cannot listen tries again by itself.
   An engine that ends while it turns it on undoes nothing: the plugin may stay,
   and its script finds no door and leaves the terminal to ask.
@@ -35,7 +43,10 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   alias FermixCore.Coding.Executor.ClaudeTerminalPlugin
   alias FermixCore.Coding.Executor.ClaudeTerminalSteps
   alias FermixCore.Coding.Telemetry
+  alias FermixCore.Home.Role
   alias FermixCore.Setup.ConfigStore
+
+  @compiled_env Mix.env()
 
   # What a turn or a look may take. The longest is a turn that fails at its end
   # and is undone: six commands of Claude Code's, 42 s each with what the worker
@@ -48,6 +59,9 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   # How long after one look the next may run that `glance/0` lets run: a row is
   # drawn as often as an app likes, and a look starts Claude Code.
   @between_looks_ms 10_000
+  # How long after a look that found it waiting the next one runs. It reads a file
+  # and looks for a program, and starts none.
+  @waits_ms 60_000
 
   @typedoc """
   Why it does not work: the door cannot listen or has ended, the plugin is not as
@@ -67,16 +81,28 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   What there is to say of it being off, until the next turn or the engine's next
   start. Either it went off by itself: Claude Code had the plugin turned off, no
   longer had it, or had another Fermix home's. Or Claude Code did not take the
-  plugin out, and may still have it: why, with its words.
+  plugin out, and may still have it: why, with its words. Or it did not come on by
+  itself: another Fermix home has the plugin (`:taken`).
   """
-  @type note :: {:gone, :disabled | :absent | :elsewhere} | {:left, reason()}
+  @type note ::
+          {:gone, :disabled | :absent | :elsewhere} | {:left, reason()} | {:taken, :elsewhere}
 
-  @type standing :: :off | {:off, note()} | :on | {:not_working, reason()}
+  @typedoc """
+  `:waiting` is on, as nobody turned it off, and not there yet: the home is not set
+  up, or Claude Code is not on this computer.
+  """
+  @type standing ::
+          :off
+          | {:off, note()}
+          | :on
+          | {:waiting, :not_set_up | :cli_unavailable}
+          | {:not_working, reason()}
   @type state :: standing() | {:busy, :turning_on | :turning_off | :checking}
 
   @typedoc """
   What a row says of it. `on?` is where it stands: where a turn that runs or waits
-  is going, else what is stored. `state` is that turn, or how it stood when it was
+  is going, else what is stored, and on where nothing is and it comes by itself.
+  `state` is that turn, or how it stood when it was
   last looked at: of the looks only the first that this process takes is said, as
   nothing is held before it. `failed` is why the last turn failed, for one whose
   asker did not wait for it, until the next turn or until a look finds it to stand
@@ -162,8 +188,13 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   @impl true
   def init(opts) do
+    opts =
+      opts
+      |> Keyword.put_new_lazy(:fermix_home, &ConfigStore.fermix_home/0)
+      |> Keyword.put_new_lazy(:by_default?, &by_default?/0)
+
     state = %{
-      opts: Keyword.put_new_lazy(opts, :fermix_home, &ConfigStore.fermix_home/0),
+      opts: opts,
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
       now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
       standing: :off,
@@ -175,11 +206,16 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
       looked: nil,
       # The door, and the watch on it while no work runs.
       door: nil,
+      # What the next look of one that waits is asked for with, else nil.
+      again: nil,
       job: nil
     }
 
     {:ok, state, {:continue, :start}}
   end
+
+  defp by_default?,
+    do: @compiled_env == :prod and not match?(%{role: :device}, Role.booted())
 
   @impl true
   def handle_continue(:start, state), do: {:noreply, look(state)}
@@ -231,17 +267,22 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   def handle_info({:DOWN, ref, :process, _, reason}, %{door: {_door, ref}} = state),
     do: {:noreply, stand(%{state | door: nil}, {:not_working, {:door, {:ended, reason}}})}
 
+  # Another look or turn that ran meanwhile has said when the next is due, if any.
+  def handle_info({:again, token}, %{again: token, job: nil} = state),
+    do: {:noreply, look(state)}
+
   def handle_info(_other, state), do: {:noreply, state}
 
   # How it stands where a look has no work, else nil: it was off, and is stored so
   # or in a file that cannot be read now, and is off again once that can be. So
-  # Claude Code is asked nothing on a computer whose owner never turned it on.
+  # Claude Code is asked nothing on a computer whose owner turned it off, nor where
+  # it does not come by itself and was never turned on.
   defp at_rest(%{settled: nil}), do: nil
 
   defp at_rest(%{settled: off, opts: opts}) do
     case ClaudeTerminalSteps.stored(opts) do
-      {:ok, true} -> nil
       {:ok, false} -> off
+      {:ok, _on_or_unset} -> nil
       {:error, reason} -> {:not_working, reason}
     end
   end
@@ -264,7 +305,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
     end
   end
 
-  # Before the first look has ended nothing is held but that on is stored, which
+  # Before the first look has ended nothing is held but that off is not stored, which
   # is why it runs: a home whose switch is off has no look to wait for.
   defp held(%{looked: nil} = state),
     do: %{on?: stored_on?(state), state: {:busy, :checking}, failed: nil}
@@ -273,13 +314,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   # One that does not work may be on or off.
   defp on?(%{standing: {:not_working, _reason}} = state), do: stored_on?(state)
+  defp on?(%{standing: {:waiting, _for}}), do: true
   defp on?(state), do: state.standing == :on
 
   # The file says which, and where it says nothing it is as it was when the file
   # last did.
   defp stored_on?(state) do
     case ClaudeTerminalSteps.stored(state.opts) do
-      {:ok, on?} -> on?
+      {:ok, stored} -> stored != false
       {:error, _reason} -> state.settled == nil
     end
   end
@@ -310,7 +352,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
     token = make_ref()
     _timer = state.schedule.({:overdue, token}, @deadline_ms)
     job = %{asked: asked, task: task, token: token, from: from, waiting: [], next: nil}
-    %{state | job: job, failed: if(asked == :look, do: state.failed)}
+    %{state | job: job, again: nil, failed: if(asked == :look, do: state.failed)}
   end
 
   # What was refused changed nothing, and its door is watched again.
@@ -326,8 +368,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
     watched = if door, do: {door, Process.monitor(door)}
     failed = failed(job.asked, answer, standing, state)
     over = %{state | job: nil, door: watched, failed: failed, looked: state.now.()}
-    state = stand(over, standing)
-    if job.from, do: GenServer.reply(job.from, answer)
+    state = over |> stand(standing) |> wait()
+    if job.from, do: GenServer.reply(job.from, if(job.asked == :look, do: standing, else: answer))
     Enum.each(job.waiting, &GenServer.reply(&1, standing))
 
     case job.next do
@@ -361,12 +403,24 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
     finish({standing, answer, nil}, state)
   end
 
+  defp wait(%{standing: {:waiting, _for}} = state) do
+    token = make_ref()
+    _timer = state.schedule.({:again, token}, @waits_ms)
+    %{state | again: token}
+  end
+
+  defp wait(state), do: state
+
   defp stand(%{standing: standing} = state, standing), do: state
 
   defp stand(state, standing) do
-    unless off?(state.standing) and off?(standing), do: say(standing)
+    unless quiet?(state.standing) and quiet?(standing), do: say(standing)
     %{state | standing: standing}
   end
+
+  # Nothing is asked of Fermix, and nothing was meant to be yet.
+  defp quiet?({:waiting, _for}), do: true
+  defp quiet?(standing), do: off?(standing)
 
   defp say(:on),
     do: Logger.info("A Claude Code session in a terminal can ask Fermix for an approval")
@@ -380,7 +434,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   defp say(_off),
     do: Logger.info("A Claude Code session in a terminal no longer asks Fermix for an approval")
 
-  # Of a look, only that it turned it off by itself: nothing else moves the switch.
+  # Of a look, only that it turned it on or off by itself: nothing else moves the
+  # switch.
+  defp count(:look, {:on, :by_default, _door}),
+    do: Telemetry.terminal_switch(:look, :on, :by_default)
+
   defp count(:look, {{:off, {:gone, how}}, _answer, _door}),
     do: Telemetry.terminal_switch(:look, :off, how)
 

@@ -396,9 +396,10 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       turned_on(ctx)
       :ok = stop_supervised(ClaudeTerminalSupervisor)
       refute File.exists?(ctx.socket)
-      # A file that had no table for it has the approval too, as every one that has.
+      # A file that had no table for it has the approval too, as every one that has,
+      # and as this engine has it.
       machine = File.read!(MachineFile.path(ctx.home))
-      assert ConfigText.value(machine, @table, "approved") == {:ok, "false"}
+      assert ConfigText.value(machine, @table, "approved") == {:ok, "true"}
       start(ctx)
       assert ClaudeTerminalSwitch.refresh() == :on
       assert asked(ctx) == "{}"
@@ -660,6 +661,142 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       assert ClaudeTerminalSwitch.refresh() == :off
       assert off_and_shut?(ctx)
       assert calls(ctx) == [add(ctx), @look, @remove]
+    end
+  end
+
+  # A release's engine, in a home somebody set up: `setup` writes config.toml.
+  defp by_default(ctx, opts \\ []) do
+    File.write!(Path.join(ctx.home, "config.toml"), "")
+    start(ctx, [by_default?: true] ++ opts)
+  end
+
+  # What asks for the next look of one that waits: of all that was scheduled, the last.
+  defp next_look(last \\ nil) do
+    receive do
+      {:scheduled, {:again, _token} = again, 60_000} -> next_look(again)
+      {:scheduled, {:overdue, _token}, _ms} -> next_look(last)
+    after
+      0 -> last
+    end
+  end
+
+  # Whether the switch began to look when it was told that.
+  defp looks?(message) do
+    send(ClaudeTerminalSwitch, message)
+    _heard = ClaudeTerminalSwitch.state()
+
+    receive do
+      {:scheduled, {:overdue, _token}, _ms} -> true
+    after
+      0 -> false
+    end
+  end
+
+  describe "by itself, where nobody turned them on or off" do
+    test "they come on once, with all that a turn does", ctx do
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert asked(ctx) == "{}"
+      assert stored(ctx) == {:ok, "true"}
+      assert calls(ctx) -- [@look, @look, @look, @look] == [add(ctx) | @installs]
+      # What the owner then does in Claude Code counts, in the next engine too.
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      lists(ctx, [])
+      start(ctx, by_default?: true)
+      assert ClaudeTerminalSwitch.refresh() == {:off, {:gone, :absent}}
+      assert stored(ctx) == {:ok, "false"}
+      assert ClaudeTerminalSwitch.refresh() == {:off, {:gone, :absent}}
+      assert Enum.count(calls(ctx), &(&1 == add(ctx))) == 1
+    end
+
+    test "they stay off where the owner turned them off", ctx do
+      store(ctx, false)
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert ClaudeTerminalSwitch.shown() == %{on?: false, state: :off, failed: nil}
+      assert calls(ctx) == []
+    end
+
+    test "they wait for a home that is set up, and for Claude Code", ctx do
+      start(ctx, by_default?: true)
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :not_set_up}
+      waits = %{on?: true, state: {:waiting, :not_set_up}, failed: nil}
+      assert ClaudeTerminalSwitch.shown() == waits
+      refute File.exists?(MachineFile.path(ctx.home))
+      File.write!(Path.join(ctx.home, "config.toml"), "")
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      first = next_look()
+      assert looks?(first)
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :cli_unavailable}
+      second = next_look()
+      # Of the looks so far only the last said when the next one is due.
+      refute looks?(first)
+      assert calls(ctx) == []
+      refute File.exists?(ctx.socket)
+      File.rename!(ctx.claude <> "-away", ctx.claude)
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      assert looks?(second)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert stored(ctx) == {:ok, "true"}
+      # Nothing is waited for any more.
+      assert next_look() == nil
+      refute looks?(second)
+    end
+
+    test "they can be turned off while they wait, which is stored", ctx do
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :cli_unavailable}
+      assert {:ok, {:left, :cli_unavailable}} = ClaudeTerminalSwitch.turn_off()
+      assert stored(ctx) == {:ok, "false"}
+      File.rename!(ctx.claude <> "-away", ctx.claude)
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert calls(ctx) == []
+    end
+
+    test "they leave another home its plugin, and store nothing", ctx do
+      lists(ctx, [elsewhere(ctx)])
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == {:off, {:taken, :elsewhere}}
+      assert %{on?: false, failed: nil} = ClaudeTerminalSwitch.shown()
+      assert stored(ctx) == :absent
+      assert Enum.uniq(calls(ctx)) == [@look]
+      refute File.exists?(ctx.socket)
+    end
+
+    test "they leave nothing behind where they do not work, and are tried again", ctx do
+      lists(ctx, [])
+      ClaudePluginCli.answers(ctx.user, "install", 1, %{message: "Not allowed here."})
+      by_default(ctx)
+      looked = ClaudeTerminalSwitch.refresh()
+      assert {:not_working, {:command_failed, %{words: "Not allowed here."}}} = looked
+      assert %{on?: true, state: ^looked} = ClaudeTerminalSwitch.shown()
+      assert @remove in calls(ctx)
+      refute File.exists?(ctx.socket)
+      assert stored(ctx) == :absent
+      ClaudePluginCli.answers(ctx.user, "install", 0, %{})
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      assert ClaudeTerminalSwitch.refresh() == :on
+    end
+
+    test "they are stored beside the approval this engine has", ctx do
+      Application.put_env(:fermix_core, :harness, [])
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, @table, "approved") == {:ok, "false"}
+    end
+
+    test "they do not come outside a release, which this build is", ctx do
+      File.write!(Path.join(ctx.home, "config.toml"), "")
+      start(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert calls(ctx) == []
     end
   end
 
@@ -1510,6 +1647,15 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       change_outside(ctx)
       assert {:error, {:not_saved, {:external_change, _}}} = ClaudeTerminalSwitch.turn_off()
       assert points() == point(:turn_off, :refused, :not_saved)
+    end
+
+    test "is one for the look that turned them on by itself, and none for the next", ctx do
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert points() == point(:look, :on, :by_default)
     end
 
     test "is none for a look, but for one that turned them off by itself", ctx do

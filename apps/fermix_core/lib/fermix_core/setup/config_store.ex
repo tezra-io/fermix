@@ -286,6 +286,7 @@ defmodule FermixCore.Setup.ConfigStore do
     :ok = BrowserConfig.machine_file!(get_in(machine, ["fermix_core", "browser"]))
     document = MachineFile.join(home, machine)
     {snapshot, retired} = normalize_document(document)
+    snapshot = if config == :absent, do: with_new_home(snapshot), else: snapshot
     {snapshot, machine_retired} = with_machine_history(snapshot, machine)
     newer = Enum.reject([home_newer, machine_newer], &is_nil/1)
     machine_retired = machine_retired ++ HarnessConfig.retired_notices(harness)
@@ -293,6 +294,13 @@ defmodule FermixCore.Setup.ConfigStore do
 
     with {:ok, checked} <- platform_checked(snapshot, opts),
          do: {:ok, checked, Enum.uniq(retired)}
+  end
+
+  # A home without a config.toml is not set up yet, also where a switch of this
+  # computer's was written alone already (`put_machine_table/4`).
+  defp with_new_home(snapshot) do
+    harness = Keyword.merge(HarnessConfig.new_home(), core_section(snapshot, :harness))
+    put_core(snapshot, :harness, harness)
   end
 
   # The machine file's own `[fermix_core.computer_history]` (M97 §4): its keys
@@ -1604,6 +1612,8 @@ defmodule FermixCore.Setup.ConfigStore do
     end
   end
 
+  # Chat and jobs may start coding agents in a home nobody set up yet, and its first
+  # save writes that down (`Harness.Config.new_home/0`).
   defp empty_runtime_config do
     %{
       fermix_core: [
@@ -1614,7 +1624,7 @@ defmodule FermixCore.Setup.ConfigStore do
         routing: [],
         compaction: [],
         network: [],
-        harness: [],
+        harness: HarnessConfig.new_home(),
         browser: [],
         skill_curation: [],
         open_loops: [],

@@ -1897,10 +1897,11 @@ defmodule FermixCore.Setup.Wizard do
     end
   end
 
-  # `[fermix_core.harness] approved` is the first-use consent gate (design §22).
+  # `[fermix_core.harness] approved` is the consent gate (design §22).
   # Web-only, mirroring `default_vendor`: an ABSENT answer (nil) PRESERVES the
-  # existing value; `true` grants consent, `false` clears the key back to the
-  # `false` default, which this computer's machine.toml writes (M98 D5).
+  # existing value, a new home's included (`Harness.Config.new_home/0`); `true`
+  # grants consent, `false` clears the key, which this computer's machine.toml then
+  # writes as `false` (M98 D5).
   defp put_harness_approved(snapshot, nil), do: snapshot
   defp put_harness_approved(snapshot, true), do: put_harness_key(snapshot, :approved, true)
   defp put_harness_approved(snapshot, false), do: delete_harness_key(snapshot, :approved)

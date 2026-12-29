@@ -36,13 +36,13 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
   @off %{on?: false, state: :off, failed: nil}
   @host [macos?: true, computer?: false]
   @about "When Claude Code asks for approval in a terminal on this Mac, your Fermix apps " <>
-           "show the request too, and you can answer it there. Turning this on installs " <>
-           "a plugin in Claude Code."
+           "show the request too, and you can answer it there. Fermix installs a plugin " <>
+           "in Claude Code for this."
 
   setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   describe "what the row says" do
-    test "is off on a home that never turned it on, and what turning it on does" do
+    test "is off where it is off, and what it does" do
       assert {:ok, %{"rows" => [approval, row]}} = get(terminal_requests: @off)
       assert approval["key"] == "harness_approved"
 
@@ -85,8 +85,27 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
       assert going["footer"] == "Fermix is turning this off. It can take a few minutes."
     end
 
-    test "says why it went off by itself, and that the plugin was left" do
+    # On by default, it is on from the start and says what it waits for, but for a
+    # home that is not set up yet, which has nothing to do about it.
+    test "is on where it waits for Claude Code, and says so" do
+      row = row(%{@off | on?: true, state: {:waiting, :cli_unavailable}})
+
+      assert %{
+               "value" => true,
+               "footer" =>
+                 "Claude Code is not installed on this Mac, or Fermix cannot find it. " <>
+                   "This works once Fermix finds it."
+             } = row
+
+      row = row(%{@off | on?: true, state: {:waiting, :not_set_up}})
+      assert %{"value" => true, "footer" => @about} = row
+    end
+
+    test "says why it is off by itself, and that the plugin was left" do
       for {note, sentence} <- [
+            {{:taken, :elsewhere},
+             "This is off because another Fermix home on this Mac has the plugin. " <>
+               "Turn this on to take it over."},
             {{:gone, :disabled},
              "This went off because the plugin was turned off in Claude Code. " <>
                "Turn this on to use it again."},
@@ -231,9 +250,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     left =
       for {why, words} <- whys, do: {%{@off | state: {:off, {:left, why}}}, words(why, words)}
 
-    gone = for how <- [:disabled, :absent, :elsewhere], do: {:off, {:gone, how}}
-    busy = for doing <- [:turning_on, :turning_off, :checking], do: {:busy, doing}
-    plain = for state <- [:off, :on] ++ gone ++ busy, do: {%{@off | state: state}, nil}
+    plain = for state <- plain_states(), do: {%{@off | state: state}, nil}
 
     failing =
       for {why, words} <- whys,
@@ -246,6 +263,13 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
           do: {shown, words}
 
     [{{:error, :not_running}, nil}] ++ plain ++ left ++ failing
+  end
+
+  defp plain_states do
+    gone = for how <- [:disabled, :absent, :elsewhere], do: {:off, {:gone, how}}
+    waits = for what <- [:not_set_up, :cli_unavailable], do: {:waiting, what}
+    busy = for doing <- [:turning_on, :turning_off, :checking], do: {:busy, doing}
+    [:off, :on, {:off, {:taken, :elsewhere}}] ++ gone ++ waits ++ busy
   end
 
   # Of a plugin that stays only what a command of Claude Code's said is told.
@@ -411,8 +435,8 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
 
       for values <- [
             %{@key => false},
-            %{@key => false, "harness_approved" => true},
-            %{"harness_approved" => true, @key => true}
+            %{@key => false, "harness_approved" => false},
+            %{"harness_approved" => false, @key => true}
           ],
           coding <- [%{}, %{"coding_v" => 1}] do
         params = Map.put(coding, "values", values)
@@ -424,13 +448,13 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
                }
       end
 
-      refute Config.approved?()
+      assert Config.approved?()
       refute_received {:recorded, _change}
 
-      params = %{"values" => %{"harness_approved" => true}}
+      params = %{"values" => %{"harness_approved" => false}}
       assert {:ok, %{"applied" => ["harness_approved"]}} = route("settings.apply", params, opts)
-      assert Config.approved?()
-      assert_received {:recorded, %{what: :harness_approved, value: true}}
+      refute Config.approved?()
+      assert_received {:recorded, %{what: :harness_approved, value: false}}
       assert stored(ctx) == {:ok, "true"}
       # What it held before the write was read, and that is no draw.
       assert ClaudeTerminalSwitch.state() == :on
@@ -546,7 +570,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     # Two writers, so a save that named both could land half of itself.
     test "of both switches of the section changes neither", ctx do
       start(ctx)
-      values = %{@key => true, "harness_approved" => true}
+      values = %{@key => true, "harness_approved" => false}
 
       assert Settings.apply(@section, values, @host) ==
                {:error,
@@ -554,7 +578,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
 
       assert ClaudeTerminalSwitch.state() == :off
       assert stored(ctx) == :absent
-      refute Config.approved?()
+      assert Config.approved?()
     end
 
     test "of the approval alone leaves it where it is", ctx do
@@ -563,9 +587,9 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
       assert {:ok, _saved} = save(true)
 
       assert {:ok, %{"applied" => ["harness_approved"]}} =
-               Settings.apply(@section, %{"harness_approved" => true}, @host)
+               Settings.apply(@section, %{"harness_approved" => false}, @host)
 
-      assert Config.approved?()
+      refute Config.approved?()
       assert stored(ctx) == {:ok, "true"}
       assert ClaudeTerminalSwitch.state() == :on
     end
@@ -670,7 +694,8 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     System.put_env("FERMIX_HOME", home)
     SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
-    Application.put_env(:fermix_core, :harness, [])
+    # As the boot of a home without a settings file leaves it.
+    Application.put_env(:fermix_core, :harness, Config.new_home())
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->

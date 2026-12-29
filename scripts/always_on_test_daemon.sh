@@ -25,6 +25,9 @@
 #   * Service: a move needs an engine that restarts itself, which for the
 #     standalone binary is its own launchd agent, io.tezra.fermix. `up` runs
 #     only while that label is free and never touches the Fermix app's agents.
+#   * Claude Code: a release puts a plugin for a terminal's requests into this
+#     account's Claude Code by itself, one for each profile. This home turns
+#     that off in its machine.toml, where the release knows the key.
 #   * Runtime: the binary is a Burrito wrapper that unpacks into
 #     ~/Library/Application Support/.burrito/fermix_erts-<erts>_<version> and,
 #     on every launch, deletes the unpacked runtime of any older fermix there.
@@ -53,6 +56,8 @@ readonly COSIGN_ISSUER="https://token.actions.githubusercontent.com"
 readonly COSIGN_IDENTITY_PREFIX="https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/v"
 # The first release that serves Always On; every older one refuses each step of it.
 readonly ALWAYS_ON_SINCE="0.20.0"
+# The last release without the plugin, which refuses a machine.toml that names it.
+readonly NO_CLAUDE_PLUGIN="0.22.1"
 # One probe of the web listener a second, so about a minute.
 readonly HEALTH_WAIT_ATTEMPTS=60
 readonly MANIFEST_MAX_SECONDS=60
@@ -302,6 +307,15 @@ port = $1
 CONFIG
 }
 
+render_machine() {
+  cat <<CONFIG
+# Leaves the owner's own Claude Code alone.
+[fermix_core.harness]
+approved = false
+claude_terminal_requests = false
+CONFIG
+}
+
 make_root() {
   local version="$1" port="$2" binary="$3"
   mkdir -m 700 "$ROOT"
@@ -311,6 +325,9 @@ make_root() {
   cp "$binary" "$BIN"
   chmod 755 "$BIN"
   render_config "$port" >"$HOME_DIR/config.toml"
+  if version_before "$NO_CLAUDE_PLUGIN" "$version"; then
+    render_machine >"$HOME_DIR/machine.toml"
+  fi
   printf 'version=%s\nport=%s\n' "$version" "$port" >"$STATE"
 }
 

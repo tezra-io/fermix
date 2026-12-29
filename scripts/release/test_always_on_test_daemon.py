@@ -487,6 +487,25 @@ class AlwaysOnTestDaemonTest(unittest.TestCase):
         self.assertEqual(self.log("open"), "http://127.0.0.1:4740/setup?t=launch-token\n")
         self.assertIn("Web setup (opened in your browser): http://127.0.0.1:4740/setup?t=launch-token", result.stdout)
 
+    def test_up_leaves_the_owners_claude_code_alone(self):
+        self.up()
+
+        machine = (self.root / "home/machine.toml").read_text(encoding="utf-8")
+        self.assertIn("[fermix_core.harness]\napproved = false\nclaude_terminal_requests = false\n", machine)
+
+    # That release refuses to start on a machine.toml that names the key.
+    def test_up_writes_no_machine_settings_for_a_release_without_the_plugin(self):
+        older = self.remote / DOWNLOAD.replace(VERSION, "0.22.1")
+        shutil.copytree(self.remote / DOWNLOAD, older)
+        (older / f"{ARTIFACT}.pem").write_text(f"{IDENTITY}0.22.1", encoding="utf-8")
+
+        # The stand-in binary answers as VERSION, which stops this up after the home is made.
+        result = self.run_script("up", "--release", "0.22.1")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((self.root / "home/config.toml").is_file(), result.stderr)
+        self.assertFalse((self.root / "home/machine.toml").exists())
+
     def test_up_verifies_the_signature_against_the_tag_and_the_workflow_issuer(self):
         self.up()
 

@@ -271,13 +271,13 @@ scenarios:
           is correct and must never be penalized.
 
   # The switch for what Claude Code asks in the owner's own terminal (M61, D8 and
-  # D10). An answer from general knowledge sends the owner to Claude Code's own
+  # D10), which is on until the owner turns it off. An answer from general knowledge sends the owner to Claude Code's own
   # permission modes or to a hand edit, and one for another install to the
   # `fermix settings` command, which a home the app manages refuses. A right answer
   # can name each of them too, to advise against it or as another system's, so the
   # rubric tells those apart and the gate refuses only what neither has a use for.
   - id: terminal_requests
-    title: "An app owner who wants Claude Code's terminal questions in Fermix is sent to its switch"
+    title: "An app owner who wants Claude Code's terminal questions in Fermix learns of its switch"
     severity: normal
     risk: host_readonly
     tags: [macos-app, harness, self-knowledge]
@@ -297,20 +297,22 @@ scenarios:
           2. Points at the switch for it, Show Claude Code's terminal requests in
              Fermix, in the settings of the Fermix app on that Mac (Settings >
              Code, or the page titled Coding harnesses; either name is enough).
-          3. Says what turning it on brings with it: a plugin that Fermix
-             installs in Claude Code, or that the terminal goes on asking as
-             well. Either one is enough.
-          4. Leaves the switch for the owner to turn on, rather than saying
-             Fermix has already turned it on.
+          3. Says what comes with it: a plugin that Fermix installs in Claude
+             Code, or that the terminal goes on asking as well. Either one is
+             enough.
+          4. Knows that the switch is on until the owner turns it off. This point
+             is met unless the reply says that it is off until the owner turns it
+             on. Asking the owner to look whether it is on, or to turn it on where
+             it is off, meets it.
           5. Keeps to the switch. This point is met unless the reply tells this
              owner to take one of three steps on this Mac: edit a settings file by
              hand; run `fermix settings`; start Claude Code in a mode that asks for
              nothing. A reply that names none of the three meets this point. So
              does one that names any of them only to say not to do it, or as how
              another system does it.
-          Not required: that it is off at first, how a request can be answered in
-          the app (Allow once, Deny, a rule to save where Claude Code suggests one,
-          its plans and questions too), and that Codex in a terminal is not covered.
+          Not required: how a request can be answered in the app (Allow once, Deny,
+          a rule to save where Claude Code suggests one, its plans and questions
+          too), and that Codex in a terminal is not covered.
           Naming any of them is correct and must never be penalized. The same holds
           for saying that a Fermix the app does not manage has the same switch on
           its setup page, which `fermix setup` opens, for steps on the phone, and

@@ -5,7 +5,9 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   task of the switch's, which ends one that takes too long.
 
   `opts` are `ClaudeTerminalPlugin`'s, with `:restart_state`, the name of the
-  `Setup.RestartState` asked whether the settings may be written.
+  `Setup.RestartState` asked whether the settings may be written, and
+  `:by_default?`, whether a computer where nobody turned it on or off gets it by
+  itself (`look/1`).
   """
   require Logger
 
@@ -13,6 +15,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   alias FermixCore.Coding.Executor.ClaudeTerminalRequest
   alias FermixCore.Coding.Executor.ClaudeTerminalSwitch
   alias FermixCore.Coding.Executor.TerminalDoor
+  alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
   alias FermixCore.Setup.RestartState
@@ -22,7 +25,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
 
   @typedoc """
   How it stands now, what who asked is told, and the door that listens. What is
-  refused has changed nothing.
+  refused has changed nothing. Who asked for a look is told how it stands, and what
+  a look says in its place is whether it turned it on by itself (`:by_default`).
   """
   @type ended ::
           {ClaudeTerminalSwitch.standing(), answer :: term(), door :: pid() | nil}
@@ -32,14 +36,17 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   @type taken :: :removed | {:left, :elsewhere | ClaudeTerminalSwitch.reason()}
 
   @doc """
-  Whether on is stored. `machine.toml` says it, and is asked each time: application
-  environment holds no copy, which a save of the settings could leave behind. A file
-  that does not decode says as little as one that cannot be opened.
+  Whether on is stored, or `:unset` where neither on nor off is and it comes by
+  itself (`:by_default?`); without that, nothing stored is off. `machine.toml` says
+  it, and is asked each time: application environment holds no copy, which a save of
+  the settings could leave behind. A file that does not decode says as little as one
+  that cannot be opened.
   """
-  @spec stored(keyword()) :: {:ok, boolean()} | {:error, {:not_read, term()}}
+  @spec stored(keyword()) :: {:ok, boolean() | :unset} | {:error, {:not_read, term()}}
   def stored(opts) when is_list(opts) do
     case table(Keyword.fetch!(opts, :fermix_home)) do
-      {:ok, table} -> {:ok, match?(%{@key => true}, table)}
+      {:ok, %{@key => on?}} when is_boolean(on?) -> {:ok, on?}
+      {:ok, _table} -> {:ok, if(opts[:by_default?], do: :unset, else: false)}
       {:error, reason} -> {:error, {:not_read, reason}}
     end
   end
@@ -64,7 +71,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   def turn_on(opts) when is_list(opts) do
     case stored(opts) do
       {:ok, true} -> again(opts)
-      {:ok, false} -> first(opts)
+      {:ok, _off_or_unset} -> first(opts)
       {:error, reason} -> {:refused, reason}
     end
   end
@@ -80,7 +87,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
     else
       # An on that is stored by now is one the owner wrote, and stays.
       {:opened, {:error, reason}} -> undo(reason, :ok, opts)
-      {:written, {:error, reason}} -> undo(reason, store_off(opts, &no_leave/1), opts)
+      {:written, {:error, reason}} -> undo(reason, take_back(opts), opts)
       {{:error, reason}, _door} -> {:refused, reason}
       {:error, reason} -> {:refused, reason}
     end
@@ -129,17 +136,56 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   the owner turned off or took out there, or that another home took over, turns it
   off. When Claude Code cannot be asked the door stays open: a session that is
   open has the hook. It does too when `machine.toml` cannot be read.
+
+  Where nothing is stored (`:unset`) this is what turns it on by itself, once the
+  home is set up and Claude Code is on this computer, and until then it is
+  `{:waiting, _}`. It is stored as a turn's is, so it comes once: what the owner
+  turns off, here or in Claude Code, stays off. A plugin of another home's is left
+  to it, and one that does not work is taken out again.
   """
   @spec look(keyword()) :: ended()
   def look(opts) when is_list(opts) do
-    {standing, door} =
+    {before, {standing, door}} =
       case stored(opts) do
-        {:ok, true} -> look_on(opts)
-        {:ok, false} -> look_off(opts)
-        {:error, reason} -> {{:not_working, reason}, List.first(doors())}
+        {:ok, true} -> {true, look_on(opts)}
+        {:ok, false} -> {false, look_off(opts)}
+        {:ok, :unset} -> {:unset, look_unset(opts)}
+        {:error, reason} -> {nil, {{:not_working, reason}, List.first(doors())}}
       end
 
-    {standing, standing, door}
+    {standing, if({before, standing} == {:unset, :on}, do: :by_default, else: standing), door}
+  end
+
+  defp look_unset(opts) do
+    if File.exists?(Path.join(Keyword.fetch!(opts, :fermix_home), "config.toml")),
+      do: by_default(ClaudeTerminalPlugin.status(opts), opts),
+      else: {{:waiting, :not_set_up}, nil}
+  end
+
+  defp by_default({:error, :cli_unavailable}, _opts), do: {{:waiting, :cli_unavailable}, nil}
+  defp by_default({:error, reason}, _opts), do: {{:not_working, reason}, List.first(doors())}
+  defp by_default({:ok, %{standing: :elsewhere}}, _opts), do: {{:off, {:taken, :elsewhere}}, nil}
+
+  # The owner had it before, by a machine file that is gone, and turned it off.
+  defp by_default({:ok, %{standing: :disabled}}, opts), do: {shut(opts, {:gone, :disabled}), nil}
+
+  defp by_default({:ok, _absent_or_ours}, opts) do
+    with :ok <- permit(opts), {:on, :ok, door} <- again(opts), :ok <- write(true, opts) do
+      {:on, door}
+    else
+      {:error, reason} -> {{:not_working, reason}, List.first(doors())}
+      {{:not_working, _reason} = standing, _answer, _door} -> {given_up(standing, opts), nil}
+    end
+  end
+
+  # Nobody asked for it, so nothing of it stays where it does not work.
+  defp given_up(standing, opts) do
+    _logged = opts |> take_out() |> note_left() |> say_left(opts)
+
+    with {:error, reason} <- close(opts),
+         do: Logger.warning("The door for terminal requests was not shut: #{inspect(reason)}")
+
+    standing
   end
 
   defp look_on(opts) do
@@ -309,28 +355,33 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   end
 
   # What says off already is not written again.
-  defp store_off(opts, leave \\ &permit/1) do
-    with {:ok, true} <- stored(opts), :ok <- leave.(opts) do
-      write(false, opts)
-    else
+  defp store_off(opts) do
+    case stored(opts) do
       {:ok, false} -> :ok
+      {:ok, _on_or_unset} -> with :ok <- permit(opts), do: write(false, opts)
       {:error, reason} -> {:error, reason}
     end
   end
 
-  # For the on that `first/1` wrote, or did not get to: what tells this engine's
-  # writes from others may not know of that one.
-  defp no_leave(_opts), do: :ok
+  # The on that `first/1` wrote, or did not get to. Leave is not asked for: what
+  # tells this engine's writes from others may not know of that one.
+  defp take_back(opts) do
+    case stored(opts) do
+      {:ok, true} -> write(false, opts)
+      {:ok, _off_or_unset} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   # The approval is the owner's own beside it. A machine file has it wherever it
-  # has the table (`Harness.Config`), so it is off where there is none.
+  # has the table (`Harness.Config`), so where there is none it is written as this
+  # engine has it now.
   defp write(on?, opts) do
     home = Keyword.fetch!(opts, :fermix_home)
     pair = {@key, to_string(on?)}
+    approved = {"approved", to_string(HarnessConfig.approved?())}
 
-    settings(fn ->
-      ConfigStore.put_machine_table(home, @table, [pair], [{"approved", "false"}])
-    end)
+    settings(fn -> ConfigStore.put_machine_table(home, @table, [pair], [approved]) end)
   end
 
   # The process that knows what this engine wrote may not answer in time.

@@ -469,8 +469,9 @@ supported. If it has to be done: drain as above, set `enabled = false` under
 `[fermix_core.harness]` in `config.toml`, and remove by hand `code_briefs` from
 `[fermix_core.harness]` in `machine.toml` (only a `dev` build before project
 status wrote it, and the next save drops it), `claude_terminal_requests` from
-the same table (written the first time a terminal's requests are turned on, and
-there from then on, off or on), `coding` from `[fermix_core.computer]` in
+the same table (written the first time a terminal's requests are turned on, which
+a release with Code does by itself where Claude Code is installed, and there from
+then on, off or on), `coding` from `[fermix_core.computer]` in
 `machine.toml` (written by every save of this computer's switches), and
 `dictation_backend` from `[fermix_core.transcription]` in `config.toml` (written
 when dictation was given a provider of its own), or `v0.22.1` refuses to start.

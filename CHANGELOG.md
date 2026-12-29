@@ -152,22 +152,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its name and totals only; its lines stay on the computer. A file changed by
   a shell command shows no lines. It needs an app that draws it.
 
-- **Answer Claude Code's terminal from a Fermix app.** A new switch, **Show
-  Claude Code's terminal requests in Fermix**, stands with the coding
-  permission in Settings and on the setup page. With it on, what Claude Code
+- **Answer Claude Code's terminal from a Fermix app.** What Claude Code
   asks your approval for in your own terminal comes to your Fermix apps too,
   where you allow it once or deny it. Where Claude Code suggests a rule, you
   can also always allow such a call, for the session or as a saved rule, and you
   can approve a plan and answer a question there. The terminal goes on asking,
-  and the first answer counts. It is off until you turn it on, and installs a
-  plugin in Claude Code on that computer, which turning it off removes. Where
-  it cannot be turned on, or went off by itself, the text under it says why. It
-  works for terminals on the computer your Fermix runs on, not yet for those of
-  a computer linked to it, and not for Codex. The Linux packages now require
-  `curl`, which the plugin calls.
+  and the first answer counts. It is on by itself where Claude Code is
+  installed: Fermix puts a small plugin into Claude Code on that computer. A new
+  switch, **Show Claude Code's terminal requests in Fermix**, with the coding
+  permission in Settings and on the setup page, turns it off and removes the
+  plugin. Where it cannot be on, or went off by itself, the text under it says
+  why. Turn it off before you remove Fermix from a computer. It works for
+  terminals on the computer your Fermix runs on, not yet for those of a computer
+  linked to it, and not for Codex. The Linux packages now require `curl`, which
+  the plugin calls.
 
 ### Changed
 
+- **A new Fermix may start Claude Code and Codex from your chats and jobs.**
+  **Allow coding from chat and jobs** is now on from the start in a home that is
+  set up new, so asking for coding work needs no permission first. Such a run
+  uses that CLI's own sign-in and can change files in the folder it works in, and
+  a guest still cannot start one. A home you have already keeps what it has, on
+  or off, and so does a server that takes over a home. Turn it off in Settings >
+  Code or on the setup page.
 - **Claude Code and Codex are called coding harnesses.** What Fermix called a
   coding agent is now a coding harness, or harness for short: the page in
   Settings and in browser setup, the switch under **This computer**, and every

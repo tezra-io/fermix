@@ -1589,7 +1589,8 @@ the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
-`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5). Outcomes come back through
+`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a home without a
+`config.toml` has it on, `Harness.Config.new_home/0`). Outcomes come back through
 `Continuation` or `Harness.Delivery`.
 
 `Harness.MachineStore` owns `device/coding.db`. Its single writer checks
@@ -1738,10 +1739,13 @@ otherwise read like any other.
 
 A Claude Code session that the owner runs in a terminal can ask Fermix for an
 approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
-owns that for this computer: `claude_terminal_requests` in its `machine.toml`,
-off until the owner turns it on. The file is that key's one
-copy: the switch reads it there each time, application environment holds none, and
-every save of the settings writes back what the file says. On, `Executor.TerminalDoor`
+owns that for this computer: `claude_terminal_requests` in its `machine.toml`.
+Where the file says neither on nor off, a release turns it on by itself: its look
+waits, once a minute, until the home is set up and Claude Code is there, stores that
+it is on, and leaves another home's plugin alone. A build from source does not. The
+file is that key's one copy: the switch reads it there each time, application
+environment holds none, and every save of the settings writes back what the file
+says. On, `Executor.TerminalDoor`
 listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has the
 plugin that `Executor.ClaudeTerminalPlugin` writes under
 `device/claude_terminal_plugin` and installs with Claude Code's own commands. Its
