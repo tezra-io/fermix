@@ -50,7 +50,7 @@ defmodule FermixCore.Coding.Executor.Options do
   @spec describe(map(), map()) :: {:ok, map()} | {:error, term()}
   def describe(s, req) when is_map(s) and is_map(req) do
     with {:ok, task} <- target(s, req),
-         {:ok, info} <- look(s, task) do
+         {:ok, info} <- look(s, task, &shown/2) do
       page(info.view, req["cursor"])
     end
   end
@@ -89,7 +89,7 @@ defmodule FermixCore.Coding.Executor.Options do
   @spec save(map(), map()) :: {:ok, map()} | {:error, term()}
   def save(s, req) when is_map(s) and is_map(req) do
     with {:ok, t} <- target(s, req),
-         {:ok, info} <- look(s, t),
+         {:ok, info} <- look(s, t, &account/2),
          :ok <- fresh(info.view, req),
          {:ok, p} <- permission(info.view, req["permission_id"]) do
       catalog(s, {:save_preference, s, t.agent, req["expected_rev"], p})
@@ -106,7 +106,7 @@ defmodule FermixCore.Coding.Executor.Options do
     t = inherit(t, s)
 
     with :ok <- resumable(s, t),
-         {:ok, info} <- look(s, t),
+         {:ok, info} <- look(s, t, &account/2),
          :ok <- fresh(info.view, req),
          do: plan(t, info, req, s)
   end
@@ -121,7 +121,7 @@ defmodule FermixCore.Coding.Executor.Options do
   @spec keep(map(), map()) :: {:ok, map(), map(), String.t() | nil} | {:error, term()}
   def keep(%{task_id: _} = t, s) when is_map(s) do
     with :ok <- resumable(s, t),
-         {:ok, info} <- look(s, t),
+         {:ok, info} <- look(s, t, &account/2),
          do: plan(t, info, %{}, s)
   end
 
@@ -261,8 +261,8 @@ defmodule FermixCore.Coding.Executor.Options do
   @doc """
   The CLI's login on the same worker and profile used to prepare the
   launch: whatever account it is signed in to runs it. Codex's last ready
-  answer stands while its sign-in file is unchanged (`AccountCheck`); every
-  other login is checked now. What a check found is recorded as the Index
+  answer stands while its sign-in file is unchanged (`AccountCheck.current/3`);
+  every other login is checked now. What a check found is recorded as the Index
   records its own (`{:login, ...}`), so a switch no sign-in file shows, such
   as Claude Code's in the macOS keychain, still moves the sign-in alert to
   the account signed in now. A kept answer was recorded by its own check and
@@ -298,14 +298,24 @@ defmodule FermixCore.Coding.Executor.Options do
   defp refusal(:missing), do: :cli_unavailable
   defp refusal(state), do: state
 
+  # The CLI's login for a view of the choices, which runs nothing: the last
+  # ready one, checked behind it (`AccountCheck.shown/4`), so a menu waits for
+  # no CLI. That check is recorded as `account/2` records its own.
+  defp shown(%{opts: options} = s, %{agent: agent, folder_id: folder}) do
+    opts = vendor_opts(s)
+    view = %{scope: s, folder_id: folder, record: &record_login(s, agent, &1)}
+    {s.home, s.owner, agent} |> AccountCheck.shown(opts, options, view) |> signed_in(opts)
+  end
+
   # The model list read here, for every options page and Send, records its
   # names (`Store.ModelLabels`) before anything reads them, so every page
   # after names those models in the CLI's own words. Sessions whose rows
-  # that changed are read again by the apps showing the list.
-  defp look(s, t) do
+  # that changed are read again by the apps showing the list. `sign_in` is
+  # `shown/2` for a view, and `account/2` for what acts on the choices.
+  defp look(s, t, sign_in) do
     with :ok <- ConfigReview.before_launch(s, t.root),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
-         {:ok, login, opts} <- account(s, t),
+         {:ok, login, opts} <- sign_in.(s, t),
          {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),
          {:ok, named} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
          :ok <- renamed(s, named),

@@ -733,13 +733,31 @@ defmodule FermixCore.Coding.OptionsTest do
     end
 
     more = [
-      account_check: start_supervised!({AccountCheck, name: nil}),
+      account_check: account_check(),
       check: check,
       profile_mark: fn _ -> {{1}, {Agent.get(sign_in, &elem(&1, 0))}, :file} end,
       vendor_opts: [codex_home: Path.join(home, "codex-state")]
     ]
 
     {%{s | opts: Keyword.merge(s.opts, more)}, sign_in}
+  end
+
+  # The owner of the sign-ins, whose checks behind a view end with the test.
+  defp account_check do
+    tasks = start_supervised!(Task.Supervisor, id: make_ref())
+    start_supervised!({AccountCheck, name: nil, task_supervisor: tasks}, id: make_ref())
+  end
+
+  # Every check left behind a view has ended, and what it found is taken in.
+  defp checked_behind(s) do
+    %{task_supervisor: tasks} = :sys.get_state(s.opts[:account_check])
+
+    for check <- Task.Supervisor.children(tasks) do
+      ref = Process.monitor(check)
+      assert_receive {:DOWN, ^ref, :process, ^check, _}, 20_000
+    end
+
+    assert :sys.get_state(s.opts[:account_check]).checks == %{}
   end
 
   # Codex asks OpenAI for its account over the network, which can take many
@@ -788,7 +806,7 @@ defmodule FermixCore.Coding.OptionsTest do
 
     more = [
       worker: start_supervised!({WorkerManager, name: nil}),
-      account_check: start_supervised!({AccountCheck, name: nil}),
+      account_check: account_check(),
       vendor_opts: vendor
     ]
 
@@ -867,7 +885,8 @@ defmodule FermixCore.Coding.OptionsTest do
 
   # Asking a CLI for its models and permissions starts it, which took over
   # two seconds: only the first read after a change does. Claude Code answers
-  # for its account from this computer, and nothing here shows a change of it.
+  # for its account from this computer, and nothing here shows a change of it:
+  # a read has it checked behind it, a Send before it.
   test "a second options read and a Send start no CLI but Claude Code's own account check", ctx do
     home = ctx.scope.opts[:os_home]
     s = installed(ctx.scope, home)
@@ -878,6 +897,7 @@ defmodule FermixCore.Coding.OptionsTest do
       assert {:ok, view} = Options.describe(s, req)
       assert starts(home) == ~w(account settings version)
       assert {:ok, ^view} = Options.describe(s, req)
+      checked_behind(s)
       assert starts(home) == account
       assert {:ok, %{argv: [_ | _]}, _facts, _login} = Options.prepare(task, first(view), s)
       assert starts(home) == account
@@ -1096,7 +1116,193 @@ defmodule FermixCore.Coding.OptionsTest do
     end
   end
 
-  test "Claude Code is asked for its account on every read", ctx do
+  # The scope with a Claude Code whose sign-in no file holds, as on a Mac, one
+  # view of whose choices was given, and what a view asks. It is signed in to
+  # the account `sign_in` names, and its probes are told to the test.
+  defp viewed(ctx) do
+    {s, sign_in} = keeping(ctx.scope, ctx.scope.opts[:os_home])
+    test = self()
+    registry = :"options_view_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, s.home, s.owner}, :desktop)
+
+    probe = fn task, opts ->
+      send(test, {:probed, task.agent})
+      agent(task, opts)
+    end
+
+    more = [
+      registry: registry,
+      inspect_agent: probe,
+      profile_mark: fn _ -> {{1}, :absent, {1}} end
+    ]
+
+    s = %{s | opts: Keyword.merge(s.opts, more)}
+    req = %{ctx.req | "agent" => "claude"}
+    assert {:ok, view} = Options.describe(s, req)
+    assert_received {:asked, "claude"}
+    assert_received {:probed, "claude"}
+    %{s: s, sign_in: sign_in, req: req, view: view, task: %{ctx.task | agent: "claude"}}
+  end
+
+  # That scope, its CLI answering each check of its account only once the test
+  # sends the checker what it finds.
+  defp held(%{s: s}) do
+    test = self()
+
+    check = fn vendor, _ ->
+      send(test, {:checking, self()})
+
+      receive do
+        {:found, found} -> Map.merge(%{vendor: vendor, ready: false}, found)
+      after
+        2 * @launched_ms -> raise "the test never let the check answer"
+      end
+    end
+
+    %{s | opts: Keyword.put(s.opts, :check, check)}
+  end
+
+  defp login_alerts(s) do
+    {:ok, events} = MachineStore.operation({:journal, {:pending, "h"}}, server: s.store)
+    Enum.map(events, & &1.kind)
+  end
+
+  # Opening a session asked Claude Code for its account first, most of a
+  # second that its menus waited for, and a phone and a desktop each asked.
+  test "views of a session's choices are given at once, one account check behind them all", ctx do
+    %{req: req, view: view} = seen = viewed(ctx)
+    slow = held(seen)
+
+    for view_again <- for(_ <- 1..6, do: Task.async(fn -> Options.describe(slow, req) end)) do
+      assert {:ok, ^view} = Task.await(view_again, @launched_ms)
+    end
+
+    assert_receive {:checking, checker}
+    send(checker, {:found, %{ready: true, account_id: "acct"}})
+    checked_behind(slow)
+    refute_received {:checking, _}
+    refute_received {:probed, _}
+    refute_received {:coding_options, _, _, _}
+  end
+
+  test "another account found behind a view is told, and the next view is of that account", ctx do
+    %{s: s, req: req, sign_in: sign_in} = seen = viewed(ctx)
+
+    login =
+      {:catalog, {:login, Map.put(s, :vendor, "claude"), %{ready: false, state: :signed_out}}}
+
+    assert {:ok, :recorded} = MachineStore.operation(login, server: s.store)
+    Agent.update(sign_in, fn _ -> {1, "other"} end)
+    {executor, folder} = {s.executor_id, req["folder_id"]}
+
+    assert {:ok, _view} = Options.describe(s, req)
+    checked_behind(s)
+    assert_received {:coding_options, ^executor, "claude", ^folder}
+    # What the check found is recorded as a Send's is: the alert is withdrawn.
+    assert login_alerts(s) == ["login", "login_cleared"]
+
+    # The new account's choices are asked for, and its own check finds it again.
+    refute_received {:probed, _}
+    assert {:ok, _view} = Options.describe(s, req)
+    assert_received {:probed, "claude"}
+    checked_behind(s)
+    refute_received {:coding_options, _, _, _}
+    assert {:ok, _, _, "other"} = Options.prepare(seen.task, first(seen.view), s)
+  end
+
+  test "a sign-out found behind a view is told, and the next view is refused", ctx do
+    %{s: s, req: req, view: view} = seen = viewed(ctx)
+    out = fn vendor, _ -> %{vendor: vendor, ready: false, state: :signed_out} end
+    signed_out = %{s | opts: Keyword.put(s.opts, :check, out)}
+    {executor, folder} = {s.executor_id, req["folder_id"]}
+
+    assert {:ok, ^view} = Options.describe(signed_out, req)
+    checked_behind(s)
+    assert_received {:coding_options, ^executor, "claude", ^folder}
+    assert login_alerts(s) == ["login"]
+    assert {:error, :signed_out} = Options.describe(signed_out, req)
+    assert {:error, :signed_out} = Options.prepare(seen.task, first(view), signed_out)
+  end
+
+  # A Send, a saved choice and a message from another session run or keep
+  # something: none goes by an account that was not checked for it.
+  test "a Send, a message and a saved choice each wait for their own account check", ctx do
+    %{s: s, req: req, view: view, task: task} = viewed(ctx)
+    save = req |> Map.merge(first(view)) |> Map.put("expected_rev", 0)
+    session = Map.merge(task, %{task_id: "task-1", thread_id: "thread-1"})
+    out = fn vendor, _ -> %{vendor: vendor, ready: false, state: :signed_out} end
+    signed_out = %{s | opts: Keyword.put(s.opts, :check, out)}
+
+    for act <- [
+          &Options.account(&1, task),
+          &Options.prepare(task, first(view), &1),
+          &Options.keep(session, &1),
+          &Options.save(&1, save)
+        ] do
+      refute act.(s) == {:error, :signed_out}
+      assert_received {:asked, "claude"}
+      refute_received {:asked, _}
+      assert {:error, :signed_out} = act.(signed_out)
+      # The sign-in is back, and a view is given it again.
+      assert {:ok, _} = Options.describe(s, req)
+      assert_received {:asked, "claude"}
+    end
+  end
+
+  # The CLI answered for the account it is signed in to now, while the view
+  # went by the one before it.
+  test "choices read while a check behind finds another account are not kept for the old one",
+       ctx do
+    %{s: s, req: req, sign_in: sign_in} = seen = viewed(ctx)
+    :ok = AgentFacts.forget({s.home, s.owner, "claude"}, s.opts)
+    slow = held(seen)
+    assert {:ok, _view} = Options.describe(slow, req)
+    assert_received {:probed, "claude"}
+    assert_receive {:checking, checker}
+    send(checker, {:found, %{ready: true, account_id: "other"}})
+    checked_behind(s)
+
+    # Back on the first account, a Send asks for its choices again.
+    assert elem(Agent.get(sign_in, & &1), 1) == "acct"
+    assert {:ok, _, _, "acct"} = Options.prepare(seen.task, first(seen.view), s)
+    assert_received {:probed, "claude"}
+  end
+
+  test "a page of the models goes on while a check runs, and ends once the account is another",
+       ctx do
+    models =
+      for n <- 1..120 do
+        name = String.duplicate("🌐", 120)
+        row = %{model: "model-#{n}", label: name, efforts: ~w(low high), overflow: false}
+        Map.put(row, :default, n == 1)
+      end
+
+    many = fn task, opts ->
+      {:ok, facts} = agent(task, opts)
+      {:ok, %{facts | models: models}}
+    end
+
+    %{s: s} = seen = viewed(ctx)
+    s = %{s | opts: Keyword.merge(s.opts, inspect_agent: many, agent_facts: agent_facts())}
+    assert {:ok, %{next_cursor: cursor} = one} = Options.describe(s, seen.req)
+    assert is_binary(cursor)
+    checked_behind(s)
+
+    page = Map.put(seen.req, "cursor", cursor)
+    slow = held(%{s: s})
+    assert {:ok, two} = Options.describe(slow, page)
+    assert two.policy_revision == one.policy_revision and hd(two.models).id != hd(one.models).id
+    assert_receive {:checking, checker}
+    send(checker, {:found, %{ready: true, account_id: "other"}})
+    checked_behind(s)
+
+    Agent.update(seen.sign_in, fn _ -> {1, "other"} end)
+    other = %{s | opts: Keyword.put(s.opts, :inspect_agent, &agent/2)}
+    assert {:error, :stale_page} = Options.describe(other, page)
+  end
+
+  test "Claude Code is asked for its account each time something acts on it", ctx do
     {s, _sign_in} = keeping(ctx.scope, ctx.scope.opts[:os_home])
 
     for _ <- 1..2 do

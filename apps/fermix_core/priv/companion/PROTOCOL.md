@@ -2928,14 +2928,22 @@ A stale option requires a fresh preview.
 
 The computer keeps what an agent said of its models, permissions and
 settings in a folder, so neither reading the options again nor a Send waits
-for the agent to say it again; only its account is checked each time. It asks
-again once anything that answer came from has changed: the program, the
-settings of the owner, the project or an administrator, the folder or the
-account. An answer more than ten minutes old is still given, and the agent is
-asked again behind it. When the agent then says something
-else, `coding_options_changed` names the `executor_id`, the `agent` and the
-`folder_id`: read `coding_options` again for that agent in that folder, for a
-session there too, before the menu is used. Missing the frame is safe: a
+for the agent to say it again. It asks again once anything that answer came
+from has changed: the program, the settings of the owner, the project or an
+administrator, the folder or the account. An answer more than ten minutes old
+is still given, and the agent is asked again behind it.
+The computer also keeps the account it last found the agent signed in to. A
+read of the options goes by that account at once and has it checked behind
+the answer; with none kept, as after Fermix starts or the program changes, the
+read waits for the check. A Send and a `coding_permission` always wait for a
+check of their own, except where Codex's sign-in file shows that nothing
+changed.
+When the agent then says something else, or the check behind a read finds
+another account or none, `coding_options_changed` names the `executor_id`, the
+`agent` and the `folder_id`: read `coding_options` again for that agent in that
+folder, for a session there too, before the menu is used. That read answers
+for the account signed in now, or with the error a Send would get, such as
+`signed_out`. Missing the frame is safe: a
 choice from the old menu answers `stale_options`. A turn that fails with
 `model_unavailable` or `incompatible` shows the answer was wrong, so the
 computer drops it: read the options again after one.
