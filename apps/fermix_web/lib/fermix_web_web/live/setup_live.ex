@@ -27,6 +27,7 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.IMessage.Control, as: IMessageControl
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.Plugins, as: ManagementPlugins
+  alias FermixCore.Management.Plugins.Connection, as: PluginConnection
   alias FermixCore.Management.Plugins.Row, as: PluginRow
   alias FermixCore.Management.Protocol, as: ManagementProtocol
   alias FermixCore.Management.Settings, as: ManagementSettings
@@ -124,6 +125,8 @@ defmodule FermixWebWeb.SetupLive do
   ]
 
   @default_plugin_auth_url_timeout_ms 300_000
+  # Past the minute a server has to answer its first start (`MCP.Server`).
+  @plugin_start_ms 70_000
   @reload_settings_action "Reload settings from disk"
   @settings_reloaded_message "Settings reloaded from the settings file."
   @local_installing_message "Installing on-device speech…"
@@ -1196,6 +1199,18 @@ defmodule FermixWebWeb.SetupLive do
      finish_plugin_check(socket, {:error, "The check did not finish. See the daemon log."})}
   end
 
+  # One that never ended its start in all that time is left as it reads: the
+  # next save, check or page load looks again.
+  def handle_async({:plugin_start, _name}, {:ok, :settled}, socket),
+    do: {:noreply, read_plugins_again(socket)}
+
+  def handle_async({:plugin_start, _name}, {:ok, :connecting}, socket), do: {:noreply, socket}
+
+  def handle_async({:plugin_start, name}, {:exit, reason}, socket) do
+    Logger.error("setup: waiting for plugin #{name} crashed: #{Redaction.format(reason)}")
+    {:noreply, socket}
+  end
+
   def handle_async({:resource_discovery, name}, {:ok, result}, socket) do
     {:noreply, finish_resource_discovery(socket, name, result)}
   end
@@ -1443,7 +1458,7 @@ defmodule FermixWebWeb.SetupLive do
     |> assign(:harness_setup, build_harness_setup(snapshot))
     |> assign(:tool_summary, tool_summary())
     |> assign(:skill_summary, skill_summary())
-    |> assign(:plugin_summary, plugin_summary(snapshot))
+    |> assign_plugins(snapshot)
     |> assign(:cues, build_cues(snapshot))
   end
 
@@ -3034,6 +3049,30 @@ defmodule FermixWebWeb.SetupLive do
   defp format_index_error(nil), do: nil
   defp format_index_error(reason), do: Redaction.format(reason)
 
+  defp read_plugins_again(socket),
+    do: assign_plugins(socket, socket.assigns.report.wizard.config_snapshot)
+
+  # A save starts a helper and is answered before the helper is up, so a card
+  # drawn then says Connecting. The page waits for the end of that start, once
+  # for each start, and reads the cards again.
+  defp assign_plugins(socket, snapshot) do
+    summary = plugin_summary(snapshot)
+    socket = assign(socket, :plugin_summary, summary)
+
+    if connected?(socket),
+      do: summary.plugins |> connecting() |> Enum.reduce(socket, &follow_start/2),
+      else: socket
+  end
+
+  defp connecting(cards),
+    do: for(%{name: name, live: %{status: :connecting}} <- cards, do: name)
+
+  defp follow_start(name, socket) do
+    start_async(socket, {:plugin_start, name}, fn ->
+      PluginConnection.await_start(name, @plugin_start_ms)
+    end)
+  end
+
   # `Management.Plugins.check/1`, or a test's stand-in.
   defp plugin_check_impl,
     do: Application.get_env(:fermix_web, :plugin_check, &ManagementPlugins.check/1)
@@ -3041,8 +3080,7 @@ defmodule FermixWebWeb.SetupLive do
   # The cards are read again, since a check can start what a card says stopped;
   # nothing else is, so a form in progress keeps what was typed.
   defp finish_plugin_check(socket, result) do
-    snapshot = socket.assigns.report.wizard.config_snapshot
-    socket = assign(socket, :plugin_summary, plugin_summary(snapshot))
+    socket = read_plugins_again(socket)
 
     case result do
       :ok -> flash_info(socket, "Plugin check passed.")

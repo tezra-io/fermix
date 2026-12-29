@@ -52,21 +52,61 @@ defmodule FermixCore.Management.Plugins.Connection do
 
   @doc """
   `:ok` once what the daemon runs for `plugin` is ready, and at once for a
-  plugin it runs nothing for. Seams: `:mcp_supervisor`, `:runtime_status`,
+  plugin it runs nothing for, which is every plugin on an engine that runs no
+  MCP servers. Seams: `:mcp_supervisor`, `:runtime_status`,
   `:connection_wait_ms`, `:next_start_ms` and `:clock`, the system time in
   milliseconds.
   """
   @spec settle(Plugin.t(), keyword()) :: :ok | {:error, failure()}
   def settle(%Plugin{} = plugin, opts \\ []) when is_list(opts) do
-    if runs?(plugin), do: connect({:plugin, plugin.name}, opts), else: :ok
+    if runs?(plugin), do: plugin |> connect(opts) |> answer(plugin), else: :ok
   end
+
+  @doc """
+  Waits, for at most `wait_ms`, while what the daemon runs for the plugin
+  `name` is connecting: `:settled` once that start ended, however it did. It
+  starts nothing, and what became of it is in the live table.
+  """
+  @spec await_start(String.t(), pos_integer(), keyword()) :: :settled | :connecting
+  def await_start(name, wait_ms, opts \\ [])
+      when is_binary(name) and is_integer(wait_ms) and wait_ms > 0 and is_list(opts) do
+    source_id = {:plugin, name}
+
+    with {:ok, %{status: :connecting, generation: generation}} <- fetch(source_id, opts),
+         {:error, :timeout} <- outcome(source_id, generation, now_ms() + wait_ms, opts) do
+      :connecting
+    else
+      _ended_or_changed -> :settled
+    end
+  end
+
+  # What Fermix stopped itself, or has no word of, was turned off, unless the
+  # plugin is still on: then a change stopped it that did not start it again.
+  defp answer({:error, {:not_started, :not_serving}}, _plugin), do: :ok
+
+  defp answer({:error, {:not_started, reason}}, plugin),
+    do: {:error, if(wanted?(plugin), do: not_started(plugin.name, reason), else: :turned_off)}
+
+  defp answer({:error, {:ended, %{detail: :shutdown}} = ended}, plugin),
+    do: {:error, if(wanted?(plugin), do: ended, else: :turned_off)}
+
+  defp answer(answer, _plugin), do: answer
+
+  defp not_started(name, reason) do
+    Logger.error("plugin check: #{name} did not start: #{Redaction.format(reason)}")
+    :not_started
+  end
+
+  defp wanted?(%Plugin{name: name} = plugin),
+    do: name in Config.enabled_plugins() and runs?(plugin)
 
   # An http plugin runs inside Fermix, and a helper its own setting switches
   # off is not run.
   defp runs?(%Plugin{runtime: runtime} = plugin),
     do: is_map(runtime) and Status.runtime_setting_satisfied?(plugin)
 
-  defp connect(source_id, opts) do
+  defp connect(%Plugin{name: name}, opts) do
+    source_id = {:plugin, name}
     deadline = now_ms() + Keyword.get_lazy(opts, :connection_wait_ms, &wait_ms/0)
 
     with :ok <- running(source_id, opts) do
@@ -99,21 +139,10 @@ defmodule FermixCore.Management.Plugins.Connection do
 
   defp held_back?(_entry, _opts), do: false
 
-  defp start({:plugin, name} = source_id, opts) do
+  defp start(source_id, opts) do
     case supervisor(opts).restart_server(source_id) do
       {:ok, _pid} -> :ok
-      {:error, reason} -> {:error, not_started(name, reason)}
-    end
-  end
-
-  # No spec means the plugin was turned off since its health check, or that its
-  # spec cannot be built, which the log then says why.
-  defp not_started(name, reason) do
-    if reason == :not_desired and name not in Config.enabled_plugins() do
-      :turned_off
-    else
-      Logger.error("plugin check: #{name} did not start: #{Redaction.format(reason)}")
-      :not_started
+      {:error, reason} -> {:error, {:not_started, reason}}
     end
   end
 
@@ -133,7 +162,7 @@ defmodule FermixCore.Management.Plugins.Connection do
         ended(entry, source_id, deadline, looks, opts)
 
       :error ->
-        {:error, :turned_off}
+        {:error, {:not_started, :no_status}}
     end
   end
 
@@ -154,12 +183,8 @@ defmodule FermixCore.Management.Plugins.Connection do
 
     if started_again?(entry, source_id, until, opts),
       do: await(source_id, deadline, looks - 1, opts),
-      else: {:error, end_of(entry)}
+      else: {:error, {:ended, entry}}
   end
-
-  # Fermix stopping it leaves `shutdown` behind and no start after it.
-  defp end_of(%{detail: :shutdown}), do: :turned_off
-  defp end_of(entry), do: {:ended, entry}
 
   # Asked until its time is over: no process says that nothing will start it.
   defp started_again?(entry, source_id, until, opts) do

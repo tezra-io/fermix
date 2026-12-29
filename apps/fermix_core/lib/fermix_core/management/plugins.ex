@@ -28,6 +28,7 @@ defmodule FermixCore.Management.Plugins do
   alias FermixCore.Auth.OAuthProviders
   alias FermixCore.Auth.Redaction
   alias FermixCore.Capabilities.MCP.RuntimeStatus
+  alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.ComputerUse.SidecarInstaller
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Plugins.Connection
@@ -165,7 +166,7 @@ defmodule FermixCore.Management.Plugins do
   """
   @spec live(Plugin.t(), atom(), keyword()) :: %{status: atom(), sentence: String.t()} | nil
   def live(%Plugin{} = plugin, status, opts \\ []) when is_atom(status) and is_list(opts) do
-    case live_entry(status, plugin, runtime_entries(opts)) do
+    case live_entry(status, plugin, runtime_entries(opts), opts) do
       nil -> nil
       entry -> %{status: entry.status, sentence: Row.live_sentence(plugin, entry)}
     end
@@ -221,7 +222,7 @@ defmodule FermixCore.Management.Plugins do
 
   defp context(plugin, enabled, runtime, discovered, opts) do
     {local, runtime_refusal} = Status.explain(plugin, Keyword.take(opts, [:probe]))
-    live = live_entry(local, plugin, runtime)
+    live = live_entry(local, plugin, runtime, opts)
 
     %{
       enabled: enabled,
@@ -238,15 +239,17 @@ defmodule FermixCore.Management.Plugins do
   # that is merely open outrank a missing credential. A helper the plugin's own
   # setting switches off is not run, so what the table last held of it says
   # nothing.
-  defp live_entry(:ready, plugin, runtime) when is_map(runtime) do
+  defp live_entry(:ready, plugin, runtime, opts) when is_map(runtime) do
     if Status.runtime_setting_satisfied?(plugin),
-      do: Map.get(runtime, {:plugin, plugin.name}, never_started(plugin))
+      do: Map.get(runtime, {:plugin, plugin.name}) || never_started(plugin, opts)
   end
 
-  defp live_entry(_not_ready, _plugin, _runtime), do: nil
+  defp live_entry(_not_ready, _plugin, _runtime, _opts), do: nil
 
-  defp never_started(%Plugin{runtime: runtime} = plugin) do
-    if is_map(runtime) and not McpSource.remote?(plugin), do: @never_started
+  # Only an engine that runs servers can have failed to start this one.
+  defp never_started(%Plugin{runtime: runtime} = plugin, opts) do
+    serving? = Keyword.get(opts, :serving?, &McpSupervisor.serving?/0)
+    if is_map(runtime) and not McpSource.remote?(plugin) and serving?.(), do: @never_started
   end
 
   # A sign-in client is published only where a plugin needs one, which is the
@@ -722,8 +725,8 @@ defmodule FermixCore.Management.Plugins do
   end
 
   # The live table lives in the daemon's own memory. A tree-less verb has no
-  # table (`nil`), which says nothing of a helper; a table without an entry
-  # says the daemon did not start it.
+  # table (`nil`), which says nothing of a helper; a daemon's table without an
+  # entry says that it did not start it.
   defp default_runtime_entries do
     case Process.whereis(RuntimeStatus) do
       nil -> nil

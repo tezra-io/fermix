@@ -93,11 +93,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @teardown_ms 10_000
   @kill_grace_ms 5_000
 
-  # How often a caller asks again for its turn. `:global` waits a random time
-  # of up to 250 ms before the second ask and doubles that bound to 8 s, so
-  # these outlast a turn that spends a whole stop's 15 seconds and a slow
-  # login shell's ten.
-  @turn_retries 12
+  # How long a caller waits for its turn, and how often it asks. A turn is
+  # stops and starts: at most 15 seconds for each program that does not end
+  # when asked, and ten for a slow login shell.
+  @turn_wait_ms 60_000
+  @turn_poll_ms 50
 
   @type source_id :: {atom(), String.t()}
 
@@ -197,13 +197,14 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
 
   @doc """
   Stop a source-qualified server, prove it stopped, then start it from what the
-  configuration says of it now. The old client is never left running: a start
-  failure is reported with the source already stopped.
+  configuration says of it now. A start failure is reported with the old client
+  already stopped.
 
   A source the configuration does not run (turned off, removed, or waiting for
-  a value) is not started: `{:error, :not_desired}`. A tree that does not serve
-  runs none to stop and starts none: it answers `{:error, :not_serving}`, and
-  reads nothing. Opts are `reload/2`'s.
+  a value) is not started, and what still runs of it is the `reload/2` of that
+  change to stop: `{:error, :not_desired}`. A tree that does not serve runs none
+  to stop and starts none: it answers `{:error, :not_serving}`, and reads
+  nothing. Opts are `reload/2`'s.
   """
   @spec restart_server(source_id()) :: {:ok, pid()} | {:error, term()}
   def restart_server(source_id), do: restart_server(__MODULE__, source_id, [])
@@ -228,15 +229,33 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   # One change to a tree's servers at a time, in the caller's own process: the
   # work can take a stop's 15 seconds, and a process that did it for everyone
   # would answer nobody meanwhile. The lock is this node's alone and is let go
-  # if its holder dies.
+  # if its holder dies. It does not count a second turn of the same process, so
+  # nothing inside a turn asks for one.
   defp in_turn(supervisor, fun) do
     lock = {{__MODULE__, GenServer.whereis(supervisor)}, self()}
+    take_turn(lock, fun, now_ms() + @turn_wait_ms)
+  end
 
-    case :global.trans(lock, fun, [node()], @turn_retries) do
-      :aborted -> {:error, :busy}
+  # Asked at a pace of its own: `:global`'s waits between two asks are random
+  # and grow to eight seconds, which a turn long free would still be waited for.
+  defp take_turn(lock, fun, deadline) do
+    case :global.trans(lock, fun, [node()], 0) do
+      :aborted -> ask_again(lock, fun, deadline)
       result -> result
     end
   end
+
+  defp ask_again(lock, fun, deadline) do
+    if now_ms() >= deadline do
+      Logger.error("MCP servers: a change waited #{@turn_wait_ms}ms for its turn and gave up")
+      {:error, :busy}
+    else
+      Process.sleep(@turn_poll_ms)
+      take_turn(lock, fun, deadline)
+    end
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   # What this tree's start said of servers, kept by the registry it started
   # and asked of the tree itself: a caller's options name the registry a
@@ -246,6 +265,18 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
       supervisor |> Supervisor.which_children() |> List.keyfind(McpRegistry, 0)
 
     McpRegistry.serves?(registry)
+  end
+
+  @doc """
+  Whether this engine runs MCP servers at all: only the home's daemon does. One
+  that does not, and a verb with no tree, hold no status that means anything.
+  """
+  @spec serving?(atom()) :: boolean()
+  def serving?(registry \\ McpRegistry) when is_atom(registry) do
+    case Process.whereis(registry) do
+      nil -> false
+      pid -> McpRegistry.serves?(pid)
+    end
   end
 
   @doc """

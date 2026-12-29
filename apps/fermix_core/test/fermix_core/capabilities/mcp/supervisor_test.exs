@@ -862,6 +862,10 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
                {:error, :not_serving}
 
       assert server_child_pid(sup, "alpha") == nil
+
+      assert McpSupervisor.serving?(serving_registry)
+      refute McpSupervisor.serving?(:"mcp_sup_not_serving_reg_#{suffix}")
+      refute McpSupervisor.serving?(:"mcp_sup_no_reg_#{suffix}")
     end
   end
 
@@ -938,7 +942,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
       assert Task.yield(reload, 300) == nil
 
       send(holder, :go_on)
-      assert {:ok, _pid} = Task.await(start, 10_000)
+      assert {:ok, _pid} = Task.await(start, 30_000)
       assert {:ok, %{stopped: ["alpha"], started: []}} = Task.await(reload, 30_000)
       assert server_child_pid(sup, "alpha") == nil
     end

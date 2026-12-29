@@ -7635,6 +7635,21 @@ defmodule FermixWebWeb.SetupLiveTest do
       refute helper_card(view) =~ "its helper program stopped."
     end
 
+    # A save starts a helper and is answered before the helper is up. The
+    # second start is the subtree's, after the first one's program quit.
+    test "says Connecting only until its start has ended", %{conn: conn} do
+      {:ok, first} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), self())
+      view = open_plugins(conn)
+      assert helper_card(view) =~ "Connecting"
+
+      {:ok, second} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), self())
+      :ok = RuntimeStatus.put(RuntimeStatus, helper_source(), second, :ready, nil)
+      assert first != second
+
+      card = render_until(element(view, helper_card()), "Ready")
+      refute card =~ "Connecting"
+    end
+
     test "says why a check failed, in the check's own words", %{conn: conn} do
       helper_exited([])
       sentence = "Turned on, but its helper program did not answer."
@@ -9061,8 +9076,8 @@ defmodule FermixWebWeb.SetupLiveTest do
 
   defp helper_check, do: ~s|button[phx-click="plugin_check"][phx-value-name="helperdemo"]|
 
-  defp helper_card(view),
-    do: view |> element(~s|[data-plugin-name="helperdemo"]|) |> render()
+  defp helper_card, do: ~s|[data-plugin-name="helperdemo"]|
+  defp helper_card(view), do: view |> element(helper_card()) |> render()
 
   defp open_plugins(conn) do
     {:ok, view, _html} = live(conn, "/setup")

@@ -20,6 +20,7 @@ defmodule FermixCore.Management.PluginsTest do
   alias FermixCore.Management.Auth, as: ManagementAuth
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Plugins
+  alias FermixCore.Management.Plugins.Connection
   alias FermixCore.Management.Plugins.Discovery
   alias FermixCore.Management.Plugins.Row
   alias FermixCore.Management.Secrets
@@ -748,17 +749,19 @@ defmodule FermixCore.Management.PluginsTest do
     # wants says the start itself failed. A caller without the daemon's table
     # knows nothing either way.
     test "says so when the daemon never started it" do
-      row = fn entries ->
-        opts = [probe: [target: @runtime_target], runtime_entries: fn -> entries end]
-        {:ok, %{"plugins" => rows}} = Plugins.list(opts)
+      row = fn entries, serving? ->
+        table = [runtime_entries: fn -> entries end, serving?: fn -> serving? end]
+        {:ok, %{"plugins" => rows}} = Plugins.list([probe: [target: @runtime_target]] ++ table)
         row(rows, @runtime_gated)
       end
 
-      assert row.(%{})["status_sentence"] ==
+      assert row.(%{}, true)["status_sentence"] ==
                "Turned on, but Fermix could not start its helper program."
 
-      assert row.(%{})["primary_verb"] == "Check again"
-      assert row.(nil)["status"] == "ready"
+      assert row.(%{}, true)["primary_verb"] == "Check again"
+      assert row.(nil, true)["status"] == "ready"
+      # An engine that runs no servers started none of them on purpose.
+      assert row.(%{}, false)["status"] == "ready"
     end
 
     # Fermix does not run the helper with its switch off, so what the table last
@@ -882,9 +885,26 @@ defmodule FermixCore.Management.PluginsTest do
 
       {:ok, view} = Plugins.check_start(@runtime_gated, helper_check(next_start_ms: 1))
       assert_receive {:helper_started, _source, _generation}, @arrival_ms
+      helper_wanted("true", [])
       :ok = stopped_by_fermix()
 
       assert await(view, jobs())["failure"]["sentence"] == "It was turned off during the check."
+    end
+
+    # A changed setting stops the program, and what should start it again did
+    # not: the plugin is on, so the check says what its row says.
+    test "does not call a plugin that is on turned off", %{} do
+      _generation = helper_entry(:exited, [])
+      script_helper([:connecting])
+
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check(next_start_ms: 1))
+      assert_receive {:helper_started, _source, _generation}, @arrival_ms
+      :ok = stopped_by_fermix()
+
+      sentence = await(view, jobs())["failure"]["sentence"]
+      assert sentence == "Turned on, but its helper program stopped."
+      {:ok, entry} = RuntimeStatus.fetch(@helper_status, {:plugin, @runtime_gated})
+      assert sentence == helper_row(entry)["status_sentence"]
     end
 
     test "waits for the program a changed setting starts in its place" do
@@ -914,7 +934,7 @@ defmodule FermixCore.Management.PluginsTest do
     end
 
     test "says so when it could not be started at all" do
-      for reason <- [:not_serving, :not_desired] do
+      for reason <- [:busy, :not_desired] do
         script = script_helper([{:error, reason}])
 
         log =
@@ -928,6 +948,25 @@ defmodule FermixCore.Management.PluginsTest do
         assert log =~ Atom.to_string(reason)
         :ok = Agent.stop(script)
       end
+    end
+
+    # What a page that drew a helper as connecting waits on.
+    test "is waited for until its start ends, and no longer than asked" do
+      wait = &Connection.await_start(@runtime_gated, &1, runtime_status: @helper_status)
+      assert wait.(@arrival_ms) == :settled
+
+      generation = helper_entry(:connecting)
+      assert wait.(1) == :connecting
+
+      waiter = Task.async(fn -> wait.(@arrival_ms) end)
+      :ok = helper_put(generation, :ready)
+      assert Task.await(waiter, @arrival_ms) == :settled
+    end
+
+    test "has nothing to look at on an engine that runs no servers" do
+      script_helper([{:error, :not_serving}])
+      {:ok, view} = Plugins.check_start(@runtime_gated, helper_check())
+      assert %{"status" => "completed"} = await(view, jobs())
     end
 
     # The same key would be refused again, and one that is sent again and again
