@@ -153,21 +153,21 @@ defmodule FermixCore.Coding.Executor.Live do
   def loaded(_s, _t), do: nil
 
   @doc """
-  Unload every kept Claude session another process works in, of those
-  Claude Code lists as `{session, pid}` (`ClaudeHost.working/1`): what Fermix
-  holds in memory falls behind it, and only its history has both.
+  Unload every kept Claude session another app has open too, of those Claude
+  Code lists as `{session, pid}` (`ClaudeHost.held/1`): it is that app's now, and
+  what Fermix holds in memory falls behind the history as that app goes on.
   """
   @spec yield(atom(), [{String.t(), integer()}]) :: :ok
-  def yield(registry, working) when is_atom(registry) and is_list(working) do
+  def yield(registry, held) when is_atom(registry) and is_list(held) do
     if Process.whereis(registry),
-      do: Registry.dispatch(registry, :retained, &yield_kept(&1, working))
+      do: Registry.dispatch(registry, :retained, &yield_kept(&1, held))
 
     :ok
   end
 
-  defp yield_kept(entries, working) do
+  defp yield_kept(entries, held) do
     for {pid, {{_home, _owner, "claude"}, own}} <- entries,
-        Enum.any?(working, &elsewhere?(&1, own)),
+        Enum.any?(held, &elsewhere?(&1, own)),
         do: send(pid, :release)
   end
 
@@ -1116,7 +1116,9 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  defp verified(s, _, {:error, :external_writer}), do: halt(s, "failed", "external_writer")
+  defp verified(s, _, {:error, held}) when held in [:external_writer, :held_elsewhere],
+    do: halt(s, "failed", Atom.to_string(held))
+
   defp verified(s, _, {:error, _reason}), do: halt(s, "failed", "resume_unconfirmed")
 
   @impl true

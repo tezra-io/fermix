@@ -287,14 +287,13 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   group gone. That holds before the CLI bound the session too, so a fenced
   ending marks any holder but another app's `unknown`; an unfenced one frees
   only Fermix's own hold. A turn refused as `held_elsewhere` says that another
-  app has the thread and lets no one else write, at work in it or not, so the
-  hold it marks is an exclusive one and quiet, unless that app was already
-  found at work there (`Inventory.holders/5`).
+  app has the session open, at work in it or not, so the hold it marks is a quiet
+  one, unless that app was already found at work there (`Inventory.holders/5`).
   """
   @spec hold(term(), map(), :released | :idle | :fenced) :: :ok | {:error, term()}
   def hold(conn, r, ending) when is_map(r) and ending in [:released, :idle, :fenced] do
     sql = """
-    UPDATE coding_threads SET holder=?1,exclusive=?3,
+    UPDATE coding_threads SET holder=?1,
       quiet=(?3 AND NOT (holder='external' AND quiet=0)) WHERE thread_id=?2
       AND (holder='managed' OR ?1='external' OR (?1='unknown' AND holder<>'external'))
     """
@@ -306,8 +305,8 @@ defmodule FermixCore.Coding.Store.Lifecycle do
         true -> "idle"
       end
 
-    exclusive = if r[:failure] == "held_elsewhere", do: 1, else: 0
-    DB.execute(conn, sql, [holder, r.thread_id, exclusive])
+    quiet = if r[:failure] == "held_elsewhere", do: 1, else: 0
+    DB.execute(conn, sql, [holder, r.thread_id, quiet])
   end
 
   defp metadata(nil), do: {:ok, nil}

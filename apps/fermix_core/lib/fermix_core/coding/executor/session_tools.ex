@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Grant
+  alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Home.Projects
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
@@ -141,7 +142,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   defp answer(caller, "message_session", arguments) do
     with {:ok, ask} <- writing(arguments),
          from = Map.put(turn(caller), :binding, Grant.keep(caller.scope)),
-         {:ok, sent} <- store(caller.scope, {:send, caller.scope, from, ask}) do
+         {:ok, sent} <- written(caller.scope, {:send, caller.scope, from, ask}) do
       Enum.each(sent.points, &Telemetry.message/1)
       :ok = Activity.look(caller.scope.opts)
       # The caller's row now names the session it waits for, or the other's no
@@ -150,6 +151,17 @@ defmodule FermixCore.Coding.Executor.SessionTools do
         do: :ok = Activity.announce(caller.scope, {:coding_index, caller.scope.executor_id})
 
       {:ok, {:sent, sent, ask.reply}}
+    end
+  end
+
+  # The app that has the session open may have closed it since that was last
+  # read, so the word that would refuse this is looked at once more.
+  defp written(scope, op) do
+    with {:error, :open_elsewhere} = refused <- store(scope, op) do
+      case Shown.fresh([scope], [store: scope.store] ++ scope.opts) do
+        :ok -> store(scope, op)
+        {:error, _reason} -> refused
+      end
     end
   end
 

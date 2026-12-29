@@ -325,13 +325,11 @@ defmodule FermixCore.Coding.RowChangesTest do
     last = now(ctx)
     assert %{updated_at: ^began} = only(ctx)
 
-    # It returns to its prompt: the last write's minute ends, then the work has.
+    # It returns to its prompt, and the work has ended: its last write opens no
+    # minute more.
     later(ctx, 5)
     assert [_] = read.(%{"native-1" => :quiet})
-    assert %{updated_at: ^began, activity: "open_elsewhere"} = only(ctx)
-    later(ctx, 55)
-    assert [_] = lapsed(ctx)
-    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+    assert %{updated_at: ^last, activity: "idle", restriction: "held_elsewhere"} = only(ctx)
   end
 
   test "work the live list ends long after its last write takes that write's time", ctx do
@@ -511,10 +509,10 @@ defmodule FermixCore.Coding.RowChangesTest do
 
     # A turn of ten minutes, read as it starts and once it is over.
     later(ctx, 600)
-    assert [_] = held.(%{"native-2" => {:exclusive, :working}})
+    assert [_] = held.(%{"native-2" => :working})
     began = now(ctx)
     later(ctx, 600)
-    assert [_] = held.(%{"native-2" => {:exclusive, :quiet}})
+    assert [_] = held.(%{"native-2" => :quiet})
     assert %{updated_at: ^began, activity: "idle"} = pears.()
     assert 1 = seen(codex, Map.put(row, :updated_at, now(ctx) - 2))
     ended = now(ctx) - 2

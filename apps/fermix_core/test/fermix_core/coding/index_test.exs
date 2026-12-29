@@ -502,6 +502,23 @@ defmodule FermixCore.Coding.IndexTest do
     item
   end
 
+  # Who holds which session is read from Claude Code's own list, by `Shown`,
+  # and takes no scan of the sessions' files.
+  test "a sign that a Claude process came or went goes to the reader of its list", ctx do
+    processes = Path.join(Path.dirname(ctx.source.dir), "sessions")
+    File.mkdir!(processes)
+    s = Map.put(ctx.source, :live_dir, processes)
+    ctx = %{ctx | index_opts: Keyword.put(ctx.index_opts, :shown, self())}
+    index = watching(ctx, [:port])
+    assert :ok = Index.activate(signed_in(s), index)
+    assert_receive {:watched, ^s, {:ok, [port]}}, 10_000
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    line = Path.join(processes, "4242.json")
+    send(index, {port, {:data, {:eol, line}}})
+    assert %{timer: nil, active: nil, pending: nil} = watched(index)
+    assert_received {:"$gen_cast", {:changed, {"h", "owner", _}, ^processes}}
+  end
+
   test "a lost listener starts again after a short wait, and the list says why until it reads what was missed",
        ctx do
     s = ctx.source

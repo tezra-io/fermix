@@ -1,7 +1,10 @@
 defmodule FermixCore.Coding.ClaudeHostTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
   @host %{binary: "/bin/sh", models: []}
@@ -143,6 +146,114 @@ defmodule FermixCore.Coding.ClaudeHostTest do
              "new-word" => :working,
              "background" => :working
            }
+
+    # A session at a prompt is that app's as much as one at work.
+    assert ClaudeHost.held(entries) == [
+             {"at-prompt", 11},
+             {"answering", 12},
+             {"both", 13},
+             {"both", 14},
+             {"new-word", 15}
+           ]
+  end
+
+  # Claude Code lists Fermix's own processes as it lists a terminal's: one a
+  # session is kept loaded in after its turn, a rename's, a recap's copy. The
+  # list names each by its number, and Fermix knows the ones it started.
+  describe "a list that names Fermix's own process" do
+    setup %{worker: worker} do
+      home = SafeRm.make_tmp_dir!("code-claude-list")
+      on_exit(fn -> SafeRm.rm_rf!(home) end)
+      cli = Path.join(home, "claude")
+      File.write!(cli, "#!/bin/sh\n[ \"$1\" = agents ] && cat \"$HOME/list\"\n")
+      File.chmod!(cli, 0o700)
+
+      %{
+        home: home,
+        cli: cli,
+        opts: [worker: worker, home: home, user: "u", path: "/bin:/usr/bin"]
+      }
+    end
+
+    # A CLI of Fermix's own at rest, which ends as its input does.
+    defp started(ctx, mode \\ %{mode: "account"}) do
+      assert {:ok, spec} = Native.setup("claude", "/bin/cat", [], ctx.opts)
+      assert {:ok, stream} = WorkerManager.start(Map.merge(spec, mode), ctx.worker)
+      stream
+    end
+
+    # A chat's run starts only with its place in the computer's store.
+    defp lease do
+      store = CodingStore.start!()
+
+      claim = %{
+        actor: "owner",
+        source: :one_shot,
+        roots: [],
+        home: "test",
+        generation: "run",
+        holder: "run",
+        request_id: "run",
+        action: "run",
+        expected_rev: 0,
+        digest: "run",
+        limit: 1
+      }
+
+      assert {:ok, {:new, "run"}} = MachineStore.operation({:reserve, claim}, server: store)
+      %{holder: "run", generation: "run", store: store}
+    end
+
+    defp lists(ctx, holders) do
+      entries = for {pid, status} <- holders, do: entry(pid, status)
+      File.write!(Path.join(ctx.home, "list"), Jason.encode!(entries))
+      assert {:ok, read} = ClaudeHost.agents(ctx.cli, ctx.opts)
+      {ClaudeHost.live(read), ClaudeHost.held(read)}
+    end
+
+    defp entry(pid, status), do: %{"sessionId" => "session", "pid" => pid, "status" => status}
+
+    defp claims(ctx, pid), do: ClaudeHost.claim(ctx.cli, "session", pid, ctx.opts)
+
+    test "reads the session as free, and as another app's once one has it too", ctx do
+      %{pgid: own} = stream = started(ctx)
+      for word <- ~w(idle busy), do: assert({%{}, []} = lists(ctx, [{own, word}]))
+
+      assert {%{"session" => :quiet}, [{"session", 99}]} =
+               lists(ctx, [{own, "busy"}, {99, "idle"}])
+
+      assert {%{"session" => :working}, [{"session", 99}]} =
+               lists(ctx, [{own, "idle"}, {99, "busy"}])
+
+      # Once it is gone, a process of that number is another app's.
+      assert :ok = Native.close(stream, Process.monitor(stream.host))
+      assert {%{"session" => :quiet}, [{"session", ^own}]} = lists(ctx, [{own, "idle"}])
+    end
+
+    test "lets a turn go in beside it, and beside no other app's", ctx do
+      %{pgid: turn} = started(ctx)
+      %{pgid: rename} = started(ctx)
+
+      for {holders, answer} <- [
+            {[{turn, "idle"}], :ok},
+            {[{turn, "idle"}, {rename, "busy"}], :ok},
+            {[{turn, "idle"}, {99, "idle"}], {:error, :held_elsewhere}},
+            {[{turn, "idle"}, {99, "stopped"}], :ok},
+            {[{turn, "idle"}, {99, "busy"}], {:error, :external_writer}},
+            {[{turn, "idle"}, {99, "idle"}, {98, "busy"}], {:error, :external_writer}},
+            {[{rename, "idle"}], {:error, :resume_unconfirmed}},
+            {[], {:error, :resume_unconfirmed}}
+          ] do
+        lists(ctx, holders)
+        assert claims(ctx, turn) == answer, inspect(holders)
+      end
+    end
+
+    # Its words are not the owner's, and it works there as any other app does.
+    test "counts a chat's or a job's run as at work in its session", ctx do
+      %{pgid: run} = started(ctx, %{mode: "one_shot", source: "chat", lease: lease()})
+      assert {%{"session" => :working}, [{"session", ^run}]} = lists(ctx, [{run, "busy"}])
+    end
   end
 
   # What `get_settings` answers about Ultracode, Claude Code's own switch

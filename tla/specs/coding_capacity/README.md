@@ -25,7 +25,7 @@ a holder that was loaded again.
   (`TurnLost`).
 - `ProcessesCanExit`: a kept CLI exits on its own; the worker confirms it.
 - `AccessCanBeRevoked`: a revoke, coding turned off, a sign-out or another
-  process at work in a kept Claude session unloads it (`Live.revoke`,
+  app that has a kept Claude session open too unloads it (`Live.revoke`,
   `Live.release`, `Live.yield`).
 
 **Mechanism switches** (`TRUE` is the real code):
@@ -136,8 +136,8 @@ holder back to idle (`admission.ex` `unfenced/2`) and announces its row
 either. A Send that may not reuse a kept session, for other choices, another
 account or a turn another app ran in it (`execution.ex` `current/3`), unloads
 it as a revoke does and is then an `Admit` like any other. A Send to a session
-another app works in, or has open and lets no one else write to, as Codex does,
-is refused before any of this (`execution.ex` `held/2`): it is no `Admit`,
+another app has open, at work in it or at its prompt, is refused before any of
+this (`execution.ex` `target/2`): it is no `Admit`,
 counts nothing and displaces nobody. One sent just as that app took the session
 is an `Admit` whose turn fails.
 

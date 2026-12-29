@@ -6,10 +6,9 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
   process looks at the threads Codex holds (`CodexHolds`), and asks Codex for
   the newest turn of each whose rollout changed since: one that began after the
   thread was taken and has no end is being worked on. Each session's hold
-  follows (`Store.Inventory.holders/5`), an exclusive one, since Codex lets no
-  other process write to a thread while one has it, and the index reads a
-  thread again once its newest turn starts or ends. A look runs off this
-  process.
+  follows (`Store.Inventory.holders/5`): Codex lets no other process write to a
+  thread while one has it. And the index reads a thread again once its newest
+  turn starts or ends. A look runs off this process.
 
   A thread Codex gives no answer for is not asked of again for a minute, and
   the next look goes on with the others: a missed answer takes ten seconds and
@@ -156,7 +155,7 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
   defp since(%{read_at: read_at}, _id, _at), do: read_at
 
   defp live(now, unread) do
-    held = fn {id, t} -> {id, {:exclusive, if(t.working, do: :working, else: :quiet)}} end
+    held = fn {id, t} -> {id, if(t.working, do: :working, else: :quiet)} end
     Map.merge(Map.new(unread, fn {id, _why} -> {id, :unsaid} end), Map.new(now, held))
   end
 

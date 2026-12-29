@@ -228,13 +228,10 @@ defmodule FermixCore.Coding.CatalogTest do
       assert Pages.activity(Map.put(turn, :status, status)) == word
     end
 
-    ended = %{active_turn_id: nil, status: "completed", quiet: false, exclusive: false}
+    ended = %{active_turn_id: nil, status: "completed", quiet: false}
     assert Pages.activity(Map.put(ended, :holder, "external")) == "open_elsewhere"
     # Held at the other app's prompt, where nothing works in it.
-    for exclusive <- [false, true] do
-      prompt = Map.put(%{ended | quiet: true, exclusive: exclusive}, :holder, "external")
-      assert Pages.activity(prompt) == "idle"
-    end
+    assert Pages.activity(Map.put(%{ended | quiet: true}, :holder, "external")) == "idle"
 
     for holder <- ~w(idle unknown managed) do
       assert Pages.activity(Map.put(ended, :holder, holder)) == "idle"
@@ -312,7 +309,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert ended.updated_at == now - 20
   end
 
-  test "Claude's live list moves a hold both ways and settles a doubt, never Codex's or one just ended",
+  test "Claude's live list moves a hold both ways and settles a doubt, never Codex's",
        ctx do
     s = %{ctx.source | vendor: "claude"}
     claude = &%{entry(&1, ctx) | agent: "claude", holder: &2}
@@ -349,15 +346,16 @@ defmodule FermixCore.Coding.CatalogTest do
     seen = %{claude.(2, nil) | title: "native_2", updated_at: 4}
     seen = Map.put(seen, :native_turn, "outside-turn")
     assert {:ok, _} = catalog(ctx, {:delta, s, [seen]})
+    # A turn of the other app, taken in after the list was read, makes the list
+    # no older: it was read once that app had closed the session.
     now = System.os_time(:second)
-    assert {:ok, []} = catalog(ctx, {:holders, s, %{}, now - 60})
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{}, now + 60})
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{}, now - 60})
     assert %{"native_2" => ^free} = state.()
   end
 
-  # The quiet hold: another app's process holds the session at its prompt
-  # and works in none of it, so the session takes a turn from Fermix.
-  test "a Claude session another app holds but works in none of takes a turn and a fork, never a notify",
+  # The terminal never shows what Fermix would send there and goes on from its
+  # own conversation, so the session is that app's until it closes it.
+  test "a Claude session another app holds at its prompt takes a fork, never a turn or a notify",
        ctx do
     s = %{ctx.source | vendor: "claude"}
     row = %{entry(1, ctx) | agent: "claude", holder: "external"} |> Map.put(:quiet, true)
@@ -365,8 +363,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     assert [%{task_id: task} = quiet] = list(ctx, s)
-    assert %{holder: "external", activity: "idle", restriction: nil} = quiet
-    assert quiet.allowed_actions == ~w(open history options turn fork update forget)
+    assert %{holder: "external", activity: "idle", restriction: "held_elsewhere"} = quiet
+    assert quiet.allowed_actions == ~w(open history fork update forget)
     refute Map.has_key?(quiet, :quiet)
     assert {:ok, %{activity: "idle", allowed_actions: actions}} = catalog(ctx, {:open, s, task})
     assert actions == quiet.allowed_actions
@@ -383,7 +381,18 @@ defmodule FermixCore.Coding.CatalogTest do
     later = System.os_time(:second) + 60
     assert {:ok, []} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
     assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
-    assert [%{holder: "external", activity: "idle", restriction: nil}] = list(ctx, s)
+    assert [%{holder: "external", restriction: "held_elsewhere"} = back] = list(ctx, s)
+    assert back.activity == "idle"
+    assert back.allowed_actions == quiet.allowed_actions
+
+    # The terminal closes, as Claude Code's list or a scan that read it says.
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{}, later})
+    assert [%{holder: "idle", restriction: nil} = free] = list(ctx, s)
+    assert free.allowed_actions == ~w(open history options turn fork update forget)
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
+    listed = %{row | holder: "idle", quiet: false, updated_at: 3}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [listed]})
+    assert [%{holder: "idle", restriction: nil}] = list(ctx, s)
   end
 
   test "a turn runs in a folder where another app works in a session, and so does another",
@@ -556,11 +565,10 @@ defmodule FermixCore.Coding.CatalogTest do
     }
   end
 
-  # An exclusive hold lets no one else write. While that app is at work the
-  # session can be followed; at its prompt it cannot, and reads idle, however
-  # long it stays open. Codex lists a thread a process has as free, which ends
-  # no such hold.
-  test "a session another app lets no one else write to takes a fork and no turn, until that app lets it go",
+  # While that app is at work the session can be followed; at its prompt it
+  # cannot, and reads idle, however long it stays open. Codex lists a thread a
+  # process has as free, which ends no hold.
+  test "a Codex session another app has open takes a fork and no turn, until that app lets it go",
        ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})
@@ -573,19 +581,18 @@ defmodule FermixCore.Coding.CatalogTest do
 
     active = fn -> elem(catalog(ctx, {:list, s, %{filter: "active"}}), 1).rows end
 
-    assert {:ok, [^task]} = holds.(%{"native_1" => {:exclusive, :quiet}})
+    assert {:ok, [^task]} = holds.(%{"native_1" => :quiet})
     assert [%{activity: "idle", restriction: "held_elsewhere"} = open] = list(ctx, s)
     assert open.allowed_actions == ~w(open history fork update forget)
-    refute Map.has_key?(open, :exclusive)
     assert active.() == []
-    assert {:ok, []} = holds.(%{"native_1" => {:exclusive, :quiet}})
+    assert {:ok, []} = holds.(%{"native_1" => :quiet})
 
-    assert {:ok, [^task]} = holds.(%{"native_1" => {:exclusive, :working}})
+    assert {:ok, [^task]} = holds.(%{"native_1" => :working})
     assert [%{activity: "open_elsewhere", restriction: "external_writer"} = busy] = list(ctx, s)
     assert busy.allowed_actions == ~w(open history notify fork)
     assert [%{task_id: ^task}] = active.()
 
-    assert {:ok, [^task]} = holds.(%{"native_1" => {:exclusive, :quiet}})
+    assert {:ok, [^task]} = holds.(%{"native_1" => :quiet})
     assert {:ok, _} = catalog(ctx, {:delta, s, [%{listed | updated_at: 2}]})
     assert [%{holder: "external", activity: "idle"} = kept] = list(ctx, s)
     assert kept.allowed_actions == open.allowed_actions
@@ -594,31 +601,6 @@ defmodule FermixCore.Coding.CatalogTest do
     assert [%{holder: "idle", restriction: nil} = let_go] = list(ctx, s)
     assert let_go.allowed_actions == free.allowed_actions
     assert let_go.revision == kept.revision + 1
-  end
-
-  # What counts is the kind of hold, never whose agent it is.
-  test "a hold at a prompt that lets others write takes a turn, whichever agent it is", ctx do
-    s = ctx.source
-    assert {:ok, :active} = catalog(ctx, {:activate, s})
-    row = %{entry(1, ctx) | holder: "idle"}
-    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
-    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
-    later = System.os_time(:second) + 60
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
-    assert [%{holder: "external", activity: "idle", restriction: nil} = held] = list(ctx, s)
-    assert "turn" in held.allowed_actions
-    # A read that finds it free ends such a hold.
-    assert {:ok, _} = catalog(ctx, {:delta, s, [%{row | updated_at: 2}]})
-    assert [%{holder: "idle"}] = list(ctx, s)
-
-    # And one that found a hold of either kind is told of the other.
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
-    exclusive = %{"native_1" => {:exclusive, :quiet}}
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, exclusive, later})
-    assert [%{restriction: "held_elsewhere"}] = list(ctx, s)
-    named = Map.merge(row, %{holder: "external", quiet: true, updated_at: 3})
-    assert {:ok, _} = catalog(ctx, {:delta, s, [named]})
-    assert [%{holder: "external", restriction: nil}] = list(ctx, s)
   end
 
   # The other app began its turn between the owner's Send and Codex's refusal.
@@ -631,7 +613,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     later = System.os_time(:second) + 60
-    working = %{"native_1" => {:exclusive, :working}}
+    working = %{"native_1" => :working}
     assert {:ok, [_]} = catalog(ctx, {:holders, s, working, later})
     assert [%{task_id: task}] = list(ctx, s)
     assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, task})

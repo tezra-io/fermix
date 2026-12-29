@@ -587,6 +587,22 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "sent"))
   end
 
+  # It opened there after the hold was last read, and its owner may type there
+  # at any time.
+  test "nor when a terminal opened the thread and sits at its prompt, which the row then says",
+       ctx do
+    {s, id} = claude_resume(ctx, "quiet")
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :failed
+    assert %{"holder" => "external", "failure" => "held_elsewhere"} = row = detail(s, id)
+    assert %{"restriction" => "held_elsewhere", "activity" => "idle"} = row
+
+    assert row["failure_message"] ==
+             "This session is open in a terminal. Fork it, or close it there to continue here. That can take up to a minute."
+
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
   test "a Claude resume with no proof of the owned CLI process is refused before any input",
        ctx do
     {s, id} = claude_resume(ctx, "none")
@@ -821,7 +837,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       Sqlite3.execute(conn, """
       UPDATE coding_turns SET ended_at=ended_at-600;
       UPDATE coding_tasks SET updated_at=updated_at-600;
-      UPDATE coding_threads SET observed_at=observed_at-600;
+      UPDATE coding_threads SET observed_at=observed_at-600,closed_at=closed_at-600;
       """)
 
     :ok = Sqlite3.close(conn)
@@ -979,9 +995,18 @@ defmodule FermixCore.Coding.ExecutionTest do
     forked_only(s, id, %{"activity" => "open_elsewhere", "active_turn_id" => nil})
   end
 
-  defp forked_only(s, id, waits) do
+  test "so can one a terminal has at its prompt, which the fork leaves as it was", ctx do
+    {s, %{"task_id" => id}} =
+      ultracode_listed(ctx, false, %{}, %{holder: "external", quiet: true})
+
+    waits = %{"activity" => "idle", "holder" => "external", "restriction" => "held_elsewhere"}
+    forked_only(s, id, waits, :held_elsewhere)
+    assert "--fork-session" in launched(ctx)
+  end
+
+  defp forked_only(s, id, waits, refusal \\ :external_writer) do
     assert Map.take(detail(s, id), Map.keys(waits)) == waits
-    assert {:error, :external_writer} = ultracode_turn(s, id, %{"intent" => "continue"})
+    assert {:error, ^refusal} = ultracode_turn(s, id, %{"intent" => "continue"})
     assert {:ok, %{"task_id" => fork}} = ultracode_turn(s, id, %{"intent" => "fork"})
     refute fork == id
     assert %{"purpose" => "fork", "source_task" => ^id} = detail(s, fork)
@@ -1025,19 +1050,168 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   defp sent(ctx), do: read_requests(ctx.project, "sent")
 
-  # The quiet hold: a terminal at its prompt holds the session and works in
-  # none of it, so Fermix's turn goes in beside it.
-  test "a Claude session a terminal holds at its prompt takes a turn, sent once", ctx do
+  # What Claude Code's live list says when a refusal looks at it once more.
+  defp listing(s, answer) do
+    test = self()
+
+    list = fn ->
+      send(test, :listed)
+      answer
+    end
+
+    %{s | opts: Keyword.put(s.opts, :claude_list, list)}
+  end
+
+  defp beside(status), do: {:ok, [%{"sessionId" => @claude_id, "pid" => 99, "status" => status}]}
+
+  # The terminal would never show what was sent, and goes on from its own
+  # conversation.
+  test "a Claude session a terminal holds at its prompt takes no turn, and its CLI never starts",
+       ctx do
     hold = %{holder: "external", quiet: true}
     {s, row} = claude_listed(ctx, "quiet", claude_script(), hold)
-    id = row["task_id"]
     assert %{"holder" => "external", "activity" => "idle"} = row
-    assert row["restriction"] == nil
-    assert ~w(turn fork) -- row["allowed_actions"] == []
-    refute "notify" in row["allowed_actions"]
-    assert {:ok, _} = claude_send(s, row, claude_options(s, row), "Beside the terminal")
+    assert row["restriction"] == "held_elsewhere"
+    assert row["allowed_actions"] == ~w(open history fork update forget)
+    view = %{"policy_revision" => "policy", "permissions" => [%{"id" => "manual"}]}
+
+    # The list is read once before the refusal; one nobody can read changes nothing.
+    for answer <- [beside("idle"), {:error, :agent_list_unavailable}] do
+      s = listing(s, answer)
+      assert {:error, :held_elsewhere} = claude_send(s, row, view, "Never sent")
+      assert_received :listed
+      refute_received :listed
+    end
+
+    # At work there by now, as the list says.
+    assert {:error, :external_writer} =
+             s |> listing(beside("busy")) |> claude_send(row, view, "Never sent")
+
+    refute File.exists?(Path.join(ctx.project, "sent"))
+    refute File.exists?(Path.join(ctx.opts[:home], "child"))
+  end
+
+  # Nobody had it open, so nothing had read the list since the terminal closed.
+  test "a turn goes in where the terminal closed since its hold was read, sent once", ctx do
+    hold = %{holder: "external", quiet: true}
+    {s, row} = claude_listed(ctx, "sole", claude_script(), hold)
+    id = row["task_id"]
+    s = listing(s, {:ok, []})
+    view = claude_options(s, row)
+    stale = detail(s, id)["revision"]
+    assert {:ok, _} = claude_send(s, row, view, "After the terminal")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert [%{"message" => %{"content" => [%{"text" => "Beside the terminal"}]}}] = sent(ctx)
+    assert_received :listed
+    refute_received :listed
+    assert [%{"message" => %{"content" => [%{"text" => "After the terminal"}]}}] = sent(ctx)
+    assert detail(s, id)["revision"] > stale
+  end
+
+  # What moved between the owner's look and that read is still looked at first.
+  test "a Send older than what the session shows is refused, whatever became of its hold", ctx do
+    {s, row} = claude_listed(ctx, "sole", claude_script(), %{holder: "external", quiet: true})
+    list_thread(ctx, %{holder: nil, updated_at: 2, native_turn: "terminal-turn-2"})
+    s = listing(s, {:ok, []})
+    view = claude_options(s, row)
+
+    request =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "task_id" => row["task_id"],
+        "expected_rev" => row["revision"],
+        "text" => "Never sent",
+        "policy_revision" => view["policy_revision"],
+        "permission_id" => hd(view["permissions"])["id"]
+      })
+
+    assert {:error, {:stale_revision, _}} = Service.call(s, request)
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a message of another session starts no turn of a Claude session a terminal has open",
+       ctx do
+    {s, row} = claude_listed(ctx, "sole", claude_script())
+    id = row["task_id"]
+    assert {:ok, _} = claude_send(s, row, claude_options(s, row), "The owner's own")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+    # A list older than the turn's own end can name the process that ran it.
+    assert {:ok, []} = listed(ctx, %{@claude_id => :quiet}, -60)
+    assert %{"holder" => "idle", "restriction" => nil} = detail(s, id)
+    rested(ctx)
+    assert {:ok, [^id]} = listed(ctx, %{@claude_id => :quiet}, 60)
+    message = %{message_id: "message-asks", task_id: id, text: "Is it done?"}
+    s = Map.put(s, :authorized?, fn -> true end)
+    assert {:error, :held_elsewhere} = s |> listing(beside("idle")) |> Execution.message(message)
+    assert {:error, :external_writer} = s |> listing(beside("busy")) |> Execution.message(message)
+    assert length(sent(ctx)) == 1
+  end
+
+  # Who has this computer's Claude sessions open, as its list read so many
+  # seconds from now says. Answers the sessions that moved.
+  defp listed(ctx, live, seconds) do
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    op = {:catalog, {:holders, source, live, System.os_time(:second) + seconds}}
+    MachineStore.operation(op, server: ctx.store)
+  end
+
+  # Fermix keeps the CLI loaded after a turn, at its prompt as a terminal's is.
+  # The engine reads the real list here: it names that process and no other
+  # until a terminal has the session too.
+  test "a session Fermix keeps loaded is never locked by its own process, only by a terminal's",
+       ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil)
+    cli = Path.join(ctx.opts[:home], "claude")
+    vendor = Keyword.put(s.opts[:vendor_opts], :find_executable, fn "claude" -> cli end)
+    opts = s.opts |> Keyword.delete(:claude_list) |> Keyword.put(:vendor_opts, vendor)
+    s = %{s | opts: opts}
+    owners = &File.write!(Path.join(ctx.opts[:home], "owners"), &1)
+    look = fn -> assert :ok = Shown.fresh([s], [store: s.store] ++ s.opts) end
+    continue = %{"intent" => "continue"}
+
+    assert {:ok, _} = ultracode_turn(s, id, continue)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    look.()
+    assert %{"restriction" => nil, "holder" => "idle"} = row = detail(s, id)
+    assert "turn" in row["allowed_actions"]
+    assert {:ok, _} = ultracode_turn(s, id, continue)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+
+    # A terminal opens it. The next Send goes nowhere, and the row says why.
+    owners.("quiet")
+    assert {:ok, _} = ultracode_turn(s, id, continue)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{"failure" => "held_elsewhere", "restriction" => "held_elsewhere"} = detail(s, id)
+    ended(ctx, s, id)
+    assert length(sent(ctx)) == 2
+
+    # The terminal closes, and the next Send loads the session afresh.
+    owners.("sole")
+    assert {:ok, [_]} = listed(ctx, %{}, 60)
+    assert %{"restriction" => nil, "holder" => "idle"} = detail(s, id)
+    assert {:ok, _} = ultracode_turn(s, id, continue)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    look.()
+    assert %{"restriction" => nil, "holder" => "idle"} = detail(s, id)
+    assert length(sent(ctx)) == 3
+  end
+
+  test "a terminal that opens a session Fermix keeps loaded takes it over: Fermix unloads its own",
+       ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil)
+    assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue"})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    ref = Process.monitor(pid)
+    s = listing(s, beside("idle"))
+    assert :ok = Shown.fresh([s], [store: s.store] ++ s.opts)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    seen_by_store(ctx.store, id)
+    assert {:ok, [_]} = listed(ctx, %{@claude_id => :quiet}, 60)
+    assert %{"restriction" => "held_elsewhere"} = detail(s, id)
   end
 
   # What an owner installs in a CLI for the sessions they run by hand stays out
@@ -1441,22 +1615,19 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
 
     ended(ctx, s, id)
-    held.(%{"same-native" => {:exclusive, :working}})
+    held.(%{"same-native" => :working})
     assert %{"restriction" => "external_writer"} = row = detail(s, id)
     assert row["allowed_actions"] == ~w(open history notify fork)
     assert {:error, :external_writer} = resume.("busy")
 
-    held.(%{"same-native" => {:exclusive, :quiet}})
+    held.(%{"same-native" => :quiet})
     assert %{"restriction" => "held_elsewhere", "activity" => "idle"} = row = detail(s, id)
     assert row["allowed_actions"] == ~w(open history fork update forget)
     assert {:error, :held_elsewhere} = resume.("open")
 
-    # The owner may type there at any time, so a message waits also where that
-    # app lets others write.
+    # The owner may type there at any time, so a message waits too.
     message = %{message_id: "message-asks", task_id: id, text: "Is it done?"}
-    assert {:error, :external_writer} = Execution.message(s, message)
-    held.(%{"same-native" => :quiet})
-    assert {:error, :external_writer} = Execution.message(s, message)
+    assert {:error, :held_elsewhere} = Execution.message(s, message)
 
     held.(%{})
     assert {:ok, _} = resume.("free")
@@ -1636,7 +1807,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     id = finished(ctx, s, start)
     {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
     source = Enum.find(rows, &(&1.vendor == "codex"))
-    live = %{"first-native" => {:exclusive, :working}}
+    live = %{"first-native" => :working}
     held = {:catalog, {:holders, source, live, System.os_time(:second) + 60}}
     assert {:ok, [_]} = MachineStore.operation(held, server: ctx.store)
 

@@ -121,6 +121,16 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   @spec status(server()) :: map() | {:error, atom()}
   def status(server \\ __MODULE__), do: call(server, :status)
 
+  @doc """
+  The processes Fermix has open in a harness's sessions for itself: a turn's, a
+  kept session's, and those of what it asks on the side, such as a rename or a
+  recap. Each CLI leads its own group, so the group's number is its process's. A
+  chat's or a job's run is not among them: it is at work in its session, as
+  another app would be.
+  """
+  @spec own(server()) :: {:ok, [pos_integer()]} | {:error, atom()}
+  def own(server \\ __MODULE__), do: call(server, :own)
+
   @spec input(stream(), binary()) :: :ok | {:error, term()}
   def input(%{host: host, ref: ref}, data) when is_binary(data) and is_reference(ref),
     do: call(host, {:input, ref, data})
@@ -189,6 +199,11 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     }
 
     {:reply, reply, state}
+  end
+
+  def handle_call(:own, _from, state) do
+    held = for {_id, %{pgid: pid, own: true}} <- state.operations, pid, do: pid
+    {:reply, {:ok, held ++ Map.values(state.exiting)}, state}
   end
 
   def handle_call({:launch, _spec, _lease}, _from, %{stage: :suspended} = state),
@@ -373,6 +388,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
       owner: owner,
       from: from,
       pgid: nil,
+      own: spec.mode != "one_shot",
       spec: spec,
       lease: lease,
       pending_exit: nil,

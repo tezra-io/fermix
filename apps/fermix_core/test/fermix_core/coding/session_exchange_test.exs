@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.MachineStore
@@ -32,7 +33,10 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     test = self()
     root = SafeRm.make_tmp_dir!("code-exchange")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
-    for name <- ~w(orchard harbour), do: File.mkdir_p!(Path.join([root, "code", name, ".git"]))
+
+    for name <- ~w(orchard harbour reeds),
+        do: File.mkdir_p!(Path.join([root, "code", name, ".git"]))
+
     private = Path.join(root, "private")
     File.mkdir_p!(private)
     store = CodingStore.start!()
@@ -622,6 +626,30 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
     end
 
+    # A terminal opens the session once the message is sent. Its closing is told
+    # to the delivery, which waits for no tick.
+    test "waits while a terminal has its Claude session open, and goes as that closes it", ctx do
+      %{apples: apples} = ctx
+      reeds = session(ctx, "reeds", "claude")
+      next_turn(ctx, "orchard", sends("Look at the reeds", "Are they cut?") ++ ends())
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      terminal(ctx, %{"native-reeds" => :quiet})
+      assert %{"restriction" => "held_elsewhere", "holder" => "external"} = row(ctx, reeds)
+
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      looks(delivery, :waits)
+      assert %{standing: {:waits, _}, text: "Are they cut?"} = next(ctx, reeds)
+      assert given(ctx, "reeds", "prompts") == ["Look at the reeds"]
+
+      next_turn(ctx, "reeds", ends("They are cut."))
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      terminal(ctx, %{})
+      assert_receive {:coding_activity, _, ^reeds, :completed}, @turn_ms
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "They are cut."}
+    end
+
     test "is not delivered once the access it was sent under is gone", ctx do
       %{apples: apples, boats: boats} = ctx
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
@@ -825,6 +853,14 @@ defmodule FermixCore.Coding.SessionExchangeTest do
 
   # The delivery looks once more, and what it then tried has come to `came`. A
   # look or a try that was under way before is none of that.
+  # What Claude Code's list says other apps have open, read a minute on.
+  defp terminal(ctx, live) do
+    source = %{home: ctx.s.home, owner: ctx.s.owner, vendor: "claude"}
+    source = Map.put(source, :executor_id, ctx.s.executor_id)
+    read = {live, System.os_time(:second) + 60}
+    assert :ok = Shown.take(source, read, ctx.store, ctx.opts[:registry])
+  end
+
   defp looks(delivery, came) do
     1 = :erlang.trace(delivery, true, [:receive])
     %{look: before, jobs: jobs} = :sys.get_state(delivery)

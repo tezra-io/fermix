@@ -362,7 +362,8 @@ defmodule FermixCore.Coding.Executor.Options do
         preference: rev,
         session: t.native_id || t[:fork_of],
         inherited: t[:inherited],
-        task_revision: t[:revision],
+        # A Send that looked at the hold anew names what was shown before.
+        task_revision: t[:shown_as] || t[:revision],
         fingerprint: files
       })
 

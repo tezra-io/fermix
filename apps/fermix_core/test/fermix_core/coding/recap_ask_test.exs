@@ -342,6 +342,14 @@ defmodule FermixCore.Coding.RecapAskTest do
     refute File.exists?(Path.join(c.host, "launch"))
   end
 
+  # A session a terminal has open takes no message, and a recap is none: a copy
+  # that is saved nowhere answers it.
+  test "a Claude session a terminal has at its prompt is asked in its copy all the same", c do
+    owners(c, [%{sessionId: @claude, status: "idle", pid: 99}])
+    assert {:ok, %{text: @said}} = ask(c, job(c, "claude"))
+    assert "--fork-session" in launch(c)
+  end
+
   test "how a terminal's last Claude turn ended is read from its file", c do
     for {stop, outcome} <- [{"end_turn", "completed"}, {"tool_use", "interrupted"}] do
       path = transcript(c, stop)

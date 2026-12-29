@@ -124,12 +124,12 @@ defmodule FermixCore.Coding.Store.Pages do
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for},h.exclusive,#{@carded},#{@automated}
+    #{@waiting_for},#{@carded},#{@automated}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    exclusive terminal_cards automated)a
+    terminal_cards automated)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -568,7 +568,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read the kind of
     # a hold from `restriction` and `allowed_actions`. The vendor's own word
     # for where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :exclusive, :fenced, :terminal_cards])
+    |> Map.drop([:status, :source, :quiet, :fenced, :terminal_cards])
   end
 
   # Every row names its working folder, which can be below the project
@@ -621,7 +621,6 @@ defmodule FermixCore.Coding.Store.Pages do
       data
       | configuration_pending: data.configuration_pending == 1,
         quiet: data.quiet == 1,
-        exclusive: data.exclusive == 1,
         fenced: data.fenced == 1,
         terminal_cards: data.terminal_cards == 1,
         automated: data.automated == 1,
@@ -672,16 +671,14 @@ defmodule FermixCore.Coding.Store.Pages do
   @doc """
   Why another app's hold keeps a turn of Fermix's out of the session:
   `external_writer` while that app works in it, `held_elsewhere` while it has
-  the session open at its prompt and lets no one else write, nil where neither
-  is so. Whether an app's hold is of that kind is for whoever reads it to say
-  (`Store.Inventory.holders/5`).
+  the session open at its prompt, nil where none has it. Codex lets no one else
+  write to such a session, and a terminal's Claude Code never shows what another
+  process sent there, so neither takes a turn until that app closes it.
   """
   @spec hold(map()) :: :external_writer | :held_elsewhere | nil
   def hold(%{holder: "external", quiet: false}), do: :external_writer
-  def hold(%{holder: "external", exclusive: true}), do: :held_elsewhere
-
-  def hold(%{holder: h, quiet: q, exclusive: e})
-      when is_binary(h) and is_boolean(q) and is_boolean(e), do: nil
+  def hold(%{holder: "external", quiet: true}), do: :held_elsewhere
+  def hold(%{holder: h, quiet: q}) when is_binary(h) and is_boolean(q), do: nil
 
   @doc "When the earliest minute of another app's writes open at `now` ends, nil when none is open."
   @spec writes(term(), integer()) :: {:ok, integer() | nil} | {:error, term()}
@@ -874,12 +871,12 @@ defmodule FermixCore.Coding.Store.Pages do
     do: {"vendor_config_changed", ~w(open history configuration)}
 
   # A session another app works in takes no turn, and neither does one it has
-  # open at its prompt where it lets no one else write (`hold/1`). That one has
-  # no turn there to follow, and Code's own list still changes it.
+  # open at its prompt (`hold/1`). That one has no turn there to follow, and
+  # Code's own list still changes it.
   defp actions(%{holder: "external", quiet: false}, _),
     do: {"external_writer", ~w(open history notify fork)}
 
-  defp actions(%{holder: "external", exclusive: true}, _),
+  defp actions(%{holder: "external"}, _),
     do: {"held_elsewhere", ~w(open history fork update forget)}
 
   defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}

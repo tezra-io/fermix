@@ -65,8 +65,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   initialize, then rename_session, and is closed before it hears anything
   else. Claude Code writes the name into the session's transcript. A
   session another app works in is refused before the CLI starts; one that
-  app holds quietly at its prompt is not. A failed step comes back named
-  for the caller's log.
+  app has open at its prompt is not, since a name is no message there. A
+  failed step comes back named for the caller's log.
   """
   @spec rename(map(), String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def rename(%{native_id: id, cwd: cwd} = task, exe, title, opts)
@@ -74,7 +74,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
              is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
 
-    with :ok <- exclusive(task, exe, opts),
+    with :ok <- unworked(task, exe, opts),
          {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--resume", id], opts),
          session = %{
            spec
@@ -214,12 +214,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp step(_name, {:ok, _, _} = answered), do: answered
   defp step(name, {:error, reason}), do: {:error, {name, reason}}
 
-  defp exclusive(%{native_id: nil}, _, _), do: :ok
-
-  defp exclusive(%{native_id: id} = t, exe, opts) when is_binary(id) do
+  defp unworked(%{native_id: id} = t, exe, opts) do
     with {:ok, _} <- Transcript.resolve(t, opts),
          {:ok, entries} <- agents(exe, opts) do
-      if Enum.any?(entries, &working?(&1, id)), do: {:error, :external_writer}, else: :ok
+      if live(entries)[id] == :working, do: {:error, :external_writer}, else: :ok
     else
       {:error, _} -> {:error, :resume_unconfirmed}
     end
@@ -227,22 +225,27 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   @doc """
   Claude can initialize twice on one ID. Verify again immediately before
-  sending that Fermix's process holds the session and no other works in it:
-  another app holding it at its prompt does not refuse the turn.
+  sending that Fermix's process `pid` has the session and no other app does:
+  one at work in it refuses the turn as `external_writer`, and one that has it
+  open at its prompt as `held_elsewhere`. What Fermix itself started beside it
+  is no other app's (`agents/2`).
   """
   @spec claim(String.t(), String.t(), pos_integer(), keyword()) :: :ok | {:error, atom()}
   def claim(exe, id, pid, opts)
       when is_binary(exe) and is_binary(id) and is_integer(pid) and pid > 1 and is_list(opts) do
     with {:ok, entries} <- agents(exe, opts) do
-      held = Enum.filter(entries, &active?(&1, id))
+      {ours, others} = Enum.split_with(entries, &(&1["pid"] == pid))
 
-      cond do
-        Enum.any?(held, &(&1["pid"] != pid and working?(&1, id))) -> {:error, :external_writer}
-        Enum.any?(held, &(&1["pid"] == pid)) -> :ok
-        true -> {:error, :resume_unconfirmed}
+      case live(others)[id] do
+        :working -> {:error, :external_writer}
+        :quiet -> {:error, :held_elsewhere}
+        nil -> confirmed(Enum.any?(ours, &active?(&1, id)))
       end
     end
   end
+
+  defp confirmed(true), do: :ok
+  defp confirmed(false), do: {:error, :resume_unconfirmed}
 
   # An interactive session reports its `status` and a background one its
   # `state`; `--all` also lists background sessions that have finished.
@@ -254,6 +257,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   def active?(_, _), do: false
 
+  # Whether another app's process has the session. Claude Code lists Fermix's
+  # own like any other, and `agents/2` marked those.
+  defp elsewhere?(entry, id), do: active?(entry, id) and not is_map_key(entry, :own)
+
   # The one place busy and quiet are decided. A process holds a session
   # quietly only while its interactive entry reads `idle`, at its prompt; a
   # background session that has not finished, and any other word, one this
@@ -261,31 +268,56 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp working?(entry, id),
     do: active?(entry, id) and not (entry["status"] == "idle" and is_nil(entry["state"]))
 
-  @doc "The processes a list `agents/2` read says work in a session, as `{session, pid}`."
-  @spec working([map()]) :: [{String.t(), integer()}]
-  def working(entries) when is_list(entries) do
+  @doc "The other apps' processes a list `agents/2` read says have a session, as `{session, pid}`."
+  @spec held([map()]) :: [{String.t(), integer()}]
+  def held(entries) when is_list(entries) do
     for %{"sessionId" => id, "pid" => pid} = e <- entries,
         is_integer(pid),
-        working?(e, id),
+        elsewhere?(e, id),
         do: {id, pid}
   end
 
   @doc """
-  The sessions a list `agents/2` read says a live process holds: `:working`
-  when any process works in one, `:quiet` when every process holding it sits
-  at its prompt.
+  The sessions a list `agents/2` read says another app's process holds:
+  `:working` when any works in one, `:quiet` when every one that has it sits at
+  its prompt.
   """
   @spec live([map()]) :: %{String.t() => :working | :quiet}
   def live(entries) when is_list(entries) do
-    for %{"sessionId" => id} = e <- entries, active?(e, id), reduce: %{} do
+    for %{"sessionId" => id} = e <- entries, elsewhere?(e, id), reduce: %{} do
       acc -> if acc[id] == :working, do: acc, else: Map.put(acc, id, hold(e, id))
     end
   end
 
   defp hold(entry, id), do: if(working?(entry, id), do: :working, else: :quiet)
 
+  @doc """
+  Claude Code's own list of the sessions its live processes have on this
+  computer, each entry as it gives it. It names Fermix's processes as it names a
+  terminal's: a turn's, one a session is kept loaded in after it, a rename's, a
+  recap's or a side question's copy. Those entries are marked `:own`, by the
+  number of the process (`WorkerManager.own/1`), and are no other app's hold.
+  Fermix's processes are asked for before the list is read and after, so one that
+  starts or ends meanwhile is known too. A chat's or a job's run is not marked:
+  it works in its session, and a turn stays out of it.
+  """
   @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
   def agents(exe, opts) when is_binary(exe) and is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    with {:ok, before} <- WorkerManager.own(worker),
+         {:ok, entries} <- listed(exe, opts),
+         {:ok, now} <- WorkerManager.own(worker) do
+      {:ok, Enum.map(entries, &marked(&1, before ++ now))}
+    else
+      {:error, _reason} -> {:error, :agent_list_unavailable}
+    end
+  end
+
+  defp marked(entry, own),
+    do: if(entry["pid"] in own, do: Map.put(entry, :own, true), else: entry)
+
+  defp listed(exe, opts) do
     with {:ok, spec} <- Native.setup("claude", exe, ~w(agents --json --all), opts),
          {:ok, %{exit: 0, stdout: data, truncated?: false}} <-
            Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
@@ -293,7 +325,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
          true <- Enum.all?(entries, &is_map/1) do
       {:ok, entries}
     else
-      _ -> {:error, :agent_list_unavailable}
+      _unreadable -> {:error, :agent_list_unavailable}
     end
   end
 

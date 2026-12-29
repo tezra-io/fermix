@@ -128,6 +128,39 @@ defmodule FermixCore.Coding.SessionToolsTest do
       assert_received {:coding_index, _}
     end
 
+    # The list is read once before the refusal, so a terminal closed a moment
+    # ago keeps no message out.
+    test "looks once at who has the session open before it refuses, and sends to one let go",
+         ctx do
+      seen(ctx, "boats", %{title: "Paint the boats", holder: "external", quiet: true})
+      test = self()
+      held = [%{"sessionId" => "boats", "pid" => 99, "status" => "idle"}]
+
+      answering = fn entries ->
+        list = fn ->
+          send(test, :listed)
+          entries
+        end
+
+        put_in(ctx.scope.opts[:claude_list], list)
+      end
+
+      for list <- [{:ok, held}, {:error, :agent_list_unavailable}] do
+        assert {text, true} = write(answering.(list), ctx.boats, "Is the hull done?")
+
+        assert text ==
+                 "Nothing was sent: that session is open in another app, such as a terminal."
+
+        assert_received :listed
+        refute_received :listed
+      end
+
+      assert {text, false} = write(answering.({:ok, []}), ctx.boats, "Is the hull done?")
+      assert text =~ "starts on it now"
+      assert_received :listed
+      refute_received :listed
+    end
+
     test "says that a session at work takes it in, and what another waits for", ctx do
       r = running(ctx, ctx.boats)
       assert {text, false} = write(ctx, ctx.boats, "Is the hull done?")

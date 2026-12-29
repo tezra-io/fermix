@@ -1822,18 +1822,32 @@ it loaded under; after a switch the Send loads the session afresh. Claude
 Code lets a terminal run turns in a session Fermix keeps loaded, and the kept
 process never learns of them, so a Claude session is reused only while the
 newest turn of its transcript is its own last one (`Executor.Execution`,
-`Executor.NativeEvidence`); and while the session is open in Code, the list
-of live processes that shows another one at work in it unloads it at once
-(`Executor.Shown`). Codex refuses the second writer. It tells no other process
+`Executor.NativeEvidence`), and a list of live processes that shows another one in
+it unloads it (`Executor.Shown`).
+
+A session another app has open takes no turn, whichever agent it is
+(`Store.Pages.hold/1`): that app would show none of it and go on from its own
+conversation. Who has a Claude session is Claude Code's own list
+(`claude agents`), which takes a CLI up to a second. `Executor.Shown` reads it
+while an owner has a Claude session open in Code, and with nobody having one open
+when a process came or went: Claude Code keeps a file for each live process in its
+profile's `sessions`, `Executor.Watcher` watches that directory too, and a change
+in it has `Shown` compare those files with what they were before its last read. A
+process that came, went or changed session reads the list at most every five
+seconds, one that only wrote its file, as it does at each turn, at most every
+thirty. A hold about to refuse a turn or a message has the list read once more
+first (`Shown.fresh/2`), as does a chat's or a job's run that resumes a Claude
+session (`Tools.HarnessRun`). The list names Fermix's own processes as it names a
+terminal's; `ClaudeHost.agents/2` marks them by process number, as
+`WorkerManager.own/1` knows them, and they hold nothing. The last check comes
+right before a turn is sent (`ClaudeHost.claim/4`). Codex refuses the second
+writer by itself. It tells no other process
 which threads it has open, so `Executor.CodexWatch` looks at the locks it keeps
 on them every five seconds, and at the newest turn of each whose rollout changed
 (`Executor.CodexHolds`); a Mac reports no write to a rollout Codex keeps open, so
 this also tells `Executor.Index` when to read one again. The time that turn was
 seen to end is kept (`coding_threads.rested_at`), since its last write is read
-after it and is no sign of work. Whoever reads a hold says of what kind it is: one
-that lets no one else write is kept as such (`coding_threads.exclusive`), and
-`Store.Pages.hold/1` decides from that, never from the agent's name, whether the
-session takes a turn. What another app runs a session with is read
+after it and is no sign of work. What another app runs a session with is read
 from the end of the session's own file (`Executor.ObservedPolicy`): an app shows
 it, and until Fermix first runs the session it is the permission selected there,
 where Code offers it (`Executor.Options`). At the limit the begin's

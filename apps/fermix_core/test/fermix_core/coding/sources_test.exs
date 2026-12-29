@@ -167,7 +167,7 @@ defmodule FermixCore.Coding.SourcesTest do
   end
 
   # The quiet hold: a process at its prompt holds the session and works in
-  # none of it, so the session takes a turn from Fermix.
+  # none of it.
   test "a live Claude process holds its open session, and only a busy one works in it", ctx do
     File.write!(ctx.transcript, user(ctx))
     entry = &[%{"sessionId" => @id, "pid" => 321, "status" => &1}]

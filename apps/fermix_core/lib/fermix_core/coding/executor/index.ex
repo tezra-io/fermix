@@ -4,7 +4,8 @@ defmodule FermixCore.Coding.Executor.Index do
   maintenance clock, never a provider session. Subscribe before scanning,
   coalesce hints by source and run at most one bounded batch per source.
   A session another app wrote to reads as open elsewhere for a minute, so
-  one timer ends the earliest such minute with a row change.
+  one timer ends the earliest such minute with a row change. A sign that a
+  Claude Code process came or went is `Shown`'s, which reads who holds what.
   """
   use GenServer
   require Logger
@@ -16,6 +17,7 @@ defmodule FermixCore.Coding.Executor.Index do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.Repair
+  alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Home.Follow
@@ -95,6 +97,7 @@ defmodule FermixCore.Coding.Executor.Index do
       store: Keyword.get(opts, :store, MachineStore),
       enabled?: Keyword.get(opts, :enabled?, &Config.enabled?/0),
       registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
+      shown: Keyword.get(opts, :shown, Shown),
       watch: Keyword.get(opts, :watch, &Watcher.open/1),
       scan: Keyword.get(opts, :scan, &Sources.scan/3),
       check: Keyword.get(opts, :check, &Host.check/2),
@@ -581,6 +584,11 @@ defmodule FermixCore.Coding.Executor.Index do
   end
 
   defp file_event(state, _k, :ignore), do: state
+
+  defp file_event(state, k, :holds) do
+    :ok = Shown.changed(state.shown, state.sources[k].source)
+    state
+  end
 
   defp file_event(state, k, :limited) do
     # Keep the valid hints. Never represent partial watch coverage as live.

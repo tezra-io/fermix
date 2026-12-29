@@ -46,9 +46,9 @@ defmodule FermixCore.Coding.TerminalRowsTest do
   defp ended(ctx, {session, card}),
     do: assert({:ok, :ended} = terminal(ctx, {:end, session, card, "resolved"}))
 
-  defp hold(ctx, holder, quiet, exclusive) do
+  defp hold(ctx, holder, quiet) do
     TerminalSession.change!(ctx, """
-    UPDATE coding_threads SET holder='#{holder}',quiet=#{quiet},exclusive=#{exclusive}
+    UPDATE coding_threads SET holder='#{holder}',quiet=#{quiet}
     WHERE native_id='#{ctx.native_id}'
     """)
   end
@@ -73,14 +73,13 @@ defmodule FermixCore.Coding.TerminalRowsTest do
 
   # Claude Code's list of who holds a session is read only now and then, so what is
   # stored of the hold can be older than the request, or nothing.
-  for {name, holder, quiet, exclusive} <- [
-        {"none", "unknown", 0, 0},
-        {"one at rest", "external", 1, 0},
-        {"one at rest that lets no one else write", "external", 1, 1},
-        {"one at work", "external", 0, 0}
+  for {name, holder, quiet} <- [
+        {"none", "unknown", 0},
+        {"one at rest", "external", 1},
+        {"one at work", "external", 0}
       ] do
     test "a request that waits decides the row, and the hold stored is #{name}", ctx do
-      hold(ctx, unquote(holder), unquote(quiet), unquote(exclusive))
+      hold(ctx, unquote(holder), unquote(quiet))
       turn(ctx)
       before = row(ctx)
       {_, card} = one = asked(ctx, "card-1")

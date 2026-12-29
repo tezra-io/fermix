@@ -365,9 +365,9 @@ defmodule FermixCore.Coding.Executor.Sources do
   defp claude_holder(:passive, _id), do: {nil, nil}
 
   # Claude Code lists every live process on this computer, so a session it
-  # does not list is held by none and can be resumed, and one a process
-  # holds at its prompt takes a turn too. The resume itself still confirms
-  # that no other process works in it before sending (ClaudeHost.claim/4).
+  # does not list is held by none and can be resumed, and one another app has
+  # open takes no turn (`Store.Pages.hold/1`). The resume itself still confirms
+  # that no other app has it right before sending (`ClaudeHost.claim/4`).
   defp claude_holder(active, id) do
     case Map.get(ClaudeHost.live(active), id) do
       nil -> {"idle", false}

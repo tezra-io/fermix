@@ -42,6 +42,70 @@ defmodule FermixCore.Coding.WatcherTest do
     assert {:error, :invalid_watch_root} = Watcher.open(%{ctx.source | dir: alias_path})
   end
 
+  # Claude Code keeps a file there for each of its processes alive now, which
+  # says that who holds a session may have changed, never who does.
+  describe "Claude Code's directory of live processes" do
+    setup ctx do
+      processes = Path.join(ctx.root, "sessions")
+      File.mkdir!(processes)
+      source = Watcher.source(%{vendor: "claude"}, claude_config_dir: ctx.root)
+      assert source.dir == ctx.source.dir
+      %{processes: processes, claude: source}
+    end
+
+    test "a file that comes, changes or goes there is a sign of its own", ctx do
+      file = Path.join(ctx.processes, "4242.json")
+      assert :holds = Watcher.hint(ctx.claude, file)
+      File.write!(file, "{}")
+      assert :holds = Watcher.hint(ctx.claude, "889092880\t0x00011000=[created,isfile]\t#{file}")
+      assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.processes, "4242.json.tmp"))
+      assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.processes, "deeper/4242.json"))
+      assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.claude.dir, "orchard/tool.json"))
+      assert :ignore = Watcher.hint(ctx.source, file)
+      # No session's history is ever read from there.
+      assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.processes, "4242.jsonl"))
+      assert :ignore = Watcher.check(ctx.claude, file)
+    end
+
+    test "is seen by the bundled listener, and one that is missing or a link leaves the rest watched",
+         ctx do
+      assert {:ok, [port]} = Watcher.open(ctx.claude)
+      assert :holds = sign(port, ctx.claude, Path.join(ctx.processes, "4242.json"), 40)
+      :ok = Watcher.close([port])
+
+      SafeRm.rm_rf!(ctx.processes)
+      assert {:ok, [port]} = Watcher.open(ctx.claude)
+      :ok = Watcher.close([port])
+      File.ln_s!(ctx.root, ctx.processes)
+      assert {:ok, [port]} = Watcher.open(ctx.claude)
+      :ok = Watcher.close([port])
+
+      # With no session kept yet there is nothing to watch, as before.
+      SafeRm.rm_rf!(ctx.claude.dir)
+      assert {:error, :no_session_directory} = Watcher.open(ctx.claude)
+    end
+
+    # FSEvents names no start: the file is written again until it is seen.
+    defp sign(_port, _source, _file, 0), do: :never_seen
+
+    defp sign(port, source, file, tries) do
+      File.write!(file, "{}")
+
+      receive do
+        {^port, {:data, {:eol, line}}} -> signed(port, source, file, tries, line)
+        {^port, {:exit_status, status}} -> {:exited, status}
+      after
+        500 -> sign(port, source, file, tries - 1)
+      end
+    end
+
+    defp signed(port, source, file, tries, line) do
+      if Watcher.hint(source, line) == :holds,
+        do: :holds,
+        else: sign(port, source, file, tries - 1)
+    end
+  end
+
   if match?({:unix, :darwin}, :os.type()) do
     # FSEvents names no start: the file is written again until it is seen.
     test "the bundled Mac listener names a session file written under the store, then stops",

@@ -288,14 +288,14 @@ defmodule FermixCore.Coding.RenameTest do
     assert %{"title" => "Plum count"} = detail(ctx, id)
   end
 
-  # Codex takes a name for a thread another process has, which it lets no one
-  # else write to: the owner names a session left open in a terminal here too.
+  # Codex takes a name for a thread another process has: the owner names a
+  # session left open in a terminal here too.
   test "a Codex session another app has open at its prompt takes the rename, and stays open there",
        ctx do
     id = listed(ctx, "codex", @thread)
     {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
     source = Enum.find(rows, &(&1.vendor == "codex"))
-    live = {:holders, source, %{@thread => {:exclusive, :quiet}}, System.os_time(:second) + 60}
+    live = {:holders, source, %{@thread => :quiet}, System.os_time(:second) + 60}
     assert {:ok, [^id]} = MachineStore.operation({:catalog, live}, server: ctx.store)
     assert %{"restriction" => "held_elsewhere"} = detail(ctx, id)
     assert {:ok, %{"task_id" => ^id}} = rename(ctx, id, "Plum count")
@@ -344,6 +344,7 @@ defmodule FermixCore.Coding.RenameTest do
   test "a Claude session another app holds at its prompt takes the rename", ctx do
     File.write!(Path.join(ctx.host, "owners"), "quiet")
     id = listed(ctx, "claude", @session, %{holder: "external", quiet: true})
+    assert %{"restriction" => "held_elsewhere"} = detail(ctx, id)
     assert {:ok, _} = rename(ctx, id, "Quince count")
     assert [_initialize, %{"request" => %{"title" => "Quince count"}}] = frames(ctx)
     assert %{title: "Quince count"} = stored(ctx, id)

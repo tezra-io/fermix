@@ -1,8 +1,11 @@
 defmodule FermixCore.Coding.Executor.Watcher do
   @moduledoc """
   Native notifications are hints about files under an approved CLI profile.
-  Only the provider session subdirectories are watched. A missing listener
-  is visible as unavailable and never starts an idle CLI poll.
+  Only the provider session subdirectories are watched, and Claude Code's
+  directory of live processes beside them (`live_dir`), where it keeps a small
+  file for each one while it runs. A file there names no session to read: it
+  says that who holds which session may have changed (`Shown.changed/2`). A
+  missing listener is visible as unavailable and never starts an idle CLI poll.
   """
   alias FermixCoding.Wire
   alias FermixCore.Harness.Identity
@@ -17,15 +20,20 @@ defmodule FermixCore.Coding.Executor.Watcher do
   def source(%{dir: dir} = s, _) when is_binary(dir) and dir != "", do: s
 
   def source(%{vendor: vendor} = s, opts) when vendor in ["codex", "claude"] and is_list(opts) do
-    profile = Identity.profile_dir(vendor, opts)
-    dir = if vendor == "claude", do: Path.join(profile, "projects"), else: profile
-    Map.put(s, :dir, dir)
+    profiled(s, Identity.profile_dir(vendor, opts))
+  end
+
+  defp profiled(%{vendor: "codex"} = s, profile), do: Map.put(s, :dir, profile)
+
+  defp profiled(%{vendor: "claude"} = s, profile) do
+    dirs = %{dir: Path.join(profile, "projects"), live_dir: Path.join(profile, "sessions")}
+    Map.merge(s, dirs)
   end
 
   @spec open(map()) :: {:ok, [port()]} | {:error, term()}
   def open(source) when is_map(source) do
     with {:ok, dirs} <- roots(directories(source)),
-         {:ok, program, args} <- listener(:os.type(), dirs),
+         {:ok, program, args} <- listener(:os.type(), with_live(dirs, source)),
          {:ok, exe, argv} <- Wire.command(program, args),
          true <- File.regular?(program) do
       listen(exe, argv)
@@ -57,7 +65,8 @@ defmodule FermixCore.Coding.Executor.Watcher do
     Enum.each(ports, fn port -> if Port.info(port), do: Port.close(port) end)
   end
 
-  @spec hint(map(), String.t()) :: {:ok, String.t()} | :ready | :limited | :overflow | :ignore
+  @spec hint(map(), String.t()) ::
+          {:ok, String.t()} | :holds | :ready | :limited | :overflow | :ignore
   def hint(source, "!ready") when is_map(source), do: :ready
   def hint(source, "!limited") when is_map(source), do: :limited
   def hint(source, "!overflow") when is_map(source), do: :overflow
@@ -67,15 +76,32 @@ defmodule FermixCore.Coding.Executor.Watcher do
       [_id, flags, path] ->
         if String.contains?(flags, @missed),
           do: :overflow,
-          else: check(source, path)
+          else: named(source, path)
 
       [path] ->
-        check(source, path)
+        named(source, path)
 
       _ ->
         :ignore
     end
   end
+
+  defp named(source, path) do
+    if live_file?(source, path), do: :holds, else: check(source, path)
+  end
+
+  # The file may be gone by now, as its process is: its directory places it.
+  defp live_file?(%{live_dir: root}, path) do
+    with true <- String.valid?(path) and String.ends_with?(path, ".json"),
+         {:ok, dir} <- PathPolicy.resolve_links(Path.dirname(path)),
+         {:ok, live} <- PathPolicy.resolve_links(root) do
+      dir == live
+    else
+      _ -> false
+    end
+  end
+
+  defp live_file?(_source, _path), do: false
 
   @spec check(map(), String.t()) :: {:ok, String.t()} | :ignore
   def check(source, path) when is_map(source) and is_binary(path) do
@@ -111,6 +137,17 @@ defmodule FermixCore.Coding.Executor.Watcher do
 
   defp directories(%{vendor: "codex", dir: dir}),
     do: Enum.map(["sessions", "archived_sessions"], &Path.join(dir, &1))
+
+  # A profile without that directory, or with something else in its place, is
+  # watched for its sessions alone.
+  defp with_live([_ | _] = dirs, %{live_dir: live}) do
+    case File.lstat(live) do
+      {:ok, %{type: :directory}} -> dirs ++ [live]
+      _ -> dirs
+    end
+  end
+
+  defp with_live(dirs, _source), do: dirs
 
   defp listener(_, []), do: {:error, :no_session_directory}
 

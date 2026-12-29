@@ -2317,48 +2317,45 @@ after a crash. A turn whose agent gave its result keeps that
 outcome, and with a failure the agent's words, even when the computer cannot
 confirm that the agent's process ended: the row's `holder` is then `unknown`
 and the session takes no turn until the computer proves that process gone.
-A Claude session's hold
-follows Claude Code's live list, which the computer reads when the session
-opens and every five seconds while it stays open, that is until
-`coding_close` or ten minutes after its last `coding_open`, `coding_live` or
-`coding_history`; a change arrives as a row change. A Claude session
-another app holds is `open_elsewhere`, with `restriction` `external_writer`,
-`notify` offered and no `turn`, only while that app works in it: Claude
-Code's live list reports its process busy, or a background session that
-has not finished. One another app holds at its prompt reads `idle` with
-`holder` `external`, offers `turn` and `fork`, and carries no
-`external_writer`. Claude Code resumes a session a terminal holds, but the
-terminal keeps its own conversation: Fermix's turn is a branch the
-terminal does not show, and typing in both at once interleaves the
-transcript. Should that app start working before the turn is sent, the
-turn fails `external_writer`. No session locks its folder, whether Fermix or
-another app runs it: a turn on any other session there, and a run, start
-beside it. A computer on an older engine can still answer `workspace_locked`,
-while a Fermix turn or run writes there.
-A Codex session's hold follows the lock Codex keeps on each session a process
-has open and that session's newest turn, which the computer looks at every five
-seconds, whether or not an app has the session open. Codex lets no one else
-write to a session a process has open, at work in it or not, so none of these
-offers `turn`. While that process runs a turn, the session is `open_elsewhere`
-with `restriction` `external_writer` and offers `notify` and `fork`; a turn sent
-there is refused `external_writer`. While the process has it open at its prompt,
-for however many days, the session is `idle` with `holder` `external` and
-`restriction` `held_elsewhere`, and offers `fork`, `update` and `forget` and no
-`notify`; a turn sent there is refused `held_elsewhere`. That shows from the
-computer's first look, before anyone sends there. In place of the message field
-say why, such as "This session is open in a terminal. Fork it, or close it there
-and continue here about a minute later.": Codex keeps its lock for about a
-minute after the last app leaves the session, and `turn` is offered once the
-computer has seen it let go. A turn sent just as another app took the session
-fails `held_elsewhere`. A `codex exec` run shows no hold. Where a
+A session another app has open, such as a terminal, takes no turn from Fermix,
+whichever agent it is: only a fork, or following along. That app would show
+nothing of the turn and go on from its own conversation. While it works in the
+session, the session is `open_elsewhere` with `restriction` `external_writer`
+and offers `notify` and `fork`; a turn sent there is refused `external_writer`.
+While it has the session open at its prompt, for however many days, the session
+is `idle` with `holder` `external` and `restriction` `held_elsewhere`, and offers
+`fork`, `update` and `forget`, no `turn` and no `notify`; a turn sent there is
+refused `held_elsewhere`. That shows before anyone sends there. In place of the
+message field say why, such as "This session is open in a terminal. Fork it, or
+close it there to continue here. That can take up to a minute." A turn sent just
+as another app took the session fails with one of the two, and never ran.
+Who has a Claude session open is what Claude Code's own list of its live sessions
+says: at work is a process it reports busy, or a background session that has not
+finished. The computer reads that list within a few seconds of a terminal opening
+or closing a session, whether or not an app has the session open. It reads it at
+most every five seconds then, and at most every thirty where a session that stays
+open only started or ended work. It also reads it every five seconds while an app
+has a session open, that is until `coding_close` or ten minutes after its last
+`coding_open`, `coding_live` or `coding_history`, and once before it refuses a
+turn: where that finds the session free, the turn goes in at the revision the app
+showed. A change arrives as a row change. Fermix's own process is no other app: a
+session Fermix keeps loaded after a turn takes the next one, and unloads as soon
+as another app opens it too.
+Who has a Codex session open follows the lock Codex keeps on each session a
+process has open and that session's newest turn, which the computer looks at every
+five seconds, whether or not an app has the session open. Codex keeps its lock for
+about a minute after the last app leaves the session, and `turn` is offered once
+the computer has seen it let go. A `codex exec` run shows no hold. Where a
 process was killed in the middle of a turn while the engine was off, and another
 has the session open since, that turn can read as running until the session's
 next one.
+No session locks its folder, whether Fermix or another app runs it: a turn on any
+other session there, and a run, start beside it. A computer on an older engine can
+still answer `workspace_locked`, while a Fermix turn or run writes there.
 So an app tells a session at work elsewhere from one only open elsewhere by
 `activity` and `restriction`, and never by `holder`: the first is
 `open_elsewhere`, or `needs_answer` with `holder` `external` while it waits for
-an answer, the second `idle`, with `held_elsewhere` where it takes no
-turn.
+an answer, the second `idle` with `held_elsewhere`.
 Say that another app is running a turn in a session only where
 `allowed_actions` offers `notify`. `open_elsewhere` without it says that
 another app wrote there in the last minute, and not
@@ -2410,8 +2407,9 @@ Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.
 `verification_required` means another app wrote to a Claude session
 since the computer last read Claude Code's live list, so who holds it is
-not known. The computer reads that list while the session is open and on
-`coding_refresh`, and the row then changes to a hold or a free session;
+not known. The computer reads that list while the session is open, as a terminal
+opens or closes a session and on `coding_refresh`, and the row then changes to a
+hold or a free session;
 `coding_options` checks nothing. `outcome_unknown` means the computer lost
 track of a turn and cannot yet prove that its agent's process is gone: only
 `open` and `history` are offered. The computer checks on its own, within
@@ -3172,7 +3170,7 @@ also raises a sign-in notice.
 | `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
 | `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing. |  |
 | `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
-| `held_elsewhere` | This session is open in a terminal. Fork it, or close it there and continue here about a minute later. |  |
+| `held_elsewhere` | This session is open in a terminal. Fork it, or close it there to continue here. That can take up to a minute. |  |
 | `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
 | `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
 | `native_error` | The harness reported an error. Check its history on the execution computer. |  |

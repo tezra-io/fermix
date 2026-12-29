@@ -146,6 +146,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code to say which account it is signed in to. They now show at once
   while Fermix checks the account, and are read again if it is another or
   signed out. A message still waits for a check of its own before it runs.
+- **A session a terminal has open is that terminal's.** Code used to let you
+  write in a Claude Code session that a terminal had open at its prompt. The
+  terminal never showed what you sent and went on from its own conversation, so
+  the two mixed in one session. It now takes no message from Fermix, from Code,
+  a chat or a job, until you close it in the terminal, as a Codex session
+  already did. **Fork** goes on in a copy at any time. Code shows within a few
+  seconds that a terminal opened or closed a session, whichever screen you are
+  on.
 - **Reach from anywhere runs on iroh 1.7.0.** The `fermix-iroh` helper every
   build carries is now 0.5.0. Two ends that both run it, such as a computer
   and its Always On server, now agree their connection's keys with a

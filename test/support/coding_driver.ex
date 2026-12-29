@@ -48,6 +48,9 @@ defmodule FermixTestSupport.CodingDriver do
       # No file holds the sign-in, so no check's answer is kept and none
       # reads the profile of the machine the test runs on.
       profile_mark: fn _ -> :fixture end,
+      # Claude Code's list of live sessions, which a refusal reads once more
+      # (`Shown.fresh/2`): the CLI of the machine the test runs on never starts.
+      claude_list: fn -> {:error, :agent_list_unavailable} end,
       total_memory_bytes: 2_147_483_648
     ] ++ listening()
   end

@@ -617,9 +617,10 @@ defmodule FermixCore.Coding.Store.Schema do
   def work_ends, do: "ALTER TABLE coding_threads ADD COLUMN rested_at INTEGER;"
 
   @doc """
-  Whether the app that holds a session (`holder` external) lets no one else
-  write to it, at work there or not: 1 for a session Codex keeps locked, 0 for
-  any other hold. And the list's own order, so that a page is read in place.
+  Once, whether the app that holds a session (`holder` external) lets no one else
+  write to it. No hold lets a turn in any more, whichever agent's the session is
+  (`Pages.hold/1`), so nothing reads or writes `exclusive`. And the list's own
+  order, so that a page is read in place.
   """
   @spec exclusive_holds() :: String.t()
   def exclusive_holds do

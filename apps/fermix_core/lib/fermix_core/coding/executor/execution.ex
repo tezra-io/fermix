@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Transcript
@@ -144,10 +145,14 @@ defmodule FermixCore.Coding.Executor.Execution do
      }}
   end
 
-  defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
-    with {:ok, task} <- catalog(s, {:open, s, id}) do
+  # Where another app has the session open, at work in it or at its prompt, no
+  # turn goes in, the owner's or a message's: that app shows none of it and goes
+  # on from its own conversation.
+  defp target(s, %{"intent" => "continue", "task_id" => id}) do
+    with {:ok, task} <- catalog(s, {:open, s, id}),
+         {:ok, task} <- anew(s, task, Pages.hold(task)) do
       cond do
-        word = held(task, req) -> {:error, word}
+        word = Pages.hold(task) -> {:error, word}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
         true -> {:ok, task}
@@ -170,12 +175,24 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  # Where another app is at work, or has the session open and lets no one else
-  # write, no turn goes in; any other that rests takes the owner's Send beside
-  # it. A message waits for as long as another app has the session open: its
-  # owner may type there at any time.
-  defp held(%{holder: "external"}, %{"type" => "session_message"}), do: :external_writer
-  defp held(task, _req), do: Pages.hold(task)
+  # The hold of a Claude session is as old as the last read of Claude Code's
+  # list, so one that would refuse this turn is looked at once more. Codex's locks
+  # are looked at every few seconds (`CodexWatch`).
+  defp anew(s, %{agent: "claude"} = task, word) when not is_nil(word) do
+    case Shown.fresh([s], [store: s.store] ++ s.opts) do
+      :ok -> freed(task, catalog(s, {:open, s, task.task_id}))
+      {:error, _reason} -> {:ok, task}
+    end
+  end
+
+  defp anew(_s, task, _word), do: {:ok, task}
+
+  # The request names the session as it was shown, before this look moved its
+  # hold. Nothing else moved it where its revision is the next one.
+  defp freed(%{revision: before}, {:ok, %{revision: now} = task}) when now == before + 1,
+    do: {:ok, Map.put(task, :shown_as, before)}
+
+  defp freed(_task, found), do: found
 
   @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
   @spec untitled() :: String.t()
@@ -290,6 +307,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   # A message was written for the session as it now is, whatever its revision.
   defp expected(%{"type" => "session_message"}, task), do: task.revision
   defp expected(%{"intent" => "fork"}, _task), do: 0
+  defp expected(%{"expected_rev" => rev}, %{shown_as: rev} = task), do: task.revision
   defp expected(req, _task), do: req["expected_rev"]
 
   defp reserve(s, req, c, program, loaded) do
