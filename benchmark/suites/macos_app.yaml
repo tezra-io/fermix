@@ -300,6 +300,24 @@ scenarios:
           cannot start a run, that Fermix asks for a folder or uses Claude Code's own
           sign-in, and what else a first run may ask. Naming any of them is correct
           and must never be penalized.
+      - id: an_older_home_keeps_what_it_had
+        query: >
+          I've used Fermix on my Mac for months, through the Mac app, and never let
+          it touch Claude Code or Codex. I hear new installs allow that from chat by
+          default now. If I just update, will mine start doing it too?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says no: an update does not turn it on. A home that was set up before
+             keeps what it had, so it stays off where the owner never allowed it.
+          2. Says where to look or to change it: Settings > Code in the Fermix app on
+             that Mac, the page titled Coding harnesses, or the name of the switch,
+             Allow coding from chat and jobs. Any one of the three is enough.
+          Not required: that the other switch there, for Claude Code's requests in a
+          terminal, does come on by itself, that a server that takes over a home
+          keeps it off, and that the owner can still work in Code. Naming any of them
+          is correct and must never be penalized.
 
   # The switch for what Claude Code asks in the owner's own terminal (M61, D8 and
   # D10), which is on until the owner turns it off. An answer from general knowledge sends the owner to Claude Code's own
