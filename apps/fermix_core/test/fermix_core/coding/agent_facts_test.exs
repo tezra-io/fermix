@@ -205,6 +205,29 @@ defmodule FermixCore.Coding.AgentFactsTest do
     end
   end
 
+  # Claude Code writes the settings it fetched again at a sync, most often as
+  # they were, in a new file put in the old one's place.
+  for {what, agent, path} <- [
+        {"the settings Claude Code fetched", :claude, "claude/remote-settings.json"},
+        {"the managed Claude Code settings on Linux", :claude,
+         "system/etc/claude-code/managed-settings.json"},
+        {"the machine's Codex settings", :codex, "system/etc/codex/config.toml"}
+      ] do
+    test "#{what} written again as they were keep the answer", ctx do
+      task = ctx[unquote(agent)]
+      write(ctx.root, unquote(path), "{}")
+      assert {:ok, _} = current(ctx, task)
+      assert_received {:read, _, _}
+      write(ctx.root, unquote(path) <> ".new", "{}")
+      file = Path.join(ctx.root, unquote(path))
+      before = File.stat!(file).inode
+      File.rename!(file <> ".new", file)
+      assert File.stat!(file).inode != before
+      assert {:ok, _} = current(ctx, task)
+      refute_received {:read, _, _}
+    end
+  end
+
   test "another account, version, project settings or folder asks the CLI again", ctx do
     assert {:ok, _} = current(ctx, ctx.claude)
     assert_received {:read, _, _}

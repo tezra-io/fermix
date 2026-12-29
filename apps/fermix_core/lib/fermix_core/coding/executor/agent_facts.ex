@@ -6,8 +6,9 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   and a Send take the last answer for as long as everything it was read from is
   unchanged: the program and its version, the account it is signed in to, the
   owner's and the administrator's settings files, the project's settings and
-  the folder (`key/3`). The key is taken before the CLI is asked, so what
-  changes meanwhile never reads as this answer's.
+  the folder (`key/3`). Those files count by what they say, since Claude Code
+  writes the settings it fetched again at a sync, unchanged too. The key is taken
+  before the CLI is asked, so what changes meanwhile never reads as this answer's.
 
   Some of what an answer rests on shows in no file, such as the models OpenAI
   or Anthropic offers the account. An answer older than ten minutes is still
@@ -33,6 +34,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
 
   @fresh_s 600
@@ -91,7 +93,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       version: t.cli_version,
       account: t.account_id,
       project: t.fingerprint,
-      settings: for(file <- files, do: {file, Host.stamp(file)})
+      settings: for(file <- files, do: {file, VendorConfig.entry(file)})
     }
   end
 

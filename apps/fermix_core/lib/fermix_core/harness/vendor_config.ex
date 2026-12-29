@@ -473,9 +473,14 @@ defmodule FermixCore.Harness.VendorConfig do
     end
   end
 
-  # Only a regular file is ever opened, so a FIFO planted in place of a settings
-  # file cannot block admission.
-  defp entry(path) do
+  @doc """
+  What a fingerprint says of the file at `path`: a digest of its content, a
+  marker for anything but a readable regular file, nil for none. Only a regular
+  file is ever opened, so a FIFO planted in place of a settings file cannot block
+  admission.
+  """
+  @spec entry(Path.t()) :: String.t() | nil
+  def entry(path) when is_binary(path) do
     case File.stat(path) do
       {:ok, %File.Stat{type: :regular, size: size}} when size > @file_max_bytes ->
         "oversize:#{size}"
