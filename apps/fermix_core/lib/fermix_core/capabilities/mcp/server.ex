@@ -27,7 +27,7 @@ defmodule FermixCore.Capabilities.MCP.Server do
   `:ready` (with what the discovery found: the tools counted and described and
   the server's `serverInfo`, M74 E9) and classified terminal
   statuses for that source, into the generation its owner installed: the
-  remote owner, or an operator stdio server's `StdioTransport`. A stdio
+  remote owner, or a stdio server's `StdioTransport`. A stdio
   source that gives up on discovery is `retries_exhausted`. It pins its
   generation once, at init: if a replacement owner is installed mid-discovery,
   every write from this process is refused as stale rather than overwriting the
@@ -725,8 +725,8 @@ defmodule FermixCore.Capabilities.MCP.Server do
   defp current_generation(state) do
     case RuntimeStatus.owner(state.runtime_status, state.source_id) do
       {:ok, _owner, generation} -> generation
-      # No owner: a plugin's stdio server has none, so it has no live status to
-      # write.
+      # No owner, so no live status to write: a server started with no program
+      # and no connection of its own.
       :error -> nil
     end
   end

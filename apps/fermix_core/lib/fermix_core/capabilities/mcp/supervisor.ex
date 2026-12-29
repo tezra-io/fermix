@@ -44,8 +44,9 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   The TOML servers are the ones `runs?/1` answers for: startable by their
   configuration (`MCP.Config.startable?/1`: a disabled server stays in the
   file and is not started), with every value they need in the secret store
-  (`MCP.Secrets.complete?/1`: all they declare but a client secret). An operator stdio server's environment is built
-  by its own `StdioTransport`, never resolved into its spec here. An operator
+  (`MCP.Secrets.complete?/1`: all they declare but a client secret). A stdio
+  server's environment, an operator's or a plugin helper's, is built by its
+  own `StdioTransport`, never resolved into its spec here. An operator
   `http` server runs on the remote rail, under its own `Remote.Owner`, with no
   signed contract: its tools register as a stdio server's do, and calls go to
   the owner through `Caller.OperatorRemote` (M74 E4).
@@ -78,8 +79,6 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.Capabilities.MCP.Server, as: McpServer
   alias FermixCore.Plugins.Dist.McpSource
-  alias FermixCore.Sandbox.Config, as: SandboxConfig
-  alias FermixCore.Sandbox.Env, as: SandboxEnv
 
   # A stop first asks the owner for an orderly protocol teardown, then uses the
   # supervisor's termination path, then requires proof of death. The three
@@ -351,9 +350,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   end
 
   # The owner registered in `RuntimeStatus` answers `:teardown`: a remote owner
-  # closes its authenticated session, an operator stdio server's transport ends
-  # its program. A plugin's stdio subtree has no owner and nothing to say
-  # goodbye with.
+  # closes its authenticated session, a stdio server's transport ends its
+  # program.
   defp owner_pid(source_id, opts) do
     status_server = Keyword.get(opts, :runtime_status, RuntimeStatus)
 
@@ -411,8 +409,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
         {:error, server.name}
     end
   rescue
-    # resolve_server_env! refuses bad env declarations loudly; on the reload
-    # path one bad server must not abort the whole diff.
+    # refuse_remote_env! refuses a blended spec loudly; on the reload path one
+    # bad server must not abort the whole diff.
     error in ArgumentError ->
       Logger.error("MCP server #{server.name} rejected on reload: #{Exception.message(error)}")
       {:error, server.name}
@@ -494,10 +492,10 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
     end
   end
 
-  # Child identity = source-qualified id + hash of the raw (pre-env-resolution)
-  # spec without its tool overrides: an unchanged spec maps to the same id and
-  # is never restarted; a changed spec for the same source maps to a new id
-  # (old stops, new starts); a changed tool switch keeps the id (`retool/3`).
+  # Child identity = source-qualified id + hash of the spec without its tool
+  # overrides: an unchanged spec maps to the same id and is never restarted; a
+  # changed spec for the same source maps to a new id (old stops, new starts);
+  # a changed tool switch keeps the id (`retool/3`).
   #
   # The hash covers the non-secret spec only — the `auth_ref` is opaque, so a
   # rotated credential does NOT change this id. That is why rotation must go
@@ -516,10 +514,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   defp source_id(%{name: name}) when is_binary(name), do: {:operator, name}
 
   defp child_spec_for(server, config) do
-    # The id hashes the raw spec — env resolution mixes in ambient sandbox
-    # env and must not perturb child identity across reloads.
     id = server_child_id(server)
-    server = server |> Map.put(:source_id, source_id(server)) |> resolve_server_env!()
+    server = server |> Map.put(:source_id, source_id(server)) |> refuse_remote_env!()
 
     %{children: anubis_children, client_name: anubis_client} =
       config.anubis_starter.child_specs_for(server, config)
@@ -608,9 +604,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
 
   # A remote spec describes an HTTPS endpoint, not a process: it has no
   # environment to build, and `env`/`pass_env` on one would be a
-  # half-local/half-remote spec (§7.3). Refuse it loudly rather than resolving
-  # an environment nothing will ever read.
-  defp resolve_server_env!(%{transport: :streamable_http} = server) do
+  # half-local/half-remote spec (§7.3), refused loudly. Every other server
+  # passes: a stdio one's `StdioTransport` builds its environment in its own
+  # process, so no value it reads is ever in this spec (M74 E3), and an
+  # operator http server's header values are read by its session (M74 E4).
+  defp refuse_remote_env!(%{transport: :streamable_http} = server) do
     leaked = Enum.filter([:env, :pass_env], &Map.has_key?(server, &1))
 
     if leaked == [],
@@ -622,32 +620,7 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
         )
   end
 
-  # An operator stdio server's `StdioTransport` builds its environment in its
-  # own process, so no value it reads is ever in this spec (M74 E3).
-  defp resolve_server_env!(%{transport: :stdio} = server), do: server
-
-  # An operator http server is a URL, not a process; its header values are read
-  # by its session (M74 E4).
-  defp resolve_server_env!(%{transport: :http} = server), do: server
-
-  defp resolve_server_env!(server) do
-    pass_env = Map.get(server, :pass_env, [])
-    literal_env = Map.get(server, :env, %{})
-
-    case SandboxEnv.build_command(SandboxConfig.current(), pass_env) do
-      {:ok, sandbox_env} ->
-        effective_env =
-          sandbox_env
-          |> Map.new()
-          |> Map.merge(literal_env)
-
-        Map.put(server, :env, effective_env)
-
-      {:error, reason} ->
-        raise ArgumentError,
-              "MCP server #{server.name} env could not be built: #{SandboxEnv.format_error(reason)}"
-    end
-  end
+  defp refuse_remote_env!(server), do: server
 
   @doc """
   Whether the daemon runs this operator server now: its configuration starts

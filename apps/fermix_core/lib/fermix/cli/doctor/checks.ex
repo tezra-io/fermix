@@ -3293,28 +3293,39 @@ defmodule Fermix.CLI.Doctor.Checks do
 
   # An enabled name with no loadable manifest is statusable too: `Status` reads
   # the store and distinguishes `:not_installed` from `:incompatible`. Only a
-  # `%Plugin{}` can declare the remote runtime.
+  # `%Plugin{}` can declare a runtime.
   defp plugin_entry(name, index, root_opts) do
     status_opts = [probe: [supervised: false]] ++ root_opts
 
     case Map.fetch(index, name) do
       {:ok, plugin} ->
-        %{
-          name: name,
-          status: PluginStatus.status(plugin, status_opts),
-          remote?: McpSource.remote?(plugin)
-        }
+        status = PluginStatus.status(plugin, status_opts)
+        %{name: name, status: status, live: live_rail(plugin, status)}
 
       :error ->
-        %{name: name, status: PluginStatus.status(name, status_opts), remote?: false}
+        %{name: name, status: PluginStatus.status(name, status_opts), live: nil}
     end
   end
 
-  # Only a remote source registers an owner in the daemon's status table, so a
-  # host with no remote plugin never pays for the socket round trip — and an
-  # empty table is the truthful answer there, since no entry will consult it.
+  # What the daemon keeps a live status for: a remote plugin's connection, and
+  # the helper program of a local one it has been asked to run. A helper the
+  # static ladder or the plugin's own setting holds back is not run.
+  defp live_rail(plugin, status) do
+    cond do
+      McpSource.remote?(plugin) -> "remote"
+      status == :ready and helper_wanted?(plugin) -> "helper"
+      true -> nil
+    end
+  end
+
+  defp helper_wanted?(plugin),
+    do: is_map(plugin.runtime) and PluginStatus.runtime_setting_satisfied?(plugin)
+
+  # Only those two register an owner in the daemon's status table, so a host
+  # with neither never pays for the socket round trip — and an empty table is
+  # the truthful answer there, since no entry will consult it.
   defp plugin_runtime_statuses(entries, opts) do
-    if Enum.any?(entries, & &1.remote?) do
+    if Enum.any?(entries, & &1.live) do
       fetch_runtime_statuses(Keyword.get(opts, :client, &Client.request/1))
     else
       {:ok, %{}}
@@ -3378,43 +3389,47 @@ defmodule Fermix.CLI.Doctor.Checks do
     }
   end
 
-  defp plugin_detail(%{remote?: false} = entry, _runtime) do
+  defp plugin_detail(%{live: nil} = entry, _runtime) do
     %{status: static_plugin_status(entry.status), text: "#{entry.name}: #{entry.status}"}
   end
 
-  defp plugin_detail(%{remote?: true} = entry, {:ok, live}) do
+  defp plugin_detail(entry, {:ok, live}) do
     case Map.fetch(live, "plugin:#{entry.name}") do
-      {:ok, triple} -> remote_live_detail(entry, triple)
-      :error -> remote_absent_detail(entry)
+      {:ok, triple} -> live_detail(entry, triple)
+      :error -> absent_detail(entry)
     end
   end
 
   # The design's exact wording (§7.8). The static ladder alone drives severity
   # here: a down daemon is the `daemon socket` check's finding, not this one's,
-  # and repeating it once per remote plugin would bury the plugin's own state.
-  defp plugin_detail(%{remote?: true} = entry, :daemon_down) do
+  # and repeating it once per live plugin would bury the plugin's own state.
+  defp plugin_detail(entry, :daemon_down) do
     %{
       status: static_plugin_status(entry.status),
       text:
-        "#{entry.name}: #{entry.status} (remote; runtime status unavailable — daemon not running)"
+        "#{entry.name}: #{entry.status} " <>
+          "(#{entry.live}; runtime status unavailable — daemon not running)"
     }
   end
 
   # A reachable daemon that cannot answer is a real fault (version skew, or a
-  # build without the op) — never silently treated as "no remote plugins".
-  defp plugin_detail(%{remote?: true} = entry, {:error, message}) do
+  # build without the op) — never silently treated as "no live plugins".
+  defp plugin_detail(entry, {:error, message}) do
     %{
       status: :fail,
-      text: "#{entry.name}: #{entry.status} (remote; runtime status query failed: #{message})"
+      text:
+        "#{entry.name}: #{entry.status} (#{entry.live}; runtime status query failed: #{message})"
     }
   end
 
   # Rendered by the shared resolver, so this row, the daemon's log line, and the
   # setup UI cannot describe the same refusal three different ways.
-  defp remote_live_detail(entry, {status, _detail, _subject} = triple) do
+  defp live_detail(entry, {status, _detail, _subject} = triple) do
     %{
       status: worst_plugin_status([static_plugin_status(entry.status), runtime_status(status)]),
-      text: "#{entry.name}: #{entry.status} (remote; runtime #{RuntimeStatus.describe(triple)})"
+      text:
+        "#{entry.name}: #{entry.status} " <>
+          "(#{entry.live}; runtime #{RuntimeStatus.describe(triple)})"
     }
   end
 
@@ -3422,10 +3437,10 @@ defmodule Fermix.CLI.Doctor.Checks do
   # startable the static ladder already says why; when it IS startable this is
   # the "enabled and credentialed but never connected" state — one reload or
   # restart away — which nothing else on the report would surface.
-  defp remote_absent_detail(entry) do
+  defp absent_detail(entry) do
     %{
       status: worst_plugin_status([static_plugin_status(entry.status), :warn]),
-      text: "#{entry.name}: #{entry.status} (remote; no live client registered)"
+      text: "#{entry.name}: #{entry.status} (#{entry.live}; no live client registered)"
     }
   end
 

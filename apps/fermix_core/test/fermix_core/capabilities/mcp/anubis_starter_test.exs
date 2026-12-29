@@ -24,20 +24,23 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarterTest do
   end
 
   defp client_info_for(server_name) do
-    %{children: [spec]} =
+    %{children: [client, _transport]} =
       AnubisStarter.Default.child_specs_for(
         %{
           name: server_name,
           source_id: {:plugin, server_name},
+          transport: :stdio,
           command: "/bin/true",
           args: [],
           env: %{},
+          env_secrets: [],
+          pass_env: [],
           cwd: "/"
         },
-        %{}
+        %{login_path: :unstarted_login_path}
       )
 
-    %{start: {_client_module, :start_link, [opts]}} = spec
-    Keyword.fetch!(opts, :client_info)
+    %{start: {GenServer, :start_link, [_callbacks, options, _name]}} = client
+    options.client_info
   end
 end

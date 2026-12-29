@@ -17,9 +17,10 @@ defmodule FermixCore.Plugins.Dist.McpSource do
 
     * **stdio** — `command`/`args`/`env`/`pass_env`/`cwd`. `name` is the plugin
       name, `prefix` namespaces its discovered tools as `<plugin>_<tool>`
-      (operator servers keep `mcp_<server>_`), `command` is the bare host-PATH
-      executable (`vendored: false`) or the absolute path under the plugin's
-      `bin/<target>/` (`vendored: true`), relative `args` that exist under the
+      (operator servers keep `mcp_<server>_`), `command` is the absolute path
+      the runtime probe answered for: the host's executable (`vendored:
+      false`) or the one under the plugin's `bin/<target>/` (`vendored:
+      true`), relative `args` that exist under the
       plugin root are made absolute against it, `env` carries the plugin's
       UPPER_SNAKE config values (`Plugins.Config.plugin_settings/1`) plus the
       daemon-owned `FERMIX_PLUGIN_TOKEN_FILE` for an `oauth2` plugin, and `cwd`
@@ -198,11 +199,13 @@ defmodule FermixCore.Plugins.Dist.McpSource do
   # A refusal is loud but not fatal, exactly as for a remote plugin: the child
   # is not started and the plugin stays visible with its own status, rather than
   # spawning a helper that cannot read the credential it exists to use.
-  defp materialize_local(plugin, opts) do
-    case token_file_env(plugin) do
-      {:ok, env} ->
-        [spec(plugin, env, opts)]
+  defp materialize_local(%Plugin{runtime: runtime} = plugin, opts) do
+    root = Path.dirname(plugin.path)
 
+    with {:ok, command} <- RuntimeProbe.command_path(runtime, root, probe_opts(opts)),
+         {:ok, env} <- token_file_env(plugin) do
+      [spec(plugin, command, root, env)]
+    else
       {:error, reason} ->
         Logger.warning("mcp plugin #{plugin.name} is not startable: #{inspect(reason)}")
         []
@@ -225,20 +228,20 @@ defmodule FermixCore.Plugins.Dist.McpSource do
 
   defp status_opts(opts), do: Keyword.take(opts, [:probe])
 
-  defp spec(%Plugin{runtime: runtime} = plugin, daemon_env, opts) do
-    root = plugin.path |> Path.dirname()
-
+  defp spec(%Plugin{runtime: runtime} = plugin, command, root, daemon_env) do
     %{
       source_id: {:plugin, plugin.name},
       name: plugin.name,
+      transport: :stdio,
       prefix: plugin.name <> "_",
-      command: command(runtime, root, opts),
+      command: command,
       args: runtime |> Map.get("args", []) |> Enum.map(&resolve_arg(&1, root)),
       # Daemon-owned env wins over the operator's plugin settings: the token
       # file path is an internal spawn-spec field, and a setting (or a
       # hand-edited config.toml) must never point the child at a file the
       # daemon does not keep fresh.
       env: Map.merge(Config.plugin_settings(plugin.name), daemon_env),
+      env_secrets: [],
       pass_env: Map.get(runtime, "pass_env", []),
       tools_overrides: access_overrides(plugin),
       cwd: root,
@@ -263,18 +266,6 @@ defmodule FermixCore.Plugins.Dist.McpSource do
       {String.replace_prefix(preview, prefix, ""), %{access_sensitive?: true}}
     end
   end
-
-  # vendored: true — the runtime executable ships inside the artifact under
-  # `bin/<target>/`; the Status :ready gate already probed its existence, so
-  # a failed path resolution here is a hard invariant violation.
-  defp command(%{"vendored" => true} = runtime, root, opts) do
-    {:ok, path} = RuntimeProbe.vendored_command_path(runtime, root, probe_opts(opts))
-    path
-  end
-
-  # vendored: false — a host-PATH runtime; the stdio transport resolves the
-  # bare executable name at spawn.
-  defp command(%{"command" => command}, _root, _opts), do: command
 
   defp probe_opts(opts), do: Keyword.get(opts, :probe, [])
 

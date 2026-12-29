@@ -1901,6 +1901,11 @@ Notes that the shapes alone do not carry:
   expected to have words for it. `primary_verb` is `null` where the next step is
   not a button this surface owns, and a client then uses its own word for
   whatever control it drew.
+- **A plugin that can start also answers for what the daemon started.** For a
+  `remote_mcp` plugin that is its connection, for a `local_stdio` one its
+  helper program: `connecting`, `ready`, or what ended it. The sentence of a
+  helper that exited ends with the last line it wrote, and `plugins.check` on
+  either kind is refused with the row's sentence once it has ended.
 - **After a move from another system the new primary installs the plugins
   again.** A plugin it could not install again is `reinstall_failed`, enabled
   or not, and leads with `install`; one the catalog has no build of for that

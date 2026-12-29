@@ -188,12 +188,14 @@ defmodule FermixCore.Management.Plugins do
   end
 
   defp context(plugin, enabled, runtime, discovered, opts) do
-    {status, runtime_refusal} = resolved_status(plugin, runtime, opts)
+    {local, runtime_refusal} = Status.explain(plugin, Keyword.take(opts, [:probe]))
+    live = live_entry(local, plugin, runtime)
 
     %{
       enabled: enabled,
-      status: status,
+      status: if(live, do: live.status, else: local),
       runtime_refusal: runtime_refusal,
+      live: live,
       workspaces: Map.get(discovered, plugin.name, [])
     }
   end
@@ -201,20 +203,14 @@ defmodule FermixCore.Management.Plugins do
   # The local ladder answers whether the plugin can start; only once it says so
   # does the live table have anything to add, and what it adds is whether the
   # client is actually callable. Asking the table first would let a connection
-  # that is merely open outrank a missing credential.
-  defp resolved_status(plugin, runtime, opts) do
-    case Status.explain(plugin, Keyword.take(opts, [:probe])) do
-      {:ready, nil} -> {live_status(plugin.name, runtime), nil}
-      local -> local
-    end
+  # that is merely open outrank a missing credential. A helper the plugin's own
+  # setting switches off is not run, so what the table last held of it says
+  # nothing.
+  defp live_entry(:ready, plugin, runtime) do
+    if Status.runtime_setting_satisfied?(plugin), do: Map.get(runtime, {:plugin, plugin.name})
   end
 
-  defp live_status(name, runtime) do
-    case Map.get(runtime, {:plugin, name}) do
-      %{status: status} when is_atom(status) -> status
-      _no_live_client -> :ready
-    end
-  end
+  defp live_entry(_not_ready, _plugin, _runtime), do: nil
 
   # A sign-in client is published only where a plugin needs one, which is the
   # daemon's own list rather than a table of every provider that exists.
@@ -452,28 +448,48 @@ defmodule FermixCore.Management.Plugins do
 
     fn _job_id, report ->
       report.({:phase, "probing"})
-      finish_check(name, check.(name, full?: true))
+      finish_check(name, check.(name, full?: true), opts)
     end
   end
 
-  defp finish_check(name, {:ok, result}) do
+  # The check asks the plugin's own service, which says nothing of a connection
+  # or a helper that ended here. The row does, so its sentence is the answer.
+  defp finish_check(name, {:ok, result}, opts) do
+    case ended_sentence(name, opts) do
+      nil -> passed_check(name, result)
+      sentence -> {:error, {:refused, sentence}}
+    end
+  end
+
+  defp finish_check(name, {:error, {:not_ready, status}}, _opts),
+    do: {:error, {:refused, Row.check_sentence(status, name)}}
+
+  # A reason that gets this far is the probe's own internal term: it names files
+  # on the operator's disk, so it goes to the daemon log and the sentence a
+  # client renders stays fixed.
+  defp finish_check(_name, {:error, reason}, _opts) do
+    Logger.error("management plugins: the check did not finish: #{Redaction.format(reason)}")
+    {:error, {:unavailable, "The check did not finish. See the daemon log."}}
+  end
+
+  defp ended_sentence(name, opts) do
+    with {:ok, plugin} <- Registry.find(name),
+         context = context(plugin, Config.enabled_plugins(), runtime_entries(opts), %{}, opts),
+         %{live: %{status: status}} <- context,
+         true <- RuntimeStatus.terminal?(status) do
+      Row.installed(plugin, context)["status_sentence"]
+    else
+      _nothing_ended -> nil
+    end
+  end
+
+  defp passed_check(name, result) do
     {:ok,
      %{
        "name" => name,
        "status" => to_string(Map.get(result, :status)),
        "live_probe" => Map.get(result, :live_probe?, false)
      }}
-  end
-
-  defp finish_check(name, {:error, {:not_ready, status}}),
-    do: {:error, {:refused, Row.check_sentence(status, name)}}
-
-  # A reason that gets this far is the probe's own internal term: it names files
-  # on the operator's disk, so it goes to the daemon log and the sentence a
-  # client renders stays fixed.
-  defp finish_check(_name, {:error, reason}) do
-    Logger.error("management plugins: the check did not finish: #{Redaction.format(reason)}")
-    {:error, {:unavailable, "The check did not finish. See the daemon log."}}
   end
 
   defp discover_run(plugin, opts) do

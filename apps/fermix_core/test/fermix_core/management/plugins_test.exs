@@ -657,6 +657,76 @@ defmodule FermixCore.Management.PluginsTest do
     end
   end
 
+  # --- a plugin's own helper program ---------------------------------------
+  #
+  # An Obsidian helper whose vault folder was gone exited at every start, and
+  # its row went on saying "Ready to use." The live table holds what became of
+  # the program, in the program's own words.
+  describe "a plugin whose helper program ended" do
+    setup %{home: home} do
+      install_runtime_gated(home)
+      helper_wanted("true")
+    end
+
+    test "says what the program said last" do
+      row = helper_row(ended(:exited, ["starting", "no folder at /tmp/gone"]))
+
+      assert row["status"] == "remote_unreachable"
+
+      assert row["status_sentence"] ==
+               "Turned on, but its helper program stopped. " <>
+                 "The last thing it said: no folder at /tmp/gone"
+    end
+
+    test "says only that it stopped when the program said nothing" do
+      assert helper_row(ended(:exited, []))["status_sentence"] ==
+               "Turned on, but its helper program stopped."
+    end
+
+    test "tells one that never answered from one that could not be started" do
+      assert helper_row(ended(:retries_exhausted, []))["status_sentence"] ==
+               "Turned on, but its helper program did not answer."
+
+      not_started = "Turned on, but Fermix could not start its helper program."
+      assert helper_row(ended(:spawn_failed, []))["status_sentence"] == not_started
+
+      refused = %{status: :invalid_remote_config, detail: :env_unavailable, stderr_tail: []}
+      assert helper_row(refused)["status_sentence"] == not_started
+    end
+
+    test "is ready once the program is" do
+      assert helper_row(%{status: :ready, detail: nil, stderr_tail: []})["status"] == "ready"
+    end
+
+    # Fermix does not run the helper with its switch off, so what the table last
+    # held of it is about a program nobody asked for.
+    test "says nothing of it while the plugin's own switch is off" do
+      helper_wanted("false")
+
+      assert helper_row(ended(:exited, ["no folder at /tmp/gone"]))["status"] == "ready"
+    end
+
+    test "a check is refused in the row's own words" do
+      entry = ended(:exited, ["no folder at /tmp/gone"])
+      passed = fn _name, _opts -> {:ok, %{status: :ready, live_probe?: false}} end
+      opts = [jobs: jobs(), check: passed] ++ helper_opts(entry)
+
+      assert {:ok, view} = Plugins.check_start(@runtime_gated, opts)
+
+      assert %{"failure" => %{"code" => "refused", "sentence" => sentence}} = await(view, jobs())
+      assert sentence == helper_row(entry)["status_sentence"]
+    end
+
+    test "a check of one that is still starting passes" do
+      entry = %{status: :connecting, detail: nil, stderr_tail: []}
+      passed = fn _name, _opts -> {:ok, %{status: :ready, live_probe?: false}} end
+      opts = [jobs: jobs(), check: passed] ++ helper_opts(entry)
+
+      assert {:ok, view} = Plugins.check_start(@runtime_gated, opts)
+      assert %{"result" => %{"status" => "ready"}} = await(view, jobs())
+    end
+  end
+
   describe "oauth_client_set/5" do
     test "refuses until the client secret has been stored" do
       assert {:error, {:invalid_params, "provider", sentence}} =
@@ -1413,6 +1483,26 @@ defmodule FermixCore.Management.PluginsTest do
         }
       ]
     }
+  end
+
+  defp helper_wanted(value) do
+    Application.put_env(:fermix_core, :plugins,
+      enabled: [@runtime_gated],
+      entries: %{@runtime_gated => [{"ALLOW_HELPER", value}]}
+    )
+  end
+
+  defp ended(detail, tail),
+    do: %{status: :remote_unreachable, detail: detail, stderr_tail: tail}
+
+  defp helper_opts(entry) do
+    entries = %{{:plugin, @runtime_gated} => entry}
+    [probe: [target: @runtime_target], runtime_entries: fn -> entries end]
+  end
+
+  defp helper_row(entry) do
+    {:ok, %{"plugins" => rows}} = Plugins.list(helper_opts(entry))
+    row(rows, @runtime_gated)
   end
 
   defp install_runtime_gated(_home) do

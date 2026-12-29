@@ -1,8 +1,9 @@
 defmodule FermixCore.Capabilities.MCP.StdioTransport do
   @moduledoc """
-  Fermix's stdio transport for an operator MCP server (M74 E3): the process
-  that owns the server's program and the port it talks over, passed to
-  `Anubis.Client` as its `layer` in place of `Anubis.Transport.STDIO`.
+  Fermix's stdio transport for a local MCP server, an operator's or a plugin's
+  helper (M74 E3): the process that owns the server's program and the port it
+  talks over, passed to `Anubis.Client` as its `layer` in place of
+  `Anubis.Transport.STDIO`.
 
   **Secrets.** The spec it is started with names the values a server declares
   and never carries one. The values (`env_secrets` through
@@ -212,9 +213,14 @@ defmodule FermixCore.Capabilities.MCP.StdioTransport do
   defp register(nil, _source_id), do: nil
 
   defp register(server, source_id) do
-    {:ok, generation} = RuntimeStatus.register_owner(server, source_id, self())
+    {:ok, generation} =
+      RuntimeStatus.register_owner(server, source_id, self(), plugin: plugin_of(source_id))
+
     generation
   end
+
+  defp plugin_of({:plugin, name}), do: name
+  defp plugin_of({_kind, _name}), do: nil
 
   @impl GenServer
   def handle_continue({:start, spec}, state) do

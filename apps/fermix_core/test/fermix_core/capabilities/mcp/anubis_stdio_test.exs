@@ -10,6 +10,7 @@ defmodule FermixCore.Capabilities.MCP.AnubisStdioTest do
 
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.MCP.AnubisStarter
+  alias FermixCore.Capabilities.MCP.LoginPath
   alias FermixCore.Capabilities.MCP.Naming
   alias FermixCore.Capabilities.MCP.Server, as: McpServer
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
@@ -30,7 +31,11 @@ defmodule FermixCore.Capabilities.MCP.AnubisStdioTest do
         id: :"mcp_stdio_cap_reg_child_#{suffix}"
       )
 
-    %{elixir: elixir, suffix: suffix, cap_registry: cap_registry}
+    login_path = :"mcp_stdio_login_path_#{suffix}"
+    read = fn -> {:ok, System.get_env("PATH")} end
+    start_supervised!({LoginPath, name: login_path, read: read})
+
+    %{elixir: elixir, suffix: suffix, cap_registry: cap_registry, login_path: login_path}
   end
 
   test "the handshake completes and discovery registers the server's tools", ctx do
@@ -79,7 +84,7 @@ defmodule FermixCore.Capabilities.MCP.AnubisStdioTest do
     assert registered_names(ctx) == ["mcp_#{name}_echo", "mcp_#{name}_refuse"]
   end
 
-  # The production client spec, then the discovery server once the handshake has
+  # The production children, then the discovery server once the handshake has
   # landed: `fail_fast?` discovers in `init/1`, so a start that returns has
   # registered the tools or failed loudly. Stdio registration claims the tool
   # names in the global `MCP.Naming` table and stopping the server does not
@@ -90,14 +95,29 @@ defmodule FermixCore.Capabilities.MCP.AnubisStdioTest do
     server = %{
       name: name,
       source_id: {:plugin, name},
+      transport: :stdio,
       command: ctx.elixir,
-      args: [@fixture, protocol_version]
+      args: [@fixture, protocol_version],
+      cwd: nil,
+      env: %{},
+      env_secrets: [],
+      pass_env: []
     }
 
-    %{children: [client_spec], client_name: client} =
-      AnubisStarter.Default.child_specs_for(server, %{})
+    %{children: children, client_name: client} =
+      AnubisStarter.Default.child_specs_for(server, %{login_path: ctx.login_path})
 
-    start_supervised!(client_spec)
+    # One subtree, as `MCP.Supervisor` builds it: the transport is a significant
+    # child, which only such a supervisor takes.
+    flags = [strategy: :one_for_all, auto_shutdown: :any_significant]
+
+    start_supervised!(%{
+      id: {:mcp_stdio_subtree, name},
+      start: {Supervisor, :start_link, [children, flags]},
+      type: :supervisor,
+      restart: :temporary
+    })
+
     assert :ok = Anubis.Client.await_ready(client, timeout: @handshake_bound_ms)
 
     start_supervised!(

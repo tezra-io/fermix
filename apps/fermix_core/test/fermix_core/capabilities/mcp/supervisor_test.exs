@@ -455,119 +455,44 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     assert opts[:env]["TOKEN"] == "secret"
   end
 
-  test "resolves pass_env through Sandbox.Env and preserves literal env precedence", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
+  # An OTP child spec is kept for the child's lifetime and printed in crash
+  # reports, so a value the daemon passes on is read by the process that starts
+  # the program (`StdioTransport`), never put into the spec here.
+  test "a value the daemon passes on is never in the spec", ctx do
     System.put_env("FERMIX_MCP_PASS_TOKEN", "from-env")
+    sandbox = SandboxConfig.normalize(env: [allow: ["FERMIX_MCP_PASS_TOKEN"]])
+    Application.put_env(:fermix_core, :sandbox, sandbox)
 
-    Application.put_env(
-      :fermix_core,
-      :sandbox,
-      SandboxConfig.normalize(env: [allow: ["FERMIX_MCP_PASS_TOKEN"]])
-    )
+    server = %{
+      name: "github",
+      source_id: {:plugin, "github"},
+      transport: :stdio,
+      discoverer: HappyDiscoverer,
+      caller: StubCaller,
+      command: "npx",
+      env: %{"LITERAL" => "kept"},
+      pass_env: ["FERMIX_MCP_PASS_TOKEN"],
+      reporter: self()
+    }
 
     {:ok, _} =
       start_supervised(
         {McpSupervisor,
          [
-           name: :"mcp_sup_pass_env_#{suffix}",
+           name: :"mcp_sup_pass_env_#{ctx.suffix}",
            serve?: true,
-           mcp_registry: :"mcp_sup_pass_env_reg_#{suffix}",
-           capability_registry: cap_registry,
+           mcp_registry: :"mcp_sup_pass_env_reg_#{ctx.suffix}",
+           capability_registry: ctx.cap_registry,
            anubis_starter: RecordingAnubisStarter,
-           servers: [
-             %{
-               name: "github",
-               discoverer: HappyDiscoverer,
-               caller: StubCaller,
-               command: "npx",
-               env: %{"PATH" => "/opt/custom/bin"},
-               pass_env: ["FERMIX_MCP_PASS_TOKEN"],
-               reporter: self()
-             }
-           ]
+           servers: [server]
          ]},
         id: :mcp_supervisor_pass_env_test
       )
 
-    assert_receive {:fake_anubis_started, opts}
-    assert opts[:env]["FERMIX_MCP_PASS_TOKEN"] == "from-env"
-    assert opts[:env]["PATH"] == "/opt/custom/bin"
-  end
-
-  test "allows undeclared pass_env in all env mode", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
-    System.put_env("FERMIX_MCP_PASS_TOKEN", "from-env")
-    Application.put_env(:fermix_core, :sandbox, SandboxConfig.normalize(env: [mode: :all]))
-
-    {:ok, _} =
-      start_supervised(
-        {McpSupervisor,
-         [
-           name: :"mcp_sup_pass_env_all_#{suffix}",
-           serve?: true,
-           mcp_registry: :"mcp_sup_pass_env_all_reg_#{suffix}",
-           capability_registry: cap_registry,
-           anubis_starter: RecordingAnubisStarter,
-           servers: [
-             %{
-               name: "github",
-               discoverer: HappyDiscoverer,
-               caller: StubCaller,
-               command: "npx",
-               pass_env: ["FERMIX_MCP_PASS_TOKEN"],
-               reporter: self()
-             }
-           ]
-         ]},
-        id: :mcp_supervisor_pass_env_all_test
-      )
-
-    assert_receive {:fake_anubis_started, opts}
-    assert opts[:env]["FERMIX_MCP_PASS_TOKEN"] == "from-env"
-  end
-
-  test "rejects selected-mode pass_env names that are not allowed", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
-    Application.put_env(:fermix_core, :sandbox, SandboxConfig.normalize(env: [allow: []]))
-
-    assert_raise ArgumentError, ~r/FERMIX_MCP_PASS_TOKEN is not allowed/, fn ->
-      McpSupervisor.init(
-        name: :"mcp_sup_pass_env_denied_#{suffix}",
-        serve?: true,
-        mcp_registry: :"mcp_sup_pass_env_denied_reg_#{suffix}",
-        capability_registry: cap_registry,
-        anubis_starter: RecordingAnubisStarter,
-        servers: [%{name: "github", command: "npx", pass_env: ["FERMIX_MCP_PASS_TOKEN"]}]
-      )
-    end
-  end
-
-  test "rejects denied pass_env names in all env mode", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
-    Application.put_env(
-      :fermix_core,
-      :sandbox,
-      SandboxConfig.normalize(env: [mode: :all, deny: ["FERMIX_MCP_PASS_TOKEN"]])
-    )
-
-    assert_raise ArgumentError, ~r/FERMIX_MCP_PASS_TOKEN is denied/, fn ->
-      McpSupervisor.init(
-        name: :"mcp_sup_pass_env_all_denied_#{suffix}",
-        serve?: true,
-        mcp_registry: :"mcp_sup_pass_env_all_denied_reg_#{suffix}",
-        capability_registry: cap_registry,
-        anubis_starter: RecordingAnubisStarter,
-        servers: [%{name: "github", command: "npx", pass_env: ["FERMIX_MCP_PASS_TOKEN"]}]
-      )
-    end
+    assert_receive {:anubis_starter_invoked, started}
+    assert started.env == %{"LITERAL" => "kept"}
+    assert started.pass_env == ["FERMIX_MCP_PASS_TOKEN"]
+    refute inspect(started) =~ "from-env"
   end
 
   test "a plugin-owned server registers tools under its <plugin>_ prefix with merged metadata",

@@ -1,7 +1,7 @@
 defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   @moduledoc """
-  The Fermix stdio transport of an operator MCP server (M74 E3), driven by the
-  real Anubis client against the real stdio fixture
+  The Fermix stdio transport of a local MCP server, an operator's or a plugin's
+  helper (M74 E3), driven by the real Anubis client against the real stdio fixture
   (`test/fixtures/mcp_stdio_server.exs`): what the program's environment holds,
   that no secret value prints, that its stderr reaches its exit status, that it
   runs in its folder, its status from start to exit, and that an operator
@@ -125,6 +125,53 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
       refute Map.has_key?(env, "MIX_ENV")
     end
 
+    # A plugin's helper is handed its own settings and what its manifest asks
+    # for by name. It used to get the daemon's whole environment with them.
+    test "of a plugin's helper holds nothing of the daemon's it did not ask for", ctx do
+      name = "helper#{ctx.suffix}"
+      System.put_env("FERMIX_STDIO_PASSED", "passed-value")
+      System.put_env("FERMIX_STDIO_LEAK", "the-daemon-keeps-this")
+      sandbox = SandboxConfig.normalize(env: [allow: ["FERMIX_STDIO_PASSED"]])
+      Application.put_env(:fermix_core, :sandbox, sandbox)
+
+      spec =
+        spec(ctx, name, "probe", %{
+          source_id: {:plugin, name},
+          env: %{"HELPER_FOLDER" => "/tmp/helper"},
+          pass_env: ["FERMIX_STDIO_PASSED"]
+        })
+
+      %{client: client} = start_server(ctx, spec)
+      env = ctx |> call_tool(client, "environment") |> JSON.decode!()
+
+      assert env["HELPER_FOLDER"] == "/tmp/helper"
+      assert env["FERMIX_STDIO_PASSED"] == "passed-value"
+      refute Map.has_key?(env, "FERMIX_STDIO_LEAK")
+      refute Map.has_key?(env, "MIX_ENV")
+    end
+
+    test "names the sandbox refuses keep the program from starting", ctx do
+      Application.put_env(:fermix_core, :sandbox, SandboxConfig.normalize(env: [allow: []]))
+
+      for kind <- [:operator, :plugin] do
+        name = "refused#{ctx.suffix}"
+        source = {kind, name}
+        extra = %{source_id: source, pass_env: ["FERMIX_STDIO_PASSED"]}
+
+        log =
+          capture_log(fn ->
+            %{subtree: subtree} = start_server(ctx, spec(ctx, name, "serve", extra), await: false)
+            ref = Process.monitor(subtree)
+            assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, @bound_ms
+          end)
+
+        assert log =~ "FERMIX_STDIO_PASSED"
+
+        assert {:ok, %{status: :invalid_remote_config, detail: :env_unavailable}} =
+                 fetch(ctx, source)
+      end
+    end
+
     # The program may be a coding CLI (`claude mcp serve`, `codex mcp-server`).
     test "says Fermix started it, whatever the server declares under that name", ctx do
       mark = Env.mark_name()
@@ -206,6 +253,24 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
       assert {:ok, entry} = RuntimeStatus.fetch(ctx.status, {:operator, name})
       assert {entry.status, entry.detail} == {:remote_unreachable, :exited}
       assert entry.stderr_tail == Enum.map(11..30, &"fixture stderr line #{&1}")
+    end
+
+    # An Obsidian helper whose vault folder is gone writes one line and exits.
+    test "a plugin's helper that exits at its start leaves its words under the plugin", ctx do
+      name = "helper#{ctx.suffix}"
+      source = {:plugin, name}
+
+      capture_log(fn ->
+        spec = spec(ctx, name, "crash", %{source_id: source})
+        %{client: client} = start_server(ctx, spec, await: false)
+        ref = Process.monitor(Module.concat(client, "Transport"))
+        assert_receive {:DOWN, ^ref, :process, _pid, {:mcp_server_exited, 3}}, @bound_ms
+      end)
+
+      assert {:ok, entry} = fetch(ctx, source)
+      assert {entry.status, entry.detail} == {:remote_unreachable, :exited}
+      assert entry.plugin == name
+      assert List.last(entry.stderr_tail) == "fixture stderr line 30"
     end
 
     test "only the end of a long stderr is read, and invalid UTF-8 is replaced" do
@@ -408,18 +473,8 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
     name = "dup#{ctx.suffix}"
     %{client: operator} = start_server(ctx, spec(ctx, name, "serve"))
 
-    plugin_spec = %{
-      name: name,
-      source_id: {:plugin, name},
-      command: ctx.elixir,
-      args: [@fixture]
-    }
-
-    %{children: [plugin_child], client_name: plugin} =
-      AnubisStarter.Default.child_specs_for(plugin_spec, %{})
-
-    start_supervised!(plugin_child)
-    assert :ok = Anubis.Client.await_ready(plugin, timeout: @bound_ms)
+    plugin_spec = spec(ctx, name, "serve", %{source_id: {:plugin, name}})
+    %{client: plugin} = start_server(ctx, plugin_spec)
 
     refute operator == plugin
     assert {:ok, %{result: %{"tools" => [_ | _]}}} = Anubis.Client.list_tools(operator)
@@ -460,7 +515,7 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
     subtree =
       start_supervised!(%{
-        id: {:stdio_subtree, spec.name},
+        id: {:stdio_subtree, spec.source_id},
         start:
           {Supervisor, :start_link,
            [

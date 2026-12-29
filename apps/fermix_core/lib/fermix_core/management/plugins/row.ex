@@ -34,6 +34,7 @@ defmodule FermixCore.Management.Plugins.Row do
   alias FermixCore.Auth.OAuthProviders
   alias FermixCore.Auth.Store, as: AuthStore
   alias FermixCore.Capabilities.MCP.RuntimeStatus
+  alias FermixCore.Management.McpServers.Row, as: McpServerRow
   alias FermixCore.Plugins.Config
   alias FermixCore.Plugins.Dist.McpSource
   alias FermixCore.Plugins.Plugin
@@ -80,6 +81,8 @@ defmodule FermixCore.Management.Plugins.Row do
   # How a plugin's code runs, as the manifest and the index spell it. `nil` is
   # not "unknown": it is the http rail, which runs inside Fermix itself.
   @runtime_kinds ~w(local_stdio remote_mcp)
+
+  @helper_not_started "Turned on, but Fermix could not start its helper program."
   @auth_kinds ~w(oauth api_key)
 
   # What control a setting is drawn as. `boolean` is a switch whose value is
@@ -149,14 +152,15 @@ defmodule FermixCore.Management.Plugins.Row do
   `context` carries what the caller resolved once for the whole listing:
   `:enabled` (the enabled names), `:status` (the resolved status atom),
   `:runtime_refusal` (the host-runtime probe's refusal behind a
-  `:missing_host_runtime` status, else `nil`; `Plugins.Status.explain/2`) and
-  `:workspaces` (what the last discovery found).
+  `:missing_host_runtime` status, else `nil`; `Plugins.Status.explain/2`),
+  `:live` (the live table's entry for the plugin's connection or helper, `nil`
+  without one) and `:workspaces` (what the last discovery found).
   """
   @spec installed(Plugin.t(), map()) :: t()
   def installed(%Plugin{} = plugin, context) when is_map(context) do
     kind = runtime_kind(plugin)
     status = Map.fetch!(context, :status)
-    facts = installed_facts(plugin, context)
+    facts = installed_facts(plugin, kind, context)
     verbs = verb_list(status, facts)
 
     %{
@@ -222,13 +226,14 @@ defmodule FermixCore.Management.Plugins.Row do
     }
   end
 
-  defp installed_facts(plugin, context) do
+  defp installed_facts(plugin, kind, context) do
     selection = Config.workspace_selection(plugin.name)
     account = Status.account_label(plugin)
 
     %{
       enabled: plugin.name in Map.fetch!(context, :enabled),
       runtime_refusal: Map.fetch!(context, :runtime_refusal),
+      helper: helper(kind, context),
       account_label: account,
       credential_present: credential_present?(plugin),
       workspace_id: selection.workspace_id,
@@ -243,6 +248,7 @@ defmodule FermixCore.Management.Plugins.Row do
     %{
       enabled: false,
       runtime_refusal: nil,
+      helper: nil,
       account_label: nil,
       credential_present: false,
       workspace_id: nil,
@@ -269,6 +275,11 @@ defmodule FermixCore.Management.Plugins.Row do
         empty_facts()
     end
   end
+
+  # What the live table holds of a plugin's own program. A hosted plugin shares
+  # the status words and has no program, so it keeps the hosted sentences.
+  defp helper("local_stdio", context), do: Map.fetch!(context, :live)
+  defp helper(_kind, _context), do: nil
 
   # A credential sits behind this plugin. For an OAuth plugin the stored session
   # is the credential; for an api_key plugin it is the keychained token. This is
@@ -392,6 +403,19 @@ defmodule FermixCore.Management.Plugins.Row do
 
   defp sentence(:incompatible, _facts),
     do: "This build of Fermix cannot run it."
+
+  # A plugin's own program, which these two words describe too: one that could
+  # not be started, and one that ran and stopped or never answered.
+  defp sentence(:invalid_remote_config, %{helper: %{}}), do: @helper_not_started
+
+  defp sentence(:remote_unreachable, %{helper: %{detail: :spawn_failed}}),
+    do: @helper_not_started
+
+  defp sentence(:remote_unreachable, %{helper: %{detail: :retries_exhausted}}),
+    do: "Turned on, but its helper program did not answer."
+
+  defp sentence(:remote_unreachable, %{helper: %{stderr_tail: tail}}),
+    do: McpServerRow.said("Turned on, but its helper program stopped.", tail)
 
   defp sentence(:invalid_remote_config, _facts),
     do: "Turned on, but its hosted settings are not usable."

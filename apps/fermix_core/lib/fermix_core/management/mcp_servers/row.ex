@@ -318,10 +318,15 @@ defmodule FermixCore.Management.McpServers.Row do
 
   defp unreachable(_server, _entry, _gave_up?), do: "The program stopped unexpectedly."
 
-  # The program's own last line, as it wrote it: data on the row, bounded here.
-  defp said(lead, []), do: lead
+  @doc """
+  `lead`, followed by the last line a program wrote before it exited, as it
+  wrote it: data on a row, bounded here. A program that wrote nothing leaves
+  `lead` alone. A plugin's row words its helper's exit with it too.
+  """
+  @spec said(String.t(), [String.t()]) :: String.t()
+  def said(lead, []) when is_binary(lead), do: lead
 
-  defp said(lead, tail),
+  def said(lead, tail) when is_binary(lead) and is_list(tail),
     do: "#{lead} The last thing it said: #{String.slice(List.last(tail), 0, @max_said_chars)}"
 
   @doc """

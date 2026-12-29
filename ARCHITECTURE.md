@@ -2023,10 +2023,11 @@ through an HTTP template interpreter, with credentials resolved outside model
 input. The `mcp` rail becomes a local stdio server (`local_stdio`) or a remote
 Streamable-HTTP endpoint (`remote_mcp`). `Capabilities.MCP.Supervisor` runs
 those servers and the operator's own `[mcp.servers.*]` in isolated subtrees.
-An operator stdio server runs over `Capabilities.MCP.StdioTransport`, which
-reads its secrets in its own process, builds its environment, finds its program
-on the login shell's `PATH` (`Capabilities.MCP.LoginPath`) and is its
-`RuntimeStatus` owner; a plugin's `local_stdio` server runs over Anubis's own.
+A stdio server, an operator's or a plugin's `local_stdio` helper, runs over
+`Capabilities.MCP.StdioTransport`, which reads its secrets in its own process,
+builds its environment, finds its program on the login shell's `PATH`
+(`Capabilities.MCP.LoginPath`; a helper's is the path its runtime probe
+answered for), keeps its stderr and is its `RuntimeStatus` owner.
 An operator `http` server runs on the same remote rail as a `remote_mcp`
 plugin, one `Remote.Owner` and `Remote.Session`, with its endpoint from the URL
 the owner typed (`Remote.Endpoint.operator/1`, checked under `Net.Guard`'s
