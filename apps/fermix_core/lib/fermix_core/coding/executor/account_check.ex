@@ -68,7 +68,9 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
   @doc """
   The account the CLI of `key` is signed in to: the kept answer while its
-  sign-in file proves it, else a new check.
+  sign-in file proves it, else a new check's (`:asked`). One that a newer answer
+  overtook meanwhile is no more evidence of the sign-in now than a kept one, and
+  is `:kept` too.
   """
   @spec current(key(), keyword(), keyword()) :: {:kept, map()} | {:asked, map()}
   def current(key, vendor_opts, opts) when is_key(key) and is_list(vendor_opts) do
@@ -76,7 +78,7 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
     case proven(key, marks, opts) do
       {:ok, found} -> {:kept, found}
-      {:ask, known} -> {:asked, check(key, marks, known ++ vendor_opts, opts)}
+      {:ask, known} -> check(key, marks, known ++ vendor_opts, opts)
     end
   end
 
@@ -130,14 +132,20 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   this answer's.
   """
   @spec ask(key(), keyword(), keyword()) :: map()
-  def ask(key, vendor_opts, opts) when is_key(key) and is_list(vendor_opts),
-    do: check(key, marks(key, vendor_opts, opts), vendor_opts, opts)
+  def ask(key, vendor_opts, opts) when is_key(key) and is_list(vendor_opts) do
+    {_newest?, found} = check(key, marks(key, vendor_opts, opts), vendor_opts, opts)
+    found
+  end
 
   defp check(key, marks, vendor_opts, opts) do
     found = asked(key, vendor_opts, opts)
-    if marks != @none, do: :ok = GenServer.call(server(opts), {:checked, key, marks, found})
-    found
+    {if(counted?(key, marks, found, opts), do: :asked, else: :kept), found}
   end
+
+  defp counted?(_key, @none, _found, _opts), do: true
+
+  defp counted?(key, marks, found, opts),
+    do: GenServer.call(server(opts), {:checked, key, marks, found})
 
   defp asked({_home, _owner, vendor}, vendor_opts, opts),
     do: Keyword.get(opts, :check, &Host.check/2).(vendor, vendor_opts)
@@ -193,7 +201,7 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
     do: {:reply, is_nil(state.last[key]) or stands?(state.last[key], account), state}
 
   def handle_call({:checked, key, marks, found}, _from, state),
-    do: {:reply, :ok, taken(state, key, marks, found)}
+    do: {:reply, counts?(state.last[key], marks), taken(state, key, marks, found)}
 
   def handle_call({:shown, key, marks, check, told}, from, state) do
     case kept(state, key, marks) do

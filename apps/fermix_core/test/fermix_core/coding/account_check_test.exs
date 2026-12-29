@@ -483,6 +483,19 @@ defmodule FermixCore.Coding.AccountCheckTest do
     refute_received {:coding_options, _, _, _}
   end
 
+  # What the older one found is no evidence of the sign-in now: recorded, it
+  # would move the owner's sign-in alert back.
+  test "a check for a turn that a newer one overtook answers it and is not to be recorded", ctx do
+    slow = held(ctx)
+    turn = Task.async(fn -> current(slow) end)
+    assert_receive {:checking, older}
+    set(ctx.answer, ready("home"))
+    assert {:asked, %{account_id: "home"}} = current(ctx)
+    send(older, {:answer, ready("work")})
+    assert {:kept, %{account_id: "work"}} = Task.await(turn, 10_000)
+    assert {:kept, %{account_id: "home"}} = current(ctx)
+  end
+
   # A turn found the CLI signed out: a check that began before it may still
   # say ready.
   test "a forget during a check behind outlives it, and a view after it has its own", ctx do

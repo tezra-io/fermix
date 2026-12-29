@@ -266,7 +266,8 @@ defmodule FermixCore.Coding.Executor.Options do
   records its own (`{:login, ...}`), so a switch no sign-in file shows, such
   as Claude Code's in the macOS keychain, still moves the sign-in alert to
   the account signed in now. A kept answer was recorded by its own check and
-  is no new evidence, so it withdraws no alert.
+  is no new evidence, so it withdraws no alert, and neither is one that a newer
+  check overtook.
   """
   @spec account(map(), map()) :: {:ok, map(), keyword()} | {:error, term()}
   def account(%{opts: options} = s, %{agent: agent}) when is_binary(agent) and is_list(options) do

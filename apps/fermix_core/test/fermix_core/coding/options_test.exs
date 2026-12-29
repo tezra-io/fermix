@@ -1197,7 +1197,11 @@ defmodule FermixCore.Coding.OptionsTest do
     Agent.update(sign_in, fn _ -> {1, "other"} end)
     {executor, folder} = {s.executor_id, req["folder_id"]}
 
-    assert {:ok, _view} = Options.describe(s, req)
+    # The check ends once the view is given: before that, it would have the view
+    # ask the CLI for its choices anew.
+    assert {:ok, _view} = Options.describe(held(seen), req)
+    assert_receive {:checking, checker}
+    send(checker, {:found, %{ready: true, account_id: "other"}})
     checked_behind(s)
     assert_received {:coding_options, ^executor, "claude", ^folder}
     # What the check found is recorded as a Send's is: the alert is withdrawn.
