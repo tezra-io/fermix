@@ -86,6 +86,14 @@ defmodule FermixWebWeb.SetupLiveTest do
     defp report(call), do: send(Process.whereis(__MODULE__), {:anthropic_login, call})
   end
 
+  # A sentence's arrival on a loaded runner. What a click starts runs off the
+  # LiveView in a task (an install's fetch, checksum, extract and enable; a
+  # sign-in's job) and renders only after that file and process work. The old
+  # half-second default overran on a loaded macOS runner for "Plugin enabled."
+  # and on the release pull request's stress step for "checksum mismatch"
+  # (2026-10-21). The poll still returns as soon as the sentence renders.
+  @arrival_ms 10_000
+
   # The transport module double `Remote.Session` exposes: canned responses in
   # order. No socket, no TLS chain, no DNS answer.
   defmodule FakeRemoteTransport do
@@ -109,6 +117,12 @@ defmodule FermixWebWeb.SetupLiveTest do
     def close(_conn), do: :ok
   end
 
+  # A computer that has the program the helper fixture needs. It runs nothing.
+  defmodule HelperHost do
+    def find_executable("helperdemo"), do: "/invented/bin/helperdemo"
+    def find_executable(_other), do: nil
+  end
+
   # Stands in for the source-qualified MCP supervisor: the reconnect is only
   # proven when the replacement generation reaches :ready.
   defmodule ReadySupervisor do
@@ -116,7 +130,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
     def stop_server(_source_id), do: :ok
 
-    def restart_server(source_id, _spec) do
+    def restart_server(source_id) do
       owner = spawn(fn -> Process.sleep(:infinity) end)
       {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, source_id, owner)
       :ok = RuntimeStatus.put(RuntimeStatus, source_id, generation, :ready, nil)
@@ -131,7 +145,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
     def stop_server(_source_id), do: :ok
 
-    def restart_server(source_id, _spec) do
+    def restart_server(source_id) do
       owner = spawn(fn -> Process.sleep(:infinity) end)
       {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, source_id, owner)
 
@@ -7536,6 +7550,69 @@ defmodule FermixWebWeb.SetupLiveTest do
     end
   end
 
+  # A plugin with a program of its own is set up and yet has no tools once that
+  # program quit: the card says what runs, not only that the setup is whole.
+  describe "a plugin's helper program" do
+    setup do
+      host = Application.fetch_env(:fermix_core, :runtime_probe_host)
+      Application.put_env(:fermix_core, :runtime_probe_host, HelperHost)
+      Application.put_env(:fermix_core, :plugins, enabled: ["helperdemo"])
+      write_helper_plugin(ConfigStore.workspace_paths().plugins)
+
+      on_exit(fn ->
+        restore_env(:fermix_core, :runtime_probe_host, host)
+        Application.delete_env(:fermix_web, :plugin_check)
+        RuntimeStatus.clear(RuntimeStatus, {:plugin, "helperdemo"})
+      end)
+
+      :ok
+    end
+
+    test "says on its card that it stopped, and what it said last", %{conn: conn} do
+      helper_exited(["no folder at /invented/vault"])
+
+      card = conn |> open_plugins() |> helper_card()
+
+      assert card =~ "Unreachable"
+      assert card =~ "its helper program stopped."
+      assert card =~ "no folder at /invented/vault"
+      # The setup is whole, so what the card offers is to look again.
+      assert card =~ ~s(phx-click="plugin_check")
+    end
+
+    test "is checked off the page, and its card is read again after", %{conn: conn} do
+      helper_exited([])
+      test = self()
+
+      Application.put_env(:fermix_web, :plugin_check, fn name ->
+        send(test, {:checking, name, self()})
+        receive do: (answer -> answer)
+      end)
+
+      view = open_plugins(conn)
+      assert view |> element(helper_check()) |> render_click() =~ "Checking the plugin…"
+      assert_receive {:checking, "helperdemo", check}, @arrival_ms
+
+      {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), test)
+      :ok = RuntimeStatus.put(RuntimeStatus, helper_source(), generation, :ready, nil)
+      send(check, :ok)
+
+      render_until(view, "Plugin check passed.")
+      refute helper_card(view) =~ "its helper program stopped."
+    end
+
+    test "says why a check failed, in the check's own words", %{conn: conn} do
+      helper_exited([])
+      sentence = "Turned on, but its helper program did not answer."
+      Application.put_env(:fermix_web, :plugin_check, fn "helperdemo" -> {:error, sentence} end)
+
+      view = open_plugins(conn)
+      view |> element(helper_check()) |> render_click()
+
+      render_until(view, "Plugin check failed: " <> sentence)
+    end
+  end
+
   # M27 §7.5 steps 3–7: the per-plugin workspace step, the first custom setup
   # step in this pane. Nothing here touches a socket — the remote calls run
   # against `Plugins.RemoteSetup`'s transport and MCP-supervisor seams.
@@ -8902,6 +8979,63 @@ defmodule FermixWebWeb.SetupLiveTest do
     :ok = DistVerifierStub.allow("acme", "1.0.0")
   end
 
+  defp write_helper_plugin(store) do
+    manifest = %{
+      "schema_version" => 2,
+      "plugin_api" => 2,
+      "min_core_version" => "0.1.0",
+      "name" => "helperdemo",
+      "display_name" => "Helper Demo",
+      "description" => "A local plugin with a program of its own.",
+      "category" => "productivity",
+      "version" => "1.0.0",
+      "auth" => %{"type" => "none"},
+      "runtime" => %{"kind" => "binary", "command" => "helperdemo"},
+      "tools" => [
+        %{
+          "name" => "helperdemo_read",
+          "description" => "Read a note.",
+          "read_only" => true,
+          "rail" => "mcp"
+        }
+      ],
+      "skills" => []
+    }
+
+    DistStore.ensure!(store)
+    dir = DistStore.version_dir(store, "helperdemo", "1.0.0")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "plugin.json"), Jason.encode!(manifest))
+    :ok = DistStore.activate(store, "helperdemo", "1.0.0")
+
+    :ok =
+      DistStore.record(store, "helperdemo", %{
+        "version" => "1.0.0",
+        "sha256" => String.duplicate("0", 64),
+        "h1" => String.duplicate("0", 64),
+        "plugin_api" => 2,
+        "min_core_version" => "0.1.0"
+      })
+  end
+
+  defp helper_source, do: {:plugin, "helperdemo"}
+
+  defp helper_exited(tail) do
+    {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), self())
+    :ok = RuntimeStatus.put_exited(RuntimeStatus, helper_source(), generation, tail)
+  end
+
+  defp helper_check, do: ~s|button[phx-click="plugin_check"][phx-value-name="helperdemo"]|
+
+  defp helper_card(view),
+    do: view |> element(~s|[data-plugin-name="helperdemo"]|) |> render()
+
+  defp open_plugins(conn) do
+    {:ok, view, _html} = live(conn, "/setup")
+    view |> element(~s|button[phx-value-tab="plugins"]|) |> render_click()
+    view
+  end
+
   defp sign_remote_tool(tool) do
     {:ok, digest} =
       CanonicalJson.descriptor_digest(
@@ -8913,14 +9047,6 @@ defmodule FermixWebWeb.SetupLiveTest do
 
     Map.put(tool, "descriptor_sha256", digest)
   end
-
-  # A sentence's arrival on a loaded runner. What a click starts runs off the
-  # LiveView in a task (an install's fetch, checksum, extract and enable; a
-  # sign-in's job) and renders only after that file and process work. The old
-  # half-second default overran on a loaded macOS runner for "Plugin enabled."
-  # and on the release pull request's stress step for "checksum mismatch"
-  # (2026-10-21). The poll still returns as soon as the sentence renders.
-  @arrival_ms 10_000
 
   defp render_until_enabled(view), do: render_until(view, "Plugin enabled.")
 

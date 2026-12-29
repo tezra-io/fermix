@@ -26,6 +26,7 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.IMessage
   alias FermixCore.IMessage.Control, as: IMessageControl
   alias FermixCore.Management.Lifecycle
+  alias FermixCore.Management.Plugins, as: ManagementPlugins
   alias FermixCore.Management.Protocol, as: ManagementProtocol
   alias FermixCore.Management.Settings, as: ManagementSettings
   alias FermixCore.Management.Settings.Voice, as: VoiceSettings
@@ -39,7 +40,6 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.Plugins.Catalog, as: PluginCatalog
   alias FermixCore.Plugins.Config, as: PluginConfig
   alias FermixCore.Plugins.Dist.Installer, as: DistInstaller
-  alias FermixCore.Plugins.Health, as: PluginHealth
   alias FermixCore.Plugins.Registry, as: PluginRegistry
   alias FermixCore.Plugins.RemoteSetup
   alias FermixCore.Plugins.Status, as: PluginStatus
@@ -876,14 +876,17 @@ defmodule FermixWebWeb.SetupLive do
     end
   end
 
+  # The app's own check, which reaches the plugin's provider and starts a
+  # stopped helper again: it can take its whole budget, so it runs off the page.
   def handle_event("plugin_check", %{"name" => name}, socket) do
-    case PluginHealth.check(name) do
-      {:ok, _result} ->
-        {:noreply, flash_info(socket, "Plugin check passed.")}
+    check = fn -> plugin_check_impl().(name) end
 
-      {:error, reason} ->
-        {:noreply, flash_error(socket, "Plugin check failed: #{Redaction.format(reason)}")}
-    end
+    {:noreply,
+     with_provider_access(socket, fn ->
+       socket
+       |> flash_info("Checking the plugin…")
+       |> start_async({:plugin_check, name}, check)
+     end)}
   end
 
   # Open the OAuth-client modal on the credentials step (Connect on an
@@ -1181,6 +1184,16 @@ defmodule FermixWebWeb.SetupLive do
 
   def handle_async(:imessage_policy_confirm, {:exit, reason}, socket),
     do: {:noreply, on_imessage_card(socket, &imessage_confirm_flash(&1, {:error, reason}))}
+
+  def handle_async({:plugin_check, _name}, {:ok, result}, socket),
+    do: {:noreply, finish_plugin_check(socket, result)}
+
+  def handle_async({:plugin_check, name}, {:exit, reason}, socket) do
+    Logger.error("setup: the check of plugin #{name} crashed: #{Redaction.format(reason)}")
+
+    {:noreply,
+     finish_plugin_check(socket, {:error, "The check did not finish. See the daemon log."})}
+  end
 
   def handle_async({:resource_discovery, name}, {:ok, result}, socket) do
     {:noreply, finish_resource_discovery(socket, name, result)}
@@ -3020,6 +3033,22 @@ defmodule FermixWebWeb.SetupLive do
   defp format_index_error(nil), do: nil
   defp format_index_error(reason), do: Redaction.format(reason)
 
+  # `Management.Plugins.check/1`, or a test's stand-in.
+  defp plugin_check_impl,
+    do: Application.get_env(:fermix_web, :plugin_check, &ManagementPlugins.check/1)
+
+  # The cards are read again, since a check can start what a card says stopped;
+  # nothing else is, so a form in progress keeps what was typed.
+  defp finish_plugin_check(socket, result) do
+    snapshot = socket.assigns.report.wizard.config_snapshot
+    socket = assign(socket, :plugin_summary, plugin_summary(snapshot))
+
+    case result do
+      :ok -> flash_info(socket, "Plugin check passed.")
+      {:error, sentence} -> flash_error(socket, "Plugin check failed: " <> sentence)
+    end
+  end
+
   defp plugin_card(plugin, snapshot, yanked_installed) do
     {enabled?, status} = plugin_card_state(plugin, snapshot)
     configured = PluginConfig.plugin_settings(plugin.name)
@@ -3036,6 +3065,10 @@ defmodule FermixWebWeb.SetupLive do
       account: PluginStatus.account_label(plugin),
       enabled?: enabled?,
       status: status,
+      # What runs for it, beside its own setup: the badge and the sentence are
+      # the live one's, while the buttons stay the setup's, so a helper that
+      # stopped never offers a new sign-in.
+      live: ManagementPlugins.live(plugin, status),
       client_rejection: client_rejection(plugin, status),
       checkable?: not computer_use_plugin?(plugin.name),
       # Manifest data, not a plugin name: a `resource_scope` is what earns the

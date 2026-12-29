@@ -3663,9 +3663,18 @@ defmodule FermixWebWeb.SetupLive.Components do
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
           <h3 class="truncate text-sm font-semibold">{@label || @plugin.display_name}</h3>
-          <.status_pill :if={@plugin.status != :not_configured} status={@plugin.status} />
+          <.status_pill
+            :if={@plugin.status != :not_configured}
+            status={if @plugin.live, do: @plugin.live.status, else: @plugin.status}
+          />
         </div>
         <p :if={@plugin.account} class="truncate text-xs text-base-content/55">{@plugin.account}</p>
+        <p
+          :if={@plugin.live && @plugin.live.status not in [:ready, :connecting]}
+          class="text-xs text-error"
+        >
+          {@plugin.live.sentence}
+        </p>
         <p :if={@plugin.client_rejection} class="text-xs text-error">{@plugin.client_rejection}</p>
         <p :if={@plugin.yanked_version} class="text-xs text-error">
           Version {@plugin.yanked_version} was yanked; run `fermix plugins upgrade {@plugin.name}`.
