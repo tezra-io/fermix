@@ -506,6 +506,13 @@ defmodule FermixCore.Coding.Store.Inventory do
     """
   end
 
+  defp older_list(listed) do
+    """
+    EXISTS (SELECT 1 FROM coding_tasks n JOIN coding_sources o ON o.home=n.home AND o.owner=n.owner
+      WHERE n.task_id=coding_threads.task_id AND o.vendor=coding_threads.vendor AND o.listed_at>#{listed})
+    """
+  end
+
   # Whether a file's time falls in the last close Fermix recorded, from its
   # start to a few seconds after the process was seen gone. That can be much
   # later than it went, at the next start or once a lost worker's group is
@@ -520,7 +527,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   # leaves a free session free where the write it saw is its CLI taking a name
   # Fermix gave it (`renamed_at`). A Codex hold is read from its lock alone: Codex
   # lists a thread another process has as free, so its list ends no hold
-  # (`holders/5`).
+  # (`holders/5`). And a list older than the newest one taken in moves none.
   defp update_thread(conn, row, thread) do
     named = """
     SELECT 1 FROM coding_tasks n WHERE n.task_id=coding_threads.task_id
@@ -529,7 +536,9 @@ defmodule FermixCore.Coding.Store.Inventory do
 
     unsaid = "?2 IS NULL AND (holder='external' OR (holder='idle' AND EXISTS (#{named})))"
     unseen = "?2='idle' AND holder='external' AND vendor='codex'"
-    kept = "holder='managed' OR (#{unsaid}) OR (#{unseen}) OR #{own_process("?8")}"
+
+    kept =
+      "holder='managed' OR (#{unsaid}) OR (#{unseen}) OR #{own_process("?8")} OR #{older_list("?8")}"
 
     sql = """
     UPDATE coding_threads SET observed_at=?1,
@@ -680,13 +689,39 @@ defmodule FermixCore.Coding.Store.Inventory do
   Fermix's or a rename at its CLI in flight, or one that ended or that Fermix
   closed since the list was read, keeps its hold until the next read: the list is
   older than what Fermix knows of it. Another app's turn makes no list too old.
-  The list was read at `read_at` and is taken in at `now`.
-  Returns the tasks it moved.
+  The list was read at `read_at` and is taken in at `now`. Reads of Claude Code's
+  can overlap, so one older than the newest taken in moves nothing and is
+  `:older_list`. Returns the tasks it moved.
   """
   @spec holders(term(), map(), %{String.t() => held()}, integer(), integer()) ::
-          {:ok, [String.t()]} | {:error, term()}
+          {:ok, [String.t()]} | {:error, :older_list | term()}
   def holders(conn, s, live, read_at, now)
       when is_map(s) and is_map(live) and is_integer(read_at) and is_integer(now) do
+    with :ok <- newest(conn, s, read_at, now), do: held(conn, s, live, read_at, now)
+  end
+
+  # Codex's locks have one reader (`CodexWatch`), so its looks come in order. A
+  # list from after `now` was taken in before the clock was set back.
+  defp newest(conn, %{vendor: "claude"} = s, read_at, now) do
+    key = "home=?1 AND owner=?2 AND vendor='claude'"
+    newer = "SELECT 1 FROM coding_sources WHERE #{key} AND listed_at>?3 AND listed_at<=?4"
+
+    case DB.query_all(conn, newer, [s.home, s.owner, read_at, now]) do
+      {:ok, []} ->
+        sql = "UPDATE coding_sources SET listed_at=?3 WHERE #{key}"
+        DB.execute(conn, sql, [s.home, s.owner, read_at])
+
+      {:ok, [_]} ->
+        {:error, :older_list}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp newest(_conn, _s, _read_at, _now), do: :ok
+
+  defp held(conn, s, live, read_at, now) do
     held =
       "CASE WHEN native_id IN (SELECT value FROM json_each(?3)) THEN 'external' ELSE 'idle' END"
 

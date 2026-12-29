@@ -609,6 +609,14 @@ defmodule FermixCore.Coding.Store.Schema do
   def held_recaps, do: "ALTER TABLE coding_recaps ADD COLUMN not_before INTEGER;"
 
   @doc """
+  When the newest list of who has a source's sessions open was read, in seconds:
+  reads of it can overlap, and an older one says nothing any more
+  (`Inventory.holders/5`).
+  """
+  @spec newest_lists() :: String.t()
+  def newest_lists, do: "ALTER TABLE coding_sources ADD COLUMN listed_at INTEGER;"
+
+  @doc """
   When another app's work in a Codex session was seen to end, in seconds: Codex
   says that a turn is over, so what it wrote by then is no sign of work
   (`Pages.written/0`). NULL until it was seen.

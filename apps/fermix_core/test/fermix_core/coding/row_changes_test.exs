@@ -332,6 +332,29 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert %{updated_at: ^last, activity: "idle", restriction: "held_elsewhere"} = only(ctx)
   end
 
+  # Reads of the list can overlap, as a scan's does with one a terminal's end
+  # asked for, and the one that began first can be taken in last.
+  test "a list read before the newest one taken in moves no hold", ctx do
+    read = fn live, read_at -> operation(ctx, {:holders, ctx.source, live, read_at}) end
+    later(ctx, 60)
+    assert {:ok, [_]} = read.(%{"native-1" => :quiet}, now(ctx) - 30)
+    assert {:ok, [_]} = read.(%{}, now(ctx) - 10)
+    before = page(ctx)
+    assert {:error, :older_list} = read.(%{"native-1" => :quiet}, now(ctx) - 20)
+    assert %{holder: "idle"} = only(ctx)
+
+    # Neither does a look at its file that goes by such a list.
+    look = %{holder: "external", quiet: true, listed_at: now(ctx) - 20, title: "Count the pears"}
+    seen(ctx, look)
+    assert %{holder: "idle", title: "Count the pears"} = only(ctx)
+    refute page(ctx) == before
+
+    # The same second is no older, and a clock set back leaves no list too old.
+    assert {:ok, [_]} = read.(%{"native-1" => :quiet}, now(ctx) - 10)
+    later(ctx, -3_600)
+    assert {:ok, [_]} = read.(%{}, now(ctx))
+  end
+
   # A turn shorter than the time between two reads of the list is over before
   # one names it, and only the write told of it.
   test "a session at its prompt again is idle once the list says so, whatever it wrote", ctx do

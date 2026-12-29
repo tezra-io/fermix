@@ -42,6 +42,7 @@ defmodule FermixTestSupport.CodingStore do
     ALTER TABLE coding_threads DROP COLUMN exclusive;
     ALTER TABLE coding_threads DROP COLUMN rested_at;
     ALTER TABLE coding_changes DROP COLUMN recap;
+    ALTER TABLE coding_sources DROP COLUMN listed_at;
     ALTER TABLE coding_sources DROP COLUMN no_recaps;
     DROP TABLE coding_recaps;
     DROP TABLE coding_recap_projects;

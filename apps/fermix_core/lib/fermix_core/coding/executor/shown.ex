@@ -308,7 +308,8 @@ defmodule FermixCore.Coding.Executor.Shown do
   @doc """
   Takes in who holds the sessions of `source`, as `ClaudeHost.live/1` or
   Codex's locks (`CodexWatch`) had it at `read_at`. A moved hold reaches every
-  list on this source as a row change.
+  list on this source as a row change. One a newer list overtook has nothing to
+  say, as that one has said it.
   """
   @spec take(map(), {map(), integer()}, GenServer.server(), atom()) :: :ok | {:error, term()}
   def take(%{home: home, owner: owner, vendor: _} = source, {live, read_at}, store, registry)
@@ -316,6 +317,7 @@ defmodule FermixCore.Coding.Executor.Shown do
     case MachineStore.operation({:catalog, {:holders, source, live, read_at}}, server: store) do
       {:ok, []} -> :ok
       {:ok, _moved} -> signal(registry, home, owner, source.executor_id)
+      {:error, :older_list} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end

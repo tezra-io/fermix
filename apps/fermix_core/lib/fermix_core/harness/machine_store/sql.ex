@@ -116,7 +116,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {37, 37, &Schema.confirmed_rules/0},
     {38, 0, &Schema.waiting_requests/0},
     {39, 0, &Schema.denied_calls/0},
-    {40, 0, &Schema.held_recaps/0}
+    {40, 0, &Schema.held_recaps/0},
+    {41, 0, &Schema.newest_lists/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

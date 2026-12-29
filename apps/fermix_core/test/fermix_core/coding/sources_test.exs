@@ -715,6 +715,38 @@ defmodule FermixCore.Coding.SourcesTest do
     assert %{"Second" => %{holder: "external"}} = rows(store, ctx)
   end
 
+  # A terminal that closes during the scan has the list read by `Shown`, which
+  # is done before the scan, knows nothing of what the scan just found, and has
+  # no reason to read again.
+  test "a full scan that another read of the list overtook reads it once more", ctx do
+    File.write!(ctx.transcript, titled(ctx, @id, "First"))
+    {store, list, opts} = scanning(ctx)
+    File.write!(list, Jason.encode!([%{"sessionId" => @id, "pid" => 321, "status" => "idle"}]))
+    now = System.os_time(:second)
+    test = self()
+
+    # The scan's own read of the clock is the last thing before its list; the
+    # newer list is taken in as it goes on.
+    clock = fn ->
+      send(test, :read)
+      if Process.put(:overtaken, true), do: now, else: now - 60
+    end
+
+    current = fn ->
+      File.write!(list, "[]")
+      newer = {:holders, ctx.source, %{}, now - 30}
+      assert {:ok, _} = MachineStore.operation({:catalog, newer}, server: store)
+      true
+    end
+
+    opts = Keyword.merge(opts, clock: clock, profile_current?: current)
+    assert {:ok, _} = Sources.scan(ctx.source, store, opts)
+    assert_received :read
+    assert_received :read
+    refute_received :read
+    assert %{"First" => %{holder: "idle"}} = rows(store, ctx)
+  end
+
   test "a session whose folder could not be found is looked at again by each full scan until it is",
        ctx do
     later = Path.join(Path.dirname(ctx.project), "later")

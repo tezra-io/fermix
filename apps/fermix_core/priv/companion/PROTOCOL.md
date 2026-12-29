@@ -2170,9 +2170,8 @@ A row no longer carries `source`, the agent's own word for where a session
 came from (`automated` says whether a program started it); a helper's row
 from `coding_children` keeps it. `holder` is one of `managed`, `external`,
 `idle` and `unknown`. `external` means another app holds the session,
-whether it works there or sits at its prompt: read which from `activity` and
-`restriction`, and render controls from
-`allowed_actions`, never from `holder` alone. An app that keys its composer
+whether it works there or sits at its prompt: `activity` beside it says which
+(below). Render controls from `allowed_actions`, never from `holder` alone. An app that keys its composer
 on `holder` keys it on `turn` in `allowed_actions` first. `coding.schema.json`
 holds the shape of a row (`coding_row`), an item (`coding_item`, its
 `kind` one of `coding_item_kind`, each kind with fields of its own and no
@@ -2328,8 +2327,11 @@ is `idle` with `holder` `external` and `restriction` `held_elsewhere`, and offer
 `fork`, `update` and `forget`, no `turn` and no `notify`; a turn sent there is
 refused `held_elsewhere`. That shows before anyone sends there. In place of the
 message field say why, such as "This session is open in a terminal. Fork it, or
-close it there to continue here. That can take up to a minute." A turn sent just
-as another app took the session fails with one of the two, and never ran.
+close it there to continue here. That can take up to a minute." Where that app
+wrote there and the computer has yet to see whether it still works, which takes
+it about half a minute at most, the session reads `open_elsewhere` with
+`held_elsewhere`. A turn sent just as another app took the session fails with one
+of the two, and never ran.
 Who has a Claude session open is what Claude Code's own list of its live sessions
 says: at work is a process it reports busy, or a background session that has not
 finished. The computer reads that list within a few seconds of a terminal opening

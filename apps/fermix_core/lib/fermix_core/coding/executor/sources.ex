@@ -49,11 +49,9 @@ defmodule FermixCore.Coding.Executor.Sources do
   # incomplete.
   def scan(%{vendor: "claude"} = source, store, opts) when is_list(opts) do
     with {:ok, binary} <- cli("claude", opts) do
-      read_at = Keyword.get(opts, :clock, fn -> System.os_time(:second) end).()
-
-      case ClaudeHost.agents(binary, opts) do
+      case listed(binary, opts) do
         {:ok, list} ->
-          claude_scan(source, store, {list, read_at}, opts)
+          claude_scan(source, store, list, Keyword.put(opts, :claude, binary))
 
         {:error, why} ->
           Logger.warning("Claude Code's list of running sessions is unreadable: #{inspect(why)}")
@@ -61,6 +59,11 @@ defmodule FermixCore.Coding.Executor.Sources do
           Discovery.batch(source, store, fetch, current(opts), "agent_list_unavailable")
       end
     end
+  end
+
+  defp listed(binary, opts) do
+    read_at = Keyword.get(opts, :clock, fn -> System.os_time(:second) end).()
+    with {:ok, list} <- ClaudeHost.agents(binary, opts), do: {:ok, {list, read_at}}
   end
 
   defp claude_scan(source, store, {list, read_at}, opts) do
@@ -75,9 +78,22 @@ defmodule FermixCore.Coding.Executor.Sources do
 
     with {:ok, result} <- Discovery.batch(source, store, fetch, current(opts)),
          true <- current(opts).() or {:error, :profile_changed},
-         {:ok, moved} <- catalog(store, {:holders, source, ClaudeHost.live(list), read_at}),
+         {:ok, moved} <- holds(source, store, {list, read_at}, opts),
          do: {:ok, %{result | changed: result.changed + length(moved)}}
   end
+
+  # A newer list taken in while the scan went on came before the sessions the
+  # scan found, so the list is read once more for those. One newer still knew
+  # them all.
+  defp holds(source, store, list, opts) do
+    with {:error, :older_list} <- take(source, store, list),
+         {:ok, list} <- listed(opts[:claude], opts),
+         {:error, :older_list} <- take(source, store, list),
+         do: {:ok, []}
+  end
+
+  defp take(source, store, {list, read_at}),
+    do: catalog(store, {:holders, source, ClaudeHost.live(list), read_at})
 
   # `exchanges` is how many calls the session makes after its initialize.
   defp codex_app(opts, exchanges) do
