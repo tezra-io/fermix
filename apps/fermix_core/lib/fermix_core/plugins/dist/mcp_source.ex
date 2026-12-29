@@ -127,21 +127,6 @@ defmodule FermixCore.Plugins.Dist.McpSource do
     end
   end
 
-  @doc """
-  The spec `server_specs/1` builds for one plugin: what a check starts it from.
-  A plugin that is off, not ready or not startable has none, and the log says
-  why it could not be built.
-  """
-  @spec server_spec(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  def server_spec(name, opts \\ []) when is_binary(name) and is_list(opts) do
-    with {:ok, specs} <- server_specs(opts) do
-      case Enum.find(specs, &(&1.source_id == {:plugin, name})) do
-        nil -> {:error, {:not_startable, name}}
-        spec -> {:ok, spec}
-      end
-    end
-  end
-
   # Nothing is enabled, so no child is reading any projection. Said here rather
   # than left to `build_specs/2` because that path is skipped entirely, and
   # disabling the LAST mcp plugin is exactly when a stale access token would
@@ -247,6 +232,10 @@ defmodule FermixCore.Plugins.Dist.McpSource do
     %{
       source_id: {:plugin, plugin.name},
       name: plugin.name,
+      # The other fields name the store's `current` link, which an upgrade only
+      # points elsewhere: the version is what makes the upgraded plugin another
+      # spec, so its old program is stopped and the new one started.
+      version: plugin.version,
       transport: :stdio,
       prefix: plugin.name <> "_",
       command: command,

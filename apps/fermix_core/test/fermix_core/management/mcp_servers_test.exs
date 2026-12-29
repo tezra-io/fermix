@@ -41,7 +41,10 @@ defmodule FermixCore.Management.McpServersTest do
     def reload, do: {:ok, %{started: [], stopped: [], unchanged: [], failed: []}}
     def subtree_alive?(_source_id), do: false
 
-    def restart_server({:operator, name} = source_id, _server) do
+    # Turned off after the check began: the tree starts what is configured now.
+    def restart_server({:operator, "turned_off"}), do: {:error, :not_desired}
+
+    def restart_server({:operator, name} = source_id) do
       owner = spawn(fn -> receive do: (:stop -> :ok) end)
       {:ok, generation} = RuntimeStatus.register_owner(@status, source_id, owner)
       :ok = settle(name, source_id, generation)
@@ -78,9 +81,9 @@ defmodule FermixCore.Management.McpServersTest do
     def subtree_alive?(source_id),
       do: match?({:ok, _owner, _generation}, RuntimeStatus.owner(@status, source_id))
 
-    def restart_server({:operator, name} = source_id, server) do
+    def restart_server({:operator, name} = source_id) do
       send(@listener, {:started, name})
-      FakeTree.restart_server(source_id, server)
+      FakeTree.restart_server(source_id)
     end
 
     def list_tools(source_id, server), do: FakeTree.list_tools(source_id, server)
@@ -173,7 +176,7 @@ defmodule FermixCore.Management.McpServersTest do
       hidden_from_agent = true
       """)
 
-      {:ok, _owner} = FakeTree.restart_server({:operator, "fetch"}, %{})
+      {:ok, _owner} = FakeTree.restart_server({:operator, "fetch"})
 
       assert {:ok, %{"server" => server}} = McpServers.get("fetch", opts)
 
@@ -741,7 +744,7 @@ defmodule FermixCore.Management.McpServersTest do
     test "remove forgets the block, its values and its live status", ctx do
       write_config!(ctx.path, ~s([mcp.servers.files]\ncommand = "sh"\nenv_secrets = ["KEY"]\n))
       :ok = McpSecrets.put("files", {:env, "KEY"}, "value")
-      {:ok, _owner} = FakeTree.restart_server({:operator, "files"}, %{})
+      {:ok, _owner} = FakeTree.restart_server({:operator, "files"})
 
       assert {:ok, %{"name" => "files", "removed" => true}} = McpServers.remove("files", ctx.opts)
 
@@ -772,7 +775,7 @@ defmodule FermixCore.Management.McpServersTest do
 
     test "a tool switch is written in the tool's block and counted on the row", ctx do
       write_config!(ctx.path, ~s([mcp.servers.files]\ncommand = "sh"\n))
-      {:ok, _owner} = FakeTree.restart_server({:operator, "files"}, %{})
+      {:ok, _owner} = FakeTree.restart_server({:operator, "files"})
 
       assert {:ok, %{"server" => %{"tools_on" => 1, "tool_count" => 2}}} =
                McpServers.tool_set("files", "search", false, ctx.opts)
@@ -848,13 +851,24 @@ defmodule FermixCore.Management.McpServersTest do
                "sentence" => "Fermix could not find the working folder /nowhere on this Mac."
              }
     end
+
+    test "a server turned off during its check is not started, and the job says so", ctx do
+      write_config!(ctx.path, ~s([mcp.servers.turned_off]\ncommand = "sh"\n))
+
+      {:ok, %{"job_id" => job_id}} = McpServers.check_start("turned_off", ctx.opts)
+
+      assert {:ok, %{"status" => "failed", "failure" => failure}} =
+               eventually_terminal(ctx.jobs, job_id)
+
+      assert failure["sentence"] == "It was turned off during the check."
+    end
   end
 
   # The write methods answer from a home, which the router-driven contract test
   # cannot give them, so their shapes are pinned to the goldens here.
   test "every write answers with its golden shape", ctx do
     write_config!(ctx.path, ~s([mcp.servers.files]\ncommand = "sh"\n))
-    {:ok, _owner} = FakeTree.restart_server({:operator, "files"}, %{})
+    {:ok, _owner} = FakeTree.restart_server({:operator, "files"})
 
     add = %{"name" => "fetch", "transport" => "stdio", "command_line" => "sh"}
     remote = %{"name" => "web", "transport" => "http", "url" => "https://x.dev/mcp"}

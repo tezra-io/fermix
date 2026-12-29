@@ -24,11 +24,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   that engine's (`FermixCore.Application` passes whether the boot is the
   daemon's; a supervisor started without it does not serve), and the
   registry the tree starts keeps the answer (`MCP.Registry.serves?/1`),
-  which `reload/2` and `restart_server/4` ask of the tree they are given,
+  which `reload/2` and `restart_server/3` ask of the tree they are given,
   never of the registry their options name. A tree that does not serve
   starts no server: none at its start, none on a `reload/2`, whose desired
   list is then empty and is never read from the configuration, and none
-  when asked for one (`restart_server/4` answers `{:error, :not_serving}`).
+  when asked for one (`restart_server/3` answers `{:error, :not_serving}`).
   Its registry and its remote-call budget are still there, so a lookup, a
   stop and a tool list are answered as for a server that is not running.
 
@@ -58,8 +58,15 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
 
   `reload/2` is a best-effort fan-out whose child identity hashes the
   *non-secret* spec, so it cannot observe a credential change. Credential
-  rotation, disable, and forget use `stop_server/2` and `restart_server/4`
+  rotation, disable, and forget use `stop_server/3` and `restart_server/3`
   instead: they are synchronous, source-qualified, and prove process death.
+
+  `reload/2`, `stop_server/3` and `restart_server/3` run in the callers'
+  processes, one at a time per tree (`in_turn/2`), and a start reads its spec
+  inside its turn, never from its caller. A settings write followed by a
+  reload therefore has the last word: a check, a sign-in or a stored secret
+  that starts a server beside it starts what is configured by then, or
+  nothing.
   """
 
   use Supervisor
@@ -85,6 +92,12 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   # budgets sum to the 15-second total deadline (§7.5).
   @teardown_ms 10_000
   @kill_grace_ms 5_000
+
+  # How often a caller asks again for its turn. `:global` waits a random time
+  # of up to 250 ms before the second ask and doubles that bound to 8 s, so
+  # these outlast a turn that spends a whole stop's 15 seconds and a slow
+  # login shell's ten.
+  @turn_retries 12
 
   @type source_id :: {atom(), String.t()}
 
@@ -147,9 +160,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @spec reload(Supervisor.supervisor(), keyword()) ::
           {:ok, reload_summary()} | {:error, term()}
   def reload(supervisor, opts) when is_list(opts) do
-    with {:ok, servers} <- desired_servers(opts, serves?(supervisor)) do
-      {:ok, apply_server_diff(supervisor, servers, collaborators(opts))}
-    end
+    in_turn(supervisor, fn ->
+      with {:ok, servers} <- desired_servers(opts, serves?(supervisor)) do
+        {:ok, apply_server_diff(supervisor, servers, collaborators(opts))}
+      end
+    end)
   end
 
   @doc """
@@ -168,6 +183,10 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @spec stop_server(Supervisor.supervisor(), source_id(), keyword()) :: :ok | {:error, term()}
   def stop_server(supervisor, {kind, name} = source_id, opts \\ [])
       when is_atom(kind) and is_binary(name) and is_list(opts) do
+    in_turn(supervisor, fn -> stop_running(supervisor, source_id, opts) end)
+  end
+
+  defp stop_running(supervisor, source_id, opts) do
     case find_child(supervisor, source_id) do
       # Nothing running for this source: there is no client left holding a
       # credential, which is precisely what the caller needed proven.
@@ -177,26 +196,46 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   end
 
   @doc """
-  Stop a source-qualified server, prove it stopped, then start `spec` in its
-  place. The old client is never left running: a start failure is reported
-  with the source already stopped. A tree that does not serve runs none to
-  stop and starts none: it answers `{:error, :not_serving}`.
-  """
-  @spec restart_server(source_id(), map()) :: {:ok, pid()} | {:error, term()}
-  def restart_server(source_id, spec), do: restart_server(__MODULE__, source_id, spec, [])
+  Stop a source-qualified server, prove it stopped, then start it from what the
+  configuration says of it now. The old client is never left running: a start
+  failure is reported with the source already stopped.
 
-  @spec restart_server(Supervisor.supervisor(), source_id(), map(), keyword()) ::
+  A source the configuration does not run (turned off, removed, or waiting for
+  a value) is not started: `{:error, :not_desired}`. A tree that does not serve
+  runs none to stop and starts none: it answers `{:error, :not_serving}`, and
+  reads nothing. Opts are `reload/2`'s.
+  """
+  @spec restart_server(source_id()) :: {:ok, pid()} | {:error, term()}
+  def restart_server(source_id), do: restart_server(__MODULE__, source_id, [])
+
+  @spec restart_server(Supervisor.supervisor(), source_id(), keyword()) ::
           {:ok, pid()} | {:error, term()}
-  def restart_server(supervisor, {kind, name} = source_id, spec, opts)
-      when is_atom(kind) and is_binary(name) and is_map(spec) and is_list(opts) do
-    with :ok <- serving(supervisor),
-         :ok <- stop_server(supervisor, source_id, opts) do
-      Supervisor.start_child(supervisor, child_spec_for(spec, collaborators(opts)))
-    end
+  def restart_server(supervisor, {kind, name} = source_id, opts)
+      when is_atom(kind) and is_binary(name) and is_list(opts) do
+    in_turn(supervisor, fn ->
+      with :ok <- serving(supervisor),
+           {:ok, server} <- desired_server(source_id, opts),
+           :ok <- stop_running(supervisor, source_id, opts) do
+        Supervisor.start_child(supervisor, child_spec_for(server, collaborators(opts)))
+      end
+    end)
   end
 
   defp serving(supervisor) do
     if serves?(supervisor), do: :ok, else: {:error, :not_serving}
+  end
+
+  # One change to a tree's servers at a time, in the caller's own process: the
+  # work can take a stop's 15 seconds, and a process that did it for everyone
+  # would answer nobody meanwhile. The lock is this node's alone and is let go
+  # if its holder dies.
+  defp in_turn(supervisor, fun) do
+    lock = {{__MODULE__, GenServer.whereis(supervisor)}, self()}
+
+    case :global.trans(lock, fun, [node()], @turn_retries) do
+      :aborted -> {:error, :busy}
+      result -> result
+    end
   end
 
   # What this tree's start said of servers, kept by the registry it started
@@ -277,6 +316,24 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
         end
     end
   end
+
+  defp desired_server(source_id, opts) do
+    with {:ok, servers} <- desired_beside(source_id, Keyword.fetch(opts, :servers)) do
+      case Enum.find(servers, &(source_id(&1) == source_id)) do
+        nil -> {:error, :not_desired}
+        server -> {:ok, server}
+      end
+    end
+  end
+
+  # Only the source's own half is read: a plugin's spec is built with the other
+  # plugins' (`McpSource.server_specs/0` keeps their token files), and an
+  # operator server's values are looked up for that server alone.
+  defp desired_beside(_source_id, {:ok, servers}), do: {:ok, servers}
+  defp desired_beside({:plugin, _name}, :error), do: McpSource.server_specs()
+
+  defp desired_beside({:operator, name}, :error),
+    do: {:ok, Enum.filter(McpConfig.configured(), &(&1.name == name and runs?(&1)))}
 
   defp apply_server_diff(supervisor, servers, config) do
     desired = Enum.map(servers, fn server -> {server_child_id(server), server} end)
@@ -577,6 +634,7 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
     |> maybe_put(:extra_metadata, Map.get(server, :capability_metadata))
     |> maybe_put(:max_discovery_attempts, Map.get(server, :max_discovery_attempts))
     |> maybe_put(:retry_base_ms, Map.get(server, :retry_base_ms))
+    |> maybe_put(:first_connection_ms, Map.get(server, :first_connection_ms))
   end
 
   defp maybe_put(opts, _key, nil), do: opts

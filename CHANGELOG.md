@@ -223,17 +223,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A plugin whose helper program stopped says so.** Obsidian and Tesla run a
   small program of their own on your computer. One that quit as it started,
-  because the vault folder had moved, say, left its plugin reading **Ready to
-  use** with no tools behind it. Settings and `fermix doctor` now say that it
-  stopped, and Settings repeats the last thing it said. **Check again** starts
-  it again, and a hosted plugin's lost connection too, and says how that went.
-  The program also gets only the settings its plugin declares, where it used to
-  get everything in Fermix's own environment.
+  because the vault folder had moved, say, left its plugin reading **Turned on
+  and ready** with no tools behind it. Settings, the browser setup page and
+  `fermix doctor` now say that it stopped, and the first two repeat the last
+  thing it said. **Check again** starts it again, and a hosted plugin's lost
+  connection too, and says how that went. The program also gets only the
+  settings of its own plugin, where it used to get everything in Fermix's own
+  environment, and it is started again when its plugin is updated.
+- **A plugin that is installed again is used at once.** One a move to another
+  computer brought along, or one that was on and that you installed again in
+  Settings, stayed without its tools until Fermix was restarted.
+- **A plugin or MCP server you turn off during a check stays off.** A check, a
+  finished sign-in or a stored key could start its program again just after you
+  had turned it off, with the settings from before.
 - **A secret that is missing from the keychain is asked for again.** After a
   move to another computer, say, a plugin's token or a sign-in's client secret
   could be named in Fermix's settings and not be in the keychain. Settings
   called it present, and Fermix sent the service a placeholder in its place. The
-  plugin now says what it waits for, and the other sign-ins are untouched.
+  plugin now says what it waits for, and the other sign-ins are untouched. A
+  model provider whose key is missing that way no longer reads as set up.
 - **A plugin download that could not be checked is no longer called a wrong
   one.** On a computer without `cosign`, the program that checks signatures,
   Settings said that the download did not match its signature. It now says what

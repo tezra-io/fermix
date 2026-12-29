@@ -43,7 +43,7 @@ defmodule FermixCore.Management.McpServersImportTest do
     def subtree_alive?(source_id),
       do: match?({:ok, _owner, _generation}, RuntimeStatus.owner(@status, source_id))
 
-    def restart_server({:operator, name} = source_id, _server) do
+    def restart_server({:operator, name} = source_id) do
       send(@listener, {:started, name})
       owner = spawn(fn -> receive do: (:stop -> :ok) end)
       {:ok, _generation} = RuntimeStatus.register_owner(@status, source_id, owner)

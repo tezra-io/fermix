@@ -82,10 +82,18 @@ defmodule FermixCore.Plugins.Dist.ReinstallTest do
 
     sleep = fn ms -> send(test, {:slept, ms}) end
 
-    log =
-      capture_log(fn ->
-        assert :ok = Reinstall.run(root: root, install: install, sleep: sleep)
-      end)
+    # The daemon started without them: each one that landed is put to use, once
+    # the record no longer calls it failed.
+    installed = fn name ->
+      send(test, {:put_to_use, name, Reinstall.outcome(root, name)}) && :ok
+    end
+
+    seams = [root: root, install: install, installed: installed, sleep: sleep]
+
+    log = capture_log(fn -> assert :ok = Reinstall.run(seams) end)
+
+    assert_received {:put_to_use, "invented-notes", nil}
+    refute_received {:put_to_use, _name, _outcome}
 
     # Tried at most three times, with a pause between tries; no build is not
     # tried again.

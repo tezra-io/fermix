@@ -30,8 +30,12 @@ defmodule FermixCore.Plugins.Dist.Reinstall do
   The task is `:temporary`: under the core tree's `:rest_for_one` a crash
   restarts nothing after it, and the record says what it left.
 
+  The daemon started without the plugins it installs here, so each one that is
+  turned on is put to use as it lands (`Plugins.Runtime.installed/1`).
+
   `run/1` options (tests): `:root` (the plugin store, default the home's
-  `plugins/`), `:install` (in place of `Installer.run_install/2`), `:sleep`.
+  `plugins/`), `:install` (in place of `Installer.run_install/2`),
+  `:installed` (in place of `Plugins.Runtime.installed/1`), `:sleep`.
   """
 
   use Task, restart: :temporary
@@ -40,6 +44,7 @@ defmodule FermixCore.Plugins.Dist.Reinstall do
 
   alias FermixCore.Plugins.Dist.Installer
   alias FermixCore.Plugins.Dist.Store
+  alias FermixCore.Plugins.Runtime
   alias FermixCore.Setup.ConfigStore
 
   @filename "reinstall.json"
@@ -120,23 +125,32 @@ defmodule FermixCore.Plugins.Dist.Reinstall do
   defp each(root, %{"pending" => [name | rest]} = record, opts) do
     record = %{record | "pending" => rest}
 
-    record =
+    {record, outcome} =
       case Map.get(Store.installed(root), name) do
         %{"version" => version, "sha256" => sha} when is_binary(version) and is_binary(sha) ->
           :ok = write(root, put_failed(record, name, sha, "install"))
-          settle(record, name, sha, attempt(root, name, version, opts, 1))
+          outcome = attempt(root, name, version, opts, 1)
+          {settle(record, name, sha, outcome), outcome}
 
         _not_locked ->
           Logger.warning(
             "plugins: #{name} is no longer installed, so the move has nothing to install again"
           )
 
-          record
+          {record, :gone}
       end
 
+    # Written first: a plugin the record still names as failed is not ready, and
+    # one that is not ready is given nothing to run.
     :ok = write(root, record)
+    :ok = put_to_use(outcome, name, opts)
     each(root, record, opts)
   end
+
+  defp put_to_use(:installed, name, opts),
+    do: Keyword.get(opts, :installed, &Runtime.installed/1).(name)
+
+  defp put_to_use(_not_installed, _name, _opts), do: :ok
 
   defp attempt(root, name, version, opts, try) do
     install = Keyword.get(opts, :install, &Installer.run_install/2)

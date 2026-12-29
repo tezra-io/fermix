@@ -191,6 +191,16 @@ defmodule FermixCore.Management.Plugins.Row do
     }
   end
 
+  @doc """
+  The sentence `installed/2` gives an enabled plugin whose live entry is
+  `entry`: a check's failure and the row it stands on say one thing.
+  """
+  @spec live_sentence(Plugin.t(), map()) :: String.t()
+  def live_sentence(%Plugin{} = plugin, %{status: status} = entry) do
+    context = %{enabled: [plugin.name], runtime_refusal: nil, live: entry}
+    sentence(status, installed_facts(plugin, runtime_kind(plugin), context))
+  end
+
   @doc "One catalog entry's row: branding and consent, before anything is fetched."
   @spec available(map()) :: t()
   def available(entry) when is_map(entry) do

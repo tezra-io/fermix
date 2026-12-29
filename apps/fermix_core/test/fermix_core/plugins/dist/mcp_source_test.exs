@@ -140,6 +140,8 @@ defmodule FermixCore.Plugins.Dist.McpSourceTest do
     assert spec.cwd == dir
     assert spec.capability_metadata.plugin_owned? == true
     assert spec.capability_metadata.plugin == "obsidian"
+    # An upgrade is another spec, so the program of the old build is stopped.
+    assert spec.version == "1.0.0"
     assert spec.capability_metadata.plugin_display_name == "obsidian"
     assert spec.capability_metadata.category == :plugin
   end

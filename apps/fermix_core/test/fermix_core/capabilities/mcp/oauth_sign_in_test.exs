@@ -20,7 +20,6 @@ defmodule FermixCore.Capabilities.MCP.OAuthSignInTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Auth.Store
-  alias FermixCore.Capabilities.MCP.Config, as: McpConfig
   alias FermixCore.Capabilities.MCP.Naming
   alias FermixCore.Capabilities.MCP.OAuth.Grant
   alias FermixCore.Capabilities.MCP.OAuth.Registration
@@ -61,8 +60,8 @@ defmodule FermixCore.Capabilities.MCP.OAuthSignInTest do
 
     def reload, do: McpSupervisor.reload(supervisor(), opts())
 
-    def restart_server(source_id, spec),
-      do: McpSupervisor.restart_server(supervisor(), source_id, spec, opts())
+    def restart_server(source_id),
+      do: McpSupervisor.restart_server(supervisor(), source_id, opts())
 
     def stop_server(source_id), do: McpSupervisor.stop_server(supervisor(), source_id, opts())
     def subtree_alive?(source_id), do: McpSupervisor.subtree_alive?(supervisor(), source_id)
@@ -539,9 +538,8 @@ defmodule FermixCore.Capabilities.MCP.OAuthSignInTest do
       assert :ok = sign_in!(ctx)
       {:ok, before} = Grant.read(@server)
 
-      {:ok, server} = server_config()
       sent_before = length(initializes(as))
-      {:ok, _pid} = Restarter.restart_server(@source, server)
+      {:ok, _pid} = Restarter.restart_server(@source)
       assert await_ready()
 
       assert [restarted] = Enum.drop(initializes(as), sent_before)
@@ -732,13 +730,6 @@ defmodule FermixCore.Capabilities.MCP.OAuthSignInTest do
     case List.keyfind(request.headers, "authorization", 0) do
       {"authorization", "Bearer " <> token} -> token
       nil -> nil
-    end
-  end
-
-  defp server_config do
-    case Enum.find(McpConfig.configured(), &(&1.name == @server)) do
-      nil -> :error
-      server -> {:ok, server}
     end
   end
 

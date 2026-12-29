@@ -139,6 +139,28 @@ defmodule FermixCore.Plugins.RuntimeTest do
     refute_received {:invalidated, _reason}
   end
 
+  # An install of a plugin that is on already is the last step there is; one
+  # that is off waits for its switch.
+  test "installed reloads for a plugin that is on, and only then", %{registry: registry} do
+    Application.put_env(:fermix_core, :plugins, enabled: ["invented-on"])
+
+    {:ok, main_agent} = MainAgentStub.start_link(self())
+
+    opts = [
+      capability_registry: registry,
+      skill_registry: nil,
+      main_agent: main_agent,
+      realtime_supervisor: nil,
+      mcp_supervisor: nil
+    ]
+
+    assert :ok = Runtime.installed("invented-off", opts)
+    refute_received {:invalidated, _reason}
+
+    assert :ok = Runtime.installed("invented-on", opts)
+    assert_received {:invalidated, :plugins_changed}
+  end
+
   test "reload skips the MCP supervisor when it is not running", %{registry: registry} do
     assert {:ok, summary} =
              Runtime.reload(

@@ -268,7 +268,7 @@ defmodule FermixCore.Capabilities.MCP.OAuth.SignIn do
   defp start(server, opts) do
     if McpSupervisor.runs?(server) do
       supervisor = Keyword.get(opts, :mcp_supervisor, McpSupervisor)
-      started(server.name, supervisor.restart_server({:operator, server.name}, server))
+      started(server.name, supervisor.restart_server({:operator, server.name}))
     else
       :ok
     end

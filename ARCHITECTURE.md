@@ -2028,6 +2028,10 @@ A stdio server, an operator's or a plugin's `local_stdio` helper, runs over
 builds its environment, finds its program on the login shell's `PATH`
 (`Capabilities.MCP.LoginPath`; a helper's is the path its runtime probe
 answered for), keeps its stderr and is its `RuntimeStatus` owner.
+Every start and stop takes its turn on its supervisor, and a start reads the
+server's spec from the configuration inside its turn, so nobody who asks for
+one (a check, a sign-in, a stored key, a reload) can bring back a server that
+was turned off, or its old settings.
 An operator `http` server runs on the same remote rail as a `remote_mcp`
 plugin, one `Remote.Owner` and `Remote.Session`, with its endpoint from the URL
 the owner typed (`Remote.Endpoint.operator/1`, checked under `Net.Guard`'s

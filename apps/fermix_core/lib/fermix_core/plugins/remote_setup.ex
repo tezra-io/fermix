@@ -460,11 +460,13 @@ defmodule FermixCore.Plugins.RemoteSetup do
 
   # --- selection ---------------------------------------------------------
 
+  # The spec is asked for before the start for its refusal's own reason; the
+  # supervisor builds the one it starts from.
   defp run_selection(plugin, opts) do
     with :ok <- stop_client(plugin, opts),
          {:ok, _snapshot} <- persist_selection(plugin, opts),
-         {:ok, spec} <- McpSource.remote_spec(plugin),
-         {:ok, _pid} <- restart_client(plugin, spec, opts) do
+         {:ok, _spec} <- McpSource.remote_spec(plugin),
+         {:ok, _pid} <- restart_client(plugin, opts) do
       await_ready(plugin, opts)
     end
   end
@@ -474,8 +476,8 @@ defmodule FermixCore.Plugins.RemoteSetup do
   # workspace the operator just replaced.
   defp stop_client(plugin, opts), do: supervisor_module(opts).stop_server(source_id(plugin))
 
-  defp restart_client(plugin, spec, opts),
-    do: supervisor_module(opts).restart_server(source_id(plugin), spec)
+  defp restart_client(plugin, opts),
+    do: supervisor_module(opts).restart_server(source_id(plugin))
 
   defp supervisor_module(opts), do: Keyword.get(opts, :mcp_supervisor, McpSupervisor)
 

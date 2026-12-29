@@ -1907,8 +1907,10 @@ Notes that the shapes alone do not carry:
   helper that exited ends with the last line it wrote. `plugins.check.start` on
   either kind looks again: one that ended or is not running is started anew, one
   that is starting is waited for, and the job completes once it is ready or
-  fails with how it ended this time. That failure's `sentence` is the row's
-  `status_sentence`, word for word, so a client showing both can show it once.
+  fails with how it ended this time. Two ends are not tried again: a refused
+  key, and for its first minute a service that asked for fewer requests. The
+  `sentence` of a check that failed with an end is the row's `status_sentence`,
+  word for word, so a client showing both can show it once.
 - **After a move from another system the new primary installs the plugins
   again.** A plugin it could not install again is `reinstall_failed`, enabled
   or not, and leads with `install`; one the catalog has no build of for that

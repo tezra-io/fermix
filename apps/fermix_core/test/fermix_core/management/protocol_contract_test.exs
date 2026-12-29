@@ -3408,7 +3408,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
 
     def subtree_alive?(_source_id), do: true
     def list_tools(_source_id, _server), do: {:ok, [%{name: "create_issue"}]}
-    def restart_server(_source_id, _server), do: {:ok, self()}
+    def restart_server(_source_id), do: {:ok, self()}
   end
 
   # The three MCP reads and the check against servers whose declared values are

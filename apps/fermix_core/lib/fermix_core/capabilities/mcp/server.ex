@@ -91,14 +91,15 @@ defmodule FermixCore.Capabilities.MCP.Server do
           | {:main_agent, GenServer.server() | nil}
           | {:realtime_supervisor, GenServer.server() | nil}
 
-  # How long an operator's stdio server has to answer its first `initialize`
-  # and `tools/list`: the initialize timeout MCP clients give, long enough for
-  # a first `npx -y` or `uvx` start to download its package.
+  # How long a stdio server has to answer its first `initialize` and
+  # `tools/list`: the initialize timeout MCP clients give, long enough for a
+  # first `npx -y` or `uvx` start to download its package.
   @first_connection_ms 60_000
 
   @doc """
-  How long an operator's stdio server has to answer its first `initialize`
-  and `tools/list`, in milliseconds: the window this process retries in.
+  How long a stdio server, an operator's or a plugin's helper, has to answer
+  its first `initialize` and `tools/list`, in milliseconds: the window this
+  process retries in.
   """
   @spec first_connection_ms() :: pos_integer()
   def first_connection_ms, do: @first_connection_ms
@@ -171,25 +172,23 @@ defmodule FermixCore.Capabilities.MCP.Server do
       discovery_attempts: 0,
       max_discovery_attempts: Keyword.get(opts, :max_discovery_attempts, 5),
       retry_base_ms: Keyword.get(opts, :retry_base_ms, 500),
-      first_connection_deadline: first_connection_deadline(opts, source_id),
+      first_connection_deadline: first_connection_deadline(opts),
       fail_fast?: Keyword.get(opts, :fail_fast?, false)
     }
 
     %{state | generation: pin_generation(state)}
   end
 
-  # An operator's stdio server is retried until its first-connection window
-  # closes rather than for `max_discovery_attempts`: a first `npx -y` or `uvx`
-  # start downloads its package before it answers anything. A remote source is
-  # bounded by its owner's startup budget, a plugin's stdio server by its
-  # attempts. `:first_connection_ms` is a test seam.
-  defp first_connection_deadline(opts, {:operator, _name}) do
+  # A stdio server is retried until its first-connection window closes rather
+  # than for `max_discovery_attempts`: a first `npx -y` or `uvx` start downloads
+  # its package before it answers anything, and the first program after a daemon
+  # start waits for the login shell to say its PATH. A remote source is bounded
+  # by its owner's startup budget. `:first_connection_ms` is a test seam.
+  defp first_connection_deadline(opts) do
     if Keyword.get(opts, :discoverer) == RemoteOwner,
       do: nil,
       else: now_ms() + Keyword.get(opts, :first_connection_ms, @first_connection_ms)
   end
-
-  defp first_connection_deadline(_opts, _source_id), do: nil
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 

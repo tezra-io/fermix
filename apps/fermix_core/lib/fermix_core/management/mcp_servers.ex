@@ -829,7 +829,7 @@ defmodule FermixCore.Management.McpServers do
 
     if live?(source_id, opts),
       do: current_generation(source_id, opts),
-      else: restart(server, source_id, opts)
+      else: restart(source_id, opts)
   end
 
   defp live?(source_id, opts) do
@@ -840,9 +840,10 @@ defmodule FermixCore.Management.McpServers do
       )
   end
 
-  defp restart(server, source_id, opts) do
-    case supervisor(opts).restart_server(source_id, server) do
+  defp restart(source_id, opts) do
+    case supervisor(opts).restart_server(source_id) do
       {:ok, _pid} -> current_generation(source_id, opts)
+      {:error, :not_desired} -> check_failed("It was turned off during the check.")
       {:error, reason} -> unavailable_check("did not start", reason)
     end
   end

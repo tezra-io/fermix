@@ -416,37 +416,31 @@ defmodule FermixCore.Capabilities.MCP.ServerTest do
     end
 
     # A first `npx -y` or `uvx` start downloads its package before it answers
-    # (M74 E3): an operator's stdio server is retried until its first-connection
-    # window closes, not for the five quick attempts a plugin's server gets.
-    test "an operator's stdio server is retried through its first-connection window", ctx do
-      tools = [%{name: "create_issue", description: "x", input_schema: %{}}]
+    # (M74 E3), and the first program after a daemon start waits for the login
+    # shell: a stdio server is retried until its first-connection window closes,
+    # not for the five quick attempts a remote source gets.
+    for kind <- [:operator, :plugin] do
+      test "a stdio server of the #{kind} rail is retried through its window", ctx do
+        tools = [%{name: "create_issue", description: "x", input_schema: %{}}]
 
-      :ok =
-        StubDiscoverer.script(
-          List.duplicate({:error, :transport_closed}, 7) ++ [{:gate, self(), {:ok, tools}}]
-        )
+        :ok =
+          StubDiscoverer.script(
+            List.duplicate({:error, :transport_closed}, 7) ++ [{:gate, self(), {:ok, tools}}]
+          )
 
-      {:ok, pid} = start_retrying(ctx, source_id: {:operator, "github"})
+        {:ok, pid} = start_retrying(ctx, source_id: {unquote(kind), "github"})
 
-      assert_receive {:discovery_attempt, 8, ^pid}, 10_000
-      send(pid, :discovery_release)
+        assert_receive {:discovery_attempt, 8, ^pid}, 10_000
+        send(pid, :discovery_release)
 
-      assert :sys.get_state(pid).discovery_attempts == 0
+        assert :sys.get_state(pid).discovery_attempts == 0
 
-      assert [%{name: "mcp_github_create_issue"}] =
-               CapabilityRegistry.list(ctx.cap_registry, kind: :mcp)
+        assert [%{name: "mcp_github_create_issue"}] =
+                 CapabilityRegistry.list(ctx.cap_registry, kind: :mcp)
 
-      Process.unlink(pid)
-      Process.exit(pid, :shutdown)
-    end
-
-    test "a plugin's stdio server still gives up after its attempts", ctx do
-      :ok = StubDiscoverer.script([{:error, :transport_closed}])
-      {:ok, pid} = start_retrying(ctx, source_id: {:plugin, "github"})
-      ref = Process.monitor(pid)
-
-      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 10_000
-      assert :ets.lookup(:mcp_server_test_discoverer, :attempts) == [{:attempts, 5}]
+        Process.unlink(pid)
+        Process.exit(pid, :shutdown)
+      end
     end
 
     test "an operator's stdio server that never answers gives up as its window closes", ctx do

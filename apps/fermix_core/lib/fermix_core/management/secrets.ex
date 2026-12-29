@@ -54,7 +54,7 @@ defmodule FermixCore.Management.Secrets do
   means the store reads the value back. A value is not in the server's spec,
   so a reload cannot see it arrive: storing the last value an enabled server
   was missing starts it, and storing a new one restarts it, through
-  `McpSupervisor.restart_server/2`, as a rotated plugin credential is.
+  `McpSupervisor.restart_server/1`, as a rotated plugin credential is.
   Forgetting a value a running server was started with stops it, through the
   same supervisor's `stop_server/1`, so the value is no longer in use; it
   starts again once the value is stored. Addressing, storage and presence are
@@ -507,7 +507,7 @@ defmodule FermixCore.Management.Secrets do
   defp start_when_complete(server, opts) do
     if McpSupervisor.runs?(server) do
       supervisor = Keyword.get(opts, :mcp_supervisor, McpSupervisor)
-      started(server.name, supervisor.restart_server({:operator, server.name}, server))
+      started(server.name, supervisor.restart_server({:operator, server.name}))
     else
       :ok
     end
