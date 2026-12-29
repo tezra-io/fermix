@@ -1421,3 +1421,8 @@ spec changed.
 reply that the owner typed goes as one string, also where the question takes
 several choices. It is said of the `code` scope's cards, so nothing in the spec
 changed.
+
+`PROTOCOL.md` was read again for a terminal's card that names no step: its
+`item_id` is always null, and a step that the owner denied from an app reads
+`declined` once the request has ended, and `failed` for the moment before. It is
+said of the `code` scope's cards and its history, so nothing in the spec changed.
