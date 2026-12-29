@@ -661,7 +661,7 @@ defmodule FermixCore.Coding.Store.Schema do
 
   @doc """
   The calls of a terminal's session that its owner denied from a Fermix app, each
-  by the harness's own ID, from the claim of that answer on. The session's record
+  by the harness's own ID, from the ending of its card on. The session's record
   says of such a call only that a hook refused it, and history then says who did
   (`Store.TerminalRequests`).
   """
