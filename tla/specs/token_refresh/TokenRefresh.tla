@@ -87,7 +87,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/oauth_flow.ex @ edf473580685
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/auth.ex @ 0a984961a9de
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/lock.ex @ db28568d0c53
-\* SOURCE: apps/fermix_core/lib/fermix_core/management/auth.ex @ 25634161ff01
+\* SOURCE: apps/fermix_core/lib/fermix_core/management/auth.ex @ c3f9294d9d06
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt.ex#logout @ 2f34e631693b
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/login.ex @ 51be489cade5
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/logout.ex @ bcc3c4aa140f
