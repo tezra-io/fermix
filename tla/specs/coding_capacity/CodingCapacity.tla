@@ -76,11 +76,11 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ a7aad6f25df5
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 0db3426297d3
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ ba10d6478bab
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 93ed9761d2cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 1223739dfef5
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 59845b621594
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 5696d2624eec
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 17ad5f853a6b

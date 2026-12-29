@@ -1426,3 +1426,9 @@ changed.
 `item_id` is always null, and a step that the owner denied from an app reads
 `declined` once the request has ended, and `failed` for the moment before. It is
 said of the `code` scope's cards and its history, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *First-party Code scope* came to say that a
+session another app has open takes no turn, whichever agent it is, that an app
+tells work elsewhere from a session only open there by `activity` and `holder`,
+and that a list can leave out what a program started. All of it is said of the
+`code` scope's list and sessions, so nothing in the spec changed.

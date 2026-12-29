@@ -674,3 +674,10 @@ words for `CodexExec`, the one source `codex exec` gives). That is still the
 reported `result` and reason the spec writes; the terminal write, the
 hand-off, the sign-in mark after it and the lease are unchanged, so no check's
 setup or verdict moves.
+
+## Re-read for a session another app has open (2026-12-28)
+
+`manager.ex` refuses one more request before a run is admitted: one that would go on
+in a vendor session another app has open (`not_elsewhere/1`, by what the caller just
+read). Admission and its refusals are outside this spec, whose row starts admitted, so
+nothing in it changed.
