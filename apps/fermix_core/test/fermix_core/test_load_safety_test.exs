@@ -29,6 +29,7 @@ defmodule FermixCore.TestLoadSafetyTest do
   @sleep_calls ["Process.sleep(", ":timer.sleep("]
   @sleep_lookahead 3
   @wait_words ["await", "wait", "eventually", "until", "poll", "settle"]
+  @count_params [:attempts, :tries, :retries]
   @clocks [:monotonic_time, :system_time, :os_time]
   @clock_reads ["monotonic_time(", "system_time(", "os_time(", ":timer.tc("]
   @stderr_devices [:stderr, :standard_error]
@@ -42,8 +43,8 @@ defmodule FermixCore.TestLoadSafetyTest do
       "drop the timeout for the 2 s suite default, or name a bound of 10 s or more " <>
         "for file, SQLite or process work",
     short_wait_helper_default:
-      "default the helper's time bound to the 2 s suite default or more " <>
-        "(10 s or more for file, SQLite or process work)",
+      "default the helper's time bound, or its tries times the pause between them, to the " <>
+        "2 s suite default or more (10 s or more for file, SQLite or process work)",
     unpinned_telemetry_attach:
       "attach through FermixTestSupport.TelemetryCapture with an :emitter or metadata pin",
     async_stderr_capture:
@@ -217,7 +218,7 @@ defmodule FermixCore.TestLoadSafetyTest do
   defp spelled?(:short_assert_receive, source), do: String.contains?(source, "assert_receive")
 
   defp spelled?(:short_wait_helper_default, source) do
-    String.contains?(source, "\\\\") and String.contains?(source, @wait_words)
+    String.contains?(source, "\\\\") and String.contains?(source, @wait_words ++ @sleep_calls)
   end
 
   defp spelled?(:unpinned_telemetry_attach, source) do
@@ -244,7 +245,12 @@ defmodule FermixCore.TestLoadSafetyTest do
 
   defp ast_rule(:clock_limit, ast), do: clock_limits(ast)
   defp ast_rule(:short_assert_receive, ast), do: lines_where(ast, &short_assert_receive?/1)
-  defp ast_rule(:short_wait_helper_default, ast), do: lines_where(ast, &short_wait_default?/1)
+
+  defp ast_rule(:short_wait_helper_default, ast) do
+    pauses = pauses(ast)
+    lines_where(ast, &(short_wait_default?(&1) or short_counted_wait?(&1, pauses)))
+  end
+
   defp ast_rule(:settings_left_changed, ast), do: lines_where(ast, &secret_writer_put?/1)
   defp ast_rule(:unpinned_telemetry_attach, ast), do: in_async_modules(ast, &telemetry_attach?/1)
   defp ast_rule(:async_stderr_capture, ast), do: in_async_modules(ast, &stderr_capture?/1)
@@ -407,10 +413,60 @@ defmodule FermixCore.TestLoadSafetyTest do
 
   defp short_default?(_arg), do: false
 
-  # Only a parameter named for time is a time bound. An attempt count bounds
-  # time only through its poll interval, which the head does not show.
+  # Only a parameter named for time is a time bound by itself. A count of tries
+  # bounds time through the pause between them (`short_counted_wait?/2`).
   defp time_param?(param),
     do: Regex.match?(~r/timeout|deadline|within|bound|(^|_)ms$/, Atom.to_string(param))
+
+  # A helper that asks again a counted number of times, whatever it is called:
+  # its default count times the pause its body takes is how long it waits.
+  defp short_counted_wait?({kind, _meta, [head | _body]}, pauses) when kind in [:def, :defp] do
+    case {pauses[defined_name(head)], counted_default(head)} do
+      {pause_ms, tries} when is_integer(pause_ms) and is_integer(tries) ->
+        short_literal?(tries * pause_ms)
+
+      _not_a_counted_wait ->
+        false
+    end
+  end
+
+  defp short_counted_wait?(_node, _pauses), do: false
+
+  defp counted_default({:when, _meta, [call | _guards]}), do: counted_default(call)
+
+  defp counted_default({_name, _meta, args}) when is_list(args) do
+    Enum.find_value(args, fn
+      {:\\, _default_meta, [{param, _param_meta, _ctx}, tries]} when is_integer(tries) ->
+        if param in @count_params, do: tries
+
+      _arg ->
+        nil
+    end)
+  end
+
+  defp counted_default(_head), do: nil
+
+  # The pause each function of the file takes, by its name, over all its clauses.
+  defp pauses(ast) do
+    {_ast, pauses} =
+      Macro.prewalk(ast, %{}, fn node, acc -> {node, Map.merge(acc, pause_of(node))} end)
+
+    pauses
+  end
+
+  defp pause_of({kind, _meta, [head, body]}) when kind in [:def, :defp] do
+    {_ast, slept} = Macro.prewalk(body, nil, fn node, acc -> {node, acc || slept_ms(node)} end)
+    if slept, do: %{defined_name(head) => slept}, else: %{}
+  end
+
+  defp pause_of(_node), do: %{}
+
+  defp slept_ms({{:., _dot, [module, :sleep]}, _meta, [ms]})
+       when is_integer(ms) and
+              (module == :timer or (is_tuple(module) and elem(module, 2) == [:Process])),
+       do: ms
+
+  defp slept_ms(_node), do: nil
 
   defp short_literal?(value), do: is_integer(value) and value < @suite_receive_timeout
 

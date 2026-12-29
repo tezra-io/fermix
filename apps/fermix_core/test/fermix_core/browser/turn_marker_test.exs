@@ -74,7 +74,7 @@ defmodule FermixCore.Browser.TurnMarkerTest do
     refute TurnMarker.lookup(:no_such_turn_marker, "owner-a", turn())
   end
 
-  defp eventually(predicate, attempts \\ 40) do
+  defp eventually(predicate, attempts \\ 1_000) do
     cond do
       predicate.() -> true
       attempts == 0 -> false

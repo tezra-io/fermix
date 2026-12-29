@@ -143,7 +143,7 @@ defmodule FermixCore.Memory.ConversationStoreTest do
 
   defp sync(store), do: :sys.get_state(store)
 
-  defp wait_for_message_count(repo, selector, expected, attempts \\ 50)
+  defp wait_for_message_count(repo, selector, expected, attempts \\ 1_000)
 
   defp wait_for_message_count(repo, selector, expected, attempts) when attempts > 0 do
     case Repo.message_count(selector, server: repo) do

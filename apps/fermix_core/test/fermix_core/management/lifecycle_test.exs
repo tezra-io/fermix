@@ -99,7 +99,7 @@ defmodule FermixCore.Management.LifecycleTest do
     assert {:error, :lease_expired} = Lifecycle.commit(newest, server: server)
   end
 
-  defp wait_until(predicate, attempts \\ 50)
+  defp wait_until(predicate, attempts \\ 1_000)
 
   defp wait_until(_predicate, 0), do: flunk("condition never became true")
 

@@ -281,7 +281,7 @@ defmodule FermixCore.Browser.RoutingTest do
     assert ProfileManager.backend(owner, "fermix") == nil
   end
 
-  defp eventually_reaped(owner, attempts \\ 40) do
+  defp eventually_reaped(owner, attempts \\ 1_000) do
     cond do
       ProfileManager.backend(owner, "fermix") == nil -> true
       attempts == 0 -> false

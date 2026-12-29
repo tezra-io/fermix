@@ -595,7 +595,7 @@ defmodule FermixCore.Browser.BridgeTest do
   end
 
   # The listener accepts on a poll, so the Peer exists a beat after connect/1.
-  defp eventually_peer(attempts \\ 40) do
+  defp eventually_peer(attempts \\ 400) do
     BridgeSupervisor.peer_supervisor()
     |> DynamicSupervisor.which_children()
     |> Enum.find_value(fn {_id, pid, _type, _mods} -> is_pid(pid) && pid end)
@@ -609,7 +609,7 @@ defmodule FermixCore.Browser.BridgeTest do
     end
   end
 
-  defp eventually_free_slot(ctx, attempts \\ 40) do
+  defp eventually_free_slot(ctx, attempts \\ 400) do
     %{active: active} = DynamicSupervisor.count_children(BridgeSupervisor.peer_supervisor())
 
     cond do
@@ -624,7 +624,7 @@ defmodule FermixCore.Browser.BridgeTest do
     grant
   end
 
-  defp eventually_tabs(grants, count, attempts \\ 40) do
+  defp eventually_tabs(grants, count, attempts \\ 400) do
     case Grants.summary(grants) do
       %{tabs: ^count} ->
         true
@@ -640,7 +640,7 @@ defmodule FermixCore.Browser.BridgeTest do
 
   # Grants are written by a message from the socket, so the claim is only a fact
   # once the peer has processed it: poll rather than sleep for it.
-  defp eventually_claimed(grants, attempts \\ 40) do
+  defp eventually_claimed(grants, attempts \\ 400) do
     case Grants.claim(grants, "owner-one") do
       {:ok, grant} ->
         {:ok, grant}
@@ -654,7 +654,7 @@ defmodule FermixCore.Browser.BridgeTest do
     end
   end
 
-  defp eventually_gone(grants, attempts \\ 40) do
+  defp eventually_gone(grants, attempts \\ 400) do
     case Grants.claim(grants, "owner-later") do
       {:error, :no_grant} ->
         true

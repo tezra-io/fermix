@@ -497,7 +497,7 @@ defmodule FermixChannels.BrowserHost.ConnectionTest do
   # Linux), and a passive socket's failed send closes the client side too:
   # the driver answers the next recv `{:error, :closed}` without reading the
   # refusal line still in the buffer. So that failed send is the refusal.
-  defp connect_handshaken(path, version, attempts \\ 40) do
+  defp connect_handshaken(path, version, attempts \\ 1_000) do
     client = connect(path)
     hello = Jason.encode!(%{"type" => "client_hello", "protocol_version" => version}) <> "\n"
 
@@ -547,7 +547,7 @@ defmodule FermixChannels.BrowserHost.ConnectionTest do
 
   defp closed?(socket), do: :gen_tcp.recv(socket, 0, 2_000) == {:error, :closed}
 
-  defp eventually(predicate, attempts \\ 40) do
+  defp eventually(predicate, attempts \\ 1_000) do
     cond do
       predicate.() -> true
       attempts == 0 -> false

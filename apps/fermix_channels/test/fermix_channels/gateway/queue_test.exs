@@ -246,7 +246,7 @@ defmodule FermixChannels.Gateway.QueueTest do
     }
   end
 
-  defp eventually(fun, attempts \\ 50)
+  defp eventually(fun, attempts \\ 500)
   defp eventually(_fun, 0), do: false
 
   defp eventually(fun, attempts) do

@@ -2801,7 +2801,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
     length(runs)
   end
 
-  defp eventually(fun, attempts \\ 20)
+  defp eventually(fun, attempts \\ 400)
 
   defp eventually(fun, attempts) when attempts > 0 do
     if fun.() do

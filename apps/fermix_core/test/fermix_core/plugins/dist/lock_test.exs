@@ -139,7 +139,7 @@ defmodule FermixCore.Plugins.Dist.LockTest do
 
   # Release runs in the owning process just after the holder dies, so the wait
   # is bounded and reported rather than assumed.
-  defp assert_lock_released(lock, attempts \\ 200)
+  defp assert_lock_released(lock, attempts \\ 2_000)
 
   defp assert_lock_released(lock, 0), do: flunk("lock #{lock} was never released")
 

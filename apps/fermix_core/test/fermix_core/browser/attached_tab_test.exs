@@ -212,7 +212,7 @@ defmodule FermixCore.Browser.AttachedTabTest do
   # The revoke travels peer -> Grants -> transport -> ProfileServer as messages,
   # so the first request after it may still be served by a runtime that is on
   # its way out. Poll for the verdict rather than sleeping for one.
-  defp eventually_detached(pid, attempts \\ 20) do
+  defp eventually_detached(pid, attempts \\ 400) do
     case req(pid, "snapshot") do
       {:error, %Error{code: "attached_tab_detached"}} = detached ->
         detached
@@ -271,7 +271,7 @@ defmodule FermixCore.Browser.AttachedTabTest do
     assert %{tabs: 0} = Grants.summary(ctx.grants)
   end
 
-  defp eventually_no_grant(grants, attempts \\ 40) do
+  defp eventually_no_grant(grants, attempts \\ 400) do
     case Grants.claim(grants, "somebody-else") do
       {:error, :no_grant} ->
         true

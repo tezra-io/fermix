@@ -9120,7 +9120,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
   # The inverse of `render_until/2`: poll until `expected` is GONE. Returns
   # false once the budget is spent, so the caller still asserts.
-  defp render_until_missing(view, expected, attempts \\ 40)
+  defp render_until_missing(view, expected, attempts \\ 400)
 
   defp render_until_missing(_view, _expected, 0), do: false
 

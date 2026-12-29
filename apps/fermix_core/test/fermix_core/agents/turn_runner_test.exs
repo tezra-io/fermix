@@ -4840,7 +4840,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     %{repo: repo, store: store}
   end
 
-  defp await_rows(repo, {channel, chat_id, thread_scope}, expected, attempts \\ 100) do
+  defp await_rows(repo, {channel, chat_id, thread_scope}, expected, attempts \\ 1_000) do
     selector = %{
       agent_id: "main",
       channel: channel,

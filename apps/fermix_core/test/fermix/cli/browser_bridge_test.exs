@@ -376,7 +376,7 @@ defmodule Fermix.CLI.BrowserBridgeTest do
     assert Task.await(pump, 5_000) == 0
   end
 
-  defp eventually(check, attempts \\ 60) do
+  defp eventually(check, attempts \\ 400) do
     cond do
       check.() -> true
       attempts > 0 -> Process.sleep(25) && eventually(check, attempts - 1)

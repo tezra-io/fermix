@@ -162,7 +162,7 @@ defmodule FermixChannels.Channels.Telegram.PollerTest do
     }
   end
 
-  defp assert_offset(pid, expected, attempts \\ 20)
+  defp assert_offset(pid, expected, attempts \\ 1_000)
 
   defp assert_offset(pid, expected, attempts) when attempts > 0 do
     case :sys.get_state(pid).offset do

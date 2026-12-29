@@ -183,7 +183,7 @@ defmodule FermixCore.Browser.HostAvailabilityTest do
              200
   end
 
-  defp eventually(host, predicate, attempts \\ 40) do
+  defp eventually(host, predicate, attempts \\ 1_000) do
     current = HostAvailability.current(host)
 
     cond do
