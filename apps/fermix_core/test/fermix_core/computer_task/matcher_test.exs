@@ -35,6 +35,8 @@ defmodule FermixCore.ComputerTask.MatcherTest do
       id: id,
       role: hd(Operation.roles(operation)),
       label: label,
+      # The window's own text heads every path: a control directly in the
+      # window is in no section (`Choice.subject/1`).
       path: Keyword.get(opts, :path, [@window]),
       operation: operation,
       states: Operation.states(operation),
@@ -132,21 +134,21 @@ defmodule FermixCore.ComputerTask.MatcherTest do
 
     test "a control named with no state of its own is asked for, not given the last state again" do
       assert match("turn on Grid and Guides") ==
-               stop(:ambiguous, :no_state, [subject("Guides", @window)])
+               stop(:ambiguous, :no_state, [subject("Guides", nil)])
 
-      assert match("Grid") == stop(:ambiguous, :no_state, [subject("Grid", @window)])
+      assert match("Grid") == stop(:ambiguous, :no_state, [subject("Grid", nil)])
     end
 
     test "two states for one control in one clause" do
-      assert match("show Grid on") == stop(:ambiguous, :two_states, [subject("Grid", @window)])
+      assert match("show Grid on") == stop(:ambiguous, :two_states, [subject("Grid", nil)])
     end
 
     test "a state word the control's operation does not have is beyond the contract" do
       assert match("expand Grid") ==
-               stop(:unsupported, :wrong_operation, [subject("Grid", @window)])
+               stop(:unsupported, :wrong_operation, [subject("Grid", nil)])
 
       assert match("turn Layout on") ==
-               stop(:unsupported, :wrong_operation, [subject("Layout", @window, :disclosure)])
+               stop(:unsupported, :wrong_operation, [subject("Layout", nil, :disclosure)])
     end
   end
 
@@ -267,7 +269,7 @@ defmodule FermixCore.ComputerTask.MatcherTest do
 
     test "a symbol is never dropped" do
       assert match("turn on Grid ≠") == stop(:unsupported, :leftover_word)
-      assert match("turn on Grid & Guides") == stop(:unsupported, :leftover_word)
+      assert match("turn on Grid + Guides") == stop(:unsupported, :leftover_word)
     end
 
     test "a reviewed control the window does not show now is named, and not shown" do
@@ -338,11 +340,11 @@ defmodule FermixCore.ComputerTask.MatcherTest do
     end
 
     test "the same control asked twice" do
-      grid = [subject("Grid", @window)]
+      grid = [subject("Grid", nil)]
       assert match("turn on Grid, turn Grid on") == stop(:ambiguous, :repeated_control, grid)
 
       assert match("open Layout and close Layout") ==
-               stop(:ambiguous, :repeated_control, [subject("Layout", @window, :disclosure)])
+               stop(:ambiguous, :repeated_control, [subject("Layout", nil, :disclosure)])
     end
 
     test "a question is not a command" do
@@ -484,6 +486,33 @@ defmodule FermixCore.ComputerTask.MatcherTest do
                  {:mark, "?"},
                  {:symbol, "≠"}
                ]
+    end
+
+    test "tokens: a label's printed colon is not read, and & is read as and" do
+      assert Matcher.tokens("Sharing & Permissions:") == ["sharing", "and", "permissions"]
+      assert Matcher.tokens("Open with: ") == ["open", "with"]
+      # Only the colon a text ends on: one inside it still ends a clause.
+      assert Matcher.tokens("Sort by: Name") == ["sort", "by", {:mark, ":"}, "name"]
+      assert Matcher.tokens("Grid::") == ["grid", {:mark, ":"}]
+      assert Matcher.tokens(":") == []
+    end
+
+    test "a printed label is named as it is said: without its colon, and with and for &" do
+      info =
+        for {label, id} <-
+              Enum.with_index(
+                ["General:", "Name & Extension:", "Open with:", "Sharing & Permissions:"],
+                1
+              ),
+            do: choice(id, label, :disclosure)
+
+      assert Matcher.match("Open Sharing and Permissions", info, []) == goals([{4, :expanded}])
+
+      assert Matcher.match("open general and open name & extension", info, []) ==
+               goals([{1, :expanded}, {2, :expanded}])
+
+      assert Matcher.match("close the open with section", info, []) == goals([{3, :collapsed}])
+      assert Matcher.match("open open with", info, []) == goals([{3, :expanded}])
     end
 
     test "the byte limit, and what each token is when no name holds it" do

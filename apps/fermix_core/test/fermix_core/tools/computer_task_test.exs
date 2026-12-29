@@ -15,6 +15,11 @@ defmodule FermixCore.Tools.ComputerTaskTest do
 
   use ExUnit.Case, async: false
 
+  # A surface policy that admits no window: what withdraws the offer.
+  defmodule NoSurface do
+    def admits_any?, do: false
+  end
+
   alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.BuiltinSeeder
   alias FermixCore.Capabilities.Capability
@@ -309,15 +314,20 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       refute ComputerTask.offered?(%{Config.normalize(enabled: true) | access: :strict})
     end
 
-    # The policy compiled as a release compiles it admits no surface, so the
-    # offer is withdrawn there with Computer Use on (S1a's surface build test
+    # The policy compiled as a release compiles it admits Finder's Info
+    # windows, so a release offers it with Computer Use on, and a policy that
+    # admitted no surface would withdraw the offer (S1a's surface build test
     # holds the policy itself; this holds the offer that reads it).
-    test "a build compiled for :prod offers it nowhere" do
+    test "a build compiled for :prod offers it, and a policy admitting nothing does not" do
       probe = policy_compiled_for(:prod)
 
-      refute probe.admits_any?()
-      refute ComputerTask.offered?(Config.normalize(enabled: true), probe)
-      assert ComputerTask.unoffered(Config.normalize(enabled: true), probe) == :no_surface
+      assert probe.admits_any?()
+      assert ComputerTask.offered?(Config.normalize(enabled: true), probe)
+
+      refute ComputerTask.offered?(Config.normalize(enabled: true), __MODULE__.NoSurface)
+
+      assert ComputerTask.unoffered(Config.normalize(enabled: true), __MODULE__.NoSurface) ==
+               :no_surface
     end
 
     # One resolver: the call's window control names its withheld reason from

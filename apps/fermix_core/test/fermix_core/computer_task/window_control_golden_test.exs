@@ -38,7 +38,9 @@ defmodule FermixCore.ComputerTask.WindowControlGoldenTest do
   end
 
   test "the fixture's policy offers from it what the worked example needs" do
-    {:ok, policy} = SurfacePolicy.for_target(%{"app" => "WindowControlFixture"})
+    {:ok, policy} =
+      SurfacePolicy.for_target(%{"app" => "WindowControlFixture", "identity" => nil})
+
     {:ok, choices} = Choice.offer(policy, golden())
 
     offered = Enum.map(choices, &{&1.label, List.last(&1.path), &1.evidence})

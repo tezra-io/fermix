@@ -14,7 +14,9 @@ defmodule FermixCore.ComputerTask.ChoiceTest do
   @title "Window Control Fixture"
 
   defp fixture do
-    assert {:ok, policy} = SurfacePolicy.for_target(%{"app" => "WindowControlFixture"})
+    assert {:ok, policy} =
+             SurfacePolicy.for_target(%{"app" => "WindowControlFixture", "identity" => nil})
+
     policy
   end
 
@@ -279,7 +281,14 @@ defmodule FermixCore.ComputerTask.ChoiceTest do
               parent: nil
             }
 
-      surface = %SurfacePolicy{id: "many_checkboxes", app: "Many", controls: controls}
+      surface = %SurfacePolicy{
+        id: "many_checkboxes",
+        app: {:named, "Many"},
+        window: @title,
+        title: :exact,
+        controls: controls
+      }
+
       elements = Enum.map(controls, &element(&1, %{"checked" => false}))
 
       assert Choice.offer(%{surface | controls: Enum.take(controls, 24)}, listing(elements))
@@ -323,27 +332,122 @@ defmodule FermixCore.ComputerTask.ChoiceTest do
       assert Choice.subject(control(surface, "Grid", "Layout")) ==
                %{label: "Grid", section: "Layout", operation: :toggle}
 
-      assert Choice.subject(%{label: "Grid", path: [], operation: :toggle}) ==
+      # Every path starts with the window's own text, which no sentence says: a
+      # control directly in the window is in no section.
+      assert Choice.subject(%{label: "Grid", path: [@title], operation: :toggle}) ==
                %{label: "Grid", section: nil, operation: :toggle}
+
+      # A label printed with a colon is said without it, and only that colon.
+      assert Choice.subject(%{label: "More Info:", path: ["Get Info"], operation: :disclosure}) ==
+               %{label: "More Info", section: nil, operation: :disclosure}
+
+      assert Choice.subject(%{label: "Ratio 2:1", path: [@title, "Sizes:"], operation: :toggle}) ==
+               %{label: "Ratio 2:1", section: "Sizes", operation: :toggle}
     end
   end
 
-  test "describes?/2: the same role, label and path, exactly" do
+  test "describes?/3: the same role, label and path, exactly, the window's title by its rule" do
+    surface = fixture()
     grid = %{role: "checkbox", label: "Grid", path: [@title, "View", "Layout"]}
 
-    assert Choice.describes?(grid, %{
+    assert Choice.describes?(surface, grid, %{
              "role" => "checkbox",
              "label" => "Grid",
              "path" => [@title, "View", "Layout"]
            })
 
-    refute Choice.describes?(grid, %{
-             "role" => "checkbox",
-             "label" => "Grid",
-             "path" => [@title, "View"]
-           })
+    for path <- [[@title, "View"], ["Order 4418", "View", "Layout"], ["View", "Layout"], nil] do
+      refute Choice.describes?(surface, grid, %{
+               "role" => "checkbox",
+               "label" => "Grid",
+               "path" => path
+             }),
+             inspect(path)
+    end
 
-    refute Choice.describes?(grid, %{"role" => "checkbox", "label" => "Grid "})
-    assert Choice.describes?(%{grid | path: []}, %{"role" => "checkbox", "label" => "Grid"})
+    refute Choice.describes?(surface, grid, %{"role" => "checkbox", "label" => "Grid "})
+
+    refute Choice.describes?(surface, %{grid | path: []}, %{
+             "role" => "checkbox",
+             "label" => "Grid"
+           })
+  end
+
+  describe "Finder's Info window" do
+    # Its elements as compux 0.13.3 lists them for a file's Info window: the
+    # window's title, "<file> Info", is every control's only ancestor.
+    @info_title "Quarterly plan.pdf Info"
+    @sections [
+      {"General:", true},
+      {"More Info:", false},
+      {"Name & Extension:", false},
+      {"Comments:", false},
+      {"Open with:", false},
+      {"Preview:", true},
+      {"Sharing & Permissions:", false}
+    ]
+
+    defp finder do
+      identity = %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+
+      assert {:ok, policy} =
+               SurfacePolicy.for_target(%{"app" => "Finder", "identity" => identity})
+
+      policy
+    end
+
+    defp info_listing(title) do
+      sections =
+        for {label, open} <- @sections do
+          %{
+            "role" => "disclosure",
+            "native_role" => "AXDisclosureTriangle",
+            "label" => label,
+            "path" => [title],
+            "expanded" => open,
+            "enabled" => true,
+            "verbs" => ["press", "expand", "collapse", "focus"]
+          }
+        end
+
+      others = [
+        %{
+          "role" => "textfield",
+          "label" => "tag editor",
+          "path" => [title],
+          "verbs" => ["set_value"]
+        },
+        %{
+          "role" => "checkbox",
+          "label" => "Stationery pad",
+          "path" => [title],
+          "checked" => false
+        },
+        %{"role" => "checkbox", "label" => "Locked", "path" => [title], "checked" => false},
+        %{"role" => "button", "label" => "Play", "path" => [title], "verbs" => ["press"]}
+      ]
+
+      %{"scope" => "window", "elements" => others ++ sections}
+    end
+
+    test "offers its seven sections and nothing else, whatever file the window is for" do
+      assert {:ok, choices} = Choice.offer(finder(), info_listing(@info_title))
+
+      assert Enum.map(choices, &{&1.id, &1.label, &1.operation, &1.evidence}) ==
+               for(
+                 {{label, _open}, id} <- Enum.with_index(@sections, 1),
+                 do: {id, label, :disclosure, :present}
+               )
+
+      # Policy text only: the file's name reaches no choice.
+      assert Enum.all?(choices, &(&1.path == ["Get Info"]))
+      assert {:ok, ^choices} = Choice.offer(finder(), info_listing("Notes Info"))
+    end
+
+    test "offers nothing in a Finder window that is no Info window" do
+      for title <- ["Downloads", "Info", "Quarterly plan.pdf"] do
+        assert Choice.offer(finder(), info_listing(title)) == {:ok, []}, title
+      end
+    end
   end
 end

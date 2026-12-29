@@ -1039,6 +1039,39 @@ defmodule FermixCore.ComputerTask.ExecutorTest do
       refute "elements" in actions(requests())
     end
 
+    # The binding's identity reaches the lookup: Apple's Finder, proved, is
+    # reviewed whatever its window shows, so its window is read.
+    test "a window whose process proved it Apple's Finder is read under Finder's policy", ctx do
+      finder = %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+      Double.update(ctx.world, &%{&1 | app: "Finder", identity: finder})
+      {:ok, opened} = reopen(ctx, ctx.config)
+      ctx = %{ctx | session: opened.session, generation: opened.generation}
+
+      result = task(ctx, "turn off Sidebar")
+
+      refute result.outcome.reason == :no_surface
+      assert "elements" in actions(requests())
+    end
+
+    # A signed program owning a window under the fixture's name is not the
+    # fixture: only a process that proved nothing goes by its name.
+    test "a signed window named as the fixture is refused before anything is read", ctx do
+      lookalike = %{
+        "bundle_id" => "local.invented.fixture",
+        "team_id" => "Q7W3E5R9T1",
+        "apple" => false
+      }
+
+      Double.update(ctx.world, &%{&1 | identity: lookalike})
+      {:ok, opened} = reopen(ctx, ctx.config)
+      ctx = %{ctx | session: opened.session, generation: opened.generation}
+
+      result = task(ctx, "turn off Sidebar")
+
+      assert %Outcome{status: :blocked, reason: :no_surface, any_input: false} = result.outcome
+      refute "elements" in actions(requests())
+    end
+
     test "missing authorization ends the request before anything is read", ctx do
       strict = %{ctx.config | access: :strict}
       off = Config.normalize(enabled: false)

@@ -243,8 +243,9 @@ defmodule FermixCore.ComputerUse.Session do
   # reply about a target that has since been replaced can be told from one about
   # the current binding.
   # A scope's session also keeps what the helper said it bound (`selected`:
-  # its `app`, `title`, `window_id` and `target_id`, raw), which only the
-  # reviewed-surface lookup reads (`ComputerTask.SurfacePolicy.for_target/1`).
+  # its `app`, `title`, `window_id`, `target_id` and the `identity` the window's
+  # process proved, raw), which only the reviewed-surface lookup reads
+  # (`ComputerTask.SurfacePolicy.for_target/1`).
   @type target :: %{
           optional(:selected) => map(),
           kind: :window | :desktop,
@@ -1904,7 +1905,7 @@ defmodule FermixCore.ComputerUse.Session do
   defp bind_window(state, _response), do: clear_target(state)
 
   defp put_selected(target, response, %{scope: %Scope{}}),
-    do: Map.put(target, :selected, Map.take(response, ~w(app title window_id target_id)))
+    do: Map.put(target, :selected, Map.take(response, ~w(app title window_id target_id identity)))
 
   defp put_selected(target, _response, _state), do: target
 

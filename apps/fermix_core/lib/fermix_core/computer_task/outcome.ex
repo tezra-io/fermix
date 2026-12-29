@@ -491,7 +491,7 @@ defmodule FermixCore.ComputerTask.Outcome do
   defp described_goal(%{id: id, state: state}, offered) do
     case offered do
       %{^id => choice} ->
-        %{label: choice.label, operation: choice.operation, state: state}
+        %{label: Choice.subject(choice).label, operation: choice.operation, state: state}
 
       _not_offered ->
         raise ArgumentError, "the plan names choice #{inspect(id)}, which was not offered"

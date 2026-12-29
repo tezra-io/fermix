@@ -16,7 +16,9 @@ defmodule FermixCore.ComputerTaskTest do
   @title "Window Control Fixture"
 
   defp policy do
-    assert {:ok, policy} = SurfacePolicy.for_target(%{"app" => "WindowControlFixture"})
+    assert {:ok, policy} =
+             SurfacePolicy.for_target(%{"app" => "WindowControlFixture", "identity" => nil})
+
     policy
   end
 
@@ -76,6 +78,62 @@ defmodule FermixCore.ComputerTaskTest do
 
     assert Outcome.render(outcome, plan, choices) ==
              "Layout is open. Grid was already on. I turned on Guides."
+  end
+
+  # Finder's Info window, the first real app (design step 5): offered from a
+  # listing in compux 0.13.3's shape, read and spoken in the words a person
+  # says, never with the colons and ampersands Finder prints.
+  test "Finder's Info window: its sections offered, read as said and spoken without their colons" do
+    identity = %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+    assert {:ok, finder} = SurfacePolicy.for_target(%{"app" => "Finder", "identity" => identity})
+
+    elements =
+      for control <- finder.controls do
+        %{
+          "role" => "disclosure",
+          "label" => control.label,
+          "path" => ["Quarterly plan.pdf Info"],
+          "expanded" => control.label == "General:",
+          "enabled" => true
+        }
+      end
+
+    assert {:ok, choices} = Choice.offer(finder, %{"scope" => "window", "elements" => elements})
+
+    assert {:ok, %Plan{goals: goals} = plan} =
+             ComputerTask.plan(
+               "Open More Info and open Sharing and Permissions, close general",
+               choices,
+               finder
+             )
+
+    assert goals == [
+             %{id: 2, state: :expanded},
+             %{id: 7, state: :expanded},
+             %{id: 1, state: :collapsed}
+           ]
+
+    outcome =
+      Outcome.new!(
+        status: :verified,
+        goals: for(index <- 1..3, do: %{index: index, result: :changed}),
+        last_dispatch: :sent,
+        any_input: true
+      )
+
+    assert Outcome.render(outcome, plan, choices) ==
+             "More Info is open. Sharing & Permissions is open. General is closed."
+
+    # A section is directly in the window, under no other: the window's own
+    # text, which stands for every Info window's title, is never said.
+    unseen = Enum.reject(elements, &(&1["label"] == "More Info:"))
+    assert {:ok, seen} = Choice.offer(finder, %{"scope" => "window", "elements" => unseen})
+
+    assert {:stop, reason, detail, about} = ComputerTask.plan("Open More Info", seen, finder)
+    assert {reason, detail} == {:unsupported, :not_shown}
+
+    assert Outcome.render(Outcome.refused(reason, detail, about), nil, seen) ==
+             "I can't see More Info in the window right now. I didn't change anything."
   end
 
   test "a stop from the words comes back with its detail and what it is about, ready to speak" do

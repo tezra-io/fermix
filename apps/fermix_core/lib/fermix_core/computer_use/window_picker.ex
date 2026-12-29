@@ -204,11 +204,15 @@ defmodule FermixCore.ComputerUse.WindowPicker do
 
   defp pickable(rows, policy) do
     rows
+    |> Enum.filter(&admitted?(&1, policy))
     |> Enum.flat_map(&window/1)
     |> Enum.reject(&own?/1)
-    |> Enum.filter(&admitted?(&1, policy))
     |> Enum.take(@max_windows)
   end
+
+  # The policy reads the helper's own row (its app and the identity its
+  # process proved), as the bind reads the helper's own reply.
+  defp admitted?(row, policy), do: is_map(row) and policy.for_target(row) != :none
 
   # A row the helper sent in its own shape; anything else is no window.
   defp window(%{"id" => id, "app" => app} = row) when is_integer(id) and is_binary(app),
@@ -218,8 +222,6 @@ defmodule FermixCore.ComputerUse.WindowPicker do
 
   defp title(title) when is_binary(title), do: title
   defp title(_untitled), do: ""
-
-  defp admitted?(%{app: app}, policy), do: policy.for_target(%{"app" => app}) != :none
 
   # --- the bind ---------------------------------------------------------------------
 

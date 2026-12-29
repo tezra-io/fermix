@@ -1211,7 +1211,14 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       session = ready_session(clock, opts)
       control = control_window(session)
       first = Process.monitor(control.scope_session)
-      second = %{"id" => 77, "app" => "WindowControlFixture", "title" => "Order 4418"}
+
+      second = %{
+        "id" => 77,
+        "app" => "WindowControlFixture",
+        "title" => "Order 4418",
+        "identity" => nil
+      }
+
       WindowControlDouble.update(ctx.world, &%{&1 | windows: [second]})
 
       WindowControlDouble.script(ctx.world, fn

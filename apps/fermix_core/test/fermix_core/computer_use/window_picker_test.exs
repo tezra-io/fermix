@@ -45,7 +45,9 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
     %{world: world, owner: owner, config: Config.normalize(enabled: true)}
   end
 
-  defp row(id, app, title), do: %{"id" => id, "app" => app, "title" => title, "focused" => false}
+  # A row as the helper lists it (protocol 13), its process proving nothing.
+  defp row(id, app, title),
+    do: %{"id" => id, "app" => app, "title" => title, "focused" => false, "identity" => nil}
 
   defp list(ctx), do: WindowPicker.list(driver: Double.driver(ctx.world))
 
@@ -69,7 +71,9 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
         rows = [
           row(13, "Invented Notes", "Groceries"),
           row(14, "WindowControlFixture", nil),
-          row("15", "WindowControlFixture", "an id that is not the helper's")
+          row("15", "WindowControlFixture", "an id that is not the helper's"),
+          # a row that says nothing of its identity is no word that none was proved
+          Map.delete(row(16, "WindowControlFixture", "Order 4416"), "identity")
         ]
 
         %{world | windows: rows}
@@ -86,6 +90,28 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
 
       refute Map.has_key?(listing, "display")
       assert Double.captures(ctx.world) == 0
+    end
+
+    test "holds Finder's windows by the identity their process proved, never by the name", ctx do
+      apple = %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+      signed = %{"bundle_id" => "com.apple.finder", "team_id" => "A1B2C3D4E5", "apple" => false}
+
+      Double.update(ctx.world, fn world ->
+        rows = [
+          Map.put(row(21, "Finder", "Quarterly plan.pdf Info"), "identity", apple),
+          Map.put(row(22, "Finder", "Lookalike Info"), "identity", signed),
+          Map.put(row(23, "Finder", "Unproven Info"), "identity", nil)
+        ]
+
+        %{world | windows: rows}
+      end)
+
+      assert {:ok, windows} = list(ctx)
+
+      assert windows == [
+               @fixture,
+               %{helper_id: 21, app: "Finder", title: "Quarterly plan.pdf Info"}
+             ]
     end
 
     test "never holds Fermix's own windows, whatever the policy admits", ctx do
@@ -191,6 +217,27 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
 
     test "a bound window whose app this build does not admit is let go", ctx do
       Double.update(ctx.world, &%{&1 | app: "Invented Notes"})
+
+      assert {:error, :app_not_approved} = bind(ctx)
+      assert :error = SessionManager.scope_session(@scope)
+    end
+
+    # What decides is the identity the bound window's process proved, as the
+    # helper's `select_target` reply says it and the scope's session keeps it.
+    test "a bound window is admitted by the identity its process proved, not its name", ctx do
+      finder = %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+      Double.update(ctx.world, &%{&1 | app: "Finder", identity: finder})
+
+      assert {:ok, %{target: %{app: "Finder"}}} = bind(ctx)
+      assert :ok = WindowPicker.release(@scope)
+
+      lookalike = %{
+        "bundle_id" => "local.invented.fixture",
+        "team_id" => "Q7W3E5R9T1",
+        "apple" => false
+      }
+
+      Double.update(ctx.world, &%{&1 | app: "WindowControlFixture", identity: lookalike})
 
       assert {:error, :app_not_approved} = bind(ctx)
       assert :error = SessionManager.scope_session(@scope)

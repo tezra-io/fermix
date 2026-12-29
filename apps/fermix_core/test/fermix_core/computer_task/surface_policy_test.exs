@@ -1,9 +1,9 @@
 defmodule FermixCore.ComputerTask.SurfacePolicyTest do
   @moduledoc """
   The reviewed surface policy of M119 section 06, as a test build compiles it:
-  the M119 fixture window is its only surface. That a release build admits
-  none is `surface_policy_build_test.exs`'s, which compiles the policy for
-  `:prod`.
+  Finder's Info windows, which every build admits, and the M119 fixture window.
+  That a release build admits Finder's alone is
+  `surface_policy_build_test.exs`'s, which compiles the policy for `:prod`.
   """
 
   use ExUnit.Case, async: true
@@ -14,9 +14,29 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
   @app "WindowControlFixture"
   @title "Window Control Fixture"
   @fixture_source "benchmark/fixtures/window_control/WindowControlFixture.swift"
+  @finder_sections [
+    "General:",
+    "More Info:",
+    "Name & Extension:",
+    "Comments:",
+    "Open with:",
+    "Preview:",
+    "Sharing & Permissions:"
+  ]
+
+  # What compux answers for a window of Finder: Apple's own code (protocol 13).
+  defp finder_target(
+         identity \\ %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+       ),
+       do: %{"app" => "Finder", "title" => "Quarterly plan.pdf Info", "identity" => identity}
+
+  defp finder do
+    assert {:ok, policy} = SurfacePolicy.for_target(finder_target())
+    policy
+  end
 
   defp fixture do
-    assert {:ok, policy} = SurfacePolicy.for_target(%{"app" => @app})
+    assert {:ok, policy} = SurfacePolicy.for_target(%{"app" => @app, "identity" => nil})
     policy
   end
 
@@ -29,11 +49,13 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
   defp validate_with(policy, controls), do: SurfacePolicy.validate(%{policy | controls: controls})
 
   describe "a test build" do
-    test "admits the fixture window and nothing else" do
+    test "admits the fixture window and Finder's Info windows, and nothing else" do
       assert SurfacePolicy.admits_any?()
 
-      assert [%SurfacePolicy{id: "m119_window_control_fixture", app: @app}] =
-               SurfacePolicy.reviewed()
+      assert [
+               %SurfacePolicy{id: "m119_window_control_fixture", app: {:named, @app}},
+               %SurfacePolicy{id: "finder_get_info", app: {:apple, "com.apple.finder"}}
+             ] = SurfacePolicy.reviewed()
     end
 
     test "finds the policy by the application the helper reported for the bound window" do
@@ -51,15 +73,73 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
         "children" => []
       }
 
-      assert {:ok, %SurfacePolicy{app: @app}} = SurfacePolicy.for_target(target)
+      assert {:ok, %SurfacePolicy{app: {:named, @app}}} = SurfacePolicy.for_target(target)
+    end
+
+    test "finds Finder's policy by the identity its window's process proved, never by a name" do
+      assert {:ok, %SurfacePolicy{id: "finder_get_info"}} =
+               SurfacePolicy.for_target(finder_target())
+
+      for identity <- [
+            nil,
+            # Developer ID or Mac App Store code is not Apple's own, whatever it seals
+            %{"bundle_id" => "com.apple.finder", "team_id" => "A1B2C3D4E5", "apple" => false},
+            %{"bundle_id" => "com.apple.Finder", "team_id" => nil, "apple" => true},
+            %{"bundle_id" => "com.apple.iCal", "team_id" => nil, "apple" => true},
+            %{"bundle_id" => "com.apple.finder", "apple" => "true"}
+          ] do
+        assert SurfacePolicy.for_target(finder_target(identity)) == :none, inspect(identity)
+      end
+
+      # A window whose process proved an identity never goes by a name, the
+      # fixture's included: the identity decides.
+      assert {:ok, %SurfacePolicy{id: "finder_get_info"}} =
+               SurfacePolicy.for_target(%{finder_target() | "app" => @app})
+
+      signed = %{
+        "bundle_id" => "com.example.fixture",
+        "team_id" => "A1B2C3D4E5",
+        "apple" => false
+      }
+
+      assert SurfacePolicy.for_target(%{"app" => @app, "identity" => signed}) == :none
     end
 
     test "no other application, a near miss of the name, or a target naming none" do
+      # A reply that says nothing of the identity is no word that none was proved.
+      assert SurfacePolicy.for_target(%{"app" => @app}) == :none
       assert SurfacePolicy.for_target(%{"app" => "Finder"}) == :none
       assert SurfacePolicy.for_target(%{"app" => "windowcontrolfixture"}) == :none
       assert SurfacePolicy.for_target(%{"app" => @app <> " "}) == :none
       assert SurfacePolicy.for_target(%{"title" => @title}) == :none
       assert SurfacePolicy.for_target(%{"app" => nil}) == :none
+    end
+  end
+
+  describe "Finder's policy" do
+    test "lists the Info window's seven section disclosures, and nothing else in it" do
+      assert %SurfacePolicy{window: "Get Info", title: {:suffix, " Info"}, controls: controls} =
+               finder()
+
+      assert controls ==
+               for(label <- @finder_sections, do: control(label, ["Get Info"], :disclosure))
+    end
+
+    test "reads a window's title as its own by the suffix Finder names an Info window with" do
+      policy = finder()
+
+      assert SurfacePolicy.window_title?(policy, "Quarterly plan.pdf Info")
+      assert SurfacePolicy.window_title?(policy, "Downloads Info")
+
+      for title <- ["Info", " Info", "Quarterly plan.pdf", "Quarterly plan.pdf Info ", "Infos"] do
+        refute SurfacePolicy.window_title?(policy, title), title
+      end
+    end
+
+    test "the fixture's title is its window, exactly" do
+      assert SurfacePolicy.window_title?(fixture(), @title)
+      refute SurfacePolicy.window_title?(fixture(), @title <> " Info")
+      refute SurfacePolicy.window_title?(fixture(), "Order 4418")
     end
   end
 
@@ -112,10 +192,30 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
       %{policy: fixture()}
     end
 
-    test "no application, no id or no controls", %{policy: policy} do
-      assert SurfacePolicy.validate(%{policy | app: ""}) == {:error, :malformed_policy}
-      assert SurfacePolicy.validate(%{policy | id: nil}) == {:error, :malformed_policy}
-      assert SurfacePolicy.validate(%{policy | controls: []}) == {:error, :malformed_policy}
+    test "no application, no id, no window, no title rule or no controls", %{policy: policy} do
+      for broken <- [
+            %{policy | app: ""},
+            %{policy | app: @app},
+            %{policy | app: {:named, ""}},
+            %{policy | app: {:team, "A1B2C3D4E5"}},
+            %{policy | id: nil},
+            %{policy | window: nil},
+            %{policy | window: " Window Control Fixture"},
+            %{policy | title: :any},
+            %{policy | title: {:suffix, " "}},
+            %{policy | title: {:suffix, <<0xFF>>}},
+            %{policy | controls: []}
+          ] do
+        assert SurfacePolicy.validate(broken) == {:error, :malformed_policy}, inspect(broken)
+      end
+    end
+
+    test "a control outside the policy's window", %{policy: policy} do
+      assert validate_with(policy, [control("Grid", ["Another Window"])]) ==
+               {:error, {:outside_window, 0}}
+
+      assert validate_with(policy, [control("Grid"), control("Guides", [])]) ==
+               {:error, {:outside_window, 1}}
     end
 
     test "a control that is not one, never raising", %{policy: policy} do
@@ -145,9 +245,11 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
 
     test "a label or path the helper could never report", %{policy: policy} do
       eighty = String.duplicate("g", 80)
-      sixty = String.duplicate("p", 60)
+      # What is left of the 60 characters beside the window's own label.
+      room = 60 - String.length(@title)
+      rest = String.duplicate("p", room)
 
-      assert validate_with(policy, [control(eighty), control("Grid", [sixty])]) == :ok
+      assert validate_with(policy, [control(eighty), control("Grid", [@title, rest])]) == :ok
 
       for beyond <- [
             # longer than the helper's 80 characters: it would be cut and marked
@@ -159,15 +261,27 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
             control("Grid\nlines"),
             control("Grid\u00A0lines"),
             # more than three ancestors, or more than 60 characters in all
-            control("Grid", ~w(a b c d)),
-            control("Grid", [sixty <> "p"]),
-            control("Grid", [String.duplicate("p", 31), String.duplicate("q", 30)]),
+            control("Grid", [@title | ~w(a b c)]),
+            control("Grid", [@title, rest <> "p"]),
+            control("Grid", [@title, String.duplicate("p", 20), String.duplicate("q", room - 19)]),
             control("Grid", [@title, "View ", "Layout"]),
             control("Grid", [@title, ""])
           ] do
         assert validate_with(policy, [beyond]) == {:error, {:beyond_helper_bounds, 0}},
                inspect(beyond)
       end
+    end
+
+    # A title read by its suffix is longer than the window's own text by an
+    # amount no review knows, and the helper drops it first: a label under it
+    # could stand at the head of a cut path and be read as the title.
+    test "under a title read by its suffix, a control sits directly in the window" do
+      finder = finder()
+      general = control("General:", ["Get Info"], :disclosure)
+      inner = control("Locked", ["Get Info", "General:"])
+
+      assert validate_with(finder, [general]) == :ok
+      assert validate_with(finder, [general, inner]) == {:error, {:beyond_helper_bounds, 1}}
     end
 
     test "a label made only of words the matcher reads as its own", %{policy: policy} do

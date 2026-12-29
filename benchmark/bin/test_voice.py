@@ -445,7 +445,7 @@ def test_the_camera_and_screen_suite_shows_each_source_on_either_task_engine():
         assert wire["seen_by"] == "voice" and wire["max_tasks"] == 0
 
 
-def test_the_window_control_suite_controls_the_fixture_window_on_either_task_engine():
+def test_the_window_control_suite_controls_the_fixture_or_finder_on_either_task_engine():
     suite = _shipped("voice_window_control")
     with open(suite.path, encoding="utf-8") as handle:
         raw = yaml.safe_load(handle)
@@ -454,12 +454,15 @@ def test_the_window_control_suite_controls_the_fixture_window_on_either_task_eng
     assert all(scenario.get("risk") == "desktop_input" for scenario in raw["scenarios"])
     assert suite.requires == ("window_control",)
     cases = {case.id: case for scenario in suite.scenarios for case in scenario.cases}
+    # Finder's Get Info window, the first real app (design step 5), beside the fixture.
+    finder = {"open_more_info_in_get_info", "the_locked_box_is_left_alone"}
     assert set(cases) == {"turn_off_the_sidebar", "guides_inside_a_closed_section",
                           "an_email_waits_for_control_to_end",
-                          "a_list_waits_for_control_to_end"}
+                          "a_list_waits_for_control_to_end"} | finder
     for case in cases.values():
         assert case.drive == "voice" and case.rubric
-        assert case.voice["window"] == {"app": "WindowControlFixture"}
+        app = "Finder" if case.id in finder else "WindowControlFixture"
+        assert case.voice["window"] == {"app": app}
         wire = case.expect["wire"]
         assert wire["engine"] == ["xai_realtime", "openai_live"]
         assert {"call_ready", "window_control"} <= set(wire["events_all"])
@@ -1708,13 +1711,13 @@ def test_the_runner_dry_runs_the_window_control_suite_only_as_desktop_input(caps
     argv += ["--profile", "desktop_input"]
     assert run_eval.main(argv) == 4
     out = capsys.readouterr().out
-    assert "0 case trial(s) would run" in out and "4 voice trial(s) would skip" in out
+    assert "0 case trial(s) would run" in out and "6 voice trial(s) would skip" in out
 
     # A dry run reads no home, so the window requirement plans every case.
     assert run_eval.main(argv + ["--voice"]) == 0
     out = capsys.readouterr().out
-    assert "4 case trial(s) would each open one paid voice call" in out
-    assert out.count("[desktop_input; run]") == 4
+    assert "6 case trial(s) would each open one paid voice call" in out
+    assert out.count("[desktop_input; run]") == 6
 
 
 def test_driving_voice_cases_needs_the_isolation_attestations(capsys):

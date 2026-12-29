@@ -65,7 +65,12 @@ defmodule FermixCore.ComputerTask.Choice do
 
   @typedoc """
   What a sentence may say of a control: its label, the nearest ancestor label
-  the policy gives it (`nil` for none) and its operation. Policy text only.
+  the policy gives it inside the window (`nil` for a control directly in it:
+  the window's own text stands for a title no one reads out) and its
+  operation. Policy text only,
+  each label as it is said: without the colon a label may be printed with
+  ("More Info:"), which no one says (the matcher reads it the same way,
+  `Matcher.tokens/1`).
   """
   @type subject :: %{label: String.t(), section: String.t() | nil, operation: Operation.kind()}
 
@@ -85,11 +90,11 @@ defmodule FermixCore.ComputerTask.Choice do
   in the policy's order.
   """
   @spec offer(SurfacePolicy.t(), map()) :: {:ok, [t()]} | {:error, offer_error()}
-  def offer(%SurfacePolicy{controls: controls}, %{"elements" => elements} = listing)
+  def offer(%SurfacePolicy{} = policy, %{"elements" => elements} = listing)
       when is_list(elements) do
     with :ok <- whole_window(listing) do
-      controls
-      |> Enum.flat_map(&placed(&1, controls, elements))
+      policy.controls
+      |> Enum.flat_map(&placed(policy, &1, elements))
       |> numbered()
       |> capped()
     end
@@ -116,17 +121,37 @@ defmodule FermixCore.ComputerTask.Choice do
         }) :: subject()
   def subject(%{label: label, path: path, operation: operation})
       when is_binary(label) and is_list(path),
-      do: %{label: label, section: List.last(path), operation: operation}
+      do: %{
+        label: said(label),
+        section: path |> Enum.drop(1) |> List.last() |> said(),
+        operation: operation
+      }
+
+  defp said(nil), do: nil
+  defp said(label), do: String.replace_suffix(label, ":", "")
 
   @doc """
-  Whether a listed element is this control: the same normalised role, the same
-  label and the same ancestor path, exactly. `control` is a choice or a
-  policy control.
+  Whether a listed element is this control of `policy`: the same normalised
+  role, the same label and the same ancestor path, exactly, but for the
+  outermost label, the window's title, which the policy's title rule reads
+  (`SurfacePolicy.window_title?/2`). `control` is a choice or a policy
+  control.
   """
-  @spec describes?(%{role: String.t(), label: String.t(), path: [String.t()]}, map()) :: boolean()
-  def describes?(%{role: role, label: label, path: path}, element) when is_map(element) do
-    element["role"] == role and element["label"] == label and Map.get(element, "path", []) == path
+  @spec describes?(
+          SurfacePolicy.t(),
+          %{role: String.t(), label: String.t(), path: [String.t()]},
+          map()
+        ) :: boolean()
+  def describes?(%SurfacePolicy{} = policy, %{role: role, label: label, path: path}, element)
+      when is_list(path) and is_map(element) do
+    element["role"] == role and element["label"] == label and
+      in_window?(policy, element["path"], path)
   end
+
+  defp in_window?(policy, [shown | inner], [_window | inner]) when is_binary(shown),
+    do: SurfacePolicy.window_title?(policy, shown)
+
+  defp in_window?(_policy, _listed, _reviewed), do: false
 
   # A plain walk of the window that says it was not cut.
   defp whole_window(%{"scope" => "window"} = listing) do
@@ -137,20 +162,20 @@ defmodule FermixCore.ComputerTask.Choice do
 
   defp whole_window(_listing), do: {:error, :incomplete_view}
 
-  defp placed(control, controls, elements) do
+  defp placed(policy, control, elements) do
     cond do
-      Enum.any?(elements, &describes?(control, &1)) -> [{control, :present}]
-      inside_closed_section?(control, controls, elements) -> [{control, :expected}]
+      Enum.any?(elements, &describes?(policy, control, &1)) -> [{control, :present}]
+      inside_closed_section?(policy, control, elements) -> [{control, :expected}]
       true -> []
     end
   end
 
-  defp inside_closed_section?(%{parent: nil}, _controls, _elements), do: false
+  defp inside_closed_section?(_policy, %{parent: nil}, _elements), do: false
 
-  defp inside_closed_section?(%{parent: parent}, controls, elements) do
-    section = Enum.find(controls, &(SurfacePolicy.section?(&1) and &1.label == parent))
+  defp inside_closed_section?(policy, %{parent: parent}, elements) do
+    section = Enum.find(policy.controls, &(SurfacePolicy.section?(&1) and &1.label == parent))
 
-    case Enum.filter(elements, &describes?(section, &1)) do
+    case Enum.filter(elements, &describes?(policy, section, &1)) do
       [listed] -> Operation.observed(:disclosure, listed) == :collapsed
       _none_or_several -> false
     end

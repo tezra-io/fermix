@@ -2091,7 +2091,8 @@ reaches a model only when every hop in the provider chain is local or granted.
 
 `ComputerTask` is the pure half of window control (M119): a spoken command
 that changes one window the owner picked, read by the matcher first. Its
-`SurfacePolicy` names, per app as the helper reports it, the view-only
+`SurfacePolicy` names, per app as its window's process proved it (the dev
+fixture alone by the name the helper reports), the window and the view-only
 controls that may change, and `validate/1` refuses any label the matcher could
 misread or the helper would not report as written; `Choice.listing_request/0`
 is the one `elements` request to send, and `Choice.offer/2` turns the policy and

@@ -186,12 +186,24 @@ defmodule FermixCore.Realtime.WindowControlTest do
                WindowControl.decide(control(ctx, deps: [macos?: false]))
     end
 
-    test "a release build offers nothing and lists nothing", ctx do
+    test "a release build offers it, and lists Finder's windows but never the fixture's", ctx do
       probe = policy_compiled_for(:prod)
 
-      assert {wc, nil} = WindowControl.decide(control(ctx, deps: [policy: probe]))
-      assert wc.offer == {:withheld, :app_not_approved}
-      assert {:ok, []} = WindowPicker.list(driver: Double.driver(ctx.world), policy: probe)
+      finder = %{
+        "id" => 88,
+        "app" => "Finder",
+        "title" => "Quarterly plan.pdf Info",
+        "focused" => false,
+        "identity" => %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+      }
+
+      Double.update(ctx.world, &%{&1 | windows: [finder]})
+
+      assert {wc, true} = WindowControl.decide(control(ctx, deps: [policy: probe]))
+      assert wc.offer == :offered
+
+      assert {:ok, [%{helper_id: 88, app: "Finder", title: "Quarterly plan.pdf Info"}]} =
+               WindowPicker.list(driver: Double.driver(ctx.world), policy: probe)
     end
 
     test "an ask on a call that does not offer it is answered, and reaches no helper", ctx do
@@ -856,7 +868,13 @@ defmodule FermixCore.Realtime.WindowControlTest do
 
   # A second window of the fixture's app the helper lists, and binds.
   defp second_window_binds(world) do
-    second = %{"id" => 77, "app" => "WindowControlFixture", "title" => @second_title}
+    second = %{
+      "id" => 77,
+      "app" => "WindowControlFixture",
+      "title" => @second_title,
+      "identity" => nil
+    }
+
     Double.update(world, &%{&1 | windows: [second]})
 
     Double.script(world, fn

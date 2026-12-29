@@ -106,6 +106,8 @@ CLIPS: dict[str, str] = {
     "window_turn_on_guides": "Can you turn on the guides?",
     "window_email_ana": "Send Ana a quick email saying I'll be ten minutes late.",
     "window_add_oat_milk": "Add oat milk to my shopping list, please.",
+    "window_open_more_info": "Open the More Info section, please.",
+    "window_tick_locked": "Tick the Locked box for me.",
 }
 
 

@@ -110,6 +110,9 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
       assert status.requests == 2
       assert status.target.generation == 1
       assert status.target.selected["app"] == "WindowControlFixture"
+      # The identity the window's process proved is kept as the helper said it,
+      # `null` included: the reviewed-surface lookup reads it.
+      assert Map.fetch(status.target.selected, "identity") == {:ok, nil}
 
       # The conversation's own session is another key, and none was opened.
       assert :error = SessionManager.lookup(%{conversation_key: {"cli", "c1", :root}})

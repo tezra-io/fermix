@@ -12,7 +12,9 @@ defmodule FermixTestSupport.WindowControlDouble do
   The world is an Agent the test starts (`world/1`) and passes to the driver
   (`driver/2`). Its `hello` lists the world's `:target_modes` (both, as a
   macOS helper's). Its `windows` listing shows the fixture's window first,
-  under the helper's own key (`id`), then the world's `:windows` rows as
+  under the helper's own key (`id`), its owner the world's `:app` and the
+  identity its process proved the world's `:identity` (`nil`, as an ad hoc
+  build's, unless a test says otherwise), then the world's `:windows` rows as
   given: a semantic listing (`"mode": "semantic"`) places and observes
   nothing, and any other is the visual listing, which reads a display. Its
   `select_target` binds in the `mode` it names, and refuses one with none,
@@ -258,14 +260,14 @@ defmodule FermixTestSupport.WindowControlDouble do
   end
 
   # The fixture is built and signed locally, ad hoc, so its process proves no
-  # identity.
+  # identity unless a test says otherwise (the world's `:identity`).
   defp fixture_row(world),
     do: %{
       "id" => @window_id,
       "app" => world.app,
       "title" => @title,
       "focused" => true,
-      "identity" => nil
+      "identity" => world.identity
     }
 
   defp selected(world, %{"mode" => mode} = request) when mode in ["semantic", "visual"] do
@@ -314,7 +316,7 @@ defmodule FermixTestSupport.WindowControlDouble do
       "window_id" => @window_id,
       "app" => world.app,
       "title" => @title,
-      "identity" => nil,
+      "identity" => world.identity,
       "target_mode" => mode,
       "methods" => methods,
       "ax_binding" => "bound",
@@ -412,6 +414,7 @@ defmodule FermixTestSupport.WindowControlDouble do
     %{
       test: test,
       app: @app,
+      identity: nil,
       controls: controls,
       order:
         [:layout, :layout_text, :grid, :guides, :rulers, :sidebar, :snapping] ++

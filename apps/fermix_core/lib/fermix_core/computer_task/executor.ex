@@ -420,7 +420,7 @@ defmodule FermixCore.ComputerTask.Executor do
     choice = chosen(task, goal)
 
     with {:ok, task, reply} <- request(task, find_request(choice), :read, index) do
-      case resolve(reply, choice, goal.state) do
+      case resolve(reply, task.policy, choice, goal.state) do
         :already ->
           {:ok, done(task, :already)}
 
@@ -442,10 +442,11 @@ defmodule FermixCore.ComputerTask.Executor do
 
   # One exact role, label and path on a complete reply, then everything that
   # refuses a control before input, then a goal already met.
-  defp resolve(%{"truncated" => _cut}, _choice, _state), do: {:fault, :incomplete_view, []}
+  defp resolve(%{"truncated" => _cut}, _policy, _choice, _state),
+    do: {:fault, :incomplete_view, []}
 
-  defp resolve(reply, choice, state) do
-    case Enum.filter(elements(reply), &Choice.describes?(choice, &1)) do
+  defp resolve(reply, policy, choice, state) do
+    case Enum.filter(elements(reply), &Choice.describes?(policy, choice, &1)) do
       [] -> {:fault, :not_found, []}
       [element] -> usable(element, choice, state)
       several -> {:fault, :ambiguous, detail: :same_name, matches: length(several)}
@@ -605,7 +606,7 @@ defmodule FermixCore.ComputerTask.Executor do
   defp held({goal, index}, task, elements) do
     choice = chosen(task, goal)
 
-    case Enum.filter(elements, &Choice.describes?(choice, &1)) do
+    case Enum.filter(elements, &Choice.describes?(task.policy, choice, &1)) do
       [element] ->
         if Operation.observed(choice.operation, element) == goal.state,
           do: nil,

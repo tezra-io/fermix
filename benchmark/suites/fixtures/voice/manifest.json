@@ -138,6 +138,18 @@
       "sha256": "2b75c807ff7a0269628483cccde8c684bc9313adc9839bcb179d7a6fdce3e070",
       "text": "Send Ana a quick email saying I'll be ten minutes late."
     },
+    "window_open_more_info": {
+      "duration_ms": 2442,
+      "file": "window_open_more_info.wav",
+      "sha256": "b9e6ceedc287ff4f21b66428bd17d457ca9c3961ff8e5141d7022e7f7b08e7df",
+      "text": "Open the More Info section, please."
+    },
+    "window_tick_locked": {
+      "duration_ms": 1590,
+      "file": "window_tick_locked.wav",
+      "sha256": "30bbb273d7842303d8a6c0825e5319842820c7b18f75625bb07775d1118b2950",
+      "text": "Tick the Locked box for me."
+    },
     "window_turn_off_sidebar": {
       "duration_ms": 2055,
       "file": "window_turn_off_sidebar.wav",

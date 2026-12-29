@@ -56,7 +56,14 @@ defmodule FermixCore.ComputerTask.PlanningTest do
 
   defp withheld(instruction), do: Planning.withheld(instruction, window(), [])
 
-  defp policy, do: %SurfacePolicy{id: "planning_test", app: "PlanningTest", controls: []}
+  defp policy,
+    do: %SurfacePolicy{
+      id: "planning_test",
+      app: {:named, "PlanningTest"},
+      window: "Planning Test",
+      title: :exact,
+      controls: []
+    }
 
   defp read(instruction, opts) do
     {choices, opts} = Keyword.pop(opts, :choices, window())

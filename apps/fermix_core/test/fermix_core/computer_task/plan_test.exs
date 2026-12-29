@@ -47,8 +47,8 @@ defmodule FermixCore.ComputerTask.PlanTest do
 
   defp reject(rejection, detail \\ nil, about \\ []), do: {:error, rejection, detail, about}
 
-  defp subject(label, operation),
-    do: %{label: label, section: "Sketch Board", operation: operation}
+  # Every choice here sits directly in the window: in no section.
+  defp subject(label, operation), do: %{label: label, section: nil, operation: operation}
 
   defp grid_in_layout, do: [subject("Grid", :toggle), subject("Layout", :disclosure)]
 

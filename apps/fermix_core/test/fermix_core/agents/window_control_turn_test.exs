@@ -17,6 +17,11 @@ defmodule FermixCore.Agents.WindowControlTurnTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixCore.Agents.WindowControlTurn
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.ComputerTask
+  alias FermixCore.ComputerTask.Choice
+  alias FermixCore.ComputerTask.Outcome
+  alias FermixCore.ComputerTask.Plan
+  alias FermixCore.ComputerTask.SurfacePolicy
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
@@ -214,13 +219,22 @@ defmodule FermixCore.Agents.WindowControlTurnTest do
       "a_list_waits_for_control_to_end" =>
         {%{status: :blocked, reason: :unsupported, planner: :matcher}, @nothing_changed}
     }
+    # The Finder cases bind a real Get Info window, which the double does not
+    # hold: their words run through Finder's policy on a listing in the
+    # helper's shape, the matcher planning and the outcome speaking as above.
+    @finder_clip_outcomes %{
+      "open_more_info_in_get_info" =>
+        {[%{label: "More Info:", state: :expanded}], "More Info is open."},
+      "the_locked_box_is_left_alone" => {[], @nothing_changed}
+    }
 
     test "every case's clip gets the outcome the case grades", ctx do
       clips = suite_clips(File.read!(@suite))
       texts = Map.fetch!(Jason.decode!(File.read!(@manifest)), "clips")
-      assert Map.keys(clips) |> Enum.sort() == Map.keys(@clip_outcomes) |> Enum.sort()
+      graded = Map.keys(@clip_outcomes) ++ Map.keys(@finder_clip_outcomes)
+      assert Map.keys(clips) |> Enum.sort() == Enum.sort(graded)
 
-      for {case_id, said} <- clips do
+      for {case_id, said} <- Map.take(clips, Map.keys(@clip_outcomes)) do
         assert [clip] = said
         %{"text" => spoken} = Map.fetch!(texts, clip)
         {codes, sentence} = Map.fetch!(@clip_outcomes, case_id)
@@ -236,7 +250,61 @@ defmodule FermixCore.Agents.WindowControlTurnTest do
       refute Double.state(ctx.world, :guides)
       refute_received {:model_called, _messages}
     end
+
+    test "every Finder case's clip gets the outcome the case grades, on Finder's policy" do
+      clips = Map.take(suite_clips(File.read!(@suite)), Map.keys(@finder_clip_outcomes))
+      texts = Map.fetch!(Jason.decode!(File.read!(@manifest)), "clips")
+      identity = %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+      {:ok, finder} = SurfacePolicy.for_target(%{"app" => "Finder", "identity" => identity})
+      {:ok, choices} = Choice.offer(finder, info_window(finder))
+      offered = Choice.by_id(choices)
+
+      for {case_id, [clip]} <- clips do
+        %{"text" => spoken} = Map.fetch!(texts, clip)
+        {goals, sentence} = Map.fetch!(@finder_clip_outcomes, case_id)
+
+        assert ComputerTask.plan(spoken, choices, finder) |> spoken_outcome(offered, goals) ==
+                 sentence,
+               case_id
+      end
+    end
   end
+
+  # Finder's Info window as compux 0.13.3 lists it: each section's triangle
+  # named by its static text, General open, under the window's title.
+  defp info_window(finder) do
+    elements =
+      for control <- finder.controls do
+        %{
+          "role" => "disclosure",
+          "label" => control.label,
+          "path" => ["Quarterly plan.pdf Info"],
+          "expanded" => control.label == "General:",
+          "enabled" => true
+        }
+      end
+
+    %{"scope" => "window", "elements" => elements}
+  end
+
+  # A plan is checked against the goals the case grades and spoken as the
+  # executor would once each goal verified; a stop is spoken as refused.
+  defp spoken_outcome({:ok, %Plan{goals: goals} = plan}, offered, graded) do
+    assert Enum.map(goals, &%{label: offered[&1.id].label, state: &1.state}) == graded
+
+    outcome =
+      Outcome.new!(
+        status: :verified,
+        goals: for(index <- 1..length(goals), do: %{index: index, result: :changed}),
+        last_dispatch: :sent,
+        any_input: true
+      )
+
+    Outcome.render(outcome, plan, Map.values(offered))
+  end
+
+  defp spoken_outcome({:stop, reason, detail, about}, offered, []),
+    do: Outcome.render(Outcome.refused(reason, detail, about), nil, Map.values(offered))
 
   describe "the fence on the dispatch path" do
     # A revision replaced the task: the call named the new revision's turn, so

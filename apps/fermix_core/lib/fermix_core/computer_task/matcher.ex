@@ -237,6 +237,8 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   @doc """
   The tokens a text is read as, the same for an instruction and a label.
+  Two marks are read as a label is said, not as it is printed: "&" is the
+  word "and", and a colon the text ends on ("Comments:") is not read.
   Raises `ArgumentError` on text that is not UTF-8.
   """
   @spec tokens(String.t()) :: [token()]
@@ -249,7 +251,14 @@ defmodule FermixCore.ComputerTask.Matcher do
       |> :string.casefold()
       |> :unicode.characters_to_nfc_binary()
 
-    @token |> Regex.scan(folded, capture: :all_names) |> Enum.map(&token/1)
+    @token |> Regex.scan(folded, capture: :all_names) |> Enum.map(&token/1) |> unprinted()
+  end
+
+  defp unprinted(tokens) do
+    case List.last(tokens) do
+      {:mark, ":"} -> Enum.drop(tokens, -1)
+      _said -> tokens
+    end
   end
 
   @doc """
@@ -272,6 +281,7 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   # Named-capture order is alphabetical: "other", then "word".
   defp token(["", word]), do: word
+  defp token(["&", ""]), do: "and"
   defp token([other, ""]) when other in @marks, do: {:mark, other}
   defp token([other, ""]), do: {:symbol, other}
 

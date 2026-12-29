@@ -8,22 +8,33 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
   policy lists is never offered, whatever it is called. (A policy is not one
   of compux's "surfaces", its menus and dialogs.)
 
-  **The app** is the name the helper reports for the bound window (`app` in
-  compux's `select_target` reply, the window server's owner name), compared
-  exactly: feed `for_target/1` the reply itself, not a label made from it.
-  That is no signed identity: it is evidence enough for the disposable fixture
-  and for nothing else. The paired compux change has landed (protocol 13: the
-  `identity` a window's process proves, on `windows` rows and the selection),
-  but no policy matches on it yet, so no real app is listed until one does
-  (design step 5).
+  **The app** is read from compux's `select_target` reply itself (or a
+  `windows` row), never from a label made from it. A real app is named by the
+  `identity` its window's process proved (protocol 13): `{:apple, bundle_id}`
+  matches only Apple's own code sealed under that bundle id, whatever the
+  window or its owner is called. The fixture is a locally built program, which
+  proves nothing (its identity is `null`), so it alone is named by the window
+  server's owner name, `{:named, name}`, compared exactly and only for a window
+  whose process the helper said proved nothing (`identity` present and `null`;
+  a reply that says nothing of it is no such word): evidence enough for the disposable fixture,
+  which only the builds below hold, and for nothing else.
 
   **The window's title.** The title never picks a policy. It does reach the
   paths: the helper carries the walk root's own label, the window's title, as
   the outermost ancestor of every control within three labels of it (compux
-  `tree.rs`), so the fixture's paths start with "Window Control Fixture" and
-  match only while the title is that. The fixture's title never changes; a
-  real app's does, and step 5 needs a rule for that element before one is
-  listed.
+  `tree.rs`). So every control's path starts with the policy's `window`, and
+  the `title` rule says which titles stand for it: `:exact`, that text itself
+  (the fixture's title never changes); `{:suffix, text}`, any longer title
+  ending in it, as Finder names an Info window after its file. The rule is
+  read only against that outermost label (`window_title?/2`), never in place
+  of the identity, and the file's name never reaches a choice: a choice's path
+  is the policy's own text. The helper keeps at most 60 characters of path and
+  drops the outermost label first, without saying so: a title too long to fit
+  is no title at all. So under a title read by its suffix every control sits
+  directly in the window (`validate/1`), and a cut title leaves an empty path,
+  which offers nothing. The outermost label the helper keeps is taken for the
+  title: a group named like the window, directly over a reviewed control,
+  under a cut title would pass, and Finder's Info window has no such group.
 
   **Sections and their checkboxes.** A control may name a `parent`: the label
   of a section of the same policy (`section?/1`), after whose opening it is
@@ -31,13 +42,12 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
   what has to be open for the control to be seen, which an ancestor path need
   not show.
 
-  **The build decides first.** The only policy today is the M119 fixture
-  window's (`benchmark/fixtures/window_control/`), and it is compiled into the
-  `:dev` and `:test` builds only (`Mix.env/0` at compile time). A build
-  compiled for anything else, which every release is, holds no policy at all:
-  `admits_any?/0` is false there, so no release offers window control until a
-  reviewed app is added (design section 08, "Before a real app is
-  qualified"). No setting and no environment variable reach this decision.
+  **The build decides first.** Every build holds Finder's Info window (its
+  section disclosures, design decision 9), so every release offers window
+  control (design section 08, step 5). The M119 fixture window's policy
+  (`benchmark/fixtures/window_control/`) is compiled into the `:dev` and
+  `:test` builds only (`Mix.env/0` at compile time). No setting and no
+  environment variable reach this decision.
   """
 
   alias FermixCore.ComputerTask.Matcher
@@ -53,8 +63,18 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
   @max_path 3
   @max_path_chars 60
 
-  @enforce_keys [:id, :app, :controls]
-  defstruct [:id, :app, :controls]
+  @enforce_keys [:id, :app, :window, :title, :controls]
+  defstruct @enforce_keys
+
+  @typedoc """
+  The app a policy is for: Apple's own code under a bundle id, proved by the
+  window's process, or (the fixture's alone) the owner name the window server
+  reports, which proves nothing.
+  """
+  @type app :: {:apple, String.t()} | {:named, String.t()}
+
+  @typedoc "Which window titles stand for the policy's `window`: that text, or any ending in a suffix."
+  @type title :: :exact | {:suffix, String.t()}
 
   @type control :: %{
           role: String.t(),
@@ -64,12 +84,19 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
           parent: String.t() | nil
         }
 
-  @type t :: %__MODULE__{id: String.t(), app: String.t(), controls: [control()]}
+  @type t :: %__MODULE__{
+          id: String.t(),
+          app: app(),
+          window: String.t(),
+          title: title(),
+          controls: [control()]
+        }
 
   @typedoc "Why a policy could not pass review; a control is named by its position, from 0."
   @type fault ::
           :malformed_policy
           | {:malformed_control, non_neg_integer()}
+          | {:outside_window, non_neg_integer()}
           | {:beyond_helper_bounds, non_neg_integer()}
           | {:unnameable_label, non_neg_integer()}
           | {:off_sense_label, non_neg_integer()}
@@ -90,25 +117,41 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
 
   @doc """
   The reviewed policy for a bound window, from the `select_target` reply the
-  helper answered (string keys, as compux sends them): the policy of exactly
-  the app it names, or `:none`.
+  helper answered or a `windows` row (string keys, as compux sends them): the
+  policy of exactly the app it proves or names, or `:none`.
   """
   @spec for_target(map()) :: {:ok, t()} | :none
-  def for_target(%{"app" => app}) when is_binary(app) do
-    case Enum.find(reviewed(), &(&1.app == app)) do
+  def for_target(target) when is_map(target) do
+    case Enum.find(reviewed(), &app_of?(&1.app, target)) do
       nil -> :none
       policy -> {:ok, policy}
     end
   end
 
-  def for_target(target) when is_map(target), do: :none
+  defp app_of?({:apple, id}, %{"identity" => %{"apple" => true, "bundle_id" => id}}), do: true
+
+  defp app_of?({:named, name}, %{"app" => name} = target),
+    do: Map.fetch(target, "identity") == {:ok, nil}
+
+  defp app_of?(_app, _target), do: false
+
+  @doc """
+  Whether `shown`, the outermost label of a listed control's path, is the
+  policy's window: its title, read by the policy's `title` rule.
+  """
+  @spec window_title?(t(), String.t()) :: boolean()
+  def window_title?(%__MODULE__{window: window, title: :exact}, shown) when is_binary(shown),
+    do: shown == window
+
+  def window_title?(%__MODULE__{title: {:suffix, suffix}}, shown) when is_binary(shown),
+    do: byte_size(shown) > byte_size(suffix) and String.ends_with?(shown, suffix)
 
   @doc "Every policy this build admits."
   @spec reviewed() :: [t()]
   if @compiled_env in @fixture_builds do
-    def reviewed, do: [fixture()]
+    def reviewed, do: [fixture(), finder_info()]
   else
-    def reviewed, do: []
+    def reviewed, do: [finder_info()]
   end
 
   @doc "Whether a control is a section: top level, and opened or closed."
@@ -117,13 +160,17 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
     do: parent == nil and operation == :disclosure
 
   @doc """
-  Whether a policy could have passed review. Each control, in turn:
+  Whether a policy could have passed review. The policy names an id, its app,
+  its window as one line of text and a title rule (`:malformed_policy`).
+  Each control, in turn:
 
   - is a control: a role its operation allows and UTF-8 text, a label with
     something besides whitespace (`:malformed_control`);
+  - sits in the policy's window: its path starts with it (`:outside_window`);
   - is one the helper could report: label and every ancestor label on one
     line as the helper flattens it, the label at most 80 characters, at most
-    three ancestors of 60 characters in all (`:beyond_helper_bounds`);
+    three ancestors of 60 characters in all, and under a title read by its
+    suffix, whose length is not known, the window alone (`:beyond_helper_bounds`);
   - can be named apart from an instruction: a label with a word that is not
     the matcher's own (`Matcher.vocabulary/0`) and no question mark
     (`:unnameable_label`), that does not start by turning something off, so
@@ -137,14 +184,17 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
   review.
   """
   @spec validate(t()) :: :ok | {:error, fault()}
-  def validate(%__MODULE__{id: id, app: app, controls: controls})
-      when is_binary(id) and id != "" and is_binary(app) and app != "" and
-             is_list(controls) and controls != [] do
+  def validate(%__MODULE__{controls: controls} = policy) do
+    if well_formed?(policy), do: first_faulty(policy, controls), else: {:error, :malformed_policy}
+  end
+
+  defp first_faulty(%__MODULE__{window: window, title: title}, controls) do
     # In order: each check runs over every control only once all of them
     # passed the one before, so a later check may rely on an earlier one.
     checks = [
       malformed_control: &malformed?/1,
-      beyond_helper_bounds: &beyond_helper?/1,
+      outside_window: &outside?(&1, window),
+      beyond_helper_bounds: &beyond_helper?(&1, title),
       unnameable_label: &unnameable?/1,
       off_sense_label: &off_sense?/1,
       clashing_label: &clashing?(&1, controls),
@@ -155,7 +205,26 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
     Enum.find_value(checks, :ok, fn {fault, broken?} -> first_fault(controls, fault, broken?) end)
   end
 
-  def validate(%__MODULE__{}), do: {:error, :malformed_policy}
+  defp well_formed?(%__MODULE__{
+         id: id,
+         app: app,
+         window: window,
+         title: title,
+         controls: controls
+       }) do
+    is_binary(id) and id != "" and app?(app) and is_binary(window) and String.valid?(window) and
+      one_line?(window) and title?(title) and is_list(controls) and controls != []
+  end
+
+  defp app?({kind, name}) when kind in [:apple, :named], do: is_binary(name) and name != ""
+  defp app?(_app), do: false
+
+  defp title?(:exact), do: true
+
+  defp title?({:suffix, suffix}) when is_binary(suffix),
+    do: String.valid?(suffix) and String.trim(suffix) != ""
+
+  defp title?(_title), do: false
 
   # Each check is given a control and its position.
   defp first_fault(controls, fault, broken?) do
@@ -177,7 +246,12 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
 
   defp malformed?(_control), do: true
 
-  defp beyond_helper?({%{label: label, path: path}, _index}) do
+  defp outside?({%{path: path}, _index}, window), do: List.first(path) != window
+
+  defp beyond_helper?({%{path: [_window, _inner | _rest]}, _index}, {:suffix, _suffix}),
+    do: true
+
+  defp beyond_helper?({%{label: label, path: path}, _index}, _title) do
     not (one_line?(label) and length(String.codepoints(label)) <= @max_label and
            length(path) <= @max_path and Enum.all?(path, &one_line?/1) and
            path |> Enum.map(&length(String.codepoints(&1))) |> Enum.sum() <= @max_path_chars)
@@ -226,6 +300,38 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
 
   defp same_control?(a, b), do: {a.role, a.label, a.path} == {b.role, b.label, b.path}
 
+  # Finder's Info window (Get Info, decision 9): each section's disclosure,
+  # named by the static text it points to (compux 0.13.3), opens or closes a
+  # part of the window and changes nothing else. Its checkboxes (Locked,
+  # Stationery pad, Hide extension), its fields (name, tags, comments), Open
+  # with's menu and button, the sharing table and the preview's Play are
+  # deliberately absent: nothing here may ever reach them.
+  defp finder_info do
+    window = "Get Info"
+
+    sections = [
+      "General:",
+      "More Info:",
+      "Name & Extension:",
+      "Comments:",
+      "Open with:",
+      "Preview:",
+      "Sharing & Permissions:"
+    ]
+
+    %__MODULE__{
+      id: "finder_get_info",
+      app: {:apple, "com.apple.finder"},
+      window: window,
+      title: {:suffix, " Info"},
+      controls:
+        for(section <- sections, do: control("disclosure", section, [window], :disclosure))
+    }
+  end
+
+  defp control(role, label, path, operation, parent \\ nil),
+    do: %{role: role, label: label, path: path, operation: operation, parent: parent}
+
   if @compiled_env in @fixture_builds do
     # The M119 fixture window (benchmark/fixtures/window_control/WindowControlFixture.swift),
     # built by benchmark/bin/build_window_control_fixture.sh under the name below.
@@ -238,7 +344,9 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
 
       %__MODULE__{
         id: "m119_window_control_fixture",
-        app: "WindowControlFixture",
+        app: {:named, "WindowControlFixture"},
+        window: window,
+        title: :exact,
         controls: [
           control("disclosure", "Layout", view, :disclosure),
           control("checkbox", "Grid", layout, :toggle, "Layout"),
@@ -251,8 +359,5 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
         ]
       }
     end
-
-    defp control(role, label, path, operation, parent \\ nil),
-      do: %{role: role, label: label, path: path, operation: operation, parent: parent}
   end
 end

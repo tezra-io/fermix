@@ -9,26 +9,42 @@ defmodule FermixCore.ComputerTask.SurfacePolicyBuildTest do
 
   @source "apps/fermix_core/lib/fermix_core/computer_task/surface_policy.ex"
   @definition "defmodule FermixCore.ComputerTask.SurfacePolicy do"
-  @target %{"app" => "WindowControlFixture", "title" => "Window Control Fixture"}
+  @target %{
+    "app" => "WindowControlFixture",
+    "title" => "Window Control Fixture",
+    "identity" => nil
+  }
+  @finder %{
+    "app" => "Finder",
+    "title" => "Quarterly plan.pdf Info",
+    "identity" => %{"bundle_id" => "com.apple.finder", "team_id" => nil, "apple" => true}
+  }
 
   # The policy compiled the way a release compiles it: the module's own source,
   # renamed, with Mix's environment :prod while it compiles. Its compiled-in
-  # build is then :prod, so it must admit no surface at all, the fixture
-  # included, and offer window control nowhere (M119 section 08).
-  test "the policy compiled for :prod admits no surface, the fixture included" do
+  # build is then :prod, so it admits Finder's Info windows, a reviewed app
+  # whose process proves it is Apple's own, and never the fixture (M119
+  # section 08, design step 5).
+  test "the policy compiled for :prod admits Finder's Info windows alone, never the fixture" do
     probe = compiled_for(:prod)
 
-    assert probe.reviewed() == []
-    refute probe.admits_any?()
+    assert [%{id: "finder_get_info"}] = probe.reviewed()
+    assert probe.admits_any?()
     assert probe.for_target(@target) == :none
+    assert {:ok, %{id: "finder_get_info"}} = probe.for_target(@finder)
+
+    for policy <- probe.reviewed() do
+      assert probe.validate(policy) == :ok, policy.id
+      assert match?({:apple, _bundle_id}, policy.app), "#{policy.id} names its app by no proof"
+    end
   end
 
-  # The same source compiled for :dev admits the fixture, and so does the test
-  # build this suite runs in: the :prod probe above is not vacuous.
-  test "the policy compiled for :dev, and this test build, admit the fixture window" do
+  # The same source compiled for :dev admits the fixture too, and so does the
+  # test build this suite runs in: the :prod probe above is not vacuous.
+  test "the policy compiled for :dev, and this test build, admit the fixture window too" do
     probe = compiled_for(:dev)
 
-    assert [%{app: "WindowControlFixture"}] = probe.reviewed()
+    assert [%{app: {:named, "WindowControlFixture"}}, %{id: "finder_get_info"}] = probe.reviewed()
     assert probe.admits_any?()
     assert {:ok, %{id: "m119_window_control_fixture"}} = probe.for_target(@target)
 

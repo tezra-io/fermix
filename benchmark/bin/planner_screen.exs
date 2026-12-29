@@ -84,11 +84,17 @@ defmodule PlannerScreen do
       raise "planner screen: window #{name} names #{inspect(id)}, which this build does not hold"
   end
 
+  # The window's own text heads every path, as a reviewed policy's does; no
+  # sentence says it (`Choice.subject/1`), so the render reads as the manifest.
   defp policy!(name, %{"controls" => controls}) do
+    window = "Planner Screen " <> name
+
     policy = %SurfacePolicy{
       id: "planner_screen_" <> name,
-      app: "PlannerScreen " <> name,
-      controls: Enum.map(controls, &control/1)
+      app: {:named, "PlannerScreen " <> name},
+      window: window,
+      title: :exact,
+      controls: Enum.map(controls, &control(&1, window))
     }
 
     case SurfacePolicy.validate(policy) do
@@ -98,12 +104,13 @@ defmodule PlannerScreen do
   end
 
   defp control(
-         %{"role" => role, "label" => label, "path" => path, "operation" => operation} = spec
+         %{"role" => role, "label" => label, "path" => path, "operation" => operation} = spec,
+         window
        ),
        do: %{
          role: role,
          label: label,
-         path: path,
+         path: [window | path],
          operation: String.to_existing_atom(operation),
          parent: spec["parent"]
        }
