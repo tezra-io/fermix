@@ -1930,8 +1930,10 @@ Notes that the shapes alone do not carry:
   drawn as a text field is how an operator turns a tool on by typing `TRUE` and
   finds it still off.
 - **`credential_present` is published rather than inferred.** A plugin that
-  authenticates with a typed token never has an `account_label`, so reading
-  presence off that field would hide the token that is actually stored.
+  authenticates with a typed token never has an `account_label`, and a sign-in
+  has one only where its provider gives an email address, so reading presence
+  off that field would hide the credential that is actually stored. It is true
+  for a stored sign-in that has to be renewed too: there is one to forget.
 - **A discovery is republished on the row, not in the job.** A job result is
   flat scalars only, so `plugins.workspaces.discover.start` records what it
   found and `plugins.list` carries it in `workspaces`. It is boot-bound: a
@@ -2258,10 +2260,13 @@ Notes that the shapes alone do not carry:
   later one is refused with the daemon's sentence and runs nothing.
 - **A sign-in client appears only where a plugin needs one.** `oauth_clients` is
   derived from the providers the published rows name, so a client row for a
-  family this Mac has no plugin for is never drawn. `client_id` is the public
+  family this Mac has no plugin for is never drawn. `label` is the provider's
+  name, "GitHub" for `github`. `client_id` is the public
   identifier, or null when unset. `secret_present` reports the stored secret
-  independently of `configured`, which requires both identifier and secret.
-  These two fields are optional for older protocol-2 engines. The secret value
+  independently of `configured`, which requires both identifier and secret; a
+  secret the settings name and this computer's secret store did not give back
+  is not present.
+  These three fields are optional for older protocol-2 engines. The secret value
   is never returned. A null `redirect_port` means the daemon's own default is in
   force, not that no port is used.
 - **The region is chosen before connecting, because it selects the token
@@ -3088,9 +3093,10 @@ saved, and going back to one is not supported.
 without it: the toggle `claude_terminal_requests`. On, what Claude Code asks the
 owner's approval for in their own terminal on that computer comes to the apps as a
 card too (`priv/companion/PROTOCOL.md`, "Requests that wait in a terminal"). It
-installs a plugin into that computer's Claude Code. A released engine turns it on by
-itself where Claude Code is on that computer, and one built from source or on a
-linked computer does not. It stays off where the owner turned it off, needs no
+installs a plugin into that computer's Claude Code. An engine built as a release (a
+released one, or the one a development app packages) turns it on by itself where
+Claude Code is on that computer; one run from source with `mix`, or on a linked
+computer, does not. It stays off where the owner turned it off, needs no
 restart, and is about Claude Code alone.
 
 - **`footer` is how it stands, so always show it.** With nothing to report it says

@@ -32,6 +32,7 @@ defmodule FermixCore.Management.Plugins.Row do
 
   alias FermixCore.Auth.ClientRejection
   alias FermixCore.Auth.OAuthProviders
+  alias FermixCore.Auth.Store, as: AuthStore
   alias FermixCore.Capabilities.MCP.RuntimeStatus
   alias FermixCore.Plugins.Config
   alias FermixCore.Plugins.Dist.McpSource
@@ -229,7 +230,7 @@ defmodule FermixCore.Management.Plugins.Row do
       enabled: plugin.name in Map.fetch!(context, :enabled),
       runtime_refusal: Map.fetch!(context, :runtime_refusal),
       account_label: account,
-      credential_present: credential_present?(plugin, account),
+      credential_present: credential_present?(plugin),
       workspace_id: selection.workspace_id,
       workspace_label: selection.workspace_label,
       auth_provider: plugin.auth[:provider],
@@ -272,14 +273,16 @@ defmodule FermixCore.Management.Plugins.Row do
   # A credential sits behind this plugin. For an OAuth plugin the stored session
   # is the credential; for an api_key plugin it is the keychained token. This is
   # published rather than left to be inferred from `account_label`, which an
-  # api_key plugin never has: inferring it there hides the token that is
-  # actually stored and takes Disconnect off the row that most needs it.
-  defp credential_present?(%Plugin{auth: %{type: :oauth2}}, account), do: account != nil
+  # api_key plugin never has and a sign-in has only where its provider gives an
+  # email: inferring it there hides the credential that is actually stored and
+  # takes Disconnect off the row that most needs it.
+  defp credential_present?(%Plugin{auth: %{type: :oauth2}} = plugin),
+    do: match?({:ok, _entry}, AuthStore.read(Config.auth_profile(plugin)))
 
-  defp credential_present?(%Plugin{auth: %{type: :api_key}, name: name}, _account),
+  defp credential_present?(%Plugin{auth: %{type: :api_key}, name: name}),
     do: Config.plugin_secret(name) not in [nil, ""]
 
-  defp credential_present?(%Plugin{}, _account), do: false
+  defp credential_present?(%Plugin{}), do: false
 
   defp catalog_status(%{compat: {:error, _reason}}), do: :incompatible
   defp catalog_status(_entry), do: :available

@@ -166,6 +166,26 @@ defmodule FermixCore.Management.PluginsTest do
       refute Jason.encode!(clients) =~ "private-secret"
     end
 
+    test "a client secret the store could not give back is not present" do
+      Application.put_env(:fermix_core, :oauth, %{
+        "google" => [client_id: "public-client", client_secret: "@keyring"]
+      })
+
+      {:ok, %{"oauth_clients" => clients}} = Plugins.list()
+      google = Enum.find(clients, &(&1["provider"] == "google"))
+
+      assert google["client_id"] == "public-client"
+      assert google["secret_present"] == false
+      assert google["configured"] == false
+    end
+
+    test "a client row carries its provider's own name" do
+      {:ok, %{"oauth_clients" => clients}} = Plugins.list()
+
+      assert Enum.find(clients, &(&1["provider"] == "github"))["label"] == "GitHub"
+      assert Enum.find(clients, &(&1["provider"] == "google"))["label"] == "Google"
+    end
+
     test "a stored client id and secret make the client configured" do
       Application.put_env(:fermix_core, :oauth, %{
         "google" => [
@@ -323,20 +343,33 @@ defmodule FermixCore.Management.PluginsTest do
       :ok
     end
 
-    defp store_grant(status) do
+    defp store_grant(status, account \\ %{email: "owner@example.com"}) do
       {:ok, plugin} = PluginRegistry.find(@bundled)
 
       :ok =
         AuthStore.write(PluginConfig.auth_profile(plugin), %{
           auth_mode: "oauth2",
           provider: "google",
-          account: %{email: "owner@example.com"},
+          account: account,
           granted_scopes: [],
           tokens: %{access_token: "AT", refresh_token: "RT"},
           expires_at: DateTime.add(DateTime.utc_now(), 3600, :second),
           last_refresh: nil,
           status: status
         })
+    end
+
+    # GitHub, Notion and X name an account by its handle or not at all, so an
+    # email is no measure of whether a sign-in is stored.
+    test "a sign-in stored without an email is a credential, and can be forgotten" do
+      store_grant("ready", nil)
+      {:ok, %{"plugins" => rows}} = Plugins.list()
+      connected = row(rows, @bundled)
+
+      assert connected["status"] == "ready"
+      assert connected["account_label"] == nil
+      assert connected["credential_present"] == true
+      assert "Disconnect" in connected["verbs"]
     end
 
     test "names the refusal and leads with the sign-in client" do
@@ -632,6 +665,15 @@ defmodule FermixCore.Management.PluginsTest do
       assert sentence == "Add this provider's client secret first."
     end
 
+    test "refuses while the store cannot give the client secret back" do
+      Application.put_env(:fermix_core, :oauth, %{"google" => [client_secret: "@keyring"]})
+
+      assert {:error, {:invalid_params, "provider", sentence}} =
+               Plugins.oauth_client_set("google", "123.apps.googleusercontent.com", 1455, nil)
+
+      assert sentence == "Add this provider's client secret first."
+    end
+
     # The client secret arrives only through `secret.set`, and the one writer
     # replaces the provider block whole: a call that does not carry it forward
     # erases the credential it is not allowed to send.
@@ -643,6 +685,7 @@ defmodule FermixCore.Management.PluginsTest do
 
       assert client == %{
                "provider" => "google",
+               "label" => "Google",
                "configured" => true,
                "redirect_port" => 1455,
                "client_id" => "123.apps.googleusercontent.com",

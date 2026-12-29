@@ -91,7 +91,6 @@ defmodule FermixCore.Plugins.Dist.McpSource do
   alias FermixCore.Plugins.Registry
   alias FermixCore.Plugins.Status
   alias FermixCore.Setup.ConfigStore
-  alias FermixCore.Setup.SecretWriter
 
   @remote_kind "remote_mcp"
 
@@ -102,8 +101,6 @@ defmodule FermixCore.Plugins.Dist.McpSource do
   # `remote_mcp` runtime block is a half-local/half-remote manifest, refused
   # outright rather than half-honoured (§7.2 rule 1).
   @local_only_runtime_fields ~w(command args env pass_env cwd vendored min_version requires_setting)
-
-  @sentinels SecretWriter.sentinels()
 
   # Core's non-secret plugin config keys for the operator's Connect selection
   # (§7.5). The *values* are not hard-coded anywhere: the profile must name a
@@ -418,12 +415,11 @@ defmodule FermixCore.Plugins.Dist.McpSource do
   defp name_mode(runtime),
     do: {:error, {:invalid_remote_config, {:tool_name_mode, Map.get(runtime, "tool_name_mode")}}}
 
-  # Startability needs the credential to *exist*, never its value. The sentinel
-  # is the config reference to a keychain item; a plugin whose keychain read
-  # returned nothing is `:needs_secret`, not a client that starts and 401s.
+  # Startability needs the credential to *exist*, never its value. A plugin
+  # whose keychain read returned nothing is `:needs_secret`, not a client that
+  # starts and 401s.
   defp require_secret(%Plugin{name: name}) do
     case Config.plugin_secret(name) do
-      sentinel when sentinel in @sentinels -> {:error, {:needs_secret, name}}
       secret when is_binary(secret) and secret != "" -> :ok
       _missing -> {:error, {:needs_secret, name}}
     end

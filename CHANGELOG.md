@@ -221,6 +221,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A secret that is missing from the keychain is asked for again.** After a
+  move to another computer, say, a plugin's token or a sign-in's client secret
+  could be named in Fermix's settings and not be in the keychain. Settings
+  called it present, and Fermix sent the service a placeholder in its place. The
+  plugin now says what it waits for, and the other sign-ins are untouched.
+- **GitHub, Notion and X can be disconnected again.** A sign-in that carries no
+  email address showed no **Disconnect** in Settings.
+- **A provider sign-in that renews itself no longer reads Reconnect needed.**
+  Settings said so of a Claude or SpaceXAI sign-in whose short-lived token had
+  run out, though Fermix renews it by itself, and called one that did have to be
+  made again connected.
 - **A harness you signed in to again no longer reads signed out.** After a run
   that failed to sign in, Settings and doctor went on saying signed out until
   another run worked or you pressed **Check again**, also where Code had just

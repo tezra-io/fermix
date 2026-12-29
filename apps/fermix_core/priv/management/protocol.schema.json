@@ -2291,12 +2291,18 @@
         "auth_mode": { "type": ["string", "null"] },
         "configured": { "type": "boolean" },
         "primary": { "type": "boolean" },
-        "present_key": { "type": "boolean" },
+        "present_key": {
+          "type": "boolean",
+          "description": "The engine holds this provider's key. False for one its settings name and this computer's secret store did not give back."
+        },
         "default_model": { "type": ["string", "null"] },
         "reasoning_effort": { "type": ["string", "null"] },
         "fast": { "type": ["boolean", "null"] },
         "account_label": { "type": ["string", "null"] },
-        "token_state": { "type": ["string", "null"] }
+        "token_state": {
+          "type": ["string", "null"],
+          "description": "valid, or expired where the owner has to sign in again; a token that only waits for its next refresh is valid. Null with no stored sign-in. It says nothing of auth_mode: a provider that runs on its key can carry an old sign-in."
+        }
       }
     },
     "setupChannelRow": {
@@ -3076,11 +3082,12 @@
     },
     "pluginOAuthClient": {
       "type": "object",
-      "description": "A sign-in client the operator registered. client_id is its public identifier; secret_present reports credential presence independently from configured. The secret value is never returned. region is the account region this client signs in to, chosen before connecting because it selects the token audience; regions lists the choices the daemon offers, and is empty for a provider that serves one region. The added fields are optional for older protocol-2 engines. A null redirect_port selects the daemon's default.",
+      "description": "A sign-in client the operator registered. label is its provider's name as a client shows it. client_id is its public identifier; secret_present reports credential presence independently from configured. The secret value is never returned. region is the account region this client signs in to, chosen before connecting because it selects the token audience; regions lists the choices the daemon offers, and is empty for a provider that serves one region. The added fields are optional for older protocol-2 engines. A null redirect_port selects the daemon's default.",
       "required": ["provider", "configured", "redirect_port"],
       "additionalProperties": false,
       "properties": {
         "provider": { "type": "string" },
+        "label": { "type": "string" },
         "configured": { "type": "boolean" },
         "redirect_port": { "type": ["integer", "null"] },
         "client_id": { "type": ["string", "null"] },

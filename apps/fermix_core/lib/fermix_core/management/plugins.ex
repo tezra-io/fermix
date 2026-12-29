@@ -230,6 +230,7 @@ defmodule FermixCore.Management.Plugins do
 
     %{
       "provider" => provider,
+      "label" => provider_label(provider),
       "client_id" => Keyword.get(config, :client_id),
       "secret_present" => present?(Keyword.get(config, :client_secret)),
       "configured" =>
@@ -239,6 +240,14 @@ defmodule FermixCore.Management.Plugins do
       "region" => region(Keyword.get(config, :region)),
       "regions" => published_regions(provider)
     }
+  end
+
+  # The name a client heads its row with. A provider no OAuth registry defines
+  # has only the id its manifest gave.
+  defp provider_label(provider) do
+    if provider in OAuthProviders.providers(),
+      do: OAuthProviders.display_name(provider),
+      else: provider
   end
 
   defp region(value) when is_binary(value), do: if(present?(value), do: value)

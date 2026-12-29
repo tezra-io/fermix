@@ -2845,6 +2845,18 @@
       "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
+      "method": "plugins.list",
+      "field": "oauth_clients[].label",
+      "kind": "engine_only",
+      "why": "ADDED: the provider's name as its owner writes it (GitHub, X), so a client that names a sign-in client keeps no list of providers. The `provider` id stays the key a write is addressed by."
+    },
+    {
+      "method": "plugins.oauth_client.set",
+      "field": "oauth_client.label",
+      "kind": "engine_only",
+      "why": "ADDED: the provider's name as its owner writes it (GitHub, X), so a client that names a sign-in client keeps no list of providers. The `provider` id stays the key a write is addressed by."
+    },
+    {
       "method": "providers.probe.start",
       "field": "target",
       "kind": "engine_only",
