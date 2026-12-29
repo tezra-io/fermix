@@ -3079,10 +3079,8 @@ On a linked computer, a local app may also select the `computer` section
 with `coding_v = 1`. The `computer_coding` toggle starts off and applies
 live on macOS and Linux. The home cannot write it over a link. The
 computer-wide master switch remains authoritative. Moves never preselect
-this permission. An engine from before Code that reads a machine file this
-writer saved runs without the `coding` key in `[fermix_core.computer]`,
-names it once and writes it back when it saves; one from before the first
-floor-aware release refuses the file, and going back to it is not supported.
+this permission. An engine from before Code refuses a machine file this writer
+saved, and going back to one is not supported.
 
 ### The switch for the requests of a terminal
 
@@ -3090,9 +3088,10 @@ floor-aware release refuses the file, and going back to it is not supported.
 without it: the toggle `claude_terminal_requests`. On, what Claude Code asks the
 owner's approval for in their own terminal on that computer comes to the apps as a
 card too (`priv/companion/PROTOCOL.md`, "Requests that wait in a terminal"). It
-installs a plugin into that computer's Claude Code. It is on by itself once the
-home is set up and Claude Code is on that computer, stays off where the owner
-turned it off, needs no restart, and is about Claude Code alone.
+installs a plugin into that computer's Claude Code. A released engine turns it on by
+itself where Claude Code is on that computer, and one built from source or on a
+linked computer does not. It stays off where the owner turned it off, needs no
+restart, and is about Claude Code alone.
 
 - **`footer` is how it stands, so always show it.** With nothing to report it says
   what the switch does. Otherwise it says why the switch went off by itself, why

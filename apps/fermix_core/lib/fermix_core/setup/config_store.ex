@@ -286,7 +286,7 @@ defmodule FermixCore.Setup.ConfigStore do
     :ok = BrowserConfig.machine_file!(get_in(machine, ["fermix_core", "browser"]))
     document = MachineFile.join(home, machine)
     {snapshot, retired} = normalize_document(document)
-    snapshot = if set_up_by?(home), do: snapshot, else: with_new_home(snapshot)
+    snapshot = if new?(home), do: with_new_home(snapshot), else: snapshot
     {snapshot, machine_retired} = with_machine_history(snapshot, machine)
     newer = Enum.reject([home_newer, machine_newer], &is_nil/1)
     machine_retired = machine_retired ++ HarnessConfig.retired_notices(harness)
@@ -296,31 +296,33 @@ defmodule FermixCore.Setup.ConfigStore do
          do: {:ok, checked, Enum.uniq(retired)}
   end
 
-  # What the settings of a home nobody set up yet start with, also where a switch
-  # of this computer's was written alone already (`put_machine_table/4`).
+  # What the settings of a new home start with, also where a switch of this
+  # computer's was written alone already (`put_machine_table/4`).
   defp with_new_home(snapshot) do
     harness = Keyword.merge(HarnessConfig.new_home(), core_section(snapshot, :harness))
     put_core(snapshot, :harness, harness)
   end
 
   @doc """
-  Whether anyone has set up the home at `home`: whether its `config.toml` holds
-  more than Fermix writes there before that. That is the port of a service
-  install (`put_web_port/2`, whose renderer adds the voice section's defaults)
-  and the role of a join that was cancelled (`put_engine_role/2`). A computer
-  whose home is on its server is set up. A file that does not decode raises.
+  Whether the home at `home` is new: whether it holds no setting anybody chose yet,
+  the first of which its engine's first start saves (`Setup.HomeSeeder`). Its
+  `config.toml` is not there, or holds only what comes there without one: the port of a
+  service install (`put_web_port/2`, whose renderer adds the voice section's
+  defaults) and the role of a join that was cancelled (`put_engine_role/2`). A
+  computer whose home is on its server has no new home. A file that does not
+  decode raises.
   """
-  @spec set_up?(Path.t()) :: {:ok, boolean()} | {:error, term()}
-  def set_up?(home) when is_binary(home) and home != "" do
+  @spec new_home?(Path.t()) :: {:ok, boolean()} | {:error, term()}
+  def new_home?(home) when is_binary(home) and home != "" do
     with {:ok, contents} <- read_named(home_document_path(home)),
-         do: {:ok, contents |> text() |> decode_document() |> set_up_by?()}
+         do: {:ok, contents |> text() |> decode_document() |> new?()}
   end
 
-  defp set_up_by?(config) when is_map(config) do
+  defp new?(config) when is_map(config) do
     {core, others} = Map.pop(config, "fermix_core", %{})
     core = Map.drop(core, ["settings", "realtime"])
     core = if core["engine"] == %{"role" => "primary"}, do: Map.delete(core, "engine"), else: core
-    core != %{} or Map.delete(others, "fermix_web") != %{}
+    core == %{} and Map.delete(others, "fermix_web") == %{}
   end
 
   # The machine file's own `[fermix_core.computer_history]` (M97 §4): its keys
@@ -1632,8 +1634,8 @@ defmodule FermixCore.Setup.ConfigStore do
     end
   end
 
-  # Chat and jobs may start coding agents in a home nobody set up yet, and its first
-  # save writes that down (`Harness.Config.new_home/0`).
+  # Chat and jobs may start coding agents in a new home, and its first save writes
+  # that down (`Harness.Config.new_home/0`).
   defp empty_runtime_config do
     %{
       fermix_core: [

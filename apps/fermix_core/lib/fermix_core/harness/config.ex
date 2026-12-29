@@ -157,7 +157,7 @@ defmodule FermixCore.Harness.Config do
   end
 
   @doc """
-  The block of a home nobody set up yet (`Setup.ConfigStore.set_up?/1`): chat and
+  The block of a new home (`Setup.ConfigStore.new_home?/1`): chat and
   jobs may start coding agents (`approved?/1`), by the owner's decision of
   2026-12-29. The setup page and the apps show it so, and the home's first save
   writes it into its machine file, so a later change of this default changes no home

@@ -11,8 +11,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   Claude Code's words are logged, or answered by `turn_off/0`.
 
   It is on by default: where neither on nor off is stored, a look turns it on once
-  the home is set up and Claude Code is on this computer, and stores that
-  (`ClaudeTerminalSteps.look/1`). Until then it waits, and looks again once a
+  the engine's first start has written the home's settings and Claude Code is on
+  this computer, and stores that (`ClaudeTerminalSteps.look/1`). Until then it waits, and looks again once a
   minute for as long as the engine runs. One that could not ask Claude Code, and one
   after a turn that was undone, comes again as often as `@tries` says. What did not
   work once it was installed is taken out again, and is given up until the owner
@@ -99,14 +99,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
           | {:given_up, reason()}
 
   @typedoc """
-  `:waiting` is on, as nobody turned it off, and not there yet: the home is not set
-  up, or Claude Code is not on this computer.
+  `:waiting` is on, as nobody turned it off, and not there yet: the home is new
+  (`Setup.ConfigStore.new_home?/1`), or Claude Code is not on this computer.
   """
   @type standing ::
           :off
           | {:off, note()}
           | :on
-          | {:waiting, :not_set_up | :cli_unavailable}
+          | {:waiting, :new_home | :cli_unavailable}
           | {:not_working, reason()}
   @type state :: standing() | {:busy, :turning_on | :turning_off | :checking}
 
@@ -295,6 +295,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   # or in a file that cannot be read now, and is off again once that can be. So
   # Claude Code is asked nothing on a computer whose owner turned it off, nor where
   # it does not come by itself and was never turned on, nor where it was given up.
+  # One that the owner turned off and that could not be stored does not come by
+  # itself either, until the engine starts again.
+  defp at_rest(%{failed: {:turn_off, _why}} = state) do
+    if ClaudeTerminalSteps.stored(state.opts) == {:ok, :unset},
+      do: state.standing,
+      else: at_rest(%{state | failed: nil})
+  end
+
   defp at_rest(%{settled: nil}), do: nil
 
   defp at_rest(%{settled: off, opts: opts}) do
@@ -425,6 +433,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   end
 
   # The next look that comes by itself, where it is still to come.
+  defp wait(%{failed: {:turn_off, _why}} = state), do: state
   defp wait(%{standing: {:waiting, _for}} = state), do: again(%{state | tries: 0})
   defp wait(%{standing: {:off, {how, _}}} = state) when how in [:taken, :given_up], do: state
 

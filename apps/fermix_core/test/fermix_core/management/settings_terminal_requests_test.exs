@@ -97,7 +97,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
                    "This works once Fermix finds it."
              } = row
 
-      row = row(%{@off | on?: true, state: {:waiting, :not_set_up}})
+      row = row(%{@off | on?: true, state: {:waiting, :new_home}})
       assert %{"value" => true, "footer" => @about} = row
     end
 
@@ -273,7 +273,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
 
   defp plain_states do
     gone = for how <- [:disabled, :absent, :elsewhere], do: {:off, {:gone, how}}
-    waits = for what <- [:not_set_up, :cli_unavailable], do: {:waiting, what}
+    waits = for what <- [:new_home, :cli_unavailable], do: {:waiting, what}
     busy = for doing <- [:turning_on, :turning_off, :checking], do: {:busy, doing}
     [:off, :on, {:off, {:taken, :elsewhere}}] ++ gone ++ waits ++ busy
   end

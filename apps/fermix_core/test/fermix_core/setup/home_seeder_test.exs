@@ -87,6 +87,22 @@ defmodule FermixCore.Setup.HomeSeederTest do
     refute Enum.any?(Readiness.report().failures, &(&1.component == "personalization"))
   end
 
+  # A service install writes its port first, and a cancelled join leaves the role.
+  test "a home that holds only a port and a role is seeded too, and keeps them" do
+    home = System.fetch_env!("FERMIX_HOME")
+    :ok = ConfigStore.put_web_port(home, 4_100)
+    :ok = ConfigStore.put_engine_role(home, :primary)
+    :ok = ConfigStore.bootstrap_runtime_config([])
+    :ok = RestartState.record_persisted_baseline()
+
+    assert {:seeded, _answers} = HomeSeeder.run()
+    assert ConfigStore.new_home?(home) == {:ok, false}
+    assert ConfigStore.web_port(home) == {:ok, 4_100}
+    assert File.read!(ConfigStore.path()) =~ ~s(role = "primary")
+    assert Keyword.get(persisted_personalization(), :user_name) == "Test Operator"
+    assert HomeSeeder.run() == :existing
+  end
+
   test "a home that already has a config is left alone" do
     {:ok, _report} = Wizard.save_answers(Wizard.report().wizard, user_name: "Ada Lovelace")
     before = File.read!(ConfigStore.path())

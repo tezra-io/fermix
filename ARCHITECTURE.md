@@ -1589,8 +1589,8 @@ the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
-`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a home
-nobody has set up yet has it on, `Harness.Config.new_home/0`). Outcomes come back through
+`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a new home
+has it on, `Harness.Config.new_home/0`). Outcomes come back through
 `Continuation` or `Harness.Delivery`.
 
 `Harness.MachineStore` owns `device/coding.db`. Its single writer checks
@@ -1599,9 +1599,9 @@ transaction. Interactive and one-shot work have separate limits. One-shot runs
 keep out of each other's checkout; a Code session locks none. `Memory.Repo` keeps the home route, continuation and
 delivery projection. `Coding.Home.Cutover` freezes the legacy inventory and
 verifies the machine commit before enabling admission. Rollback goes back
-only to a floor-aware release: it refuses `coding.db` by the ledger move's
-floor, admits no one-shot run while it does or wherever `memory.db` holds the
-ledger fence, and keeps Code's settings it does not know (`docs/RELEASING.md`,
+only to a floor-aware release, and the first of those is the one that brought Code:
+a release refuses a `coding.db` holding a floor it lacks, admits no one-shot run
+while it does, and keeps the settings it does not know (`docs/RELEASING.md`,
 *Rollback* and *First floor-aware release*). New work verifies the executor and its import marker against this home's
 epoch. For an admitted run, the home looks up its original executor and the
 machine checks that identity inside its writer before recording the session,
@@ -1741,11 +1741,11 @@ A Claude Code session that the owner runs in a terminal can ask Fermix for an
 approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
 owns that for this computer: `claude_terminal_requests` in its `machine.toml`.
 Where the file says neither on nor off, a release turns it on by itself: its look
-waits, once a minute, until the home is set up (`ConfigStore.set_up?/1`) and Claude
-Code is there, stores that it is on, and leaves another home's plugin alone. One that
-does not work once it is installed is taken out again and given up until the next
-start or the owner's turn. A build from source does none of this. The
-file is that key's one copy: the switch reads it there each time, application
+waits, once a minute, until the home is no new one (`ConfigStore.new_home?/1`: the
+first start writes its settings) and Claude Code is there, stores that it is on, and
+leaves another home's plugin alone. One that does not work once it is installed is
+taken out again and given up until the next start or the owner's turn. A build from
+source does none of this. The file is that key's one copy: the switch reads it there each time, application
 environment holds none, and every save of the settings writes back what the file
 says. On, `Executor.TerminalDoor`
 listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has the

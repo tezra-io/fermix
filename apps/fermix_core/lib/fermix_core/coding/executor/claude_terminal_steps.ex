@@ -107,20 +107,25 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   end
 
   @doc """
-  Takes the plugin out of Claude Code, unless it is another home's, which goes by
-  the same name, shuts the door and stores off. What could not be taken out is
-  said, and it is off all the same.
+  Shuts the door, stores off and takes the plugin out of Claude Code, unless it is
+  another home's, which goes by the same name. Claude Code comes last, since it may
+  take until the deadline, and a look then goes by what is stored. What could not
+  be taken out is said, and it is off all the same.
   """
   @spec turn_off(keyword()) :: ended()
   def turn_off(opts) when is_list(opts) do
     case permit(opts) do
-      :ok -> taken_off(take_out(opts), opts)
+      :ok -> plugin_last(opts)
       {:error, reason} -> {:refused, reason}
     end
   end
 
-  defp taken_off(taken, opts) do
-    case shut(opts, note_left(taken)) do
+  defp plugin_last(opts) do
+    closed = close(opts)
+    stored = store_off(opts)
+    taken = take_out(opts)
+
+    case off(closed, stored, note_left(taken)) do
       {:not_working, reason} = standing -> {standing, {:error, reason}, nil}
       off -> {off, {:ok, taken}, nil}
     end
@@ -138,7 +143,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   open has the hook. It does too when `machine.toml` cannot be read.
 
   Where nothing is stored (`:unset`) this is what turns it on by itself, once the
-  home is set up and Claude Code is on this computer, and until then it is
+  home is no new one and Claude Code is on this computer, and until then it is
   `{:waiting, _}`. It is stored as a turn's is, so it comes once: what the owner
   turns off, here or in Claude Code, stays off. A plugin of another home's is left
   to it. What does not work once it is installed is taken out again, and given up
@@ -158,9 +163,9 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   end
 
   defp look_unset(opts) do
-    case ConfigStore.set_up?(Keyword.fetch!(opts, :fermix_home)) do
-      {:ok, true} -> by_default(ClaudeTerminalPlugin.status(opts), opts)
-      {:ok, false} -> {{:waiting, :not_set_up}, nil}
+    case ConfigStore.new_home?(Keyword.fetch!(opts, :fermix_home)) do
+      {:ok, false} -> by_default(ClaudeTerminalPlugin.status(opts), opts)
+      {:ok, true} -> {{:waiting, :new_home}, nil}
       {:error, reason} -> {{:not_working, {:stopped, reason}}, List.first(doors())}
     end
   end

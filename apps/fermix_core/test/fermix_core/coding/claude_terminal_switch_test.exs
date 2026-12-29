@@ -664,13 +664,13 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     end
   end
 
-  # A release's engine, in a home somebody set up.
+  # A release's engine, in a home whose settings were saved, as its first start does.
   defp by_default(ctx, opts \\ []) do
-    set_up(ctx)
+    save(ctx)
     start(ctx, [by_default?: true] ++ opts)
   end
 
-  defp set_up(ctx) do
+  defp save(ctx) do
     provider = "[fermix_core.agent]\nprovider = \"openai\"\n"
     File.write!(Path.join(ctx.home, "config.toml"), provider)
     # A save of Fermix's own, not an edit made outside it.
@@ -730,18 +730,18 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       assert calls(ctx) == []
     end
 
-    test "they wait for a home that is set up, and for Claude Code", ctx do
+    test "they wait for a home whose settings were saved, and for Claude Code", ctx do
       start(ctx, by_default?: true)
-      assert ClaudeTerminalSwitch.refresh() == {:waiting, :not_set_up}
-      waits = %{on?: true, state: {:waiting, :not_set_up}, failed: nil}
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :new_home}
+      waits = %{on?: true, state: {:waiting, :new_home}, failed: nil}
       assert ClaudeTerminalSwitch.shown() == waits
       refute File.exists?(MachineFile.path(ctx.home))
-      # A service install's port, and the role a cancelled join leaves, set nothing up.
+      # A service install's port, and the role a cancelled join leaves, are no save.
       :ok = ConfigStore.put_web_port(ctx.home, 4_100)
       :ok = ConfigStore.put_engine_role(ctx.home, :primary)
-      assert ClaudeTerminalSwitch.refresh() == {:waiting, :not_set_up}
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :new_home}
       assert calls(ctx) == []
-      set_up(ctx)
+      save(ctx)
       File.rename!(ctx.claude, ctx.claude <> "-away")
       first = next_look()
       assert looks?(first)
@@ -843,8 +843,44 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       assert ClaudeTerminalSwitch.refresh() == {:waiting, :cli_unavailable}
     end
 
+    test "they do not come back where the owner's off could not be stored", ctx do
+      lists(ctx, [elsewhere(ctx)])
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == {:off, {:taken, :elsewhere}}
+      lists(ctx, [])
+      File.chmod!(ctx.home, 0o500)
+      answer = ClaudeTerminalSwitch.turn_off()
+      File.chmod!(ctx.home, 0o700)
+      assert {:error, {:not_saved, _reason}} = answer
+      assert stored(ctx) == :absent
+      assert next_look() == nil
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      assert {:not_working, {:not_saved, _reason}} = ClaudeTerminalSwitch.refresh()
+      refute add(ctx) in calls(ctx)
+      assert ClaudeTerminalSwitch.turn_off() == {:ok, :removed}
+      assert stored(ctx) == {:ok, "false"}
+    end
+
+    test "they do not come back where the owner's off was ended by its deadline", ctx do
+      lists(ctx, [elsewhere(ctx)])
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == {:off, {:taken, :elsewhere}}
+      hanging = ClaudePluginCli.hang_seen(ctx.user)
+      turning = Task.async(&ClaudeTerminalSwitch.turn_off/0)
+      {:ok, command} = :gen_tcp.accept(hanging, @answer_ms)
+      assert {:ok, "GET" <> _} = :gen_tcp.recv(command, 0, @answer_ms)
+      send(ClaudeTerminalSwitch, overdue())
+      assert Task.await(turning, @answer_ms) == {:error, :timed_out}
+      _rest = read(command, "")
+      assert stored(ctx) == {:ok, "false"}
+      ClaudePluginCli.hang_no_more(ctx.user)
+      lists(ctx, [])
+      assert ClaudeTerminalSwitch.refresh() == :off
+      refute add(ctx) in calls(ctx)
+    end
+
     test "they are not stored over an edit made while they were installed", ctx do
-      set_up(ctx)
+      save(ctx)
       lists(ctx, [])
       ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
       start(ctx, [by_default?: true, restart_state: settings_of(ctx)] ++ held(ctx))
@@ -865,7 +901,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     test "they are on though the write was not answered in time, once it was made", ctx do
       lists(ctx, [])
       ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
-      set_up(ctx)
+      save(ctx)
       server = settings_of(ctx)
       settings = suspend_settings()
       start(ctx, by_default?: true, restart_state: server)
@@ -891,7 +927,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     end
 
     test "they do not come outside a release, which this build is", ctx do
-      set_up(ctx)
+      save(ctx)
       start(ctx)
       assert ClaudeTerminalSwitch.refresh() == :off
       assert calls(ctx) == []
