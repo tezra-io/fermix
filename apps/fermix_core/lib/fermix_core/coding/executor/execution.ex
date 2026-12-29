@@ -85,11 +85,11 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp digest(req), do: Protocol.digest(req)
 
-  defp admit(s, req, round \\ 1) do
+  defp admit(s, req, round \\ 1, before \\ nil) do
     with {:ok, limit} <-
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
-         {:ok, task} <- location(s, task),
+         {:ok, task} <- location(s, as_shown(task, before)),
          :ok <- ConfigReview.before_launch(s, task.root),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program, host, login} <- prepare(s, task, req),
@@ -99,7 +99,7 @@ defmodule FermixCore.Coding.Executor.Execution do
       claim = Map.merge(claim(s, req, task, program, limit), extra)
       program = readable(program, claim)
       loaded = current(s, task, Live.loaded(s, task))
-      retry(s, req, round, reserve(s, req, claim, program, loaded))
+      retry(s, req, {round, task}, reserve(s, req, claim, program, loaded))
     else
       false -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
@@ -107,9 +107,10 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   # A Send waits for at most one kept session to unload, then is admitted
-  # once more from the start, displacing nothing.
-  defp retry(s, req, 1, {:unload, pid, refusal}),
-    do: if(unloaded?(pid), do: admit(s, req, 2), else: {:error, refusal})
+  # once more from the start, displacing nothing. A hold the first round found
+  # stale is free by then, so the second is told what the owner was shown.
+  defp retry(s, req, {1, task}, {:unload, pid, refusal}),
+    do: if(unloaded?(pid), do: admit(s, req, 2, task), else: {:error, refusal})
 
   defp retry(_s, _req, _round, {:unload, _pid, refusal}), do: {:error, refusal}
   defp retry(_s, _req, _round, result), do: result
@@ -193,6 +194,11 @@ defmodule FermixCore.Coding.Executor.Execution do
     do: {:ok, Map.put(task, :shown_as, before)}
 
   defp freed(_task, found), do: found
+
+  defp as_shown(%{revision: now} = task, %{revision: now, shown_as: before}),
+    do: Map.put(task, :shown_as, before)
+
+  defp as_shown(task, _before), do: task
 
   @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
   @spec untitled() :: String.t()

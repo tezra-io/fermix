@@ -1107,6 +1107,32 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert detail(s, id)["revision"] > stale
   end
 
+  # At the limit the Send is admitted twice, once more after another session
+  # unloaded, and the first look moved the hold the owner was shown.
+  test "a turn goes in where the terminal closed, also after a wait for another session to unload",
+       ctx do
+    {s, %{"task_id" => kept}} = ultracode_listed(ctx, nil)
+    s = %{s | opts: Keyword.put(s.opts, :total_memory_bytes, 2 * 1024 ** 3)}
+    assert {:ok, _} = ultracode_turn(s, kept, %{"intent" => "continue"})
+    assert_receive {:coding_activity, _, ^kept, :completed}, 15_000
+    unloaded = Process.monitor(loaded_owner(ctx, s, kept))
+
+    other = "0b7c1d52-5a43-4b0c-9a60-4a1be6f0c7d1"
+    hold = %{native_id: other, holder: "external", quiet: true, title: "Other", updated_at: 2}
+    list_thread(ctx, hold)
+    history = &Path.join([ctx.opts[:home], "projects", "work", &1 <> ".jsonl"])
+    asked = File.read!(history.(@claude_id))
+    File.write!(history.(other), String.replace(asked, @claude_id, other))
+    %{"rows" => rows} = send!(s, request(s, "list"))
+    row = Enum.find(rows, &(&1["task_id"] != kept))
+    assert row["restriction"] == "held_elsewhere"
+    s = listing(s, {:ok, []})
+    assert {:ok, _} = claude_send(s, row, claude_options(s, row), "After the terminal")
+    assert_receive {:DOWN, ^unloaded, :process, _, :normal}, 15_000
+    assert_received :listed
+    refute_received :listed
+  end
+
   # What moved between the owner's look and that read is still looked at first.
   test "a Send older than what the session shows is refused, whatever became of its hold", ctx do
     {s, row} = claude_listed(ctx, "sole", claude_script(), %{holder: "external", quiet: true})
