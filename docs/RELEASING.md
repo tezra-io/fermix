@@ -211,14 +211,14 @@ generation and store floors its data satisfy, and to no older one.
   rehearsal refuses a stamp that went down, a floor a store lost, any of those
   three the target did not write back, and any change to the coding records. A
   target file that names no release fails the run, unless it says the candidate
-  is the first floor-aware release or that it raises a `memory.db` floor
-  (`raises_memory_floor`: the candidate's own version and that floor), since an
-  older engine cannot start on that home and the release is its own rollback
-  floor. The job checks either claim against the code instead of rehearsing
-  (`rollback_target_test.exs`): the first, settings generation 1 and no floor in
-  any store the code declares (`FermixTestSupport.DeclaredStores`); the second,
-  the build's own version and a declared `memory.db` floor, so a later release
-  that raises nothing fails until it names its target. The same test runs in
+  is the first floor-aware release (`first_floor_aware`: its own version), since
+  no engine released before it checks a floor, or that it raises a `memory.db`
+  floor (`raises_memory_floor`: its own version and that floor), since an older
+  engine cannot start on that home and the release is its own rollback floor. The
+  job checks either claim against the code instead of rehearsing
+  (`rollback_target_test.exs`): the build's own version, and for the second a
+  declared `memory.db` floor, so a later release that claims neither fails until
+  it names its target. The same test runs in
   every CI suite, so a merge that keeps a claim on a tree it no longer holds for
   fails before any tag.
 - **The rehearsal before a tag.** The driver and its three fixtures also run in
@@ -257,210 +257,43 @@ repair forward.
 
 ### First floor-aware release
 
-The mechanism ships in a release of its own, cut from `dev`, before any release
-that raises a floor or adds a settings key. Code (M61) does both: it adds
-`coding`, and `code_briefs`, which it has retired since (settings generation 2),
-and moves the one-shot runs
-into the machine ledger (`coding.db` floor 2). Rolling back below the first
-floor-aware release is not supported.
+The first release with Code (M61) is also the first floor-aware release: no
+release goes out before it, so it has no rollback target (the owner's decision,
+29 December 2026). Every engine released before it checks neither floors nor the
+settings generation, and Code raises both: it moves the one-shot runs into the
+machine ledger (`coding.db` floor 2) and writes settings an older engine refuses.
+A home it has run on cannot go back to an older release.
 
-**Code is on `dev` since `5b1b632e9`.** This release is therefore cut from a
-branch at `6d261782b`, the last commit of `dev` before Code, and takes what it
-needs from `dev`'s history, which holds every commit named below. In this section
-`dev` means `dev` at `6d261782b`, and Code's line, or this branch, means `dev`
-since that merge. The release job refuses a release cut from Code's line until
-`scripts/release/rollback_target.json` names its rollback target.
+**In its release pull request**, set `first_floor_aware` in
+`scripts/release/rollback_target.json` to its version (`"0.0.0"`, without the
+`v`). The release job holds that to the build's own version and rehearses
+nothing. The next release fails there until it names this one as its target, by
+tag and source commit, and sets `first_floor_aware` back to `null`. From then on
+the rehearsal's target step (`fixtures/coding_target.exs`) runs inside a
+published engine, so every later release keeps what that step calls:
+`MachineStore.open/1`, `path/1`, `start_link/1` and `Sql.migration_floors/0`;
+`ComputerHistory.Spool.open/1`, `path/1` and `migration_floors/0`;
+`Ledger.admit/2`; `Repo.insert_message/2`; and `StoreFloor.sentence/1`.
 
-**Every install passes through it.** Code's release names the first floor-aware
-release as its rollback target, so each way an install moves carries that
-release before Code's: the Mac app's pin (`engine/PIN.json` in `fermix-macos`),
-the installer's release table (`src/config/engine-releases.txt` in
-`fermix-site`) and `fermix upgrade` reach Code's release only through it.
-Publish, pin and list it first, and move each of them on to Code's release only
-after it. An install that skips it still upgrades, since the first floor-aware
-release reads a home Code wrote whether or not it ever ran there, but the
-release it had before is older than the target, and going back to that is the
-unsupported rollback below.
+**An update to it that fails.** The older engine runs `fermix upgrade`, so what
+happens then cannot be changed any more: when the new engine is not healthy
+within ten seconds of the swap, it puts itself back and restarts, and checks
+nothing first. The new engine may have changed the home by then. The older one
+refuses to start on a setting Code wrote; on a home that holds none yet it
+starts, and what it records of its one-shot coding runs the new engine no longer
+reads. The way out is forward, by installing the release again. The first start is the slow one, since it runs every new migration, so
+before the tag:
 
-**`fermix upgrade`'s restore is one of those rollbacks.** When the new engine is
-not healthy within ten seconds of the swap, `fermix upgrade` puts `.previous`
-back and restarts it (`Fermix.CLI.Upgrade`), on a home the new engine may
-already have changed: Code's first start migrates `memory.db` and `coding.db`,
-moves the ledger at the harness's first use, and is the slow start. The rule
-governs that restore as it governs a rollback by hand: it is supported only when
-`.previous` is a release the home's generation and floors satisfy. Today
-`fermix upgrade` takes the newest release, with no stop at the first floor-aware
-one, and checks nothing before it restores, so an install that goes from a
-release before the first floor-aware one straight to Code's can be put back on a
-home it cannot read. Making it stop at the first floor-aware release, or ask
-`.previous` whether it reads the home before restoring it, is the owner's
-decision and is not built.
+- start the candidate on a copy of a large home that the last release wrote, and
+  see it healthy well within those ten seconds;
+- upgrade a standalone install of the last release with `fermix upgrade`, and a
+  Mac app of the last release through its own update;
+- put the older engine back on a home the candidate has run on, see what it
+  says, then install the candidate again and see the home whole.
 
-**What to take from this branch.** The generic commits, by their ids, in this
-order. Every commit marked *copy* writes the
-settings registry copy (`apps/fermix_core/test/fixtures/settings/registry.json`)
-at generation 2, which holds Code's `coding` and `code_briefs` sections: take its
-code and tests, and write the copy once more after the last of them from the
-failing `settings_generation_test.exs` at generation 1.
-
-- `cb3941f97`: every `memory.db` read names its columns (`Memory.Repo`,
-  `named_columns_test.exs`), so an added column never moves an older reader's
-  row.
-- `cc36a4d8a`: `memory.db`'s floor: the `store_floor` table (migration 86), the
-  check before anything is written, and the refusal by name (as
-  `Memory.StoreFloor`).
-- `f6bb9f0c7`: the settings generation and registry (`Setup.SettingsGeneration`,
-  `Setup.SettingsRegistry`), and every settings reader keeping what a newer
-  generation wrote. Write the registry copy again from the failing
-  `settings_generation_test.exs` at generation 1; `20d8cac5f` (generation 2,
-  Code's keys) stays on Code's line, and `cba39af74` (the audit schema snapshot
-  the registry staled) is written again on `dev`, not picked.
-- `14d179993`: `scripts/release/rollback_target.{py,json}` and their tests, the
-  `rollback-rehearsal` job in `release.yml`, and an early text of this rule:
-  take the rule's text (*Rollback* above) from this branch's head, not from it.
-- `31741ae7b`, `e745e9aee`, `5f8424e4b`, `dbef80d56`: the shared SQL helpers move
-  from `Memory.Repo.KeptSql` to `FermixCore.StoreSql` (the home's kept-kind
-  receipts stay in `Memory.Repo.KeptSql`), `Memory.StoreFloor` becomes
-  `FermixCore.StoreFloor`, and a failed rollback is logged as its store's
-  transaction. They touch many of Code's files; take their change to the files
-  `dev` has. The target's step calls `FermixCore.StoreFloor.sentence/1`, so the
-  rename is part of the release.
-- `fe5dc69df`: each store keeps a set of floors and opens only for an engine
-  that knows every one of them.
-- `fe1ef5418`: `device/history.db`'s floors (migration 3,
-  `ComputerHistory.Spool.migration_floors/0`).
-- `4f86ce295`: a restore or a move refuses a `memory.db` holding a floor the
-  engine does not know.
-- `6be9f4c48`, `6d8b3aeae`, `356b576c6`: the tests that name every SQLite file
-  the apps open with its rule, hold a `memory.db` floor to `Home.Readable`'s
-  `@home_format`, and check each declared floor of 0 against the schema the
-  store was released with. Write the three schema copies again from `dev`'s own
-  stores.
-- `21535d867`: `rollback_target_test.exs` and the release step that checks the
-  first floor-aware claim.
-- `f01486f1d`: every key a section's reader reads is a key the registry holds.
-- `dde6e7113`: the boot's move of this computer's settings stamps the files it
-  writes.
-- `a4d73f0df`: a newer key written over several lines is put back whole.
-- `1e61d91bb` (*copy*): each settings file has its own registry; its copy names
-  Code's `coding` and `code_briefs` sections, so a port to a `dev` without Code
-  rewrites it.
-- `eb1f894eb` (*copy*): a value a newer release accepts is left out and put back,
-  not refused.
-- `c18f31575`: a line inside a multi-line value is never read as a setting.
-- `79f991a33`: the boot moves no setting out of a file stamped above it.
-- `daf914855` (*copy*): a newer value comes back over the default a save renders
-  for it, and the registry's value domains become guards.
-- `b4d2af3ea` (*copy*): a newer coding vendor, cue screen, snapshot sign-in or
-  summaries grant is withheld instead of stopping the boot.
-- `715717e92` (*copy*): keys checked against each other are withheld and put
-  back together.
-- `6829615c5` (*copy*): a source with a kind this build refuses is withheld
-  whole, the other sources running.
-- `1c2863878` (*copy*): a withheld value counts as never chosen (narrow state,
-  section off, or a refusal by name).
-- `137b340b3`: a newer provider table marked primary stops the boot; its special
-  case is replaced by the record in `3e6c899de`.
-- `f2961839a` (*copy*): every lax reader's list is its guard's domain, so no
-  newer value is dropped unsaid, and the `:refuse` guard.
-- `3e6c899de` (*copy*): the record of what a newer key requires, written beside
-  the stamp and applied by an older engine.
-- `9c4bbdf29`: `released.json`, `scripts/release/settings_released.py` and the
-  `preflight` step that refuses an unrecorded generation; the port's release
-  pull request records generation 1 with it.
-- `c31c647aa`: `raises_memory_floor` in `rollback_target.json`, checked against
-  the code.
-- `a287f316a`: the opener scan finds `Sqlite3` under another alias and through
-  `apply/3`.
-- `47a72242e`: the rollback claim reads every store the code declares
-  (`FermixTestSupport.DeclaredStores`).
-- `d453e3404`: the device stores' schema copies hold each table's SQL, indexes
-  and triggers; write the copies again from `dev`'s own stores.
-- `e0cbf1005`: a test holds the registry to every section module's own key list.
-- `a8e747e83`: a section turned back on over a withheld value stays on.
-- `1d515a49b`: the writers that change a settings file in place stamp it.
-- `331cf830b`: the rule's text naming every refusal and the record (taken from
-  the head, as above).
-- `81f64bd90`: the record's entries are inline tables naming each table by
-  path, and the settings decoder reads an array of them; its changes under
-  `scripts/release/` are the rehearsal's and stay on Code's line.
-- `2011b67cf`: a recorded refusal this build cannot find in the file still
-  stops it.
-
-`68c516b31`, `482d524ef` and `e29cf12a5` are `coding.db`'s floor on Code's
-multi-version store and Code's own floors; they do not apply to `dev`'s store,
-and the port below replaces them. The rehearsal's driver, fixtures and
-`rollback_rehearsal_test.exs` stay on Code's line, with `a7cb6bad3` and
-`dff6bab4d`, which change them: the candidate's fixture reads Code's stores, and
-the first floor-aware release rehearses nothing. `f6718a870` (Code's run-time
-tables in `memory.db`'s copy) and `14de50814` (the management protocol's sentence
-about an engine from before Code) stay on Code's line too.
-
-**Three migration numbers are reserved.** The port gives each floor table the
-number it has on this branch, never `dev`'s next free one: `memory.db` 86
-(`dev` stops at 78; Code's home tables are 79 to 85), `coding.db` 19 (`dev`'s
-store is version 1; Code's ledger move is 2, and Code's other migrations are 3
-to 18 and 20) and `device/history.db` 3 (`dev` stops at 2, and takes no other 3
-meanwhile). Every store applies the migrations it has not run, whatever its
-highest number, so Code's 79 to 85 and 2 to 18 still run on a store that already
-holds 86 or 19.
-A port that took `dev`'s next number collides with Code's migration of that
-number: a store that recorded one never runs the other, and a `coding.db` floor
-table numbered 2 would make Code's floor 2 a migration the first floor-aware
-release knows, so it would open Code's moved ledger.
-
-**Settings generation 2 is Code's.** The port ships generation 1, and its
-release pull request records it. Code's line holds generation 2, its copy with
-`code_briefs` and `coding`. A `dev` release between the port and Code's merge
-that changes the registry takes the next number neither line uses, 3, and
-records it; Code's line then takes a number above every released one when it
-merges `dev`. Either way the frozen copy makes a clash fail
-`settings_generation_test.exs`, not a home.
-
-**Code the port adds, which nobody has written.** `dev`'s `Harness.MachineStore`
-keeps one schema version and opens any `coding.db`, and `dev`'s
-`Harness.Ledger.admit/2` writes a one-shot run into `memory.db`'s
-`harness_runs` without asking it. The port adds:
-
-- **`coding.db`'s floor.** A migration list (1, `dev`'s schema, and 19, the
-  `store_floor` table, both floor 0), `Harness.MachineStore.Sql.migration_floors/0`,
-  and the floor check before anything is written to the store, journal mode
-  included, in the store process and on each connection of its own: a
-  `coding.db` holding floor 2 is refused, `{:store_too_new, "coding.db", 2}`,
-  and left unchanged.
-- **No one-shot run while `coding.db` is refused.** Admission answers
-  `{:error, {:store_unavailable, refusal}}` with the store's refusal, and logs it
-  in `StoreFloor.sentence/1`'s words, before it writes anything.
-- **No one-shot run where `memory.db` holds Code's ledger fence.** A home
-  restored or moved to another computer arrives without the `coding.db` Code
-  moved its runs into, so that computer's store opens; the
-  `coding_ledger_fence` table in `memory.db` is the home's own mark that they
-  moved. Admission answers `{:error, :machine_ledger_required}` whenever that
-  table exists, in either phase: the inventory froze when the fence was
-  written, so a run admitted after it is lost on the way back even before the
-  import commits. M61's step 0 (`47a791637`, on this branch and not on `dev`)
-  had this check as `ensure_home_ledger/1` in `Memory.Repo`'s admission
-  transaction; Code's later steps removed it with the home ledger.
-
-**The test the port must pass** is the rehearsal's target step
-(`fixtures/coding_target.exs`) with the port as the target and Code as the
-candidate, before the port is tagged: in a scratch checkout of Code's branch,
-point `rollback_target.json` at the port's tag and source commit, and run the
-rehearsal by hand as above with the port's app engine as baseline and reader
-and Code's as candidate. The target's step must report `coding.db=refused:2`
-and print its refusal, and both forward starts must pass. It reads the floors
-with plain SQL and calls, beside what `dev` already has, only what the port
-provides (`MachineStore.open/1`, `path/1`, `start_link/1`, `Sql.migration_floors/0`;
-`ComputerHistory.Spool.open/1`, `path/1`, `migration_floors/0`;
-`Ledger.admit/2`; `Repo.insert_message/2`; `StoreFloor.sentence/1`). A target
-missing any one of the three pieces fails it: one that opens the moved ledger,
-one that refuses the store but admits the run, and one that admits the run on a
-computer whose store it opens while the fence stands.
-
-Then set `scripts/release/rollback_target.json` to say the candidate is the
-first floor-aware release (the release job checks that claim against the code)
-and cut the release as any other. Code's release names it as its rollback
-target.
+Making `fermix upgrade` ask `.previous` whether it reads the home before it
+restores it would help the releases after this one. It is the owner's decision
+and is not built.
 
 **`v0.22.1` cannot be made a safe target after the fact.** It is not
 floor-aware, it refuses three keys Code writes and one dictation writes, and it

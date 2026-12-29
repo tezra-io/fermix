@@ -1,5 +1,5 @@
 {
-  "first_floor_aware": false,
+  "first_floor_aware": null,
   "raises_memory_floor": null,
   "tag": null,
   "commit": null

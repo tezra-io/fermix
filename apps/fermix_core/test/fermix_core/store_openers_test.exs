@@ -81,14 +81,14 @@ defmodule FermixCore.StoreOpenersTest do
   end
 
   # The module that declares each floor-checked store's migrations and their
-  # floors, where the rollback claim reads every store (`DeclaredStores`).
+  # floors (`DeclaredStores`).
   @declared %{
     "coding.db" => FermixCore.Harness.MachineStore.Sql,
     "history.db" => FermixCore.ComputerHistory.Spool,
     "memory.db" => FermixCore.Memory.Repo
   }
 
-  test "every store an opener checks declares its floors where the rollback claim reads them" do
+  test "every store an opener checks declares its floors" do
     checked = for({_opener, {:floor, store, _check}} <- @openers, do: store) |> Enum.uniq()
 
     assert Enum.sort(checked) == @declared |> Map.keys() |> Enum.sort(),

@@ -15,7 +15,7 @@ from pathlib import Path
 import rollback_target
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
-NONE = {"first_floor_aware": False, "raises_memory_floor": None, "tag": None, "commit": None}
+NONE = {"first_floor_aware": None, "raises_memory_floor": None, "tag": None, "commit": None}
 OWN = {"version": "0.24.0", "floor": 90}
 
 
@@ -34,13 +34,15 @@ class RollbackTargetTest(unittest.TestCase):
         self.assertEqual(found, {"tag": "v0.23.0", "commit": COMMIT})
 
     def test_the_first_floor_aware_release_has_no_target(self):
-        self.assertEqual(self.target(first_floor_aware=True), rollback_target.FIRST)
+        said = self.target(first_floor_aware="0.23.0")
+        self.assertIn("0.23.0", said)
+        self.assertIn("first floor-aware release", said)
 
     # An older engine cannot start on a memory.db holding a floor it lacks, so a
     # release that raises one is its own floor: it names its version and that floor.
     def test_a_release_that_raises_a_memory_floor_has_no_target(self):
         said = self.target(raises_memory_floor=OWN)
-        self.assertNotEqual(said, rollback_target.FIRST)
+        self.assertNotIn("first floor-aware release", said)
         self.assertIn("0.24.0", said)
         self.assertIn("memory.db floor 90", said)
 
@@ -50,10 +52,10 @@ class RollbackTargetTest(unittest.TestCase):
 
     def test_a_target_beside_the_first_floor_aware_claim_is_refused(self):
         with self.assertRaisesRegex(ValueError, "first floor-aware"):
-            self.target(first_floor_aware=True, tag="v0.23.0", commit=COMMIT)
+            self.target(first_floor_aware="0.23.0", tag="v0.23.0", commit=COMMIT)
 
     def test_a_raised_memory_floor_beside_a_target_or_the_first_claim_is_refused(self):
-        for fields in ({"tag": "v0.23.0", "commit": COMMIT}, {"first_floor_aware": True}):
+        for fields in ({"tag": "v0.23.0", "commit": COMMIT}, {"first_floor_aware": "0.23.0"}):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "raises a memory.db floor"):
                 self.target(raises_memory_floor=OWN, **fields)
 
@@ -76,13 +78,14 @@ class RollbackTargetTest(unittest.TestCase):
             with self.subTest(tag=tag, commit=commit), self.assertRaises(ValueError):
                 self.target(tag=tag, commit=commit)
 
-    def test_first_floor_aware_is_true_or_false(self):
-        with self.assertRaisesRegex(ValueError, "true or false"):
-            self.target(first_floor_aware=None)
+    def test_the_first_floor_aware_claim_names_its_own_version(self):
+        for first in (True, False, "", "v0.23.0", "0.23", 1):
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, "its own version, or is null"):
+                self.target(first_floor_aware=first)
 
     def test_another_field_or_a_missing_one_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for fields in (dict(NONE, first_floor_aware=True, reader="v0.22.1"), {"first_floor_aware": True}):
+            for fields in (dict(NONE, first_floor_aware="0.23.0", reader="v0.22.1"), {"first_floor_aware": "0.23.0"}):
                 with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "nothing else"):
                     rollback_target.load(self.write(tmp, fields))
 
@@ -91,7 +94,7 @@ class RollbackTargetTest(unittest.TestCase):
     def test_the_script_prints_an_empty_line_and_a_notice_when_no_older_release_reads_the_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             for fields, notice in (
-                (dict(NONE, first_floor_aware=True), "first floor-aware"),
+                (dict(NONE, first_floor_aware="0.23.0"), "first floor-aware"),
                 (dict(NONE, raises_memory_floor=OWN), "memory.db floor 90"),
             ):
                 path = self.write(tmp, fields)

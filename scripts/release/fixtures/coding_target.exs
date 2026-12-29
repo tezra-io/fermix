@@ -1,6 +1,6 @@
-# This file runs only inside the rollback target, which may predate Code, so it
-# uses only what every floor-aware release has (docs/RELEASING.md, First
-# floor-aware release, names what that is).
+# This file runs only inside the rollback target, an older release, so it uses
+# only what every floor-aware release has (docs/RELEASING.md, First floor-aware
+# release, names what that is).
 defmodule Fermix.CodingTarget do
   @moduledoc """
   The rollback target's half of the packaged rollback rehearsal; the

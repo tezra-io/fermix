@@ -27,10 +27,9 @@ defmodule FermixCore.StoreSchemaTest do
   decided by hand against the home format (`readable_test.exs`), a decision
   that names the constraints an older engine's writes break. It also holds
   the two tables Code's ledger move makes at run time, not by a migration
-  (`coding_ledger_fence` and `coding_legacy_runs`): an engine from before the
-  move refuses a one-shot run while the fence table exists
-  (docs/RELEASING.md, First floor-aware release), so the test's store makes
-  them through the same freeze before its schema is read.
+  (`coding_ledger_fence` and `coding_legacy_runs`), which every later engine
+  reads as the move left them, so the test's store makes them through the same
+  freeze before its schema is read.
   """
 
   use ExUnit.Case, async: true

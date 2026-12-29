@@ -4,10 +4,7 @@ defmodule FermixTestSupport.DeclaredStores do
   migrations and the floor each adds (`migration_floors/0`, `StoreFloor`), as
   `Memory.Repo`, `Harness.MachineStore.Sql` and `ComputerHistory.Spool` do.
 
-  `rollback_target_test.exs` holds the rollback claim to every one of them,
-  and `store_openers_test.exs` holds every store an opener checks to one of
-  them, so a new store with floors is held to the claim without being named
-  there.
+  `store_openers_test.exs` holds every store an opener checks to one of them.
   """
 
   @doc "The modules, sorted."

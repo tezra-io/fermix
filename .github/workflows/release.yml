@@ -472,8 +472,8 @@ jobs:
   # older release reads their data: the first floor-aware release, and one that
   # raises a memory.db floor; any other file without a target fails here. Either
   # rehearses nothing, so its claim is checked against the code instead
-  # (rollback_target_test.exs: settings generation 1 and no store floor declared;
-  # or this build's own version and a memory.db floor its migrations declare).
+  # (rollback_target_test.exs: this build's own version, and for the second a
+  # memory.db floor its migrations declare).
   rollback-rehearsal:
     name: Rehearse rollback to the target release
     needs: sign-candidate

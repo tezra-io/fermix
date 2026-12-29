@@ -69,7 +69,7 @@ defmodule FermixCore.Setup.SettingsGeneration do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.SettingsRegistry
 
-  # 1: the first floor-aware release. 2: Code (M61) adds `code_briefs` to
+  # 1: the settings before Code, which no release stamped. 2: Code (M61) adds `code_briefs` to
   # `[fermix_core.harness]` and `coding` to `[fermix_core.computer]`. 3:
   # `keep_all` in `[fermix_core.trace_retention]` and
   # `window_planner` in `[fermix_core.computer_use]`. 4: `dictation_backend` in
