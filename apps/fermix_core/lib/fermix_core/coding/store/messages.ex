@@ -533,7 +533,7 @@ defmodule FermixCore.Coding.Store.Messages do
     with {:ok, [[0]]} <-
            DB.query_all(conn, "SELECT archived FROM coding_tasks WHERE task_id=?", [id]),
          {:ok, task} <- Pages.details(conn, s, id, now) do
-      if elsewhere?(task), do: {:error, :open_elsewhere}, else: {:ok, task}
+      if elsewhere?(task), do: {:error, {:open_elsewhere, task.agent}}, else: {:ok, task}
     else
       {:ok, _archived} -> {:error, :archived}
       {:error, :access_required} -> {:error, :folder_not_approved}

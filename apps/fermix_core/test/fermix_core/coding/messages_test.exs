@@ -135,7 +135,7 @@ defmodule FermixCore.Coding.MessagesTest do
     assert refused(ctx, r, ctx.boats, String.duplicate("a", 32_769)) == :message_too_long
     assert refused(ctx, r, ctx.boats, "  \n ") == :empty_message
     seen(ctx, "boats", in_dir(%{title: "Paint the boats", holder: "external", quiet: true}, ctx))
-    assert refused(ctx, r, ctx.boats) == :open_elsewhere
+    assert refused(ctx, r, ctx.boats) == {:open_elsewhere, "claude"}
 
     revision = open(ctx, ctx.ropes).revision
     filed = %{"task_id" => ctx.ropes, "expected_rev" => revision, "archived" => true}
@@ -402,7 +402,7 @@ defmodule FermixCore.Coding.MessagesTest do
       assert refused(ctx, ctx.reader, ctx.ropes) == :exchange_limit
       # By its title too, which no other session that asked here has.
       %{answered: true, message_id: answer} = send!(ctx, ctx.reader, "Count the apples", "It is.")
-      assert refused(ctx, ctx.reader, ctx.apples) == :open_elsewhere
+      assert refused(ctx, ctx.reader, ctx.apples) == {:open_elsewhere, "claude"}
 
       # One that never arrives ends there: no one waits to hear of it.
       assert {:ok, [%{kind: "answer", state: "returned"}]} =

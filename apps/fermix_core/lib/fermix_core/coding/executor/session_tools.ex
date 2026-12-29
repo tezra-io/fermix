@@ -154,10 +154,11 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     end
   end
 
-  # The app that has the session open may have closed it since that was last
-  # read, so the word that would refuse this is looked at once more.
+  # The app that has a Claude session open may have closed it since that was last
+  # read, so the word that would refuse this is looked at once more. Codex's locks
+  # are looked at every few seconds (`CodexWatch`).
   defp written(scope, op) do
-    with {:error, :open_elsewhere} = refused <- store(scope, op) do
+    with {:error, {:open_elsewhere, "claude"}} = refused <- store(scope, op) do
       case Shown.fresh([scope], [store: scope.store] ++ scope.opts) do
         :ok -> store(scope, op)
         {:error, _reason} -> refused
@@ -302,7 +303,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   defp refusal(_name, :archived), do: "Nothing was sent: that session is archived."
 
-  defp refusal(_name, :open_elsewhere),
+  defp refusal(_name, {:open_elsewhere, _agent}),
     do: "Nothing was sent: that session is open in another app, such as a terminal."
 
   defp refusal(_name, :message_too_long),

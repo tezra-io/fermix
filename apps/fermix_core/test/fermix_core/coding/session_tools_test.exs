@@ -161,6 +161,21 @@ defmodule FermixCore.Coding.SessionToolsTest do
       refute_received :listed
     end
 
+    # Codex's locks are looked at every few seconds, and Claude Code may not even
+    # be installed.
+    test "asks Claude Code nothing of a Codex session another app has open", ctx do
+      codex = %{ctx.source | vendor: "codex"}
+      catalog(ctx, {:activate, codex})
+      place = %{cwd: ctx.harbour, root: ctx.harbour, folder_id: "harbour"}
+      oars = %{title: "Shape the oars", agent: "codex", holder: "external"}
+      seen(%{ctx | source: codex}, "oars", Map.merge(place, oars))
+      test = self()
+      ctx = put_in(ctx.scope.opts[:claude_list], fn -> send(test, :listed) && {:ok, []} end)
+      assert {text, true} = write(ctx, "Shape the oars", "Are the oars done?")
+      assert text =~ "open in another app"
+      refute_received :listed
+    end
+
     test "says that a session at work takes it in, and what another waits for", ctx do
       r = running(ctx, ctx.boats)
       assert {text, false} = write(ctx, ctx.boats, "Is the hull done?")
