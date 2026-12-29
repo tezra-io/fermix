@@ -166,6 +166,15 @@ defmodule FermixCore.Coding.Protocol do
   @spec read?(String.t()) :: boolean()
   def read?(type) when is_binary(type), do: type == "coding_rule_preview" or type in @reads
 
+  @row_fields @contract
+              |> get_in(["$defs", "coding_row", "properties"])
+              |> Map.keys()
+              |> Enum.sort()
+
+  @doc "The fields a list row can have, as the contract names them."
+  @spec row_fields() :: [String.t(), ...]
+  def row_fields, do: @row_fields
+
   @coverage_reasons get_in(@contract, ["$defs", "coverage_reason", "enum"])
 
   @doc "Whether `reason` is one of the words for why a source's list is incomplete."

@@ -2492,8 +2492,10 @@ asked can have the `resync` before the reply or after it, and a
 `coding_changes` on its way meanwhile answers `stale_page`. `coding_forget` differs:
 it comes as that session's removal, and the cursor goes on. `stale_page` also
 answers a cursor more than 1,024 row changes old, the most the executor keeps,
-or one read before the computer's clock was set back. Read and withdrawal changes have their
-own durable notice cursor.
+one read before the computer's clock was set back, or one from an engine whose
+rows had other fields. An app that starts to read a field the engine sent
+before it drops its rows and cursors itself: nothing here knows what an app
+reads. Read and withdrawal changes have their own durable notice cursor.
 
 ### Owner turns and recovery
 

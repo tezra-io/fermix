@@ -223,10 +223,12 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
+  # Sealed to the fields a row has too: an app that kept rows from before one was
+  # added reads the list again, since no change would tell the rows it holds.
   defp change_key(s) do
     s
     |> Map.take([:home, :owner, :executor_id, :binding_revision, :actor, :generation])
-    |> Map.put(:scope, "row_changes")
+    |> Map.merge(%{scope: "row_changes", fields: Protocol.row_fields()})
     |> Protocol.digest()
   end
 

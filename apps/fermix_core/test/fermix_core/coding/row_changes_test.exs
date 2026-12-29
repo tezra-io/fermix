@@ -7,9 +7,11 @@ defmodule FermixCore.Coding.RowChangesTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
+  alias FermixCore.StoreSql
   alias FermixTestSupport.SafeRm
 
   # Earlier than any time SQLite's own clock gives a turn or a close here.
@@ -171,6 +173,14 @@ defmodule FermixCore.Coding.RowChangesTest do
     {:ok, conn} = Sqlite3.open(ctx.path, mode: :readwrite)
     :ok = Sqlite3.execute(conn, sql)
     :ok = Sqlite3.close(conn)
+  end
+
+  # The secret this store seals its cursors with.
+  defp secret(ctx) do
+    {:ok, conn} = Sqlite3.open(ctx.path, mode: :readonly)
+    {:ok, [[secret]]} = StoreSql.query_all(conn, "SELECT secret FROM coding_index", [])
+    :ok = Sqlite3.close(conn)
+    secret
   end
 
   # A chat run of an agent in the session's folder, which changed its settings.
@@ -591,6 +601,31 @@ defmodule FermixCore.Coding.RowChangesTest do
     # More than one page holds is a new list, never the same page again.
     one = {:catalog, {:changes, ctx.source, middle, 1}}
     assert {:error, :stale_page} = MachineStore.operation(one, server: ctx.store)
+  end
+
+  # The rows an app kept over an update that adds a field do not have it, and no
+  # change would tell it of a session nobody touches.
+  test "a cursor from before a row gained a field asks for the list again", ctx do
+    {_rows, cursor} = page(ctx)
+    raw = Base.url_decode64!(cursor, padding: false)
+    place = binary_part(raw, 0, byte_size(raw) - 32)
+    secret = secret(ctx)
+
+    sealed = fn fields ->
+      kept = [:home, :owner, :executor_id, :binding_revision, :actor, :generation]
+      reader = Map.take(ctx.source, kept)
+      key = Protocol.digest(Map.merge(reader, %{scope: "row_changes", fields: fields}))
+
+      Base.url_encode64(place <> :crypto.mac(:hmac, :sha256, secret, [key, place]),
+        padding: false
+      )
+    end
+
+    assert sealed.(Protocol.row_fields()) == cursor
+    assert "automated" in Protocol.row_fields()
+    before = {:changes, ctx.source, sealed.(Protocol.row_fields() -- ["automated"]), 50}
+    assert {:error, :stale_page} = operation(ctx, before)
+    assert {:ok, %{rows: []}} = operation(ctx, {:changes, ctx.source, cursor, 50})
   end
 
   test "a clock set back since the page was read", ctx do
