@@ -89,13 +89,18 @@ static int tree(struct observer *s, int parent, const char *name, const char *pa
     return closedir(dir) == 0 ? status : -1;
 }
 
+/* A session's file, or the one Claude Code keeps for a live process. */
+static int named(const char *name) {
+    const char *end = strrchr(name, '.');
+    return end && end != name && (!strcmp(end, ".jsonl") || !strcmp(end, ".json"));
+}
+
 static int notify(struct observer *s, const struct inotify_event *e) {
     if (e->mask & (IN_Q_OVERFLOW | IN_IGNORED | IN_MOVE_SELF | IN_DELETE_SELF | IN_ISDIR))
         return REBUILD;
     if (e->wd < 0 || e->wd > MAX_DIRS || !s->paths[e->wd]) return REBUILD;
     if (!e->len) return WAIT;
-    size_t n = strlen(e->name);
-    if (n <= 6 || strcmp(e->name + n - 6, ".jsonl")) return WAIT;
+    if (!named(e->name)) return WAIT;
     char path[PATH_MAX];
     if (join(path, s->paths[e->wd], e->name) < 0) return REBUILD;
     return puts(path) == EOF ? FAILED : WAIT;
