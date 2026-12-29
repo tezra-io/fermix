@@ -331,8 +331,9 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     reference = "linux_app" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
 
     panes =
-      ~w(Providers Personality Memory Channels Integrations Cues Voice Meetings Computer) ++
-        ~w(Code Search Images Secrets Sandbox Permissions Updates)
+      ~w(Providers Personality Memory Channels Integrations Cues Voice) ++
+        ["Phone calls" | ~w(Meetings Computer Code Search Images Browser)] ++
+        ["Always On", "This computer" | ~w(Secrets Sandbox Permissions Updates)]
 
     assert reference =~ Enum.join(panes, ", "),
            "linux_app reference does not list the app's panes in order"

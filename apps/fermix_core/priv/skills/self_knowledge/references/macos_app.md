@@ -21,6 +21,7 @@ The first provider connected becomes primary; Settings > Providers > the provide
 | **Run in the background** | Home; Daemon menu > **Enable Background Service** / **Disable Background Service** | Turns the service on or off. Off means Fermix answers nobody. |
 | **Open at login** | Home | Opens the window at login; the service runs either way. |
 | **Show Fermix in the menu bar** | Home | The menu bar item carries **Restart Fermix…**, **Check for Updates…** and the service switch. |
+| **Code** | Sidebar, where the app shows it | The owner's own Codex and Claude Code sessions (the `code_sessions` reference). |
 | **Restart Fermix…** | Daemon menu, menu bar item | Shows what waits to apply, then **Restart now** or **Restart when idle**. |
 | **Doctor** | Sidebar; View > **Run Local Checks**, **Run Network Checks…** | Checks answered by the running daemon; network checks probe providers and channels for real. |
 | **Export Support Bundle…** | File menu | A diagnostics file for a bug report. |
