@@ -201,6 +201,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A Claude Code session from a terminal with telemetry off keeps it off in
+  Fermix.** Turns, forks, renames and recaps of such a session, as VS Code's
+  terminals start them when VS Code sends no telemetry, now send none either.
+  They also read the provider's prompt cache, where a long session was paid
+  for in full each time it moved to Fermix or gave a recap. Going back to the
+  terminal reads the cache as well.
 - **A scheduled job that waits its turn is no longer skipped.** Fermix runs
   four scheduled jobs at once and the rest wait. A repeating job that waited
   more than an hour was treated as missed: it was skipped to its next time with

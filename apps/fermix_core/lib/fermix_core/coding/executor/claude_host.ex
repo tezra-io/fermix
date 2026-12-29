@@ -2,12 +2,15 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   @moduledoc """
   Ask Claude Code which account model choices and native mode apply on
   the executor, name a session in Claude Code itself, and ask a copy of one
-  a side question. None of them sends a user message.
+  a side question. None of them sends a user message. What it starts on a
+  session, a turn's launch too, runs that session as it last ran, with telemetry
+  off where the owner had it off (`ClaudeFlags`).
   """
   require Logger
 
   alias FermixCoding.Claude
   alias FermixCoding.Driver
+  alias FermixCore.Coding.Executor.ClaudeFlags
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.SessionNote
@@ -75,7 +78,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     worker = Keyword.get(opts, :worker, WorkerManager)
 
     with :ok <- unworked(task, exe, opts),
-         {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--resume", id], opts),
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--resume", id], kept(task, opts)),
          session = %{
            spec
            | cwd: cwd,
@@ -118,14 +121,14 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   `answer_ms`: one that has not come by then is `:recap_timeout`.
   """
   @spec aside(map(), Path.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  def aside(%{native_id: id, cwd: cwd}, exe, question, opts)
+  def aside(%{native_id: id, cwd: cwd} = session, exe, question, opts)
       when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_binary(question) and
              is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
     wait = Keyword.fetch!(opts, :answer_ms)
     argv = @copy ++ ["--resume", id, "--settings", Jason.encode!(@copied)]
 
-    with {:ok, spec} <- Native.setup("claude", exe, argv, opts),
+    with {:ok, spec} <- Native.setup("claude", exe, argv, kept(session, opts)),
          limits = %{max_output_bytes: 8_388_608, timeout_ms: wait + 3 * @reply_ms + 5_000},
          session = Map.merge(spec, Map.merge(limits, %{cwd: cwd, mode: "account"})),
          {:ok, stream} <- WorkerManager.start(session, worker) do
@@ -449,7 +452,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--settings", settings(selected[:ultracode])) ++
         flag("--append-system-prompt", SessionNote.claude(opts))
 
-    with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
+    with {:ok, cli} <- Native.plan("claude", host.binary, args, kept(task, opts)) do
       attrs =
         Map.merge(selected, %{
           driver: "claude",
@@ -461,6 +464,27 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         })
 
       {:ok, Native.spec(cli, attrs)}
+    end
+  end
+
+  # A session's own choice on telemetry, or its source's for a fork. One that
+  # does not tell runs as a new one does.
+  defp kept(%{native_id: nil, fork_of: source} = task, opts) when is_binary(source),
+    do: kept(%{task | native_id: source}, opts)
+
+  defp kept(%{native_id: nil}, opts), do: opts
+
+  defp kept(session, opts) do
+    case ClaudeFlags.last(session, opts) do
+      {:ok, :off} ->
+        Keyword.put(opts, :telemetry, false)
+
+      {:ok, :on} ->
+        opts
+
+      {:error, reason} ->
+        Logger.info("Code cannot tell whether a session ran with telemetry off: #{reason}")
+        opts
     end
   end
 

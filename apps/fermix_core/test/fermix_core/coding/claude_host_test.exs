@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.ClaudeRequests
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -33,6 +35,37 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     {argv, id} = plan(%{native_id: nil, cwd: "/work"})
     assert ["--session-id", ^id | rest] = argv
     refute "--resume" in rest
+  end
+
+  # Whether telemetry is sent is the owner's choice, and the provider keeps what
+  # it holds of a session only for the way that session ran (`ClaudeFlags`).
+  test "a session whose owner keeps telemetry off is run without it, and a fork of it" do
+    host = SafeRm.make_tmp_dir!("claude-host-flags")
+    on_exit(fn -> SafeRm.rm_rf!(host) end)
+    {:ok, host} = PathPolicy.resolve_links(host)
+    id = "5a1d2c3b-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
+    file = Path.join([host, "projects", "work", id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(file))
+    opened = %{type: "user", sessionId: id, cwd: host, message: %{content: "Count"}}
+    opts = [home: host, path: "/bin:/usr/bin", user: "fixture", claude_config_dir: host]
+    resumed = %{native_id: id, cwd: host}
+    forked = %{native_id: nil, fork_of: id, cwd: host}
+
+    telemetry = fn task ->
+      assert {:ok, %{env: env}} = ClaudeHost.plan(task, @host, @selected, opts)
+      env["DISABLE_TELEMETRY"]
+    end
+
+    ClaudeRequests.append!(file, [opened])
+    for task <- [resumed, forked], do: assert(telemetry.(task) == nil)
+
+    for {flags, said} <- [off: "1", on: nil], task <- [resumed, forked] do
+      ClaudeRequests.append!(file, ClaudeRequests.rows(flags))
+      assert telemetry.(task) == said
+    end
+
+    ClaudeRequests.append!(file, ClaudeRequests.rows(:off))
+    assert telemetry.(%{native_id: nil, cwd: host}) == nil
   end
 
   test "a running session takes a steer" do

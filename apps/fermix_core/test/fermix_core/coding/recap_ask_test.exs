@@ -30,6 +30,7 @@ defmodule FermixCore.Coding.RecapAskTest do
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.ClaudeRequests
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -94,6 +95,7 @@ defmodule FermixCore.Coding.RecapAskTest do
     set -eu
     if [ "$1" = agents ]; then cat "$HOME/owners"; exit 0; fi
     printf '%s\n' "$PWD" "$@" > "$HOME/launch"
+    printf '%s' "${DISABLE_TELEMETRY-}" > "$HOME/telemetry-off"
     used="$HOME/used-before"
     while IFS= read -r line; do
       printf '%s\n' "$line" >> "$HOME/heard"
@@ -258,6 +260,23 @@ defmodule FermixCore.Coding.RecapAskTest do
     assert [%{"question" => question}] = heard(c, "side_question")
     assert question == RecapQuestion.ask(nil)
     refute File.read!(Path.join(c.host, "heard")) =~ ~s("type":"user")
+  end
+
+  # Asked the other way, the provider would hold nothing of a long session but
+  # its instructions, and the owner's choice would not be kept (`ClaudeFlags`).
+  test "a copy runs with telemetry off exactly where its session did", c do
+    path = transcript(c, "end_turn")
+    off? = fn -> File.read!(Path.join(c.host, "telemetry-off")) end
+
+    for {rows, said} <- [
+          {[], ""},
+          {ClaudeRequests.rows(:off), "1"},
+          {ClaudeRequests.rows(:on), ""}
+        ] do
+      ClaudeRequests.append!(path, rows)
+      assert {:ok, %{text: @said}} = ask(c, job(c, "claude", %{source_path: path}))
+      assert off?.() == said
+    end
   end
 
   # A tool its model tried, a plan's limit, a sign-in that ended: Claude Code

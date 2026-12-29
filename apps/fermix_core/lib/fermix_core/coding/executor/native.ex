@@ -9,6 +9,10 @@ defmodule FermixCore.Coding.Executor.Native do
   alias FermixCore.Harness.Env
   alias FermixCore.Harness.Identity
 
+  @doc """
+  The CLI's start: its program, arguments and whole environment. `telemetry:
+  false` turns Claude Code's telemetry off for it, and its feature flags with it.
+  """
   @spec plan(String.t(), String.t(), [String.t()], keyword()) ::
           {:ok, Env.built()} | {:error, term()}
   def plan(vendor, executable, args, opts)
@@ -18,12 +22,12 @@ defmodule FermixCore.Coding.Executor.Native do
     path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH") end)
     user = Keyword.get_lazy(opts, :user, &Identity.username/0)
 
-    Env.build(executable, args, Identity.vendor_config_env(vendor, opts),
-      home: home,
-      path: path,
-      user: user
-    )
+    env = vendor |> Identity.vendor_config_env(opts) |> Map.merge(telemetry(opts))
+    Env.build(executable, args, env, home: home, path: path, user: user)
   end
+
+  defp telemetry(opts),
+    do: if(opts[:telemetry] == false, do: %{"DISABLE_TELEMETRY" => "1"}, else: %{})
 
   @spec spec(Env.built(), map()) :: map()
   def spec(%{executable: executable, args: argv, env: env}, options) when is_map(options) do

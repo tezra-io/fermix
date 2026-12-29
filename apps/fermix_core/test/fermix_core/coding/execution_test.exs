@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CatalogStub
+  alias FermixTestSupport.ClaudeRequests
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.LaunchRecord
@@ -1252,6 +1253,32 @@ defmodule FermixCore.Coding.ExecutionTest do
     launches = LaunchRecord.launches(log)
     assert Enum.any?(launches, &(&1.args =~ "--replay-user-messages"))
     assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
+  end
+
+  # A terminal's turn is in the session's file and not in the process Fermix
+  # keeps, so the next Send loads the session afresh and asks the file again.
+  test "a session that goes between a terminal and Fermix runs each time as it last ran", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil)
+    file = Path.join([ctx.opts[:home], "projects", "work", @claude_id <> ".jsonl"])
+    log = Path.join(ctx.opts[:home], "launches")
+    LaunchRecord.install!(Path.join(ctx.opts[:home], "claude"), log)
+    resumed = fn -> for l <- LaunchRecord.launches(log), l.args =~ "--resume", do: l end
+
+    for {flags, said} <- [off: "1", on: nil, off: "1"], reduce: [] do
+      before ->
+        turn = %{type: "user", uuid: Protocol.id(), sessionId: @claude_id, cwd: ctx.project}
+        asked = Map.put(turn, :message, %{content: "asked"})
+        ClaudeRequests.append!(file, [asked | ClaudeRequests.rows(flags)])
+
+        assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue"})
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        ClaudeRequests.append!(file, ClaudeRequests.rows(flags, "sdk"))
+
+        launches = resumed.()
+        assert [%{env: env}] = launches -- before
+        assert env["DISABLE_TELEMETRY"] == said
+        launches
+    end
   end
 
   test "a turn runs with what the owner chose, whatever the terminal ran the session with", ctx do

@@ -17,6 +17,7 @@ defmodule FermixCore.Coding.RenameTest do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.ClaudeRequests
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.SafeRm
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
@@ -138,6 +139,7 @@ defmodule FermixCore.Coding.RenameTest do
       exit 0
     fi
     printf '%s\n' "$*" >> "$HOME/launches"
+    printf '%s' "${DISABLE_TELEMETRY-}" > "$HOME/telemetry-off"
     IFS= read -r init
     printf '%s\n' "$init" >> "$HOME/frames"
     req=$(printf '%s' "$init" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
@@ -270,6 +272,17 @@ defmodule FermixCore.Coding.RenameTest do
     refute launch =~ "--no-session-persistence"
     refute launch =~ "--replay-user-messages"
     assert %{"title" => "Apple count"} = detail(ctx, id)
+  end
+
+  test "a Claude session that ran with telemetry off is renamed with it off", ctx do
+    id = listed(ctx, "claude", @session)
+    file = Path.join([ctx.host, ".claude", "projects", "work", @session <> ".jsonl"])
+
+    for {flags, title, said} <- [{:off, "Pear count", "1"}, {:on, "Plum count", ""}] do
+      ClaudeRequests.append!(file, ClaudeRequests.rows(flags))
+      assert {:ok, _} = rename(ctx, id, title)
+      assert File.read!(Path.join(ctx.host, "telemetry-off")) == said
+    end
   end
 
   test "a Codex rename names the thread by its own ID, with the title", ctx do

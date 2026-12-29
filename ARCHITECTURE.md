@@ -1852,7 +1852,14 @@ seen to end is kept (`coding_threads.rested_at`), since its last write is read
 after it and is no sign of work. What another app runs a session with is read
 from the end of the session's own file (`Executor.ObservedPolicy`): an app shows
 it, and until Fermix first runs the session it is the permission selected there,
-where Code offers it (`Executor.Options`). At the limit the begin's
+where Code offers it (`Executor.Options`). That file also says whether Claude Code
+last ran the session without its feature flags, as it does where the owner turned
+telemetry off, which VS Code's terminals do when VS Code sends none
+(`Executor.ClaudeFlags`). A turn, a fork, a rename and a recap's copy start with
+`DISABLE_TELEMETRY` where it did, and only there (`Native.plan/4`): that keeps the
+owner's choice, and what the provider still holds of the session, which it reads
+only for tools described the same way. A file that does not say starts as a new
+session does. At the limit the begin's
 transaction rolls back and, in the same store call,
 `Admission.displacing/2` marks the longest-idle session `releasing`, still
 counted; `MachineStore` sends `{:unload, generation}` to the owner it
