@@ -260,16 +260,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   into the transcript, so everything was in it twice and the summary read it
   twice. The transcript now keeps the pieces, with who said each. Transcripts
   already written stay as they are.
-- **A home can go back to an older Fermix and come forward again without
-  losing a setting.** Every save now stamps `config.toml` and `machine.toml`
-  with a settings generation (`[fermix_core.settings]`). An older Fermix that
-  starts on a home a newer one saved runs without the settings it does not
-  know, names them once in the log and writes them back unchanged when it
-  saves, where it used to refuse to start on the first key it did not know.
+- **From this release on, a home can go back to an older Fermix, though not to
+  one before this, and come forward again without losing a setting.** Every save
+  now stamps `config.toml` and `machine.toml` with a settings generation
+  (`[fermix_core.settings]`). An older Fermix that starts on a home a newer one
+  saved runs without the settings it does not know, names them once in the log
+  and writes them back unchanged when it saves, where it used to refuse to start
+  on the first key it did not know.
   `memory.db` and `device/coding.db` now record the oldest migration a reader
   must have, and an engine without it refuses the store by name and changes
-  nothing in it. This is the first floor-aware release: rolling back below it
-  is not supported.
+  nothing in it.
 - **A home this release has run on cannot go back to an older one.** Code moves
   the one-shot runs into the machine ledger in `device/coding.db` (floor 2),
   which older releases cannot read, and writes settings that `v0.22.1` and older

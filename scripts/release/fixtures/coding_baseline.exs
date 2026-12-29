@@ -1,5 +1,5 @@
-# This file runs only inside the rollback target, which may predate Code, so it
-# uses only what every floor-aware release has.
+# This file runs only inside the rollback target, an older release, so it uses
+# only what every floor-aware release has.
 [_, "seed"] = System.argv()
 alias Exqlite.Sqlite3
 alias FermixCore.ComputerHistory.Spool

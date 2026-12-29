@@ -198,9 +198,7 @@ generation and store floors its data satisfy, and to no older one.
   with plain SQL, never through the target's own store code, and requires the
   target to open each store exactly when it knows every floor in it and to refuse
   it by the lowest floor it does not know otherwise. While it refuses `coding.db`
-  it must refuse a one-shot run with that store's refusal; a target from before
-  Code's ledger move must also refuse one on a computer whose `coding.db` it can
-  open, because `memory.db` holds Code's ledger fence. The target's step reads
+  it must refuse a one-shot run with that store's refusal. The target's step reads
   `memory.db`'s floors first; a target that refuses it starts nothing, writes
   nothing and saves nothing, which in the release job stops the rehearsal with
   the answer that the candidate is its own rollback floor. Otherwise it writes a
@@ -211,8 +209,9 @@ generation and store floors its data satisfy, and to no older one.
   rehearsal refuses a stamp that went down, a floor a store lost, any of those
   three the target did not write back, and any change to the coding records. A
   target file that names no release fails the run, unless it says the candidate
-  is the first floor-aware release (`first_floor_aware`: its own version), since
-  no engine released before it checks a floor, or that it raises a `memory.db`
+  is the first floor-aware release (`first_floor_aware`: its own version, with no
+  other release after `v0.22.1`), since no engine released before it checks a
+  floor, or that it raises a `memory.db`
   floor (`raises_memory_floor`: its own version and that floor), since an older
   engine cannot start on that home and the release is its own rollback floor. The
   job checks either claim against the code instead of rehearsing
@@ -267,8 +266,12 @@ A home it has run on cannot go back to an older release.
 **In its release pull request**, set `first_floor_aware` in
 `scripts/release/rollback_target.json` to its version (`"0.0.0"`, without the
 `v`). The release job holds that to the build's own version and rehearses
-nothing. The next release fails there until it names this one as its target, by
-tag and source commit, and sets `first_floor_aware` back to `null`. From then on
+nothing. The job also refuses the claim once the changelog names a release between
+`v0.22.1`, the last that checks no floor, and this one; if one that checks none
+either goes out first, `@last_before_floors` in `rollback_target_test.exs` moves to
+it. So the next release fails
+there until it names this one as its target, by tag and source commit, and sets
+`first_floor_aware` back to `null`. From then on
 the rehearsal's target step (`fixtures/coding_target.exs`) runs inside a
 published engine, so every later release keeps what that step calls:
 `MachineStore.open/1`, `path/1`, `start_link/1` and `Sql.migration_floors/0`;

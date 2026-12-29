@@ -11,9 +11,7 @@ defmodule Fermix.CodingTarget do
   every floor, and otherwise refuse it by the lowest floor it does not know.
   memory.db comes first: a target that refuses it does not start, so it opens
   no other store, writes nothing and saves nothing. While it cannot read the
-  coding ledger it must refuse a one-shot run: on this computer because its
-  coding store is refused, and on a computer whose coding store it can open
-  because memory.db holds Code's ledger fence. Then it writes a message the
+  coding ledger it must refuse a one-shot run. Then it writes a message the
   candidate reads back, and saves a setting.
   """
   alias Exqlite.Sqlite3
@@ -22,10 +20,6 @@ defmodule Fermix.CodingTarget do
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.StoreFloor
-
-  # Code's ledger move: one-shot runs live in coding.db from this migration on,
-  # and memory.db keeps a frozen copy under its ledger fence.
-  @ledger_move 2
 
   @spec main :: :ok
   def main do
@@ -51,7 +45,7 @@ defmodule Fermix.CodingTarget do
         by_floors("history.db", Spool.path(home), known(Spool, "history.db"), &Spool.open/1)
 
       coding = by_floors("coding.db", MachineStore.path(home), coding_known, &MachineStore.open/1)
-      one_shot = one_shot(home, repo, coding, @ledger_move in coding_known)
+      one_shot = one_shot(home, repo, coding)
       write_message(repo)
       save(config)
       stores = [{"memory.db", :opened}, {"coding.db", coding}, {"history.db", history}]
@@ -153,11 +147,10 @@ defmodule Fermix.CodingTarget do
   end
 
   # A target that opens this computer's coding store runs from the ledger in
-  # it; one that refuses it must refuse every one-shot run here, and, if it
-  # predates the ledger move, on a computer whose coding store it can open too.
-  defp one_shot(_home, _repo, :opened, _moved?), do: nil
+  # it; one that refuses it must refuse every one-shot run here.
+  defp one_shot(_home, _repo, :opened), do: nil
 
-  defp one_shot(home, repo, {:refused, floor}, knows_ledger_move?) do
+  defp one_shot(home, repo, {:refused, floor}) do
     refusal = {:store_too_new, "coding.db", floor}
 
     case admit(MachineStore.path(home), home, repo) do
@@ -168,18 +161,10 @@ defmodule Fermix.CodingTarget do
         raise "the rollback target refused coding.db and answered a one-shot run #{said(answer)}"
     end
 
-    unless knows_ledger_move?, do: fenced(admit(elsewhere(home), home, repo))
     refusal("coding.db", floor)
   end
 
   defp refusal(store, floor), do: StoreFloor.sentence({:store_too_new, store, floor})
-
-  defp fenced({:error, :machine_ledger_required}), do: :ok
-
-  defp fenced(answer) do
-    raise "the rollback target answered a one-shot run #{said(answer)} on a computer whose " <>
-            "coding.db it opened, while memory.db holds Code's ledger fence"
-  end
 
   defp said({:ok, %{id: id}}), do: "by admitting it as #{id}"
   defp said(answer), do: inspect(answer)
@@ -210,10 +195,6 @@ defmodule Fermix.CodingTarget do
       :ok = GenServer.stop(store)
     end
   end
-
-  # Another computer's coding store, made fresh beside this home: the home
-  # arrived there without the one Code moved the ledger into.
-  defp elsewhere(home), do: Path.join([Path.dirname(home), "elsewhere", "device", "coding.db"])
 
   defp write_message(repo) do
     {:ok, _} =

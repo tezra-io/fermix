@@ -55,7 +55,7 @@ UNKNOWN_FLOOR = 9001
 # Each store's file in a home, in the order the target reports them.
 STORES = {"memory.db": "memory.db", "coding.db": "device/coding.db", "history.db": "device/history.db"}
 OUTCOME = r"(opened|refused:\d+)"
-# The seed and the rollback run on the target, which may predate Code.
+# The seed and the rollback run on the target, an older release.
 FIXTURES = {"seed": "coding_baseline.exs", "rollback": "coding_target.exs"}
 EVAL = """
 [path,_stage]=System.argv()
@@ -169,8 +169,8 @@ def packaged(path: Path) -> Engine:
 
 
 def receipt(stage: str, output: str, commit: str = COMMIT) -> tuple[str, ...]:
-    # The target may predate Code: it reports its build and what it did with each store, in
-    # STORES' order; one that refused memory.db started nothing else, and reports it alone.
+    # The target reports its build and what it did with each store, in STORES' order; one
+    # that refused memory.db started nothing else, and reports it alone.
     stores = rf"memory\.db={OUTCOME}(?: coding\.db={OUTCOME} history\.db={OUTCOME})?"
     rest = stores if stage == "rollback" else r"(\S+) (\S+)"
     matches = re.findall(rf"^verified-{stage} ({commit}) {rest}$", output, re.M)
