@@ -689,6 +689,29 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, %{"entries" => []}} = Service.call(scope, request(scope, "coding_inbox"))
   end
 
+  # A run that failed to sign in marks its harness (`Harness.SignIn`), and with no
+  # sign-in file to watch only a run or a check that worked takes the mark away.
+  test "a check that finds a working login takes the harness's sign-out mark away", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+
+    for vendor <- ~w(codex claude) do
+      mark = %{
+        marked_at: ~U[2026-12-01 09:00:00Z],
+        run_id: "run-" <> vendor,
+        sign_in_file: nil,
+        file_stat: nil
+      }
+
+      assert :ok = MachineStore.put_mark(vendor, mark, server: ctx.store)
+      assert {:ok, _} = Service.call(scope, request(scope, "coding_check", %{"agent" => vendor}))
+    end
+
+    # Codex answered with a login that works. Claude Code is not there to answer.
+    assert {:ok, marks} = MachineStore.marks(server: ctx.store)
+    assert Map.keys(marks) == ["claude"]
+  end
+
   test "one known deadline creates one advisory and a verified recovery removes it", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)

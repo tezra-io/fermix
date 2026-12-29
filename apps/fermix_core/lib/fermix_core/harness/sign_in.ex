@@ -12,11 +12,12 @@ defmodule FermixCore.Harness.SignIn do
   (`Harness.MachineStore`), with the stat of its sign-in file (size, mtime,
   inode; never its bytes).
 
-  A mark clears when a run of that agent completes here, when its sign-in
+  A mark clears when a run of that agent completes here, when a check of Code
+  asked the agent and found it signed in (`checked/2`), when its sign-in
   file changed since the mark (it appeared, vanished or was rewritten: the
   owner signed in again), or on the owner's word (`coding_agents.check`). An
   agent with no file Fermix reads (Claude Code on a Mac, in the Keychain)
-  keeps its mark until one of the other two. Every reader applies the same
+  keeps its mark until one of the other three. Every reader applies the same
   rule (`marks/1` leaves out a mark whose file changed), so doctor, the setup
   page and `setup.detect` agree before the store has deleted it; the Manager
   deletes such marks when it starts (`check_all/1`).
@@ -164,6 +165,14 @@ defmodule FermixCore.Harness.SignIn do
   end
 
   def record_outcome(row, opts) when is_map(row) and is_list(opts), do: :ok
+
+  @doc """
+  After Code asked `vendor` itself and it is signed in (`Coding.Executor`): its
+  mark is deleted. A store that cannot keep it is logged, never raised.
+  """
+  @spec checked(String.t(), keyword()) :: :ok
+  def checked(vendor, opts) when vendor in @vendors and is_list(opts),
+    do: unmark(vendor, "cleared", opts)
 
   @doc """
   Deletes every mark whose sign-in file changed since it was marked (the

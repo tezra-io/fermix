@@ -29,6 +29,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.SignIn
 
   # Families of the contract's request types (`Protocol.types/0`), each
   # answered by one module; `Protocol.subset!/1` checks them as this module
@@ -453,7 +454,10 @@ defmodule FermixCore.Coding.Executor do
 
   # Code follows whatever account the CLI is signed in to; which one stays
   # on this computer, for its sign-in alerts (`Store.LoginStatus`).
-  defp record(scope, %{ready: true, account_id: _} = info), do: accept(scope, info)
+  defp record(scope, %{ready: true, account_id: _} = info) do
+    :ok = SignIn.checked(info.vendor, store: scope.store)
+    accept(scope, info)
+  end
 
   defp record(scope, info) do
     key = {scope.home, scope.owner, info.vendor}

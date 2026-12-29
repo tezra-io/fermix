@@ -213,6 +213,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A harness you signed in to again no longer reads signed out.** After a run
+  that failed to sign in, Settings and doctor went on saying signed out until
+  another run worked or you pressed **Check again**, also where Code had just
+  asked the harness and found it signed in. That check now settles it.
 - **A Claude Code session from a terminal with telemetry off keeps it off in
   Fermix.** Turns, forks, renames and recaps of such a session, as VS Code's
   terminals start them when VS Code sends no telemetry, now send none either.
