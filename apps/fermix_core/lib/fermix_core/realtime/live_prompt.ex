@@ -158,11 +158,12 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   # M119: what a task-engine voice is told, as one quiet item, when window
   # control starts and when it ends. Provisional, the owner's to word. No
-  # window's title or app: those stay in memory (`WindowControl`).
+  # window's title or app: those stay in memory (`WindowControl`). The start
+  # note names no kind of control, since windows differ (Finder's Get Info
+  # offers sections alone); a task's own reply says what the window allows.
   @window_control_on_note "Window control is on: the owner chose one window on their Mac. " <>
                             "While it is on, a task you hand over can only change that " <>
-                            "window's controls, turning its checkboxes on or off and opening " <>
-                            "or closing its sections. Anything else has to wait until window " <>
+                            "window's own controls. Anything else has to wait until window " <>
                             "control ends. Don't announce this change."
   @window_control_off_note "Window control is off, and tasks you hand over run as before. " <>
                              "If the owner asks why it ended: "

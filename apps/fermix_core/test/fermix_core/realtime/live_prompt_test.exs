@@ -612,6 +612,17 @@ defmodule FermixCore.Realtime.LivePromptTest do
     end
   end
 
+  describe "window_control_note/1" do
+    test "the start note names no kind of control, since it is told for every window" do
+      # A Finder Get Info window offers sections alone: a note promising
+      # checkboxes had a live voice ask the owner which checkbox they meant.
+      note = LivePrompt.window_control_note(:on)
+
+      assert note =~ "can only change that window's own controls"
+      refute note =~ ~r/checkbox|section/i
+    end
+  end
+
   describe "sharing_rule/0 and no_picture_note/1" do
     # M87 Phase 2 and M117, after M41's rule for a screen: the voice sees
     # nothing, so it never implies it does, and hands off anything about the
