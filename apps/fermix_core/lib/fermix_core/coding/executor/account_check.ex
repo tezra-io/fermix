@@ -93,7 +93,7 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
     check = fn known ->
       with %{} = found <- asked(key, known ++ vendor_opts, opts),
-           :ok <- record.(found),
+           :ok <- if(counts?(key, marks, opts), do: record.(found), else: :ok),
            do: found
     end
 
@@ -102,6 +102,19 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
       else:
         GenServer.call(server(opts), {:shown, key, marks, check, told(scope, folder)}, :infinity)
   end
+
+  # One a newer answer overtook, or a turn that found the CLI signed out, says
+  # nothing of the sign-in now: recorded, it would move the sign-in alert.
+  defp counts?(_key, @none, _opts), do: true
+  defp counts?(key, marks, opts), do: GenServer.call(server(opts), {:counts, key, marks})
+
+  @doc """
+  Whether `account` is still the one the CLI of `key` was last found on, which
+  what the CLI just said of itself is kept under. True where nothing was found.
+  """
+  @spec holds?(key(), String.t() | nil, keyword()) :: boolean()
+  def holds?(key, account, opts) when is_key(key) and is_list(opts),
+    do: GenServer.call(server(opts), {:holds, key, account})
 
   # Whom a view's answer went to, as the frame that takes it back names it.
   defp told(%{home: home, owner: owner, executor_id: id, opts: opts}, folder) do
@@ -170,6 +183,12 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
       _unproven -> {:reply, {:ask, known(state, key, marks)}, state}
     end
   end
+
+  def handle_call({:counts, key, marks}, _from, state),
+    do: {:reply, counts?(state.last[key], marks), state}
+
+  def handle_call({:holds, key, account}, _from, state),
+    do: {:reply, is_nil(state.last[key]) or stands?(state.last[key], account), state}
 
   def handle_call({:checked, key, marks, found}, _from, state),
     do: {:reply, :ok, taken(state, key, marks, found)}

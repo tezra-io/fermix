@@ -465,6 +465,7 @@ defmodule FermixCore.Coding.AccountCheckTest do
   # says which answer is the newer one.
   test "a check that began before a newer answer does not take its place", ctx do
     assert %{account_id: "work"} = shown(ctx, @claude)
+    assert_received {:recorded, "work"}
     slow = held(ctx)
     assert %{account_id: "work"} = shown(slow, @claude)
     assert_receive {:checking, checker}
@@ -472,6 +473,8 @@ defmodule FermixCore.Coding.AccountCheckTest do
     set(ctx.answer, ready("home"))
     assert {:asked, %{account_id: "home"}} = current(ctx, @claude)
     ended(ctx, checker, {:answer, ready("work")})
+    # Recorded, it would move the sign-in alert back to that account.
+    refute_received {:recorded, _}
     # The view was given what no longer stands.
     assert_received {:coding_options, "lab", "claude", "folder"}
 
@@ -484,6 +487,7 @@ defmodule FermixCore.Coding.AccountCheckTest do
   # say ready.
   test "a forget during a check behind outlives it, and a view after it has its own", ctx do
     assert %{account_id: "work"} = shown(ctx, @claude)
+    assert_received {:recorded, "work"}
     slow = held(ctx)
     assert %{account_id: "work"} = shown(slow, @claude)
     assert_receive {:checking, before}
@@ -494,6 +498,8 @@ defmodule FermixCore.Coding.AccountCheckTest do
     ended(ctx, before, {:answer, ready("work")})
     assert_received {:coding_options, "lab", "claude", "folder"}
     assert under_way(ctx) == 1
+    # Recorded, it would withdraw the alert that turn raised.
+    refute_received {:recorded, _}
     ended(ctx, later, {:answer, not_ready(:signed_out)})
     assert %{state: :signed_out} = Task.await(view, 10_000)
 

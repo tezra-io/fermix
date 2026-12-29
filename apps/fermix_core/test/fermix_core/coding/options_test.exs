@@ -29,6 +29,7 @@ defmodule FermixCore.Coding.OptionsTest do
       active: active,
       store: store,
       agent_facts: agent_facts(),
+      account_check: account_check(),
       inspect_agent: &agent/2,
       check: check,
       profile_mark: fn _ -> :fixture end,

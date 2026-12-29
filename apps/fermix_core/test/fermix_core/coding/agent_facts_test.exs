@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.AgentFactsTest do
   # files of a throwaway machine, so each change is noticed as in use.
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
@@ -35,7 +36,12 @@ defmodule FermixCore.Coding.AgentFactsTest do
       home: "home",
       owner: "main",
       executor_id: "lab",
-      opts: [agent_facts: server, registry: registry, inspect_agent: inspect_agent]
+      opts: [
+        agent_facts: server,
+        account_check: start_supervised!({AccountCheck, name: nil}),
+        registry: registry,
+        inspect_agent: inspect_agent
+      ]
     }
 
     vendor = [
@@ -118,6 +124,33 @@ defmodule FermixCore.Coding.AgentFactsTest do
       refute_received {:read, _, _}
       say(ctx, {:ok, facts("alpha")})
     end
+  end
+
+  # A view goes by the account the CLI was last found on. When a check finds it
+  # on another before the CLI has answered, the answer may be that account's.
+  test "what the CLI says once it is on another account is not kept for the one before", ctx do
+    signed_in = fn account ->
+      found = %{vendor: "claude", ready: true, state: :ready, account_id: account}
+      opts = [check: fn _, _ -> found end] ++ ctx.scope.opts
+      assert ^found = AccountCheck.ask({"home", "main", "claude"}, ctx.vendor, opts)
+    end
+
+    slow = held(ctx)
+    asker = Task.async(fn -> current(slow, ctx.claude) end)
+    assert_receive {:read, reader, _task}
+    signed_in.("other@example.test")
+    send(reader, {:answer, {:ok, facts("beta")}})
+    # Whoever waited for it is answered all the same.
+    assert {:ok, %{models: [%{model: "beta"}]}} = Task.await(asker, 10_000)
+
+    signed_in.(ctx.claude.account_id)
+    # Back on the first account, its choices are asked for, and kept.
+    for _ <- 1..2 do
+      assert {:ok, %{models: [%{model: "alpha"}]}} = current(ctx, ctx.claude)
+    end
+
+    assert_received {:read, _, _}
+    refute_received {:read, _, _}
   end
 
   # One answer serves every session of its folder, so nothing of a session

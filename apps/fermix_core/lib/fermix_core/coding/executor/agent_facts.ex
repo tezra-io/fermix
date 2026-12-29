@@ -16,16 +16,18 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   asking.
 
   The process never waits for a CLI: each read is a task, one per key however
-  many ask, and only an answer is kept, never a failure. Answers live in memory
+  many ask, and only an answer is kept, never a failure, nor one read while the
+  CLI turned out to be signed in to another account. Answers live in memory
   alone, at most `@most` of them, the one asked for longest ago going first.
   A turn the CLI refused for what an answer said drops them (`forget/2`).
 
-  `opts` takes `:agent_facts` (this process), `:inspect_agent`
+  `opts` takes `:agent_facts` (this process), `:account_check`, `:inspect_agent`
   (`Provider.inspect_agent/2`) and `:profile_mark` (`Host.mark/2` of the program asked).
   """
   use GenServer
   require Logger
 
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
@@ -53,7 +55,14 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
     key = key(s, t, vendor_opts)
     inspect_agent = Keyword.get(opts, :inspect_agent, &Provider.inspect_agent/2)
     task = Map.take(t, [:agent, :folder_id, :root, :cwd, :cli_version])
-    read = fn -> inspect_agent.(task, vendor_opts) end
+
+    # A view goes by an account that is checked behind it (`AccountCheck.shown/4`),
+    # so whether the CLI answered for that one is known only after it answered.
+    read = fn ->
+      result = inspect_agent.(task, vendor_opts)
+      {result, AccountCheck.holds?(key.whose, key.account, opts)}
+    end
+
     GenServer.call(server(opts), {:current, key, read, opts[:registry]}, :infinity)
   end
 
@@ -147,7 +156,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
 
   def handle_info({:DOWN, ref, :process, _, reason}, state) when is_map_key(state.reads, ref) do
     Logger.warning("Coding harness facts were not read, their reader stopped: #{word(reason)}")
-    {:noreply, finished(state, ref, {:error, :operation_failed})}
+    {:noreply, finished(state, ref, {{:error, :operation_failed}, false})}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -174,10 +183,11 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
     put_in(state.reads[ref], %{read | waiting: [from | read.waiting]})
   end
 
-  defp finished(state, ref, result) do
+  defp finished(state, ref, {result, keep?}) do
     {read, reads} = Map.pop(state.reads, ref)
     Enum.each(read.waiting, &GenServer.reply(&1, result))
-    settled(%{state | reads: reads}, read, result)
+    state = %{state | reads: reads}
+    if keep?, do: settled(state, read, result), else: state
   end
 
   # Forgotten while it was read, so it may be what the CLI just refused.

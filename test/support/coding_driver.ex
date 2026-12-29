@@ -1,6 +1,7 @@
 defmodule FermixTestSupport.CodingDriver do
   @moduledoc "Disposable execution computer with a real worker and a deterministic native event stream."
   import ExUnit.Callbacks, only: [start_supervised!: 1]
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.WorkerManager
@@ -33,6 +34,8 @@ defmodule FermixTestSupport.CodingDriver do
       Keyword.get_lazy(given, :worker, fn -> start_supervised!({WorkerManager, name: nil}) end)
 
     agent_facts = start_supervised!({AgentFacts, name: nil})
+    # Under an ID of its own: a test can start another, with a check of its own.
+    account = Supervisor.child_spec({AccountCheck, name: nil}, id: :driver_account_check)
 
     [
       registry: registry,
@@ -40,6 +43,7 @@ defmodule FermixTestSupport.CodingDriver do
       tails: tails,
       worker: worker,
       agent_facts: agent_facts,
+      account_check: start_supervised!(account),
       prepare: &prepare/3,
       # No file holds the sign-in, so no check's answer is kept and none
       # reads the profile of the machine the test runs on.

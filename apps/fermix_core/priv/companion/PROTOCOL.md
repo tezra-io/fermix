@@ -2946,7 +2946,8 @@ read of the options goes by that account at once and has it checked behind
 the answer; with none kept, as after Fermix starts or the program changes, the
 read waits for the check. A Send and a `coding_permission` always wait for a
 check of their own, except where Codex's sign-in file shows that nothing
-changed.
+changed. A check behind a read that could not finish changes nothing and tells
+nobody, so a Send can be refused where the menu showed its choices.
 When the agent then says something else, or the check behind a read finds
 another account or none, `coding_options_changed` names the `executor_id`, the
 `agent` and the `folder_id`: read `coding_options` again for that agent in that
