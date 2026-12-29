@@ -15,7 +15,10 @@ defmodule FermixTestSupport.TerminalSession do
   alias FermixTestSupport.SafeRm
 
   @id "7b0c2f1a-3d44-4e19-9a52-5c8e1f60d2b7"
-  @prompt "c2b7e4a9-5f13-4d60-9b8e-71a0d6c3f245"
+  # The line that opened the turn, and the turn's ID: `prompt_id` in a request, `promptId`
+  # in the lines of its prompt and of its results.
+  @prompt "0e6d94b1-72ac-4f38-95d7-c18b3ea0f527"
+  @turn "c2b7e4a9-5f13-4d60-9b8e-71a0d6c3f245"
   @apps Path.expand("../../apps", __DIR__)
   @fixture Path.join(@apps, "fermix_coding/test/fixtures/claude_record_calls.jsonl")
   @external_resource @fixture
@@ -186,13 +189,13 @@ defmodule FermixTestSupport.TerminalSession do
   end
 
   @doc """
-  Has the holder hold a request of that session for the calling process, call `call` of
-  `tool` with `input`, and gives the ID of its card. The session's record is in the turn of
-  its one prompt, or in that of the prompt `ctx` has as `:prompt`. What Claude Code suggests
-  with the request is what `ctx` has as `:suggested`.
+  Has the holder hold a request of that session for the calling process, `name` for a call
+  of `tool` with `input`, and gives the ID of its card. The session's record is in the turn
+  of its one prompt, or in that of the prompt `ctx` has as `:prompt`. What Claude Code
+  suggests with the request is what `ctx` has as `:suggested`.
   """
   @spec ask!(map(), String.t(), String.t(), map()) :: String.t()
-  def ask!(ctx, call, tool \\ "Bash", input) when is_binary(call) and is_map(input) do
+  def ask!(ctx, name, tool \\ "Bash", input) when is_binary(name) and is_map(input) do
     on = [store: ctx.store, enabled?: fn -> true end]
     {:ok, session} = TerminalRequests.session("claude", ctx.native_id, on)
     place = %{dir: ctx.folder, home: "/home"}
@@ -200,9 +203,10 @@ defmodule FermixTestSupport.TerminalSession do
 
     {:ok, id} =
       TerminalRequests.hold(ctx.holder, %{
-        request_id: "request-" <> call,
+        request_id: "request-" <> name,
         session: session,
-        call: call,
+        tool: tool,
+        input: input,
         native_turn: Map.get(ctx, :prompt, @prompt),
         event: event,
         since: System.monotonic_time(:millisecond)
@@ -219,7 +223,7 @@ defmodule FermixTestSupport.TerminalSession do
       "transcript_path" => ctx.path,
       "cwd" => ctx.folder,
       "scratchpad_dir" => Path.join(ctx.folder, "scratchpad"),
-      "prompt_id" => "2f8290c2-48d1-4fbb-b33a-64dd086b188f",
+      "prompt_id" => @turn,
       "permission_mode" => "default",
       "effort" => %{"level" => "medium"},
       "model" => "claude-haiku-5-5",
@@ -279,14 +283,24 @@ defmodule FermixTestSupport.TerminalSession do
   @spec write!(map(), [String.t()] | String.t()) :: :ok
   def write!(ctx, lines), do: File.write!(ctx.path, lines, [:append, :raw])
 
-  @spec prompt(map(), String.t(), String.t()) :: String.t()
-  def prompt(ctx, uuid, words) do
-    line(ctx, %{
+  @doc """
+  The line of a prompt, which opens the turn of `request/3` as one typed in a terminal
+  does, but for what `said` has in place of that.
+  """
+  @spec prompt(map(), String.t(), String.t(), map()) :: String.t()
+  def prompt(ctx, uuid, words, said \\ %{}) do
+    typed = %{
       "type" => "user",
       "uuid" => uuid,
+      "promptId" => @turn,
+      "turnPromptId" => @turn,
+      "promptSource" => "typed",
+      "entrypoint" => "cli",
       "cwd" => ctx.folder,
       "message" => %{"role" => "user", "content" => words}
-    })
+    }
+
+    line(ctx, Map.merge(typed, said))
   end
 
   @spec prompt_id() :: String.t()
@@ -306,14 +320,28 @@ defmodule FermixTestSupport.TerminalSession do
     line(ctx, put_in(row, ["message", "content"], [block]))
   end
 
-  @doc "The line that says call `id` began to run."
-  @spec started(map(), String.t()) :: String.t()
-  def started(ctx, id), do: line(ctx, %{seen("call-started", @called) | "toolUseId" => id})
+  @doc "The line that says call `id` began to run, which names its tool and input too."
+  @spec started(map(), String.t(), String.t(), map()) :: String.t()
+  def started(ctx, id, tool, input) do
+    began = %{"toolUseId" => id, "name" => tool, "input" => input}
+    line(ctx, Map.merge(seen("call-started", @called), began))
+  end
 
-  @doc "The line of the result of call `id`, by what came of it, with `marks` in place of its own."
+  @doc "The line that comes before the result of a call that the person said No to."
+  @spec declined(map(), String.t(), String.t(), map()) :: String.t()
+  def declined(ctx, id, tool, input) do
+    row = Enum.find(@lines, &(&1["type"] == "declined-call"))
+    line(ctx, update_in(row["call"], &%{&1 | "id" => id, "name" => tool, "input" => input}))
+  end
+
+  @doc """
+  The line of the result of call `id` in a terminal, by what came of it, with `marks` in
+  place of its own.
+  """
   @spec result(map(), atom(), String.t(), map()) :: String.t()
   def result(ctx, how, id, marks \\ %{}) do
-    row = "user" |> seen(Map.fetch!(@results, how)) |> Map.merge(marks)
+    row = Map.put(seen("user", Map.fetch!(@results, how)), "entrypoint", "cli")
+    row = Map.merge(row, marks)
     blocks = for block <- row["message"]["content"], do: %{block | "tool_use_id" => id}
     line(ctx, put_in(row, ["message", "content"], blocks))
   end

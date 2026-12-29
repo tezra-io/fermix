@@ -76,6 +76,60 @@ defmodule FermixCore.Coding.ClaudeRecordTest do
     SafeRm.rm!(ctx.path)
     assert ClaudeRecord.since(ctx.path, place) == {:error, :record_unreadable}
     assert ClaudeRecord.turn(ctx.path, place, "session") == {:error, :record_unreadable}
+    assert ClaudeRecord.latest(ctx.path, place, "pears", & &1) == {:error, :record_unreadable}
+  end
+
+  # What the test is told of a row, which is asked about with its number.
+  defp latest(ctx, place, said) do
+    test = self()
+    told = fn row -> tap(said.(row), fn _ -> send(test, {:asked, row["n"]}) end) end
+    ClaudeRecord.latest(ctx.path, place, "pears", told)
+  end
+
+  test "the last row that says something is the one that counts, and is looked for by its name",
+       ctx do
+    named = &line(&1, Map.merge(%{"of" => "pears"}, &2))
+
+    File.write!(ctx.path, [
+      named.(1, %{"said" => "a"}),
+      named.(2, %{"said" => "b"}),
+      named.(3, %{})
+    ])
+
+    # Neither names it: the one has other words, and the other it in the middle of some.
+    File.write!(ctx.path, [line(4, %{"of" => "plums"}), line(5, %{"of" => "two pears"})], [
+      :append
+    ])
+
+    File.write!(ctx.path, "\"pears\"\n", [:append])
+    {:ok, _, place} = ClaudeRecord.newest(ctx.path)
+    File.write!(ctx.path, named.(6, %{"said" => "c"}), [:append])
+
+    assert latest(ctx, place, & &1["said"]) == {:ok, "b"}
+    assert_received {:asked, 3}
+    assert_received {:asked, 2}
+    refute_received {:asked, _}
+    assert latest(ctx, place, & &1["none"]) == {:ok, nil}
+  end
+
+  # A result with a picture in it is several MiB, and stands after the row that is looked for.
+  # One that no read takes is passed over, and is part of those MiB.
+  test "a row is looked for in 64 MiB, a line that is never read whole among them", ctx do
+    piece = String.duplicate("p", 65_536)
+    mib = [List.duplicate(piece, 15), binary_part(piece, 1, 65_535), "\n"]
+    long = [List.duplicate(piece, 260), "\n"]
+    asked = fn -> latest(ctx, place!(ctx), & &1["said"]) end
+    first = line(1, %{"of" => "pears", "said" => "a"})
+
+    File.write!(ctx.path, [first, List.duplicate(mib, 47), long], [:raw])
+    assert asked.() == {:ok, "a"}
+    File.write!(ctx.path, [mib, mib], [:append, :raw])
+    assert asked.() == {:ok, nil}
+  end
+
+  defp place!(ctx) do
+    {:ok, _rows, place} = ClaudeRecord.newest(ctx.path)
+    place
   end
 
   test "the turn a place is in is the last prompt's before it", ctx do

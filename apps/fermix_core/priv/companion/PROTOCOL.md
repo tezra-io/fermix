@@ -2635,7 +2635,8 @@ fetch `coding_decision` using its ID before offering a response. A card that a
 terminal asks as well, and its header, carry `asked_in: "terminal"`, and other
 rules hold for it (*Requests that wait in a terminal*). A card's
 `item_id` is the `item_id` of the step it gates, live and in history, or
-null when that step is unknown; a request from inside a helper names the
+null when that step is unknown, as it always is on a card that a terminal asks
+as well; a request from inside a helper names the
 helper's step, since a helper's own steps never come on `coding_live`.
 Show that step as waiting, not running, while the card is open. A card
 names a path inside the session's folder from it (the folder itself as
@@ -2733,7 +2734,9 @@ a Stop or a steer `operation_failed`.
 instant in an order that every read has the same. Each has
 `asked_in: "terminal"`, a field that no card of a turn Fermix runs has, and a
 `turn_id` that equals the row's `active_turn_id`: all that wait in one session
-are under one turn, until the last of them has ended. The reply itself names no
+are under one turn, until the last of them has ended. `item_id` is there and null:
+the step mostly comes into the session only once the request is answered, so do not
+look for one to mark as waiting. The reply itself names no
 turn: `turn_id` is null on `coding_live` and absent on `coding_open`. `tail` stays
 true, so an app goes on following the terminal's own steps, and `seq` does not
 move with the cards. The terminal asks the same question all the while, and
@@ -3477,11 +3480,14 @@ before or while it ran, or that was cut off when Claude Code itself ended, is
 One that a rule, a hook or auto mode refused is `failed`, as is any other
 error. A step of a terminal's that the owner denied from a Fermix app is
 `declined` too, though Claude Code records that a hook refused it: the computer
-keeps the answer from before Claude Code has it, and the step stays `declined`
-unless the request ended with another decision, or ended before Claude Code was
-told the answer. So a call that the terminal allowed in the same moment, and that
-then failed by itself, can read `declined` until history is read again after that
-ending. A request that no app answered changes nothing in history. A step denied in
+knows which step the request was for as the request ends, and history says
+`declined` from then on. A read in the moment between the two has `failed`. A
+step that `coding_live` itself brought as `failed` comes again as `declined`
+as soon as Claude Code writes anything more to the session; where it writes
+nothing more, the step stays `failed` until the session is opened again. One that
+a `coding_history` page had stays `failed` until history is read again. A step is
+`failed` for good where the request ended and nothing said which step it was for.
+A request that no app answered changes nothing in history. A step denied in
 a terminal, or before this engine, can say `stopped`, since Claude Code did not
 always record which it was. Earlier engines sent every one of a Claude session's as
 `failed`. On `coding_live` a Claude call

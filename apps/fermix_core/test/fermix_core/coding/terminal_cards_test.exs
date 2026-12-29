@@ -126,14 +126,19 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     Task.await(answer, @bound)
   end
 
-  # Of an unanswered card the last is what Claude Code was told, if anything.
-  defp ended(ctx, id, :unanswered, given) do
-    ending = %{outcome: :unanswered, by: nil, reason: nil, given: given}
+  # Of an unanswered card the last but one is what Claude Code was told, if anything. The
+  # last is the call, where the record said which it was.
+  defp ended(ctx, id, outcome, by_or_given, call \\ nil)
+
+  defp ended(ctx, id, :unanswered, given, call) do
+    ending = %{outcome: :unanswered, by: nil, reason: nil, given: given, call: call}
     TerminalRequests.ended(ctx.holder, id, ending)
   end
 
-  defp ended(ctx, id, outcome, by),
-    do: TerminalRequests.ended(ctx.holder, id, %{outcome: outcome, by: by, reason: nil})
+  defp ended(ctx, id, outcome, by, call) do
+    ending = %{outcome: outcome, by: by, reason: nil, call: call}
+    TerminalRequests.ended(ctx.holder, id, ending)
+  end
 
   # As an app gets a refusal.
   defp told({:error, reason}), do: Protocol.error("r1", reason)
@@ -157,9 +162,12 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     assert [%{"decision_id" => ^pears} = first, %{"decision_id" => ^plums}] = opened["pending"]
     assert Enum.map(opened["pending"], & &1["turn_id"]) == [turn, turn]
     assert Enum.map(opened["pending"], & &1["asked_in"]) == ["terminal", "terminal"]
-    # The step in the session's history that waits for this one.
-    assert %{"kind" => "command", "detail" => "wc -l pears.txt", "item_id" => "call-pears"} =
-             first
+    assert %{"kind" => "command", "detail" => "wc -l pears.txt"} = first
+    # The session's history has no step for either yet. An app is told so, key and all.
+    assert for(card <- opened["pending"], do: Map.fetch(card, "item_id")) == [
+             {:ok, nil},
+             {:ok, nil}
+           ]
 
     assert Enum.map(first["choices"], & &1["kind"]) == ~w(allow_once deny)
     refute Map.has_key?(opened, "unconfirmed")
@@ -607,11 +615,13 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     refused(ctx, "call-pears")
     refused(ctx, "call-plums")
     history = fn -> reply(ctx, "history", %{})["items"] end
-    assert step(history.(), "call-pears") == [nil, "declined"]
-    assert step(history.(), "call-plums") == [nil, "failed"]
-    :ok = ended(ctx, turned_down, :denied, :app)
+    # The price of a card that waits for no line of its call: which one it was is known a
+    # moment later.
+    assert step(history.(), "call-pears") == [nil, "failed"]
+    :ok = ended(ctx, turned_down, :denied, :app, "call-pears")
     assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
     assert step(history.(), "call-pears") == [nil, "declined"]
+    assert step(history.(), "call-plums") == [nil, "failed"]
     opened = reply(ctx, "open", %{"history" => true})
     assert step(opened["history"]["items"], "call-pears") == [nil, "declined"]
   end
@@ -622,14 +632,14 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     answer = answering(ctx, id, "deny")
     refused(ctx, "call-pears")
     history = fn -> reply(ctx, "history", %{})["items"] end
-    # The price of knowing a denied call from the moment its answer goes out.
-    assert step(history.(), "call-pears") == [nil, "declined"]
-    :ok = ended(ctx, id, :allowed, :terminal)
+    assert step(history.(), "call-pears") == [nil, "failed"]
+    :ok = ended(ctx, id, :allowed, :terminal, "call-pears")
     assert %{code: "already_resolved"} = told(Task.await(answer, @bound))
     assert step(history.(), "call-pears") == [nil, "failed"]
   end
 
-  test "a step denied as the engine went still reads so once another has started", ctx do
+  # Which call it was is with nobody then.
+  test "a step denied as the engine went reads as the record has it", ctx do
     id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
     unconfirmed(ctx, id, "deny")
     refused(ctx, "call-pears")
@@ -640,7 +650,7 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     :sys.get_state(holder)
     sql = "SELECT state FROM coding_questions WHERE decision_id=?"
     assert TerminalSession.read(ctx, sql, [id]) == {:ok, [["expired"]]}
-    assert step(reply(ctx, "history", %{})["items"], "call-pears") == [nil, "declined"]
+    assert step(reply(ctx, "history", %{})["items"], "call-pears") == [nil, "failed"]
   end
 
   # An engine that stops in order ends its cards so, and so do the ten minutes.
@@ -648,7 +658,7 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
     unconfirmed(ctx, id, "deny")
     refused(ctx, "call-pears")
-    :ok = ended(ctx, id, :unanswered, :deny)
+    :ok = ended(ctx, id, :unanswered, :deny, "call-pears")
     assert step(reply(ctx, "history", %{})["items"], "call-pears") == [nil, "declined"]
   end
 
@@ -661,11 +671,11 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     # An app's was taken, and Claude Code never had it.
     untold = TerminalSession.ask!(ctx, "call-sloes", %{"command" => "wc -l sloes.txt"})
     answer = answering(ctx, untold, "deny")
-    :ok = ended(ctx, untold, :unanswered, nil)
+    :ok = ended(ctx, untold, :unanswered, nil, "call-sloes")
     assert %{code: "outcome_unknown"} = told(Task.await(answer, @bound))
-    :ok = ended(ctx, allowed, :allowed, :app)
-    :ok = ended(ctx, lost, :unanswered, nil)
-    :ok = ended(ctx, theirs, :denied, :terminal)
+    :ok = ended(ctx, allowed, :allowed, :app, "call-pears")
+    :ok = ended(ctx, lost, :unanswered, nil, "call-plums")
+    :ok = ended(ctx, theirs, :denied, :terminal, "call-figs")
     calls = ~w(call-pears call-plums call-figs call-sloes)
     Enum.each(calls, &refused(ctx, &1))
     items = reply(ctx, "history", %{})["items"]
@@ -697,21 +707,85 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     :sys.get_state(tail)
   end
 
-  test "an app that follows the session reads the step as denied as soon as it reads it", ctx do
+  # Claude Code goes on after a refusal, and what it writes then is read after the ending.
+  defp goes_on(ctx, uuid) do
+    TerminalSession.write!(ctx, TerminalSession.prompt(ctx, uuid, "And the plums"))
+    looked(ctx)
+  end
+
+  test "an app that follows the session reads the step as denied from its card's end on", ctx do
     ctx = followed(ctx)
     id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
     answer = answering(ctx, id, "deny")
     refused(ctx, "call-pears")
+    :ok = ended(ctx, id, :denied, :app, "call-pears")
+    assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
     refused(ctx, "call-plums")
     looked(ctx)
     live = reply(ctx, "live")
     assert step(live["items"], "call-pears") == ~w(declined declined)
     assert step(live["items"], "call-plums") == ~w(failed failed)
-    # The card's ending has nothing to add to it.
-    :ok = ended(ctx, id, :denied, :app)
+    # What is read later has nothing to add to either.
+    goes_on(ctx, "4a10eeee-0b1c-4d2e-8f3a-9a7c5e1d000e")
+    more = reply(ctx, "live", %{"after_seq" => live["seq"]})["items"]
+    assert [%{"kind" => "user"}] = more
+  end
+
+  # It can read the refusal in the moment before the card has ended.
+  test "and one that read it before that has it as denied with what comes next", ctx do
+    ctx = followed(ctx)
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    answer = answering(ctx, id, "deny")
+    refused(ctx, "call-plums")
+    refused(ctx, "call-pears")
+    looked(ctx)
+    live = reply(ctx, "live")
+    assert step(live["items"], "call-pears") == ~w(failed failed)
+    :ok = ended(ctx, id, :denied, :app, "call-pears")
     assert Task.await(answer, @bound) == {:ok, %{"accepted" => true}}
-    :sys.get_state(ctx.tail)
-    assert reply(ctx, "live", %{"after_seq" => live["seq"]})["items"] == []
+    goes_on(ctx, "4a10eeee-0b1c-4d2e-8f3a-9a7c5e1d000e")
+
+    # Both rows of the step come again, as they were but for that word.
+    more = reply(ctx, "live", %{"after_seq" => live["seq"]})["items"]
+    assert step(more, "call-pears") == ~w(declined declined)
+    assert step(more, "call-plums") == []
+    marked = ~w(status seq)
+    before = for %{"item_id" => "call-pears"} = item <- live["items"], do: Map.drop(item, marked)
+    now = for %{"item_id" => "call-pears"} = item <- more, do: Map.drop(item, marked)
+    assert now == before
+
+    # Once, and no more with what is read after that.
+    seq = Enum.max(for item <- more, do: item["seq"])
+    goes_on(ctx, "4a10eeee-0b1c-4d2e-8f3a-9a7c5e1d000f")
+    later = reply(ctx, "live", %{"after_seq" => seq})["items"]
+    assert [%{"kind" => "user"}] = later
+  end
+
+  # The steps it has just read, and those before them that can have become the owner's no.
+  test "each look asks the store once which steps an app's answer denied", ctx do
+    ctx = followed(ctx)
+    refused(ctx, "call-pears")
+    looked(ctx)
+    1 = :erlang.trace(ctx.store, true, [:receive])
+    refused(ctx, "call-plums")
+    looked(ctx)
+    1 = :erlang.trace(ctx.store, false, [:receive])
+    store = ctx.store
+    told = :erlang.trace_delivered(store)
+    assert_receive {:trace_delivered, ^store, ^told}
+    assert [calls] = asked_of_store()
+    assert Enum.sort(calls) == ["call-pears", "call-plums"]
+  end
+
+  # The calls that each of those questions named.
+  defp asked_of_store do
+    receive do
+      {:trace, _, :receive, {:"$gen_call", _, {:sql, :operation, [{:turn, {:terminal, op}}]}}} ->
+        {:denied, _task, calls} = op
+        [calls | asked_of_store()]
+    after
+      0 -> []
+    end
   end
 
   # The home of the computer, which takes in what its store tells it, as an engine's does.
@@ -752,7 +826,7 @@ defmodule FermixCore.Coding.TerminalCardsTest do
 
     for {way, over} <- ways, reduce: 0 do
       seen ->
-        id = TerminalSession.ask!(ctx, "call-#{way}", %{"command" => "wc -l pears.txt"})
+        id = TerminalSession.ask!(ctx, "call-#{way}", %{"command" => "wc -l #{way}.txt"})
         assert {[%{"task_id" => ^task} = entry], opened} = inbox(ctx, seen)
         assert %{"kind" => "request", "status" => "needs_input", "subject" => ^id} = entry
         assert [%{subject: ^id} = first] = delivery(ctx)

@@ -39,8 +39,8 @@ and times. `claude_record_calls_test.exs` reads them, one or more for each case,
 these lines.
 
 The rows of the table down to `PlanDenied…` are as Claude Code 2.1.358 wrote them for a
-session in a terminal, and `NoTerminal…` as it did for a run with none. Those of the other
-four were found among one computer's records.
+session in a terminal, and the prompts as it did for one and for a run with none. Those of
+the other four were found among one computer's records.
 
 | Lines, by the ID of their call | What happened |
 |--------------------------------|---------------|
@@ -58,11 +58,40 @@ four were found among one computer's records.
 | `QuestionInTerminal…`, `QuestionDenied…` | the person answered such a question at the terminal; a hook refused one, with words of its own |
 | `PlanByHook…`: the message that makes the call, `call-started`, and the result | a hook let a plan begin. The call's block has the plan, and what the model sent, in `wireToolInputs`, has nothing |
 | `PlanDenied…` | a hook refused a plan, with words of its own |
-| `NoTerminal…`: the message that makes the call | `claude -p` made it, and a hook was asked about it as in a terminal. Without a word from the hook the call was refused as soon as that was done, and with its Yes it ran |
+| the file's last two lines, of no call: a prompt typed in a terminal, and the prompt of a `claude -p` | each opened a turn. A hook was asked about the calls of both with the same words. Without a word from the hook the second one's call was refused as soon as that was done, and with its Yes it ran |
 | `StoppedBeforeRun…` | the session was stopped, not the question answered (2.1.353 to 2.1.358) |
 | `RefusedInFermix…` | No, given in Fermix in a turn it ran, not in a terminal |
 | `OnlyBeforeRun…` | seen twice (2.1.354 and 2.1.355, `sdk-cli`), and not known |
 | `DeclinedInOlderRecord…` | No, in a terminal, by an older Claude Code (2.1.319 to 2.1.332). Its marks are those the engine's own history tests have |
+
+The order of the lines is not the file's here. In Claude Code 2.1.358, on 2026-12-28, in
+sessions in a terminal with a hook for `PermissionRequest`:
+
+- The message that makes a call was mostly written only once its question was answered:
+  late in 10 of 13 requests that were timed, on time in 3. With a hook that runs before
+  each call (`PreToolUse`) it was mostly there about a tenth of a second after the
+  request, and was seen to come after the answer with one as well.
+- Allowed, by a hook or with Yes at the terminal: `call-started` came first, up to a tenth
+  of a second after the answer, then the message, then the result.
+- Denied by a hook: the message and the result came together, 0.2 seconds after the answer,
+  with no `call-started`.
+- A question that a hook answered: the message and the result came together too, 0.12
+  seconds after. The call's block has the input that was asked about, without the answers.
+- No at the terminal: `declined-call` was seen before the message and after it, and the
+  result after both.
+- Of two commands in one message the second was asked about once the first was answered.
+  Until then the record was seen to have a line of neither, for 40 seconds. `call-started`
+  of the first was there before the second request, and its result was seen to come after
+  that.
+- The `input` of `call-started` equalled, as a value, that of the call's own block in all 21
+  that were compared, and the request's `tool_input`: commands, edits, new files, a plan and
+  a server's tools.
+- A request has a `prompt_id`. The prompt that opened the turn has the same value as
+  `promptId` and as `turnPromptId`, and was in the record as the hook ran, looked for by the
+  hook itself: at the first request of a new session, at one in a later turn, and at the
+  first after `claude --continue`. A result in the turn has it as `promptId` alone, so
+  `turnPromptId` tells the line that opened the turn, and a `call-started` has it as
+  `promptUuid`. `promptSource` was `typed`, `queued`, `system` or `sdk`.
 
 The lines are not whole, and not all in them was seen:
 
@@ -76,7 +105,7 @@ The lines are not whole, and not all in them was seen:
   around it.
 - `entrypoint` says where Claude Code ran: `cli` in the lines kept from a terminal, a
   helper's too, and `sdk-cli` in those of `claude -p`. Other records had `sdk-py` and
-  `claude-desktop`. The messages and the results have it, while `call-started`,
+  `claude-desktop`. The prompts, the messages and the results have it, while `call-started`,
   `declined-call` and `api-request-blob` do not.
 - The words of `toolUseResult` are the tool's own, and `reasonCode` differs by the
   tool too: allowed by a hook, a Bash call had `bashMiss:no-rule-match`, a Read
@@ -86,4 +115,7 @@ The lines are not whole, and not all in them was seen:
   reads.
 
 So no reading may depend on more than the marks named here, the calls' IDs and their
-inputs.
+inputs. A terminal's card needs three more, as 2.1.358 has them: `prompt_id` in what the
+hook is given, and `promptId` with `entrypoint` in the turn's `user` lines. A Claude Code
+without them gets no card, and the engine's log says why: `turn_unnamed`, `turn_not_found`
+or `no_terminal`.

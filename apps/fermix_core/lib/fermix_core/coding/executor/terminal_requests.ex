@@ -5,9 +5,9 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   apps can answer it instead.
 
   A request belongs to the process that holds its connection, the asker. That
-  process knows the harness and its words: it finds the call a request is for, hands
-  it over here as a card, gives an answer back in the harness's words and reads in
-  the session's own record what came of it. Nothing here names a harness.
+  process knows the harness and its words: it hands the request over here as a card,
+  gives an answer back in the harness's words and reads in the session's own record
+  which call it was for and what came of it. Nothing here names a harness.
 
   What is held is only in this process's memory, and an asker watches it. So when
   one of the two goes, the other lets go: an asker that ends leaves its card
@@ -60,13 +60,16 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
 
   @typedoc """
   A request as its asker hands it over. `event` is a card in the words of a driver's
-  own question, `call` is the harness's ID of the call, `native_turn` the turn the
-  session's record is in, and `since` when the request came, in monotonic ms.
+  own question, and names no step of the session: the harness can have written none yet.
+  `tool` and `input` are what the harness asked about, and tell one request of a session
+  from another. `native_turn` is the turn the session's record is in, and `since` when
+  the request came, in monotonic ms.
   """
   @type ask :: %{
           request_id: String.t(),
           session: map(),
-          call: String.t(),
+          tool: String.t(),
+          input: map(),
           native_turn: String.t() | nil,
           event: map(),
           since: integer()
@@ -84,12 +87,15 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   @typedoc """
   What came of a card. Of an unanswered one `reason` is why nobody's answer counted, and
   `given` the kind of answer that the harness was given, nil where it was given none.
+  `call` is the harness's ID of the call, nil where its record did not say which it was. One
+  that is no ID history gives a step, of 1 to 128 bytes, is kept as none.
   """
   @type ending :: %{
           required(:outcome) => :allowed | :denied | :unanswered,
           required(:by) => :app | :terminal | nil,
           required(:reason) => atom(),
-          optional(:given) => kind() | nil
+          optional(:given) => kind() | nil,
+          optional(:call) => String.t() | nil
         }
 
   @typedoc """
@@ -130,7 +136,9 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   @doc """
   Holds `ask` for the calling process, which is its asker from here on, and gives
   the ID of its card. The asker then gets `{:terminal_request, id, {:answer, answer}}`
-  at most once, with an `t:answer/0`, and says how the card ended (`ended/3`).
+  at most once, with an `t:answer/0`, and says how the card ended (`ended/3`). While that
+  card is held, another request of the session with the same tool and input is refused
+  (`:already_asked`): what became of the one could be read as the other's.
 
   Raises for an ask that is not whole: here and not in the holder, which has the cards
   of other sessions too. What it raises says nothing of what is asked.
@@ -143,10 +151,10 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     :exit, _reason -> {:error, :holder_unavailable}
   end
 
-  defp whole?(%{request_id: id, call: call, since: since, native_turn: turn} = ask)
-       when is_binary(id) and is_binary(call) and is_integer(since) and
+  defp whole?(%{request_id: id, tool: tool, since: since, native_turn: turn} = ask)
+       when is_binary(id) and is_binary(tool) and is_integer(since) and
               (is_binary(turn) or is_nil(turn)) do
-    match?(%{session: %{}, event: %{}}, ask) and
+    match?(%{session: %{}, input: %{}, event: %{}}, ask) and
       Enum.all?(@of_session, &is_binary(ask.session[&1])) and
       match?({:ok, _}, Jason.encode(ask.event))
   end
@@ -276,7 +284,8 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   @doc """
   What came of card `id`. Only the first word on a card counts. An unanswered one always
   comes with `given`: an app's answer can have been taken here and never have reached the
-  harness, whose terminal then asks on.
+  harness, whose terminal then asks on. A call that an app's answer denied is stored with
+  the ending, before that is told.
   """
   @spec ended(GenServer.server(), String.t(), ending()) :: :ok
   def ended(server, id, %{outcome: outcome, by: by, reason: reason} = ending)
@@ -462,16 +471,18 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     end
   end
 
-  defp asked(ask), do: Map.take(ask, [:request_id, :session, :call, :since])
+  defp asked(ask), do: Map.take(ask, [:request_id, :session, :tool, :input, :since])
 
   defp room(s, others, ask) do
     cond do
-      Enum.any?(others, &(&1.call == ask.call)) -> {:error, :already_asked}
+      Enum.any?(others, &same?(&1, ask)) -> {:error, :already_asked}
       length(others) >= @most_of_a_session -> {:error, :session_full}
       map_size(s.cards) >= @most -> {:error, :full}
       true -> :ok
     end
   end
+
+  defp same?(held, ask), do: held.tool === ask.tool and held.input === ask.input
 
   # What else a card needs, its fields and a rule's details among it, `Decision` asks for.
   defp offered(%{"choices" => [_ | _] = choices}) do
@@ -495,17 +506,13 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   # another, so an answer to the one is none to the other.
   defp card(ask, turn) do
     place = %{thread_id: ask.session.thread_id, turn_id: turn, task_id: ask.session.task_id}
-    event = Map.merge(ask.event, %{"ref" => ask.request_id, "item_id" => step(ask.call)})
 
-    case Decision.issue(event, place, ask.request_id) do
+    case Decision.issue(Map.put(ask.event, "ref", ask.request_id), place, ask.request_id) do
       {:ok, %{view: %{blocked_reason: _}}} -> {:error, :too_long_to_show}
       {:ok, card} -> {:ok, card}
       {:error, _reason} -> {:error, :unsupported_card}
     end
   end
-
-  # The call is the step of the session's history that waits, under the call's own ID.
-  defp step(call), do: if(byte_size(call) in 1..128, do: call)
 
   defp row(card, ask) do
     %{
@@ -547,10 +554,12 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   defp answered(s, held, place, actor, req) do
     with {:ok, held} <- answerable(s, held, place, req),
          {:ok, response} <- Decision.answer(held.card, unrevised(req), actor),
-         kind = @kinds[held.card.choices[req["choice_id"]]["kind"]],
-         row = held.card |> row(held) |> Map.put(:denied, if(kind == :deny, do: held.call)),
          {:ok, :claimed} <-
-           stored(s.store, {:claim, held.session, row, actor, req["request_id"]}) do
+           stored(
+             s.store,
+             {:claim, held.session, row(held.card, held), actor, req["request_id"]}
+           ) do
+      kind = @kinds[held.card.choices[req["choice_id"]]["kind"]]
       {:ok, %{kind: kind, choice: response.choice, answers: response.answers}}
     end
   end
@@ -616,25 +625,29 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
     end
   end
 
-  # An ending, with no more of its card than it takes to write it and to tell it. An app's
-  # answer that the harness was not given counts as little as one that another decision
-  # beat. Of an asker that is lost nobody knows whether it gave the answer, which it does
-  # as soon as it has it.
+  # An ending, with no more of its card than it takes to write it and to tell it.
   defp over(held, ending) do
-    overruled =
-      ending.outcome == :allowed or ending.by == :terminal or
-        match?(%{outcome: :unanswered, given: nil}, ending)
-
     state = if ending.outcome == :unanswered, do: "expired", else: "resolved"
     session = Map.take(held.session, [:home, :owner, :executor_id, :task_id])
     card = %{decision_id: held.card.id, turn_id: held.card.view.turn_id}
 
     %{
-      the_end: {:end, session, Map.put(card, :overruled, overruled), state},
+      the_end: {:end, session, Map.put(card, :denied, denied(ending)), state},
       row: Map.merge(session, card),
       told: ending |> Map.take([:outcome, :by]) |> Map.put(:state, :ended)
     }
   end
+
+  # The call that an app's answer denied, where it is known. Such an answer that nothing
+  # confirms denied it as well: the harness was given it, and nothing says otherwise. One
+  # that the harness was not given counts as little as one that another decision beat. Of
+  # an asker that is lost nobody knows either thing.
+  defp denied(%{outcome: :denied, by: :app} = ending), do: call(ending)
+  defp denied(%{outcome: :unanswered, given: :deny} = ending), do: call(ending)
+  defp denied(_ending), do: nil
+
+  defp call(%{call: id}) when is_binary(id) and byte_size(id) in 1..128, do: id
+  defp call(_ending), do: nil
 
   defp told(%{by: :app}), do: {:ok, %{accepted: true}}
   defp told(%{by: :terminal}), do: {:error, :already_resolved}

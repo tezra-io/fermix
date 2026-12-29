@@ -244,55 +244,51 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
     assert revision(ctx) == at + 3
   end
 
-  # The record has the refused call from after the claim on, so the claim says whose it was.
-  test "a call an app denied is known by its ID as the answer is claimed", ctx do
-    {s, card} = asked(ctx, "card-1")
-    {_, other} = asked(ctx, "card-2", "request-2")
-    {_, unnamed} = asked(ctx, "card-3", "request-3")
+  # The record names the refused call only then, and the ending says which one it was.
+  test "a call an app denied is known by its ID once its card has ended", ctx do
     denied = &terminal(ctx, {:denied, &1, &2})
-    calls = ["call-1", "call-2"]
-    assert denied.(ctx.task_id, calls) == {:ok, []}
-    denies = Map.put(card, :denied, "call-1")
-    assert terminal(ctx, {:claim, s, denies, "phone", "a1"}) == {:ok, :claimed}
-    assert terminal(ctx, {:claim, s, other, "phone", "a2"}) == {:ok, :claimed}
-    no_call = Map.put(unnamed, :denied, nil)
-    assert terminal(ctx, {:claim, s, no_call, "phone", "a3"}) == {:ok, :claimed}
-    assert denied.(ctx.task_id, calls) == {:ok, ["call-1"]}
+    calls = ["call-1", "call-2", "call-3"]
+
+    for {call, n, state} <- [
+          {"call-1", 1, "resolved"},
+          {nil, 2, "resolved"},
+          {"call-3", 3, "expired"}
+        ] do
+      {s, card} = asked(ctx, "card-#{n}", "request-#{n}")
+      before = denied.(ctx.task_id, calls)
+      # An answer names no call, whatever it says.
+      named = Map.put(card, :denied, "call-2")
+      assert terminal(ctx, {:claim, s, named, "phone", "a#{n}"}) == {:ok, :claimed}
+      assert denied.(ctx.task_id, calls) == before
+      ending = {:end, s, Map.put(card, :denied, call), state}
+      assert terminal(ctx, ending) == {:ok, :ended}
+      # Its first ending is the only one.
+      late = {:end, s, Map.put(card, :denied, "call-2"), state}
+      assert terminal(ctx, late) == {:ok, :gone}
+    end
+
+    assert {:ok, known} = denied.(ctx.task_id, calls)
+    assert Enum.sort(known) == ["call-1", "call-3"]
     assert denied.(ctx.task_id, []) == {:ok, []}
     assert denied.("another-task", calls) == {:ok, []}
-    # A claim that comes too late names nothing.
-    late = Map.put(other, :denied, "call-2")
-    assert terminal(ctx, {:claim, s, late, "desk", "a4"}) == {:error, :already_resolved}
-    assert denied.(ctx.task_id, calls) == {:ok, ["call-1"]}
   end
 
-  test "a denied call stays known until another decision than the app's counts", ctx do
-    names = ~w(app terminal unanswered lost)
+  # An engine that stored the call with the answer can have left one.
+  test "a row that nobody holds keeps the call it has, and is given none", ctx do
+    for name <- ["old", "new"] do
+      {s, card} = asked(ctx, "card-" <> name, "request-" <> name)
+      assert terminal(ctx, {:claim, s, card, "phone", name}) == {:ok, :claimed}
+    end
 
-    [app, terminal, unanswered, _lost] =
-      for name <- names do
-        {s, card} = asked(ctx, "card-" <> name, "request-" <> name)
-        denies = Map.put(card, :denied, name)
-        assert terminal(ctx, {:claim, s, denies, "phone", name}) == {:ok, :claimed}
-        {s, card}
-      end
+    TerminalSession.change!(ctx, """
+    UPDATE coding_questions SET denied_call='call-old' WHERE decision_id='card-old'
+    """)
 
-    denied = fn -> terminal(ctx, {:denied, ctx.task_id, names}) end
-    {s, card} = app
-    assert terminal(ctx, {:end, s, Map.put(card, :overruled, false), "resolved"}) == {:ok, :ended}
-    # The terminal decided this one before the answer reached it.
-    {s, card} = terminal
-    assert terminal(ctx, {:end, s, Map.put(card, :overruled, true), "resolved"}) == {:ok, :ended}
-    # Nobody knows what came of this one, and nothing contradicts the answer.
-    {s, card} = unanswered
-    assert terminal(ctx, {:end, s, Map.put(card, :overruled, false), "expired"}) == {:ok, :ended}
-    assert {:ok, known} = denied.()
-    assert Enum.sort(known) == ["app", "lost", "unanswered"]
-
-    # The engine stopped before the last one ended.
-    assert {:ok, [%{decision_id: "card-lost"}]} = terminal(ctx, {:expire, []})
-    assert {:ok, known} = denied.()
-    assert Enum.sort(known) == ["app", "lost", "unanswered"]
+    assert {:ok, [_, _]} = terminal(ctx, {:expire, []})
+    sql = "SELECT decision_id,state,denied_call FROM coding_questions ORDER BY rowid"
+    left = [["card-old", "expired", "call-old"], ["card-new", "expired", nil]]
+    assert TerminalSession.read(ctx, sql) == {:ok, left}
+    assert terminal(ctx, {:denied, ctx.task_id, ["call-old"]}) == {:ok, ["call-old"]}
   end
 
   test "no answer is taken once the folder's approval is gone", ctx do

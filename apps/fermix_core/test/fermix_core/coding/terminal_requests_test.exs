@@ -91,19 +91,23 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     event(%{"command" => command}, "Bash", suggested)
   end
 
-  defp request(ctx, call, opts \\ []) do
+  # What is asked about `what`, which no other request here has the words of.
+  defp request(ctx, what, opts \\ []) do
+    input = %{"command" => "wc -l #{what}.txt"}
+
     %{
-      request_id: "request-" <> call,
+      request_id: "request-" <> what,
       session: session(ctx),
-      call: call,
+      tool: "Bash",
+      input: input,
       native_turn: Keyword.get(opts, :native_turn, TerminalSession.prompt_id()),
-      event: Keyword.get(opts, :event, event(%{"command" => "wc -l #{call}.txt"})),
+      event: Keyword.get_lazy(opts, :event, fn -> event(input) end),
       since: 0
     }
   end
 
-  defp held(ctx, call, opts \\ []) do
-    assert {:ok, id} = TerminalRequests.hold(ctx.holder, request(ctx, call, opts))
+  defp held(ctx, what, opts \\ []) do
+    assert {:ok, id} = TerminalRequests.hold(ctx.holder, request(ctx, what, opts))
     id
   end
 
@@ -160,6 +164,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
              detail: detail,
              digest: digest,
              opened_at: at,
+             item_id: nil,
              choices: [%{kind: "allow_once"}, %{kind: "deny"}]
            } = first
 
@@ -288,8 +293,9 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     calls == [call]
   end
 
-  # The session's record says of a call that an app denied only that a hook refused it.
-  test "the call that an app denies is stored with its answer, and no other is", ctx do
+  # The session's record says of a call that an app denied only that a hook refused it, and
+  # which call that is only then: the asker says it with the ending.
+  test "the call that an app denied is stored as its card ends, and no other is", ctx do
     known = &known?(ctx, &1)
 
     ways = [
@@ -307,28 +313,55 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
       for {call, kind, ending} <- ways do
         id = held(ctx, call)
         answer = answering(ctx, req(ctx, id, kind, %{"request_id" => "answer-" <> call}))
-        # The answer is with the harness only now.
         assert_receive {:terminal_request, ^id, {:answer, _choice}}
-        claimed = known.(call)
-        :ok = TerminalRequests.ended(ctx.holder, id, ending)
+        answered = known.(call)
+        :ok = TerminalRequests.ended(ctx.holder, id, Map.put(ending, :call, call))
         _ = Task.await(answer, 10_000)
-        {call, claimed, known.(call)}
+        {call, answered, known.(call)}
       end
 
     assert seen == [
-             {"pears", true, true},
-             {"plums", true, false},
-             {"damsons", true, false},
+             {"pears", false, true},
+             {"plums", false, false},
+             {"damsons", false, false},
              {"figs", false, false},
              {"sloes", false, false},
-             {"quinces", true, true},
-             {"cherries", true, false}
+             {"quinces", false, true},
+             {"cherries", false, false}
            ]
 
     by_terminal = held(ctx, "medlars")
-    ending = %{outcome: :denied, by: :terminal, reason: nil}
+    ending = %{outcome: :denied, by: :terminal, reason: nil, call: "medlars"}
     :ok = TerminalRequests.ended(ctx.holder, by_terminal, ending)
     refute known.("medlars")
+  end
+
+  # A record can go on without a word of which call it was, and an ID that history gives
+  # no step is none.
+  test "a no whose call nobody could tell names none", ctx do
+    denied = %{outcome: :denied, by: :app, reason: nil}
+    odd = for call <- [nil, "", String.duplicate("p", 129), 7], do: Map.put(denied, :call, call)
+
+    for {ending, n} <- Enum.with_index([denied, unanswered(:gone, :deny) | odd]) do
+      id = held(ctx, "row-#{n}")
+      answer = answering(ctx, req(ctx, id, "deny", %{"request_id" => "answer-#{n}"}))
+      assert_receive {:terminal_request, ^id, {:answer, _choice}}
+      :ok = TerminalRequests.ended(ctx.holder, id, ending)
+      _ = Task.await(answer, 10_000)
+    end
+
+    sql = "SELECT count(*) FROM coding_questions WHERE denied_call IS NOT NULL"
+    assert TerminalSession.read(ctx, sql) == {:ok, [[0]]}
+    states = for [_id, state] <- stored(ctx), do: state
+    assert states == ~w(resolved expired resolved resolved resolved resolved)
+
+    longest = String.duplicate("p", 128)
+    id = held(ctx, "the longest")
+    answer = answering(ctx, req(ctx, id, "deny", %{"request_id" => "answer-longest"}))
+    assert_receive {:terminal_request, ^id, {:answer, _choice}}
+    :ok = TerminalRequests.ended(ctx.holder, id, Map.put(denied, :call, longest))
+    assert Task.await(answer, 10_000) == {:ok, %{accepted: true}}
+    assert known?(ctx, longest)
   end
 
   test "another owner's session shows nothing and takes no answer", ctx do
@@ -734,11 +767,28 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     assert :gone = TerminalRequests.closing(ctx.holder, id)
   end
 
-  test "a call has one card, a session at most eight, and all of them 32", ctx do
+  # What becomes of one of two equal requests could be read as the other's.
+  test "the same is asked once at a time in a session, by its tool and its input", ctx do
     first = held(ctx, "pears")
-    # The second that asks for a call: the first waits on.
-    assert {:error, :already_asked} = TerminalRequests.hold(ctx.holder, request(ctx, "pears"))
+    whole = %{request(ctx, "pears") | request_id: "request-again"}
+    hold = &TerminalRequests.hold(ctx.holder, &1)
+    assert hold.(whole) == {:error, :already_asked}
+    # Another card that would read the same says nothing of it.
+    assert hold.(%{whole | event: event(%{"command" => "ls"})}) == {:error, :already_asked}
     assert [%{decision_id: ^first}] = open(ctx).cards
+
+    assert {:ok, _} = hold.(%{whole | tool: "Orchard", request_id: "request-tool"})
+    more = Map.put(whole.input, "description", "Count the pears")
+    assert {:ok, _} = hold.(%{whole | input: more, request_id: "request-input"})
+    other = TerminalSession.add!(ctx, "7b0c2f1a-0000-4e19-9a52-000000000001")
+    assert {:ok, _} = hold.(%{request(other, "pears") | request_id: "request-other"})
+
+    :ok = TerminalRequests.ended(ctx.holder, first, unanswered(:limit, nil))
+    assert {:ok, _} = hold.(whole)
+  end
+
+  test "a session has at most eight cards, and all of them 32", ctx do
+    first = held(ctx, "pears")
 
     # One whose answer nothing confirms has its place as long as it waits on.
     answer = answering(ctx, req(ctx, first, "allow_once"))
@@ -782,7 +832,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     mute = [%{"id" => "row", "label" => "Which row?", "options" => []}]
     assert hold.(event: Map.put(event, "fields", mute)) == {:error, :unsupported_card}
     assert hold.(native_turn: nil) == {:error, :no_turn}
-    # The owner archived the session since its request was matched to a call.
+    # The owner archived the session since its request came.
     request = request(ctx, "pears")
     TerminalSession.change!(ctx, "UPDATE coding_tasks SET archived=1")
     assert TerminalRequests.hold(ctx.holder, request) == {:error, :archived}
@@ -797,6 +847,8 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
 
     odd =
       [Map.delete(whole, :since), %{whole | since: "0"}, Map.delete(whole, :native_turn)] ++
+        [Map.delete(whole, :tool), %{whole | tool: nil}] ++
+        [Map.delete(whole, :input), %{whole | input: "wc -l plums.txt"}] ++
         [%{whole | native_turn: 7}, %{whole | event: unsendable}, %{whole | event: "wc"}] ++
         [%{whole | session: nil}] ++
         for key <- ~w(home owner executor_id task_id thread_id vendor native_id)a,
@@ -836,8 +888,6 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     assert_receive {:telemetry, @event, _, %{state: :ended, outcome: :unanswered} = point}
     assert %{by: nil, reason: :asker_lost} = point
     assert stored(ctx) == [[id, "expired"]]
-    # It had the owner's no, and nobody can say whether the harness did.
-    assert known?(ctx, "pears")
   end
 
   describe "a holder that starts" do
@@ -1001,7 +1051,7 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
 
     @impl true
     def handle_info({:coding_terminal_request, %{state: :ended, decision_id: id}}, ctx) do
-      sql = "SELECT state FROM coding_questions WHERE decision_id=?"
+      sql = "SELECT state,denied_call FROM coding_questions WHERE decision_id=?"
       send(ctx.test, {:read_as_told, id, TerminalSession.read(ctx, sql, [id])})
       {:noreply, ctx}
     end
@@ -1017,24 +1067,26 @@ defmodule FermixCore.Coding.TerminalRequestsTest do
     by_terminal = held(ctx, "pears")
     ended = %{outcome: :denied, by: :terminal, reason: nil}
     :ok = TerminalRequests.ended(ctx.holder, by_terminal, ended)
-    assert_receive {:read_as_told, ^by_terminal, {:ok, [["resolved"]]}}
+    assert_receive {:read_as_told, ^by_terminal, {:ok, [["resolved", nil]]}}
 
-    # The same of one that an app answered, and of one that the sweep wrote.
+    # The same of one that an app answered, and of one that the sweep wrote, each with the
+    # call that the app denied.
     by_app = held(ctx, "plums")
-    answer = answering(ctx, req(ctx, by_app, "allow_once"))
+    answer = answering(ctx, req(ctx, by_app, "deny"))
     assert_receive {:terminal_request, ^by_app, _}
-    :ok = TerminalRequests.ended(ctx.holder, by_app, @by_app)
+    denied = %{outcome: :denied, by: :app, reason: nil, call: "call-plums"}
+    :ok = TerminalRequests.ended(ctx.holder, by_app, denied)
     assert {:ok, _} = Task.await(answer, 10_000)
-    assert_receive {:read_as_told, ^by_app, {:ok, [["resolved"]]}}
+    assert_receive {:read_as_told, ^by_app, {:ok, [["resolved", "call-plums"]]}}
 
     late = held(ctx, "figs")
     no_end!(ctx, "new.state='expired'")
-    at_limit = unanswered(:limit, nil)
-    capture_log(fn -> :ok = TerminalRequests.ended(ctx.holder, late, at_limit) end)
+    unsure = Map.put(unanswered(:unconfirmed, :deny), :call, "call-figs")
+    capture_log(fn -> :ok = TerminalRequests.ended(ctx.holder, late, unsure) end)
     assert_receive {:scheduled, sweep, 60_000}
     TerminalSession.change!(ctx, "DROP TRIGGER no_end")
     send(ctx.holder, sweep)
-    assert_receive {:read_as_told, ^late, {:ok, [["expired"]]}}
+    assert_receive {:read_as_told, ^late, {:ok, [["expired", "call-figs"]]}}
     refute_received {:read_as_told, _, _}
   end
 

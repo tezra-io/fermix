@@ -167,10 +167,11 @@ defmodule FermixCore.Coding.TerminalRowsTest do
     now = :counters.get(ctx.clock, 1)
     id = "toolu_01Row#{n}"
     said = %{"timestamp" => now |> DateTime.from_unix!() |> DateTime.to_iso8601()}
-    call = TerminalSession.call(ctx, id, "Bash", %{"command" => "wc -l row-#{n}.txt"})
+    input = %{"command" => "wc -l row-#{n}.txt"}
+    call = TerminalSession.call(ctx, id, "Bash", input)
     call = Jason.encode!(Map.merge(Jason.decode!(call), said)) <> "\n"
     result = TerminalSession.result(ctx, :allowed_by_rule, id, said)
-    TerminalSession.write!(ctx, [call, TerminalSession.started(ctx, id), result])
+    TerminalSession.write!(ctx, [TerminalSession.started(ctx, id, "Bash", input), call, result])
     File.touch!(ctx.path, now)
     look(ctx)
   end

@@ -932,11 +932,11 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     File.write!(ctx.path, Jason.encode!(typed) <> "\n")
 
     asked = %{"command" => "wc -l pears.txt", "description" => "Count the pears"}
-    pears = TerminalSession.ask!(ctx, "toolu_01CountPears", asked)
+    pears = TerminalSession.ask!(ctx, "count-pears", asked)
     came = sent(ctx, 2)
     [_, opened] = open = exchanged(ctx, "coding_open", "open")
     page = %{"url" => "https://pears.example/prices", "prompt" => "What does a crate cost?"}
-    prices = TerminalSession.ask!(ctx, "toolu_01FetchPrices", "WebFetch", page)
+    prices = TerminalSession.ask!(ctx, "fetch-prices", "WebFetch", page)
     both = sent(ctx, 2) ++ exchanged(ctx, "coding_live", "both", %{after_seq: 0})
     [one, two] = List.last(both)["result"]["pending"]
     given = &Map.put(answer(ctx, &1), :expected_rev, opened["result"]["revision"])
@@ -967,7 +967,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     crates = part("Which crates do I count?", "Crates", crates, true)
 
     asked = %{"questions" => [rows, crates]}
-    {id, card, came} = asked(ctx, "toolu_01AskRows", "AskUserQuestion", asked, "question")
+    {id, card, came} = asked(ctx, "ask-rows", "AskUserQuestion", asked, "question")
     assert [%{"options" => [_, south]} = one, %{"options" => [full, half]} = two] = card["fields"]
 
     answers = [
@@ -999,7 +999,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       "plan" => "# Count the pears\n\n1. Count the south rows.\n2. Add up the full crates."
     }
 
-    {id, card, came} = asked(ctx, "toolu_01PlanCount", "ExitPlanMode", plan, "plan")
+    {id, card, came} = asked(ctx, "plan-count", "ExitPlanMode", plan, "plan")
     fields = Map.put(answer(ctx, card), :expected_rev, revision(came))
     {%{kind: :allow_once}, taken} = taken(ctx, id, "approved", fields)
     came ++ taken
@@ -1011,7 +1011,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     rules = [%{"toolName" => "Bash", "ruleContent" => "wc:*"}]
     ctx = Map.put(ctx, :suggested, [Map.merge(%{"type" => "addRules", "rules" => rules}, where)])
     asked = %{"command" => "wc -l crates.txt", "description" => "Count the crates"}
-    {id, card, came} = asked(ctx, "toolu_01CountCrates", "Bash", asked, "rule")
+    {id, card, came} = asked(ctx, "count-crates", "Bash", asked, "rule")
     save = Enum.find(card["choices"], &(&1["kind"] == "save_rule"))
     assert save["requires_confirmation"]
     fields = Map.merge(answer(ctx, card), %{expected_rev: looked_at, choice_id: save["id"]})
@@ -1025,8 +1025,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   end
 
   # A request comes, and an app that shows the session reads its card.
-  defp asked(ctx, call, tool, input, request) do
-    id = TerminalSession.ask!(ctx, call, tool, input)
+  defp asked(ctx, name, tool, input, request) do
+    id = TerminalSession.ask!(ctx, name, tool, input)
     came = sent(ctx, 2) ++ exchanged(ctx, "coding_live", request, %{after_seq: 0})
     assert %{"result" => %{"pending" => [%{"decision_id" => ^id} = card]}} = List.last(came)
     {id, card, came}

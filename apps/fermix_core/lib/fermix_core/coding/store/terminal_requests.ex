@@ -8,7 +8,8 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
 
   An app can answer a card once. So the claim of an answer is where the home hears that
   the card is over, and where the row stops saying that it needs an answer: what came of
-  the answer is said by the card's ending, which can be minutes later.
+  the answer is said by the card's ending, which can be minutes later. The ending has the
+  harness's ID of the call too, where the answer denied it: only then is it known.
 
   A card here is a reference to a live connection, as one there is to a live
   worker. What it asks is nowhere in the store. A row outlives its connection only
@@ -45,7 +46,7 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
   end
 
   # The session is looked at again: the folder's approval or the session's
-  # standing can have changed since the request was matched to its call.
+  # standing can have changed since the request came.
   def execute(conn, {:ask, session, card}) when is_map(session) and is_map(card) do
     DB.in_transaction(conn, fn ->
       with {:ok, _} <- standing(conn, session.vendor, session.native_id),
@@ -55,15 +56,11 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
     end)
   end
 
-  # `denied` of a card is the harness's ID of the call, where the answer denies it. It is
-  # stored with the claim, before the answer goes out: the harness's record has the refused
-  # call only after it, and history then says of that call who refused it
-  # (`{:denied, task, calls}`).
   def execute(conn, {:claim, session, card, actor, answer})
       when is_map(session) and is_map(card) and is_binary(actor) and is_binary(answer) do
     DB.in_transaction(conn, fn ->
       with :ok <- answerable(conn, session),
-           :ok <- claimed(conn, session, card, [actor, answer, card[:denied]]),
+           :ok <- claimed(conn, session, card, [actor, answer]),
            {:ok, _} <- changed(conn, session, card, "resolved"),
            do: {:ok, :claimed}
     end)
@@ -83,9 +80,9 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
     end
   end
 
-  # `overruled` says that another decision than the app's counted, or that the harness never
-  # had the app's, so the call that a claim named was not denied by it. Any other ending
-  # leaves the call: nothing contradicts the answer.
+  # `denied` of a card is the harness's ID of the call that an app's answer denied, nil for
+  # any other ending and where nobody could tell the call. History says of that call who
+  # refused it (`{:denied, task, calls}`).
   def execute(conn, {:end, session, card, state})
       when is_map(session) and is_map(card) and state in ~w(resolved expired) do
     DB.in_transaction(conn, fn ->
@@ -189,7 +186,7 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
 
   defp claimed(conn, session, card, by) do
     sql = """
-    UPDATE coding_questions SET state='answering',actor=?,answer_id=?,denied_call=?
+    UPDATE coding_questions SET state='answering',actor=?,answer_id=?
     WHERE decision_id=? AND task_id=? AND digest=? AND worker=? AND state='pending'
     """
 
@@ -200,12 +197,11 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
   # The home heard of an answered card as the answer was claimed.
   defp over(conn, session, card, {was, state}) do
     sql = """
-    UPDATE coding_questions SET state=?,denied_call=CASE WHEN ? THEN NULL ELSE denied_call END
+    UPDATE coding_questions SET state=?,denied_call=?
     WHERE decision_id=? AND task_id=? AND state=?
     """
 
-    overruled = if card[:overruled], do: 1, else: 0
-    args = [state, overruled, card.decision_id, session.task_id, was]
+    args = [state, card[:denied], card.decision_id, session.task_id, was]
 
     with {:ok, 1} <- DB.execute_changes(conn, sql, args),
          {:ok, _} <-
@@ -226,8 +222,8 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
     Lifecycle.change(conn, receipt, card.decision_id, kind)
   end
 
-  # Nothing contradicts an answer that the last engine took, so the call it denied stays
-  # known, as in `{:end}`.
+  # Which call an answer that the last engine took was for is not known any more. A row that
+  # says it all the same, from an engine that stored it with the claim, keeps it.
   defp expire(conn, kept) do
     sql = """
     UPDATE coding_questions INDEXED BY coding_waiting SET state='expired'

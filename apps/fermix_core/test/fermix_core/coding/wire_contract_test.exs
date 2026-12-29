@@ -435,6 +435,12 @@ defmodule FermixCore.Coding.WireContractTest do
         do: assert({turn, "terminal"} == {card["turn_id"], card["asked_in"]})
 
     refute errors(%{first | "asked_in" => "phone"}, "coding_decision_card") == []
+    # The step of the session that one gates is unknown while it waits. The key says so.
+    cards = for %{"result" => %{"pending" => cards}} <- frames("coding_terminal.jsonl"), do: cards
+    steps = for card <- List.flatten(cards), do: Map.fetch(card, "item_id")
+    assert {length(steps), Enum.uniq(steps)} == {6, [{:ok, nil}]}
+    assert errors(first, "coding_decision_card") == []
+    refute errors(Map.delete(first, "item_id"), "coding_decision_card") == []
     header = Map.take(first, ~w(decision_id turn_id task_id kind asked_in))
     header = Map.put(header, "must_open", true)
     assert errors(header, "coding_decision_header") == []

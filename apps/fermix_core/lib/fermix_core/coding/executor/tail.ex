@@ -227,24 +227,39 @@ defmodule FermixCore.Coding.Executor.Tail do
   end
 
   defp reading(state, kind) do
-    %{task: task, scope: scope, position: position, opts: opts} = state
+    read = Map.take(state, [:task, :scope, :position, :opts, :stream])
     tail = self()
-
-    {pid, monitor} =
-      spawn_monitor(fn -> hand(tail, kind, fetch(kind, task, scope, position, opts)) end)
-
+    {pid, monitor} = spawn_monitor(fn -> hand(tail, kind, fetch(kind, read)) end)
     %{state | reading: {pid, monitor, kind}}
   end
 
-  defp fetch(:resume, task, scope, _position, opts) do
+  defp fetch(:resume, %{task: task, scope: scope, opts: opts}) do
     with {:ok, position, _path, _read} <- History.anchor(task, scope.client, opts),
          do: {:ok, position}
   end
 
-  defp fetch(:read, task, scope, position, opts) do
-    with {:ok, items, position} <- History.since(task, scope.client, position, opts),
-         {:ok, items} <- TerminalCards.denied(scope, task, items),
-         do: {:ok, items, position}
+  defp fetch(:read, %{task: task, scope: scope} = read) do
+    failed = failed(read.stream)
+    steps = Enum.map(failed, &%{kind: "tool_result", status: "failed", item_id: &1["item_id"]})
+
+    with {:ok, items, position} <- History.since(task, scope.client, read.position, read.opts),
+         {:ok, items} <- TerminalCards.denied(scope, task, steps ++ items) do
+      {steps, items} = Enum.split(items, length(steps))
+      {:ok, declined(failed, steps) ++ items, position}
+    end
+  end
+
+  # Steps read before that can have been an app's to deny: which were is stored a moment
+  # after the harness has written them (`TerminalCards.denied/3`), and what the harness does
+  # next is written after both. Those that were are sent again.
+  defp failed(stream) do
+    for %{"kind" => "tool_result", "status" => "failed", "item_id" => _} = item <- stream.items,
+        do: item
+  end
+
+  defp declined(failed, steps) do
+    for {item, %{status: "declined"}} <- Enum.zip(failed, steps),
+        do: %{item | "status" => "declined"}
   end
 
   defp hand(tail, kind, result) do

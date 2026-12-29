@@ -377,14 +377,15 @@ the only place that says why a request had no card:
   them), `too_long_to_show` (its card is), `nothing_to_show`, `unsupported_card`;
 - its session: `coding_off`, `unknown_session`, `agent_unavailable`, `not_approved`,
   `archived`, `fermix_turn` (Fermix runs a turn in it);
-- its call in the session's record: `other_record` (the request names another file than
-  the session's), `record_unavailable`, `record_unreadable`, `call_not_found`,
-  `already_decided`, `several_calls`, `no_terminal` (the line of the call does not say
-  that it was made in a terminal, as with `claude -p`), `no_turn`;
-- what holds it: `already_asked` (another request for the same call has the card),
-  `session_full`, `full`, `holder_unavailable`, `door_closed`, `hung_up`, and of the
-  store `store_unavailable`, `store_failed` and `no_coding_agent` (there is none on this
-  computer);
+- the session's record: `other_record` (the request names another file than the
+  session's), `record_unavailable`, `record_unreadable`, `turn_unnamed` (the request has no
+  `prompt_id`), `turn_not_found` (the record has no line of the turn that it names),
+  `no_terminal` (the lines of that turn do not say that it runs in a terminal, as with
+  `claude -p`), `several_calls` (two open calls ask what the request does), `no_turn`;
+- what holds it: `already_asked` (another request of the session with the same tool and
+  input had a card, and still had it a second later), `session_full`, `full`,
+  `holder_unavailable`, `door_closed`, `hung_up`, and of the store `store_unavailable`,
+  `store_failed` and `no_coding_agent` (there is none on this computer);
 - `operation_failed` for a reason that is no word of Fermix's own, which the log has.
 
 An `unanswered` card's are `limit`, `hung_up`, `unconfirmed` (an app's answer was given,

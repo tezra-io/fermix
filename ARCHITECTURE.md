@@ -1778,9 +1778,12 @@ The switch stands last in the executor's tree with a restart budget of its own.
 `Executor.ClaudeTerminalRequest` answers what the door is sent, in the connection's
 own process (`TerminalDoorRouter`). The session is the one Fermix has under the ID
 the request names, and its record the file Fermix has for it, never a file the
-request names. The request names no call, so the call is looked for in that record,
-which has its line a moment later. That line says too whether a terminal made the call,
-and one that no terminal made, as with `claude -p`, has no card. The card is the one
+request names. The request names its turn, whose lines in that record say whether it runs
+in a terminal, and one that does not, as with `claude -p`, has no card. It names no call,
+and the card waits for none: Claude Code writes the call mostly after its question was
+answered, so which one it was is read there with what became of it, from when the card
+stands on (`Claude.RecordCalls`). A second request of a session with the same tool and
+input waits for the first one's card to end, for a second at most. The card is the one
 that a turn Fermix runs has for the same request, without its choice to stop the turn:
 a question with its fields, a plan, or a call to allow, with a rule to save where Claude
 Code suggests one (`Claude.Approvals.terminal_card/4`). What an answer holds goes back
@@ -1794,7 +1797,7 @@ record says at once that a call which can change something began, and nothing of
 that only reads before its result. So after ten seconds without a word the app hears
 that the outcome is unknown, and the card waits on, apart from the open ones and
 counted with them, while the record is read for ten minutes more. A request that can
-have no card is answered `{}` at once, and one that Fermix can say nothing to is
+have no card is answered `{}`, and one that Fermix can say nothing to is
 answered 503, of which the script prints nothing: the terminal's own question stands
 either way.
 Cards are in memory alone. `coding_questions` has a row for each, under a turn
@@ -1806,10 +1809,9 @@ whose answer nothing confirms in a list of their own, and brings an app's answer
 the holder. Each change of a card moves the row's revision and is told to every
 stream of the home (`TerminalRequests.listen/2`), an ending only once the store has
 it. The record of a call that was denied from an app says only that a hook refused
-it, so the row keeps the call's ID and history says who did: from the claim of the
-answer on, which is stored before the answer goes out, unless the card ends with
-another decision, or before the harness was given the answer. The holder stands
-before the switch in the executor's tree, with a restart budget of its own, and
+it, so the row keeps the call's ID and history says who did: from the card's ending
+on, which is stored before it is told and is where the call is first known. The holder
+stands before the switch in the executor's tree, with a restart budget of its own, and
 each step of a request is a point of telemetry
 (`Coding.Telemetry.terminal_request/1`).
 

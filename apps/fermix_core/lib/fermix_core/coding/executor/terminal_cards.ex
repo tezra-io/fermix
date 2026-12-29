@@ -91,10 +91,11 @@ defmodule FermixCore.Coding.Executor.TerminalCards do
   @doc """
   `items` of a session's history, where each step that the owner denied from an app reads so.
   The harness records only that a hook refused it, as it does for any hook: which of its
-  calls an app's answer denied is in the engine's own store, from before that answer goes
-  out. So a call that the terminal allowed in the same moment, and that then failed by
-  itself, reads as denied to an app that reads it before its card has ended, and as failed
-  once that app reads the history again.
+  calls an app's answer denied is in the engine's own store. It is known once the harness
+  has written the refusal, and is stored as the card ends, before that is told. So the step
+  reads as failed for the moment between those two, and from then on as denied. One whose
+  card ended with nobody to tell its call reads as failed. The same items come back, as many
+  and in the same order, which the live view of a session counts on (`Tail`).
   """
   @spec denied(map(), map(), [map()]) :: {:ok, [map()]} | {:error, term()}
   def denied(scope, %{agent: "claude", task_id: task}, items)

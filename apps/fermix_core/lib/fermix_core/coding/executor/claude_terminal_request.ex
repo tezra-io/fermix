@@ -7,14 +7,24 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   The session is the one Fermix has under the ID the request names, and its record the
   file Fermix has for that session, never one a request names: a request that names
   another is refused. Where Fermix has not listed the session yet, the list is told which
-  file the request names, and judges that for itself. A request names no call either, so
-  the call is looked for in the record (`RecordCalls`), which has its line about a tenth
-  of a second after the request.
+  file the request names, and judges that for itself.
 
   A run with no terminal, such as `claude -p`, has no card. Claude Code asks its hooks
   there too, about a call that it would else refuse at once, and would wait for as long
   as the card does with nobody at a terminal to answer. The request says nothing of that,
-  and the line of the call does.
+  but it names the turn, and the lines of the turn in the record say where it runs. So a
+  card needs the `prompt_id` that the hook is given, and a `promptId` and an `entrypoint`
+  in the turn's `user` lines, as Claude Code 2.1.358 was seen to have them. One without
+  them gets no card, and the log says which it lacks: `:turn_unnamed` for the first,
+  `:turn_not_found` for the second and `:no_terminal` for the third.
+
+  A request names no call, and the card stands without one: Claude Code mostly writes the
+  message that makes the call only once its question is answered. So which call it is, and
+  what became of it, are both read from what the record has once the card stands
+  (`RecordCalls`), and the call that an app's answer denied is known as the card ends.
+  Of two commands with the same words in one message Claude Code asks for the second as
+  soon as the first is answered, and what the record says next is of the first. So the
+  second waits for the first one's card to end, for a second at most, and else has none.
 
   Then `TerminalRequests` holds a card and this process waits: for an app's answer, for
   the record to say that the call was decided in the terminal, for the script to be
@@ -33,10 +43,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   confirms the answer, and the record is read on for ten minutes. When this engine cannot
   say anything, the script gets no answer, and the terminal's own question is as it was.
 
-  Any program of the owner's account can ask here in a real session's words and be
-  given the owner's answer. Claude Code runs a call only on what its own script prints,
-  and the owner is told that an answer was taken only once the record has it, so such a
-  program gains no call. One thing does follow from it: a rule that the owner previewed
+  Any program of the owner's account can ask here in a real session's words and be given
+  the owner's answer. It has to know a session that Fermix lists and the `prompt_id` of one
+  of its turns in a terminal, both of which that account can read, and then gets a card for
+  any tool and input: no call that asks the same has to be open. A question is among them,
+  so what the owner types in reply to one goes to that program too. Fermix trusts the
+  account's own programs with that much. Claude Code runs a call only on what its own script
+  prints, and the owner is told that an answer was taken only once the record has it, so
+  such a program gains no call. One thing more follows: a rule that the owner previewed
   and confirmed on such a card is kept with the open checks of its folder (`keep/2`)
   though Claude Code saved nothing, and so is one whose answer the terminal overtook. It
   is that exact rule, as the owner confirmed it, and only for the checks open at that
@@ -68,12 +82,13 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   @longest_path 4_096
   @longest_tool 256
   @longest_id 128
-  # Between two looks at the record while something is expected in it: for 2 s the
-  # call's line, or what became of a call whose script is gone, and for 10 s what
-  # Claude Code made of an app's answer.
+  # Between two looks at the record while something is expected in it: for 2 s what
+  # became of a call whose script is gone, and for 10 s what Claude Code made of an app's
+  # answer. For 1 s a request waits so for the card of another that asks the same.
   @look_ms 100
   @soon 20
   @confirming 100
+  @tries 10
   # Between two looks while a person is waited for, and where nothing confirmed an
   # app's answer in those 10 s: then for ten minutes more.
   @waiting_ms 1_000
@@ -91,7 +106,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
       &recorded/1,
       &shown/1,
       &watched/1,
-      &paired/1,
+      &turned/1,
+      &single/1,
       &held/1
     ]
 
@@ -105,7 +121,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
       end)
 
     case asked do
-      {:ok, run} -> run |> timed() |> wait()
+      {:ok, run} -> carded(run)
       {:error, reason, run} -> no_card(run, reason)
     end
   end
@@ -143,7 +159,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   # A helper's request says that it is one's, and was seen to: it has an `agent_id`,
   # beside the ID and the record of the main session. Its calls are in a record of its
-  # own, so a card for it could be settled by nothing.
+  # own, so a card for it could be settled by nothing. One that names no turn is judged
+  # with the others whose turn is not found.
   defp shaped(
          run,
          %{
@@ -156,14 +173,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
        )
        when byte_size(native) in 1..@longest_id and byte_size(named) in 1..@longest_path and
               byte_size(tool) in 1..@longest_tool and is_map(input) do
-    case request["agent_id"] do
-      nil ->
+    case {request["agent_id"], request["prompt_id"]} do
+      {nil, prompt} when is_nil(prompt) or byte_size(prompt) in 1..@longest_id ->
         # A question and a plan come without what Claude Code suggests with other calls.
         suggested = request["permission_suggestions"]
-        asked = %{native: native, named: named, tool: tool, input: input, suggested: suggested}
-        {:ok, Map.merge(run, asked)}
+        asked = %{native: native, named: named, prompt: prompt, suggested: suggested}
+        {:ok, run |> Map.merge(asked) |> Map.merge(%{tool: tool, input: input})}
 
-      id when byte_size(id) in 1..@longest_id ->
+      {id, _prompt} when byte_size(id) in 1..@longest_id ->
         {:error, :subagent}
 
       _none_of_claude_codes ->
@@ -208,60 +225,63 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
     end
   end
 
-  defp paired(run) do
-    with {:ok, rows, at} <- ClaudeRecord.newest(run.path),
-         do: paired(Map.put(run, :at, at), rows, @soon)
-  end
+  # The prompt that opened the turn is in the record before the request comes, so one look
+  # says it. The newest line of the turn is the one that counts.
+  defp turned(%{prompt: nil}), do: {:error, :turn_unnamed}
 
-  # The one open call with the request's tool and input. One that was decided already
-  # is another, asked for before: this request's own line is still to come. What a line
-  # says of where its call was made stands, so there is nothing more to look for.
-  defp paired(run, rows, left) do
-    case call(run, rows) do
-      {:ok, id} -> {:ok, Map.put(run, :call, id)}
-      {:error, final} when final in [:several_calls, :no_terminal] -> {:error, final}
-      {:error, reason} when left == 0 -> {:error, reason}
-      {:error, _not_yet} -> look_further(run, rows, left)
-    end
-  end
-
-  defp look_further(run, rows, left) do
-    run = scheduled(run, @look_ms)
-
-    with :look <- next(run), {:ok, more, at} <- ClaudeRecord.since(run.path, run.at) do
-      paired(%{run | at: at}, rows ++ more, left - 1)
+  defp turned(%{prompt: prompt} = run) do
+    with {:ok, run} <- looked_at(run),
+         {:ok, :terminal} <-
+           ClaudeRecord.latest(run.path, run.at, prompt, &RecordCalls.ran_in(&1, prompt)) do
+      {:ok, run}
     else
+      {:ok, :elsewhere} -> {:error, :no_terminal}
+      {:ok, nil} -> {:error, :turn_not_found}
       {:error, reason} -> {:error, reason}
-      :gone -> {:error, :hung_up}
-      :door_closed -> {:error, :door_closed}
     end
   end
 
-  defp call(run, rows) do
-    case RecordCalls.call_of(rows, run.tool, run.input) do
-      {:ok, id} -> open(rows, id)
-      :several -> {:error, :several_calls}
-      :none -> {:error, :call_not_found}
-    end
+  # A line of the call can be there all the same, where another hook of the owner's runs
+  # before each call. Of two that it can be, nothing would tell which one it is.
+  defp single(run) do
+    if RecordCalls.found(run.calls) == :several,
+      do: {:error, :several_calls},
+      else: {:ok, run}
   end
 
-  defp open(rows, id) do
-    cond do
-      said(rows, id) -> {:error, :already_decided}
-      not RecordCalls.made_in_terminal?(rows, id) -> {:error, :no_terminal}
-      true -> {:ok, id}
+  # The record as it stands, and the calls in it that the request can be for.
+  defp looked_at(run) do
+    with {:ok, rows, at} <- ClaudeRecord.newest(run.path) do
+      calls = RecordCalls.asked(rows, run.prompt, run.tool, run.input)
+      {:ok, Map.merge(run, %{at: at, calls: calls})}
     end
   end
-
-  defp said(rows, id), do: Enum.find_value(rows, &RecordCalls.said_of(&1, id))
 
   # The holder is watched before it is asked, so that its end is never missed.
   defp held(run) do
-    with {:ok, turn} <- ClaudeRecord.turn(run.path, run.at, run.native),
-         run = %{run | watching: Process.monitor(run.holder)},
-         ask = Map.take(run, [:request_id, :session, :call, :event, :since]),
-         {:ok, id} <- TerminalRequests.hold(run.holder, Map.put(ask, :native_turn, turn)),
-         do: {:ok, %{run | card: id}}
+    with {:ok, turn} <- ClaudeRecord.turn(run.path, run.at, run.native) do
+      ask = Map.take(run, [:request_id, :session, :tool, :input, :event, :since])
+      run = %{run | watching: Process.monitor(run.holder)}
+      hold(run, Map.put(ask, :native_turn, turn), @tries)
+    end
+  end
+
+  defp hold(run, ask, left) do
+    case TerminalRequests.hold(run.holder, ask) do
+      {:ok, id} -> {:ok, %{run | card: id}}
+      {:error, :already_asked} when left > 0 -> run |> scheduled(@look_ms) |> again(ask, left - 1)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Another request of the same words has a card, which can end at any time now.
+  defp again(run, ask, left) do
+    case next(run) do
+      :look -> hold(run, ask, left)
+      :gone -> {:error, :hung_up}
+      :door_closed -> {:error, :door_closed}
+      :holder_gone -> {:error, :holder_unavailable}
+    end
   end
 
   # The log and the trace say why, since the owner sees nothing of such a request.
@@ -304,6 +324,17 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
     scheduled(%{run | limit: token}, @waiting_ms)
   end
 
+  # What settles the card is what the record says from here on. While the request waited for
+  # it, another of the same words can have been decided, and that call is not this one's.
+  defp carded(run) do
+    with {:ok, run} <- looked_at(run), {:nothing, run} <- told(run) do
+      run |> timed() |> wait()
+    else
+      {:over, how, run} -> over(run, how)
+      {:error, reason} -> over(run, reason)
+    end
+  end
+
   # Ends at its limit at the latest.
   defp wait(run) do
     case next(run) do
@@ -332,8 +363,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   defp looked(run) do
     case news(run) do
       {:nothing, run} -> run |> scheduled(@waiting_ms) |> wait()
-      {:said, said} -> over(run, said)
-      {:error, reason} -> over(run, reason)
+      {:over, how, run} -> over(run, how)
     end
   end
 
@@ -344,7 +374,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
       :ok = keep(run, answer)
       {:reply, decision, &given(run, answer.kind, &1)}
     else
-      {:said, said} -> over(run, said)
+      {:over, how, run} -> over(run, how)
       {:error, reason} -> over(run, reason)
     end
   end
@@ -431,8 +461,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   defp settled(run, kind) do
     case news(run) do
       {:nothing, run} -> {:nothing, run}
-      {:said, said} -> ended(run, said, kind)
-      {:error, reason} -> ended(run, reason, kind)
+      {:over, how, run} -> ended(run, how, kind)
     end
   end
 
@@ -445,35 +474,43 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
     end
   end
 
-  # What the record has of the call since the last look. A second open call that asks
-  # the same leaves the card without one of its own.
+  # What the record has of the call since the last look. A second call that asks the same
+  # leaves the card without one of its own.
   defp news(run) do
-    with {:ok, rows, at} <- ClaudeRecord.since(run.path, run.at) do
-      cond do
-        said = said(rows, run.call) -> {:said, said}
-        another?(run, rows) -> {:error, :several_calls}
-        true -> {:nothing, %{run | at: at}}
-      end
+    case ClaudeRecord.since(run.path, run.at) do
+      {:ok, rows, at} -> told(%{run | at: at, calls: RecordCalls.read(run.calls, rows)})
+      {:error, reason} -> {:over, reason, run}
     end
   end
 
-  defp another?(run, rows) do
-    case RecordCalls.call_of(rows, run.tool, run.input) do
-      {:ok, id} -> id != run.call
-      :several -> true
-      :none -> false
+  defp told(run) do
+    case RecordCalls.found(run.calls) do
+      {:ok, _id, said} when said != nil -> {:over, said, run}
+      :several -> {:over, :several_calls, run}
+      _nothing_yet -> {:nothing, run}
     end
   end
 
   # --- how it ends ------------------------------------------------------------------
 
-  # `kind` is what Claude Code was told, nil when it was told nothing. An app gave
-  # the answer only where the record says the same: that the call began, which does not
-  # say on whose word, or that a hook let it run or refused it. A hook that said another
-  # thing than this one did is another of the owner's. A call that was stopped as it ran
-  # had begun.
-  defp ended(run, how, kind),
-    do: TerminalRequests.ended(run.holder, run.card, ending(how, kind))
+  # `kind` is what Claude Code was told, nil when it was told nothing. The call goes with
+  # the ending where the record named it: history says of that one who refused it.
+  defp ended(run, how, kind) do
+    ending = Map.put(ending(how, kind), :call, call(run))
+    TerminalRequests.ended(run.holder, run.card, ending)
+  end
+
+  defp call(run) do
+    case RecordCalls.found(run.calls) do
+      {:ok, id, _said} -> id
+      _none_or_several -> nil
+    end
+  end
+
+  # An app gave the answer only where the record says the same: that the call began, which
+  # does not say on whose word, or that a hook let it run or refused it. A hook that said
+  # another thing than this one did is another of the owner's. A call that was stopped as
+  # it ran had begun.
 
   defp ending(how, kind) when how in [:started, :stopped_during_run, {:allowed, :hook}],
     do: decided(:allowed, kind in @allowing)

@@ -1,9 +1,10 @@
 defmodule FermixCore.Coding.Executor.ClaudeRecord do
   @moduledoc """
   The record a Claude Code session writes itself, read on from a place while its CLI
-  adds to it (`LineReader`): its newest rows, what came after, and the turn a place is
-  in. The file is opened for each read and closed again, so nothing is held between
-  two. Rows come in the record's order. A line that is no JSON object is left out.
+  adds to it (`LineReader`): its newest rows, what came after, what the last row to name
+  something says, and the turn a place is in. The file is opened for each read and closed
+  again, so nothing is held between two. Rows come in the record's order. A line that is
+  no JSON object is left out.
   """
   alias FermixCore.Coding.Executor.LineReader
   alias FermixCore.Coding.Executor.Transcript
@@ -13,6 +14,9 @@ defmodule FermixCore.Coding.Executor.ClaudeRecord do
   @longest_line 16_777_216
   # What one read goes on by: 8 MiB. The next read takes what is left.
   @windows 16
+  # How far back a row is looked for, as far as the prompt that opened a turn is
+  # (`Transcript.turn_before/4`): one result can hold a picture of several MiB.
+  @named_bytes 67_108_864
 
   @type place :: {LineReader.place(), :line | :long}
   @type read :: {:ok, [map()], place()} | {:error, :record_unreadable}
@@ -77,6 +81,48 @@ defmodule FermixCore.Coding.Executor.ClaudeRecord do
 
   defp rows(events),
     do: Enum.flat_map(events, fn event -> decoded(elem(event, tuple_size(event) - 1)) end)
+
+  @doc """
+  What `said` tells of the last row before `place` that it tells something of, nil for
+  none. It is asked only of rows with `name` in quotes among their bytes, so that a long
+  record is looked through without being decoded. No further back than 64 MiB. A line of
+  16 MiB or more, which `LineReader` does not read, is passed over.
+  """
+  @spec latest(Path.t(), place(), String.t(), (map() -> term() | nil)) ::
+          {:ok, term() | nil} | {:error, :record_unreadable}
+  def latest(path, {at, _state}, name, said)
+      when is_binary(path) and is_integer(at) and is_binary(name) and is_function(said, 1) do
+    quoted = Jason.encode!(name)
+
+    opened(path, fn fd, _size ->
+      looked_for(fd, at, @named_bytes, &named(&1, &2, quoted, said))
+    end)
+  end
+
+  # A read back ends in a line that is too long for it, and the next goes on from there.
+  # Each such line takes 16 MiB of what is `left`, so there are four at most.
+  defp looked_for(_fd, _at, left, _named) when left <= 0, do: {:ok, nil}
+
+  defp looked_for(fd, at, left, named) do
+    case LineReader.back(fd, at, left, nil, named) do
+      {:halt, told} -> {:ok, told}
+      {:more, earlier, :long} -> looked_for(fd, earlier, left - (at - earlier), named)
+      {:more, _earlier, nil} -> {:ok, nil}
+      {:start, _none} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp named({:long, _stop}, nil, _quoted, _said), do: {:cont, :long}
+
+  defp named({_start, _stop, line}, nil, quoted, said) do
+    rows = if :binary.match(line, quoted) == :nomatch, do: [], else: decoded(line)
+
+    case Enum.find_value(rows, said) do
+      nil -> {:cont, nil}
+      told -> {:halt, told}
+    end
+  end
 
   @doc "The turn `place` is in: the ID of the prompt that opened it, nil when none is found."
   @spec turn(Path.t(), place(), String.t()) ::
