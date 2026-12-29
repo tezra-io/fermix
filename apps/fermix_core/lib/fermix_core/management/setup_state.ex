@@ -115,7 +115,7 @@ defmodule FermixCore.Management.SetupState do
       "label" => descriptor.label,
       "auth_modes" => Enum.map(descriptor.auth_modes, &Atom.to_string/1),
       "auth_mode" => auth_mode(descriptor, block),
-      "configured" => Selection.configured?(descriptor.id, block),
+      "configured" => Selection.configured?(descriptor.id, loaded(block)),
       "primary" => descriptor.id == primary,
       "present_key" => present_key?(descriptor),
       "default_model" => ModelCatalog.effective_model(descriptor.id, block),
@@ -125,6 +125,11 @@ defmodule FermixCore.Management.SetupState do
       "token_state" => account && account.state
     }
   end
+
+  # A reference still there after boot is a key the store did not give back: it
+  # configures nothing, as `present_key?/1` says of the same key.
+  defp loaded(block),
+    do: Enum.reject(block, fn {_key, value} -> SecretWriter.sentinel?(value) end)
 
   defp auth_mode(descriptor, block) do
     case Keyword.get(block, :auth_mode) do

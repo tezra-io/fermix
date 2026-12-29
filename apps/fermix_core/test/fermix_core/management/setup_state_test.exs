@@ -163,7 +163,7 @@ defmodule FermixCore.Management.SetupStateTest do
   # Presence is the key itself in the live settings, never "the keychain holds an
   # item" nor the reference to one: a reference still there after boot is a key
   # the store did not give back, which nothing can use.
-  test "present_key is the key the runtime holds, not the reference to one" do
+  test "a key counts as set up once the runtime holds it, not by the reference to one" do
     Application.put_env(:fermix_core, :providers,
       openai: [api_key: "sk-invented"],
       xai: [api_key: SecretWriter.sentinel()]
@@ -174,6 +174,9 @@ defmodule FermixCore.Management.SetupStateTest do
     assert rows["openai"]["present_key"] == true
     assert rows["xai"]["present_key"] == false
     assert rows["anthropic"]["present_key"] == false
+
+    assert rows["openai"]["configured"] == true
+    assert rows["xai"]["configured"] == false
   end
 
   # "expired" is what a surface shows as a sign-in to renew by hand, so it is
