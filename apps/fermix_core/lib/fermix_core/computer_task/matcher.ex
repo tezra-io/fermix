@@ -32,6 +32,20 @@ defmodule FermixCore.ComputerTask.Matcher do
     the nearest, counted in words, and halfway between two is a question. A
     clause ends at a mark and at "and", "then" and "but". Every control named
     takes exactly one state word.
+  - **One verb for a list.** A clause that names one control and says no
+    state word and no "turn", "switch" or "set" of its own, joined to the
+    clause before it by "and" alone (a comma may come with it), takes the
+    one verb that clause said, or took the same way, when that verb reached
+    a control of the same kind (a checkbox, or a section), the words said for
+    it hold no state word and no "turn", "switch" or "set" ("show hidden
+    files" and "set alarm" may be the owner's own verb) and the clause after
+    it holds no bare "on" or "off": "open Comments and Preview" opens both,
+    and "turn off Guides and Rulers" turns both off. A bare "on" or "off",
+    two state words before the "and", a verb that reached nothing, a "turn",
+    "switch" or "set" in its clause that is not the verb's own, a list said
+    before its verb ("turn Grid and Guides off"), two names after the "and",
+    a control of the other kind and any other clause end carry nothing, and
+    the control is asked about.
   - **Nothing left over.** Every token is part of a name, a state word, a
     clause end or a fixed joining word, filler or role noun ("checkbox",
     "section", …). Anything else stops the plan as `:unsupported` before any
@@ -315,10 +329,22 @@ defmodule FermixCore.ComputerTask.Matcher do
     rest = rest(tokens, names)
 
     case refusal(tokens, names, rest) do
-      nil -> names |> clauses(rest) |> read_clauses(choices)
+      nil -> names |> clauses(rest) |> read_clauses(choices, stated(tokens, names))
       refused -> refused
     end
   end
+
+  # Where each name whose own words hold a state word or "turn", "switch" or
+  # "set" starts: "show hidden files", "Set alarm", or "show options Borders"
+  # with the section said before the box.
+  defp stated(tokens, names) do
+    for name <- names,
+        tokens |> Enum.slice(name.from, name.to - name.from) |> Enum.any?(&verb_word?/1),
+        into: MapSet.new(),
+        do: name.from
+  end
+
+  defp verb_word?(token), do: token in @state_words or token in @phrasal
 
   # --- refusals before any binding ----------------------------------------------
 
@@ -543,7 +569,8 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   # --- clauses and states -------------------------------------------------------
 
-  # Names and state words by position, split where a clause ends.
+  # Names, state words and "turn", "switch" or "set" by position, split where
+  # a clause ends, each clause with the clause ends said just before it.
   defp clauses(names, rest) do
     previous = Map.new(rest, fn {token, at} -> {at + 1, token} end)
 
@@ -552,14 +579,22 @@ defmodule FermixCore.ComputerTask.Matcher do
           kind(word) == :state,
           do: {at, {:state, word, binding(word, previous[at])}}
 
-    ends = for {token, at} <- rest, kind(token) == :boundary, do: {at, :end}
+    phrasal = for {word, at} <- rest, word in @phrasal, do: {at, :phrasal}
+    ends = for {token, at} <- rest, kind(token) == :boundary, do: {at, {:end, token}}
     named = for name <- names, do: {name.from, {:name, name}}
 
-    (states ++ ends ++ named)
+    (states ++ phrasal ++ ends ++ named)
     |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.chunk_by(&(elem(&1, 1) == :end))
-    |> Enum.reject(fn [{_at, item} | _rest] -> item == :end end)
+    |> Enum.chunk_by(&match?({_at, {:end, _token}}, &1))
+    |> Enum.map_reduce([], &joined/2)
+    |> elem(0)
+    |> Enum.reject(&is_nil/1)
   end
+
+  defp joined([{_at, {:end, _token}} | _rest] = ends, _before),
+    do: {nil, for({_at, {:end, token}} <- ends, do: token)}
+
+  defp joined(clause, before), do: {{before, clause}, []}
 
   defp binding(word, previous) when word in @particles and previous not in @phrasal, do: :nearest
   defp binding(_word, _previous), do: :forward
@@ -579,8 +614,9 @@ defmodule FermixCore.ComputerTask.Matcher do
     names |> Enum.sort_by(& &1.from) |> target(at, binding(word, previous))
   end
 
-  defp read_clauses(clauses, choices) do
-    bound = Enum.map(clauses, &bind/1)
+  defp read_clauses(clauses, choices, stated) do
+    nexts = Enum.drop(clauses, 1) ++ [nil]
+    {bound, _carried} = clauses |> Enum.zip(nexts) |> Enum.map_reduce(nil, &bind(&1, &2, stated))
 
     goals =
       bound
@@ -595,15 +631,23 @@ defmodule FermixCore.ComputerTask.Matcher do
   end
 
   # Each state word with its control, in the order the states were said, and
-  # what the clause left unclear.
-  defp bind(clause) do
+  # what the clause left unclear; and the verb the next clause may share.
+  defp bind({{before, clause}, next}, carried, stated) do
     names = for {_at, {:name, name}} <- clause, do: name
-    targets = for {at, {:state, word, mode}} <- clause, do: {target(names, at, mode), word}
+    states = for {at, {:state, word, mode}} <- clause, do: {at, word, mode}
+    shared = shared_verb(carried, {before, clause, names, states}, next, stated)
+
+    targets =
+      case shared do
+        {word, _kinds} -> [{hd(names), word}]
+        nil -> for {at, word, mode} <- states, do: {target(names, at, mode), word}
+      end
+
     pairs = for {%{} = name, word} <- targets, do: {name, word}
     reached = for {name, _word} <- pairs, do: name.from
     counts = Enum.frequencies_by(pairs, fn {name, _word} -> name.from end)
 
-    %{
+    bound = %{
       pairs: pairs,
       no_control: Enum.any?(targets, &match?({:none, _word}, &1)),
       tie: Enum.any?(targets, &match?({:tie, _word}, &1)),
@@ -611,7 +655,46 @@ defmodule FermixCore.ComputerTask.Matcher do
       two_states: Enum.filter(names, &(Map.get(counts, &1.from, 0) > 1)),
       no_state: Enum.filter(names, &(Map.get(counts, &1.from, 0) == 0))
     }
+
+    {bound, shared || carried_verb(states, targets, clause)}
   end
+
+  # A clause that names one control and says no state word and no "turn",
+  # "switch" or "set" of its own, joined to the clause before by "and" alone
+  # (a comma may come with it), takes the verb that clause said or took, when
+  # the control is of the kind the verb reached, the words said for it hold no
+  # state word and no "turn", "switch" or "set" (which may be the owner's own
+  # verb: "show hidden files", "set alarm") and the clause after holds no bare
+  # "on" or "off": "open Comments and Preview" opens both.
+  defp shared_verb(nil, _clause, _next, _stated), do: nil
+
+  defp shared_verb({_word, kinds} = carried, {before, clause, [name], []}, next, stated) do
+    joined? = Enum.reject(before, &(&1 == {:mark, ","})) == ["and"]
+    own_verb? = Enum.any?(clause, &match?({_at, :phrasal}, &1))
+    fits? = kinds(name) == kinds and name.from not in stated
+    if joined? and fits? and not own_verb? and not reaches_back?(next), do: carried
+  end
+
+  defp shared_verb(_carried, _clause, _next, _stated), do: nil
+
+  defp reaches_back?(nil), do: false
+
+  defp reaches_back?({_before, clause}),
+    do: Enum.any?(clause, &match?({_at, {:state, _word, :nearest}}, &1))
+
+  # A clause's one state word with the kinds of control it reached, when it is
+  # a verb that binds forward, reached a control, and any "turn", "switch" or
+  # "set" in the clause is its own, right before it; a bare "on" or "off", two
+  # state words, a verb that reached nothing or a stray "turn" carry nothing.
+  defp carried_verb([{at, word, :forward}], [{%{} = name, word}], clause) do
+    phrasal = for {p, :phrasal} <- clause, do: p
+    if Enum.all?(phrasal, &(&1 == at - 1)), do: {word, kinds(name)}
+  end
+
+  defp carried_verb(_states, _targets, _clause), do: nil
+
+  defp kinds(name),
+    do: (name.choices ++ name.unseen) |> Enum.map(& &1.operation) |> Enum.uniq() |> Enum.sort()
 
   # Names come in the order they were said, so the first after a verb is the
   # one it opens, shows or turns on.

@@ -132,11 +132,78 @@ defmodule FermixCore.ComputerTask.MatcherTest do
       assert match("Layout open") == stop(:ambiguous, :no_control)
     end
 
-    test "a control named with no state of its own is asked for, not given the last state again" do
-      assert match("turn on Grid and Guides") ==
-               stop(:ambiguous, :no_state, [subject("Guides", nil)])
+    test "one verb covers each name joined to its clause by and" do
+      assert match("turn on Grid and Guides") == goals([{2, :on}, {3, :on}])
+      assert match("Turn off Guides and Rulers.") == goals([{3, :off}, {4, :off}])
+      assert match("hide Grid, and Guides and Rulers") == goals([{2, :off}, {3, :off}, {4, :off}])
 
-      assert match("Grid") == stop(:ambiguous, :no_state, [subject("Grid", nil)])
+      assert match("open Layout and show Grid and Guides") ==
+               goals([{1, :expanded}, {2, :on}, {3, :on}])
+    end
+
+    # No verb to share, a bare on or off, a list said before its verb, two
+    # verbs before the and, a clause end other than and, a clause that says
+    # turn, switch or set itself, two names after the and, a control of
+    # another kind than the one the verb reached, and a bare on or off after
+    # the list that may reach back over it.
+    test "a control named with no state of its own is asked for otherwise" do
+      layout = subject("Layout", nil, :disclosure)
+
+      for {said, about} <- [
+            {"Grid", ["Grid"]},
+            {"Grid on and Guides", ["Guides"]},
+            {"turn Grid and Guides off", ["Grid"]},
+            {"show Grid hide Guides and Rulers", ["Rulers"]},
+            {"turn on Grid, Guides", ["Guides"]},
+            {"turn on Grid and then Guides", ["Guides"]},
+            {"turn on Grid. And Guides", ["Guides"]},
+            {"turn on Grid and turn Guides", ["Guides"]},
+            {"turn on Grid and switch Guides", ["Guides"]},
+            {"hide Grid and Guides Rulers", ["Guides", "Rulers"]},
+            {"open Layout and Grid", ["Grid"]},
+            {"hide Sidebar and Layout", [layout]},
+            {"turn on Grid and Guides and Rulers off", ["Guides"]},
+            {"turn on Grid turn and Guides", ["Guides"]}
+          ] do
+        subjects = Enum.map(about, &if(is_binary(&1), do: subject(&1, nil), else: &1))
+        assert match(said) == stop(:ambiguous, :no_state, subjects), said
+      end
+    end
+
+    test "a verb that reached no control carries nothing to the next clause" do
+      assert match("open Layout and Grid, Guides on Rulers") == stop(:ambiguous, :tie)
+      assert match("open and Grid") == stop(:ambiguous, :no_control)
+    end
+
+    # A state word in the name may be the owner's own verb: "show hidden
+    # files" may mean turn it on, and "open with" may be speech cut off.
+    test "a verb is not carried into a name that holds a state word" do
+      files = [choice(1, "Grid", :toggle), choice(2, "Show hidden files", :toggle)]
+      sections = [choice(1, "General:", :disclosure), choice(2, "Open with:", :disclosure)]
+
+      assert match("hide Grid and show hidden files", files) ==
+               stop(:ambiguous, :no_state, [subject("Show hidden files", nil)])
+
+      assert match("Close General and open with.", sections) ==
+               stop(:ambiguous, :no_state, [subject("Open with", nil, :disclosure)])
+
+      # The words said for the name count, a section said before it included.
+      options = [
+        choice(1, "Grid", :toggle),
+        choice(2, "Show options", :disclosure),
+        choice(3, "Borders", :toggle, path: [@window, "Show options"], parent: 2),
+        choice(4, "Layout", :disclosure),
+        choice(5, "Borders", :toggle, path: [@window, "Layout"], parent: 4)
+      ]
+
+      assert match("hide Grid and show options Borders", options) ==
+               stop(:ambiguous, :no_state, [subject("Borders", "Show options")])
+
+      # So do "turn", "switch" and "set": "and set alarm" may mean switch it on.
+      alarm = [choice(1, "Grid", :toggle), choice(2, "Set alarm", :toggle)]
+
+      assert match("turn off Grid and set alarm", alarm) ==
+               stop(:ambiguous, :no_state, [subject("Set alarm", nil)])
     end
 
     test "two states for one control in one clause" do
@@ -510,6 +577,13 @@ defmodule FermixCore.ComputerTask.MatcherTest do
 
       assert Matcher.match("open general and open name & extension", info, []) ==
                goals([{1, :expanded}, {2, :expanded}])
+
+      assert Matcher.match("Can you open General and Name and Extension?", info, []) ==
+               goals([{1, :expanded}, {2, :expanded}])
+
+      # The changelog's own example.
+      assert Matcher.match("open Name and Extension and Sharing and Permissions", info, []) ==
+               goals([{2, :expanded}, {4, :expanded}])
 
       assert Matcher.match("close the open with section", info, []) == goals([{3, :collapsed}])
       assert Matcher.match("open open with", info, []) == goals([{3, :expanded}])

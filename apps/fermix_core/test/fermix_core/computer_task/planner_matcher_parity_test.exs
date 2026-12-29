@@ -151,6 +151,8 @@ defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
     for {window, alphabet} <- [
           layout: ~w(Grid Guides on off the and turn),
           layout: ~w(Grid Layout show hide expand collapse , also),
+          # One verb said for a list: names of both kinds joined by "and".
+          layout: ~w(Grid Guides Layout and show on),
           shared: ~w(Archive Personal Shared in on the turn),
           shared: ~w(Grid Layout Shared under off hide the)
         ] do
