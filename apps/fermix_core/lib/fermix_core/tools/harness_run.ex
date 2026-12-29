@@ -12,13 +12,17 @@ defmodule FermixCore.Tools.HarnessRun do
   # one refusal the owner can clear from chat, an unresolved vendor-config change
   # (GAP3-1), becomes a `/confirm` prompt instead of an error.
 
+  require Logger
+
   alias FermixCore.Capabilities.UntrustedContent
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Delivery.FrozenOrigin
   alias FermixCore.Harness.Authorization
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Consent
   alias FermixCore.Harness.Manager
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Sandbox
   alias FermixCore.Tools.HarnessSupport, as: Support
   alias FermixCore.Tools.RequestDirectoryAccess
@@ -203,10 +207,41 @@ defmodule FermixCore.Tools.HarnessRun do
       continued_from_run_id: Support.continued_from_run_id(context),
       # The access gate dispatched this as the chain's next run: the Manager
       # admits it only as its finished run's first child.
-      sole_continuation: Map.get(context, :access_gate) == "chained"
+      sole_continuation: Map.get(context, :access_gate) == "chained",
+      elsewhere: open_elsewhere(spec.vendor, params, context)
     }
 
     Manager.start_run(request, manager(context))
+  end
+
+  # The Claude sessions other apps have open now, for a run that goes on in one:
+  # such an app never shows what the run sends there, and goes on from its own
+  # conversation, so the Manager refuses that run. The list is read here, off the
+  # Manager, and at each such run: Code's own word can be a moment old. One that
+  # cannot be read stops no run. Codex's CLI refuses such a run by its own lock.
+  defp open_elsewhere("claude", params, context)
+       when is_binary(params.resume)
+       when params.continue == true do
+    case claude_list(context) do
+      {:ok, entries} ->
+        ClaudeHost.live(entries)
+
+      {:error, reason} ->
+        Logger.warning(
+          "claude_code_run goes on in a session no one could look up: #{inspect(reason)}"
+        )
+
+        %{}
+    end
+  end
+
+  defp open_elsewhere(_vendor, _params, _context), do: %{}
+
+  defp claude_list(%{claude_list: list}) when is_function(list, 0), do: list.()
+
+  defp claude_list(context) do
+    opts = context |> Map.take([:find_executable]) |> Map.to_list()
+    with {:ok, exe} <- Vendors.binary("claude", opts), do: ClaudeHost.agents(exe, opts)
   end
 
   defp plan_ctx(cwd, context) do

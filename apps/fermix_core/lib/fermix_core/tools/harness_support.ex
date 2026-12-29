@@ -409,6 +409,17 @@ defmodule FermixCore.Tools.HarnessSupport do
     do:
       "This coding thread cannot be resumed from this chat or job. Open it in Code or start a new run."
 
+  defp format_error(:held_elsewhere),
+    do:
+      "This coding session is open in a terminal, which would not show what a run sends " <>
+        "there, so nothing was started. Ask the person to close it there, or start a new " <>
+        "run without `resume` and `continue`."
+
+  defp format_error(:external_writer),
+    do:
+      "Another app is at work in this coding session, so nothing was started. Ask the " <>
+        "person to close it there, or start a new run without `resume` and `continue`."
+
   defp format_error(:resume_and_continue) do
     "`resume` names one session and `continue` picks the most recent, so they cannot " <>
       "be combined. Keep `resume` with the session id, or drop it and use `continue` alone."

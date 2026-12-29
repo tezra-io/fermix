@@ -135,7 +135,9 @@ defmodule FermixCore.Harness.Manager do
           optional(:progress) => atom() | String.t(),
           optional(:continuation_depth) => non_neg_integer(),
           optional(:continued_from_run_id) => String.t() | nil,
-          optional(:sole_continuation) => boolean()
+          optional(:sole_continuation) => boolean(),
+          # The vendor sessions another app has open, as the caller just read them.
+          optional(:elsewhere) => %{String.t() => :working | :quiet}
         }
 
   # --- Public API ---------------------------------------------------------
@@ -151,8 +153,9 @@ defmodule FermixCore.Harness.Manager do
   (capacity), `{:workspace_locked, root}` (contention), `:cli_unavailable`
   (missing binary), `{:artifact_quota, detail}`, `{:vendor_config_changed,
   %{run_id, changes}}` (an earlier run's unresolved change to auto-executing
-  vendor config in one of this run's roots, `Harness.VendorConfig`), or a
-  plan/param error term.
+  vendor config in one of this run's roots, `Harness.VendorConfig`),
+  `:held_elsewhere` and `:external_writer` (the session it would go on in is
+  open in another app, by `elsewhere`), or a plan/param error term.
   """
   @spec start_run(request(), GenServer.server()) :: {:ok, run_id()} | {:error, term()}
   def start_run(request, server \\ __MODULE__) when is_map(request) do
@@ -394,12 +397,19 @@ defmodule FermixCore.Harness.Manager do
       parent_job_id: request.snapshot[:parent_job_id]
     }
 
-    case Ledger.resolve_resume(origin, ref, server: state.repo) do
-      {:ok, ^ref} -> {:ok, Map.put(request, :native_resume, ref), plan}
-      {:ok, id} when is_binary(id) -> exact_resume(request, id)
-      {:error, reason} -> {:error, reason}
+    with {:ok, id} <- Ledger.resolve_resume(origin, ref, server: state.repo),
+         :ok <- not_elsewhere(request.elsewhere[id]) do
+      if id == ref,
+        do: {:ok, Map.put(request, :native_resume, ref), plan},
+        else: exact_resume(request, id)
     end
   end
+
+  # A session another app has open takes no run, whether that app works in it or
+  # waits at its prompt.
+  defp not_elsewhere(nil), do: :ok
+  defp not_elsewhere(:working), do: {:error, :external_writer}
+  defp not_elsewhere(:quiet), do: {:error, :held_elsewhere}
 
   defp exact_resume(request, id) do
     params = request.params |> Map.delete(:continue) |> Map.put(:resume, id)
@@ -1856,7 +1866,8 @@ defmodule FermixCore.Harness.Manager do
       progress: Map.get(request, :progress, :quiet),
       continuation_depth: Map.get(request, :continuation_depth, 0),
       continued_from_run_id: Map.get(request, :continued_from_run_id),
-      sole_continuation: Map.get(request, :sole_continuation, false)
+      sole_continuation: Map.get(request, :sole_continuation, false),
+      elsewhere: Map.get(request, :elsewhere, %{})
     }
   end
 

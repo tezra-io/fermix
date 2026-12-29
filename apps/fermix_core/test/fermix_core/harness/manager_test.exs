@@ -24,6 +24,7 @@ defmodule FermixCore.Harness.ManagerTest do
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.Timeouts
+  alias FermixCore.Tools.ClaudeCodeRun
   alias FermixCore.Tools.HarnessSupport
   alias FermixTestSupport.FakeVendorCli
 
@@ -262,6 +263,59 @@ defmodule FermixCore.Harness.ManagerTest do
       args = File.read!(file)
       refute args =~ "--continue"
       assert args =~ "--resume\n#{native}\n"
+    end
+
+    # The terminal never shows what a run would send there, so a chat or a job
+    # goes on in its session only once the terminal has closed it. Claude Code's
+    # list is read as the run is asked for, and by a run that resumes one alone.
+    test "a chat's run goes on in no Claude session another app has open", ctx do
+      manager = start_manager(ctx)
+      Application.put_env(:fermix_core, :harness, max_active: 2, approved: true)
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+      assert {:ok, :adopted} = MachineStore.operation(:adopt, server: store)
+      lines = fixture_lines("claude_stream_success.jsonl")
+      stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines)
+      test = self()
+
+      run = fn more, list ->
+        listed = fn -> send(test, :listed) && list end
+        args = Map.merge(%{"prompt" => "do the work", "cwd" => ctx.workspace}, more)
+        ClaudeCodeRun.execute(args, turn_context(ctx, manager, stub, listed))
+      end
+
+      ended = fn {:ok, %{success: true, output: output}} ->
+        assert %{"run_id" => id} = Jason.decode!(output)
+        await_status(ctx.repo, id, "completed")
+      end
+
+      assert %{vendor_session_id: native} = ended.(run.(%{}, {:ok, []}))
+      refute_received :listed
+      terminal = %{"sessionId" => native, "pid" => 4_100, "status" => "idle"}
+
+      for {status, words} <- [{"idle", "open in a terminal"}, {"busy", "at work"}],
+          more <- [%{"resume" => native}, %{"continue" => true}] do
+        list = {:ok, [%{terminal | "status" => status}]}
+        assert {:ok, %{success: false, error: refused}} = run.(more, list)
+        assert refused =~ words
+        assert_received :listed
+      end
+
+      assert {:ok, [_only]} = Ledger.list(%{}, server: ctx.repo)
+
+      # A terminal in another session, a process of Fermix's own and a list that
+      # cannot be read are in no run's way.
+      other = %{terminal | "sessionId" => "another-session"}
+      own = Map.put(terminal, :own, true)
+      unreadable = {:error, :agent_list_unavailable}
+
+      log =
+        capture_log(fn ->
+          for list <- [{:ok, [other, own]}, unreadable] do
+            assert %{vendor_session_id: ^native} = ended.(run.(%{"resume" => native}, list))
+          end
+        end)
+
+      assert log =~ "agent_list_unavailable"
     end
 
     test "param error returns the error with NO ledger row", ctx do
@@ -1449,6 +1503,23 @@ defmodule FermixCore.Harness.ManagerTest do
       timeout_minutes: 5,
       progress: :quiet
     }
+  end
+
+  # A chat turn that calls a coding tool. `listed` stands for Claude Code's list
+  # of its live sessions.
+  defp turn_context(ctx, manager, stub, listed) do
+    ctx.workspace
+    |> plan_ctx(stub)
+    |> Map.merge(%{
+      agent_name: "main",
+      source_trust: :operator,
+      subagent_depth: 0,
+      reply_fn: fn _text -> :ok end,
+      conversation_key: {"telegram", "123", :root},
+      session_id: "telegram:123:root",
+      harness_manager: manager,
+      claude_list: listed
+    })
   end
 
   defp scheduled_request(ctx, stub, overrides \\ []) do
