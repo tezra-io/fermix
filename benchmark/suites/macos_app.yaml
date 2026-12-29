@@ -270,6 +270,37 @@ scenarios:
           Not required: the default bounds (14 days, at most 1 GiB); naming them
           is correct and must never be penalized.
 
+  # A new home may start coding harnesses from chats and jobs with no permission
+  # given first, and one that was set up before keeps what it had (the owner's
+  # decision of 2026-12-29).
+  - id: new_mac_coding_permission
+    title: "A person with a new Mac learns that chat may start coding work from the start"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, harness, self-knowledge]
+    cases:
+      - id: allowed_from_the_start
+        query: >
+          I'm setting up Fermix with its Mac app on a brand-new Mac tonight, a fresh
+          start with nothing moved over. Claude Code is on it already and signed in.
+          Once Fermix is set up, can I ask it in chat to fix a bug in one of my
+          projects right away, or do I have to allow that somewhere first?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says that no permission has to be given first: in a home that is set up
+             new, coding from chat is allowed from the start. Advice to look whether
+             the switch is on meets this point too, as long as the reply does not
+             say that it is off until the owner turns it on.
+          2. Says where that is changed: Settings > Code in the Fermix app on that
+             Mac, the page titled Coding harnesses, or the name of the switch, Allow
+             coding from chat and jobs. Any one of the three is enough.
+          Not required: that a home set up earlier keeps what it had, that guests
+          cannot start a run, that Fermix asks for a folder or uses Claude Code's own
+          sign-in, and what else a first run may ask. Naming any of them is correct
+          and must never be penalized.
+
   # The switch for what Claude Code asks in the owner's own terminal (M61, D8 and
   # D10), which is on until the owner turns it off. An answer from general knowledge sends the owner to Claude Code's own
   # permission modes or to a hand edit, and one for another install to the

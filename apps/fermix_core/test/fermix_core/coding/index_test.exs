@@ -216,6 +216,33 @@ defmodule FermixCore.Coding.IndexTest do
     assert_receive :look, 10_000
   end
 
+  # A run that failed to sign in marks its harness (`Harness.SignIn`). The mark goes
+  # with a check that an index makes itself too, which no app asked for.
+  test "a sign-in an index finds at its start takes the sign-out mark away", ctx do
+    s = ctx.source
+    assert :ok = Index.activate(signed_in(s), ctx.index)
+    assert_receive {:observing, ^s}
+    assert_receive {:reported, ^s, {:ok, _}}, 10_000
+    :ok = stop_supervised(Index)
+
+    mark = %{
+      marked_at: ~U[2026-12-01 09:00:00Z],
+      run_id: "run",
+      sign_in_file: nil,
+      file_stat: nil
+    }
+
+    for vendor <- ~w(codex claude),
+        do: :ok = MachineStore.put_mark(vendor, mark, server: ctx.store)
+
+    ready = fn "claude", _opts -> %{ready: true, account_id: "work"} end
+    start_supervised!({Index, Keyword.put(ctx.index_opts, :check, ready)})
+    # It is watched once the check is recorded.
+    assert_receive {:observing, _source}, 10_000
+    assert {:ok, marks} = MachineStore.marks(server: ctx.store)
+    assert Map.keys(marks) == ["codex"]
+  end
+
   test "a session another app wrote to changes its row again when that minute ends", ctx do
     s = ctx.source
     assert :ok = Index.activate(signed_in(s), ctx.index)

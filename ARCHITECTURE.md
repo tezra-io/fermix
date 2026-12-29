@@ -1589,8 +1589,8 @@ the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
-`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a home without a
-`config.toml` has it on, `Harness.Config.new_home/0`). Outcomes come back through
+`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a home
+nobody has set up yet has it on, `Harness.Config.new_home/0`). Outcomes come back through
 `Continuation` or `Harness.Delivery`.
 
 `Harness.MachineStore` owns `device/coding.db`. Its single writer checks
@@ -1741,8 +1741,10 @@ A Claude Code session that the owner runs in a terminal can ask Fermix for an
 approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
 owns that for this computer: `claude_terminal_requests` in its `machine.toml`.
 Where the file says neither on nor off, a release turns it on by itself: its look
-waits, once a minute, until the home is set up and Claude Code is there, stores that
-it is on, and leaves another home's plugin alone. A build from source does not. The
+waits, once a minute, until the home is set up (`ConfigStore.set_up?/1`) and Claude
+Code is there, stores that it is on, and leaves another home's plugin alone. One that
+does not work once it is installed is taken out again and given up until the next
+start or the owner's turn. A build from source does none of this. The
 file is that key's one copy: the switch reads it there each time, application
 environment holds none, and every save of the settings writes back what the file
 says. On, `Executor.TerminalDoor`
@@ -1761,10 +1763,10 @@ updates an old plugin once, and it turns it off when the owner took the plugin o
 in Claude Code or another home has it. The switch says which of these it was, and
 what of the plugin Claude Code did not take out, until the next turn or the next
 start. An engine that starts with it on takes one;
-nothing looks by itself after that, so a door that ends is said to be down and the
+where on or off is stored nothing looks by itself after that, so a door that ends is said to be down and the
 next look opens it, while one that lives and cannot listen tries again by itself.
-Each turn, and a look that turned it off by itself, is a point of telemetry by its
-outcome (`Coding.Telemetry.terminal_switch/3`).
+Each turn, and a look that turned it on or off by itself or gave it up, is a point of
+telemetry by its outcome (`Coding.Telemetry.terminal_switch/3`).
 The owner turns it on and off by the second row of the `harness_machine` settings
 section (`Management.Settings.TerminalRequests`), in an app, on the setup page or
 with `fermix settings`. The row says what the switch holds, and before an engine's

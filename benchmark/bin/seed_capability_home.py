@@ -223,7 +223,7 @@ MACHINE_TABLES = ("sandbox", "fermix_core.computer_use", "fermix_core.computer_h
 # Keys of a home table that are this computer's own, as table and key: the dev
 # plugin folder (M97 §4), and the coding agents' approval, their sign-in folders
 # (M98 D5) and whether a Claude Code session in a terminal asks Fermix for an
-# approval too, which no seed turns on. The engine reads them from machine.toml
+# approval too, which every seed turns off. The engine reads them from machine.toml
 # only and strips a copy from config.toml at boot; the rest of
 # `[fermix_core.harness]` stays in config.toml.
 MACHINE_KEYS = (("fermix_core.plugins", "dev_local"),
@@ -852,7 +852,9 @@ def harness_lines(home: str, cues: dict | None, coding_projects: bool = False) -
     # delegating task would score zero. Approving here is scoped to this throwaway home
     # whose sandbox is strict and rooted at the workspace above (the isolation the
     # --confirm-daemon-isolated / --confirm-isolated-env flags attest to).
-    lines = ["[fermix_core.harness]", "approved = true"]
+    # The other switch comes on by itself in a release, whose engine would then put
+    # its plugin into this account's own Claude Code.
+    lines = ["[fermix_core.harness]", "approved = true", "claude_terminal_requests = false"]
     # With --cues, the follow-up cases' coding agents: the stub Codex sign-in, and
     # a Claude Code config dir that is never made (see the module docstring).
     if cues or coding_projects:

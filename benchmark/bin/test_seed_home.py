@@ -602,6 +602,8 @@ def _machine(home):
 # machine.toml only and strips a copy from config.toml at boot.
 _HARNESS_MACHINE_KEYS = {"approved", "codex_home", "claude_config_dir",
                          "claude_terminal_requests"}
+# What every seed says of them: the approval on, a terminal's requests off.
+_HARNESS_KEYS = {"approved": True, "claude_terminal_requests": False}
 
 
 @pytest.mark.parametrize("cues", [None, _cues()])
@@ -614,8 +616,8 @@ def test_the_harness_approval_is_this_computers_own_setting(cues):
     harness = tomllib.loads(seed.render_machine("/tmp/x-eval", cues=cues))["fermix_core"]["harness"]
     assert harness["approved"] is True
     assert set(harness) <= _HARNESS_MACHINE_KEYS
-    # Absent is off: no seed lets a terminal's session ask the eval daemon.
-    assert "claude_terminal_requests" not in harness
+    # Absent is on in a release: no seed lets a terminal's session ask the eval daemon.
+    assert harness["claude_terminal_requests"] is False
 
 
 def test_a_default_seed_leaves_cues_off_and_no_cue_manifest(tmp_path, monkeypatch):
@@ -645,7 +647,8 @@ def test_cues_ready_codex_and_leave_claude_code_unready_for_the_follow_up_cases(
     # The approval and both sign-in folders are this computer's own (M98 D5).
     assert "harness" not in on["fermix_core"]
     assert _machine(home)["fermix_core"]["harness"] == {
-        "approved": True, "codex_home": str(home / seed.CUE_CODEX_HOME),
+        "approved": True, "claude_terminal_requests": False,
+        "codex_home": str(home / seed.CUE_CODEX_HOME),
         "claude_config_dir": str(home / seed.CUE_CLAUDE_DIR)}
     assert not (home / seed.CUE_CLAUDE_DIR).exists()
 
@@ -664,7 +667,7 @@ def test_cues_ready_codex_and_leave_claude_code_unready_for_the_follow_up_cases(
     # A seed without --cues takes the stubs away, so no other suite finds them.
     off = _seed_main(monkeypatch, home)
     assert "harness" not in off["fermix_core"]
-    assert _machine(home)["fermix_core"]["harness"] == {"approved": True}
+    assert _machine(home)["fermix_core"]["harness"] == _HARNESS_KEYS
     assert not stub.exists() and not (home / seed.CUE_CODEX_HOME / "auth.json").exists()
     assert not (home / seed.CUE_CODEX_HOME / "models_cache.json").exists()
 
@@ -923,10 +926,10 @@ def test_coding_signed_out_puts_a_claude_first_that_fails_every_run_as_signed_ou
     assert events[2]["result"] == seed.CLAUDE_EXPIRED_WORDS
     assert events[2]["is_error"] is True and events[2]["api_error_status"] is None
 
-    # Nothing else in the home changes: the approval stays the only harness key,
+    # Nothing else in the home changes: the two switches stay the only harness keys,
     # and Claude Code's sign-in folder is the host's own as in any other seed.
     assert "harness" not in on["fermix_core"]
-    assert _machine(home)["fermix_core"]["harness"] == {"approved": True}
+    assert _machine(home)["fermix_core"]["harness"] == _HARNESS_KEYS
 
 
 def test_a_seed_without_coding_signed_out_takes_the_stub_claude_away(tmp_path, monkeypatch):

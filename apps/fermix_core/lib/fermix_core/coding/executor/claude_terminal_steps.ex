@@ -141,7 +141,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   home is set up and Claude Code is on this computer, and until then it is
   `{:waiting, _}`. It is stored as a turn's is, so it comes once: what the owner
   turns off, here or in Claude Code, stays off. A plugin of another home's is left
-  to it, and one that does not work is taken out again.
+  to it. What does not work once it is installed is taken out again, and given up
+  (`{:off, {:given_up, _}}`): the switch tries it no more by itself.
   """
   @spec look(keyword()) :: ended()
   def look(opts) when is_list(opts) do
@@ -157,9 +158,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   end
 
   defp look_unset(opts) do
-    if File.exists?(Path.join(Keyword.fetch!(opts, :fermix_home), "config.toml")),
-      do: by_default(ClaudeTerminalPlugin.status(opts), opts),
-      else: {{:waiting, :not_set_up}, nil}
+    case ConfigStore.set_up?(Keyword.fetch!(opts, :fermix_home)) do
+      {:ok, true} -> by_default(ClaudeTerminalPlugin.status(opts), opts)
+      {:ok, false} -> {{:waiting, :not_set_up}, nil}
+      {:error, reason} -> {{:not_working, {:stopped, reason}}, List.first(doors())}
+    end
   end
 
   defp by_default({:error, :cli_unavailable}, _opts), do: {{:waiting, :cli_unavailable}, nil}
@@ -170,22 +173,41 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSteps do
   defp by_default({:ok, %{standing: :disabled}}, opts), do: {shut(opts, {:gone, :disabled}), nil}
 
   defp by_default({:ok, _absent_or_ours}, opts) do
-    with :ok <- permit(opts), {:on, :ok, door} <- again(opts), :ok <- write(true, opts) do
-      {:on, door}
-    else
+    case permit(opts) do
+      :ok -> by_itself(opts)
       {:error, reason} -> {{:not_working, reason}, List.first(doors())}
-      {{:not_working, _reason} = standing, _answer, _door} -> {given_up(standing, opts), nil}
     end
   end
 
+  # Leave is asked for again before the write: installing it takes a while.
+  defp by_itself(opts) do
+    with {:on, :ok, door} <- again(opts), :ok <- permit(opts), :ok <- keep_on(opts) do
+      {:on, door}
+    else
+      {{:not_working, reason}, _answer, _door} -> given_up(reason, opts)
+      {:error, reason} -> given_up(reason, opts)
+    end
+  end
+
+  # A write that was not answered in time may have been made.
+  defp keep_on(opts) do
+    with {:error, reason} <- write(true, opts),
+         do: if(stored(opts) == {:ok, true}, do: :ok, else: {:error, reason})
+  end
+
   # Nobody asked for it, so nothing of it stays where it does not work.
-  defp given_up(standing, opts) do
+  defp given_up(reason, opts) do
+    Logger.warning(
+      "The requests of a Claude Code session in a terminal are on by default and " <>
+        "could not be turned on: #{inspect(reason)}"
+    )
+
     _logged = opts |> take_out() |> note_left() |> say_left(opts)
 
     with {:error, reason} <- close(opts),
          do: Logger.warning("The door for terminal requests was not shut: #{inspect(reason)}")
 
-    standing
+    {{:off, {:given_up, reason}}, nil}
   end
 
   defp look_on(opts) do

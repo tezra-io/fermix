@@ -1027,6 +1027,27 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert ConfigText.value(machine, "fermix_core.harness", "approved") == {:ok, "false"}
     end
 
+    # A service install writes its port before setup, and a cancelled join leaves the
+    # role: neither is a home that somebody set up.
+    test "a home that holds only a port and a role is still a new one", ctx do
+      assert ConfigStore.set_up?(ctx.home) == {:ok, false}
+      assert :ok = ConfigStore.put_web_port(ctx.home, 4_100)
+      assert :ok = ConfigStore.put_engine_role(ctx.home, :primary)
+      assert ConfigStore.set_up?(ctx.home) == {:ok, false}
+      assert HarnessConfig.approved?(loaded_harness())
+
+      assert {:ok, new} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(new)
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, "fermix_core.harness", "approved") == {:ok, "true"}
+    end
+
+    test "a computer whose home is on its server is no new home", ctx do
+      assert :ok = ConfigStore.put_engine_role(ctx.home, :device)
+      assert ConfigStore.set_up?(ctx.home) == {:ok, true}
+      refute HarnessConfig.approved?(loaded_harness())
+    end
+
     # A switch of this computer's is written alone, also before the first save.
     test "a switch that is written before a new home's first save leaves the approval on", ctx do
       pairs = [{"enabled", "true"}]

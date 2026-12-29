@@ -2758,7 +2758,12 @@ defmodule FermixWebWeb.SetupLive.Components do
 
       <div :if={not @any_detected?} class="form-control opacity-60" data-harness-none>
         <label class="label justify-start gap-3">
-          <input type="checkbox" disabled class="toggle toggle-sm" />
+          <input
+            type="checkbox"
+            disabled
+            checked={@harness_setup.approved}
+            class="toggle toggle-sm"
+          />
           <span class="label-text text-sm font-medium">
             Allow coding harnesses to run on this machine
           </span>
@@ -2782,7 +2787,9 @@ defmodule FermixWebWeb.SetupLive.Components do
   end
 
   defp harness_consent_status(true), do: "On. Coding runs use your Codex / Claude Code logins."
-  defp harness_consent_status(_false), do: "Off. Approve before the first coding run."
+
+  defp harness_consent_status(_false),
+    do: "Off. Fermix starts no coding run from your chats or jobs."
 
   defp harness_vendor_label("codex"), do: "Codex"
   defp harness_vendor_label("claude"), do: "Claude Code"

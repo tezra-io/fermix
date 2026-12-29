@@ -210,6 +210,7 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
      "Turn this on to take it over.", nil}
   end
 
+  defp noted({:given_up, reason}, place), do: led(@not_on, why(reason, place))
   defp noted({:left, {:command_failed, %{words: words}}}, _place), do: left(words)
   defp noted({:left, _why}, _place), do: left(nil)
 

@@ -85,7 +85,7 @@ A Claude Code session the owner runs by hand in a terminal can bring its request
   - The program `curl` is missing or cannot call a socket file. On Linux, install the package `curl`.
   - The path of Fermix's home folder is too long for a socket file, or has a character the plugin cannot use.
   - Fermix cannot read or save its settings file for that computer, or another change of the switch is still running.
-  - The plugin was turned off or removed inside Claude Code, or another Fermix home on the computer took it over. The switch then goes off by itself, and turning it on again brings the plugin back. Where another home has the plugin already, Fermix leaves it there and the switch stays off until the owner turns it on.
+  - The plugin was turned off or removed inside Claude Code, or another Fermix home on the computer took it over. The switch then goes off by itself, and turning it on again brings the plugin back. Where another home has the plugin already, Fermix leaves it there and the switch stays off until the owner turns it on. Where the plugin does not work once Fermix installed it, Fermix takes it out again, the text under the switch says why, and it is tried again when Fermix starts or the owner turns it on.
   - Claude Code did not let go of the plugin when the switch was turned off. It then does nothing there, and turning the switch on and off again tries to remove it.
 
 Read what the row says before guessing: Fermix in chat cannot see the switch or change it.

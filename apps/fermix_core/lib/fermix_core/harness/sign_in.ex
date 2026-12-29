@@ -167,7 +167,7 @@ defmodule FermixCore.Harness.SignIn do
   def record_outcome(row, opts) when is_map(row) and is_list(opts), do: :ok
 
   @doc """
-  After Code asked `vendor` itself and it is signed in (`Coding.Executor`): its
+  After Code asked `vendor` itself and it is signed in (`Coding.Executor.Index`): its
   mark is deleted. A store that cannot keep it is logged, never raised.
   """
   @spec checked(String.t(), keyword()) :: :ok

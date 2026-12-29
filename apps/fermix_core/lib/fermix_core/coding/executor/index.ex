@@ -24,6 +24,7 @@ defmodule FermixCore.Coding.Executor.Index do
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.SignIn
   alias FermixCore.Home.Role
 
   @repair_ms 15 * 60_000
@@ -374,9 +375,12 @@ defmodule FermixCore.Coding.Executor.Index do
   defp checked(state, s, asked, {:error, reason}), do: reject(state, s, asked, reason)
   defp checked(state, s, asked, _), do: reject(state, s, asked, :unverified)
 
-  # Where every check of the CLI's sign-in that found one is recorded. A message
-  # that waits for one of its sessions may have waited for that.
+  # Where every check of the CLI's sign-in that found one is recorded, and where a
+  # mark that a run could not sign in goes. A message that waits for one of its
+  # sessions may have waited for that.
   defp ready(state, source) do
+    :ok = SignIn.checked(source.vendor, store: state.store)
+
     with {:ok, :active} <- catalog(state, {:activate, source}) do
       :ok = Activity.look(registry: state.registry)
       {:ok, :active}

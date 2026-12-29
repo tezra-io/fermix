@@ -106,6 +106,9 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
             {{:taken, :elsewhere},
              "This is off because another Fermix home on this Mac has the plugin. " <>
                "Turn this on to take it over."},
+            {{:given_up, {:curl_failed, "/usr/bin/curl", :eacces}},
+             "This could not be turned on. The program curl does not run on this Mac, and the " <>
+               "plugin needs it."},
             {{:gone, :disabled},
              "This went off because the plugin was turned off in Claude Code. " <>
                "Turn this on to use it again."},
@@ -250,6 +253,9 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     left =
       for {why, words} <- whys, do: {%{@off | state: {:off, {:left, why}}}, words(why, words)}
 
+    given_up =
+      for {why, words} <- whys, do: {%{@off | state: {:off, {:given_up, why}}}, words}
+
     plain = for state <- plain_states(), do: {%{@off | state: state}, nil}
 
     failing =
@@ -262,7 +268,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
           ],
           do: {shown, words}
 
-    [{{:error, :not_running}, nil}] ++ plain ++ left ++ failing
+    [{{:error, :not_running}, nil}] ++ plain ++ left ++ given_up ++ failing
   end
 
   defp plain_states do

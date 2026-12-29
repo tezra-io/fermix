@@ -664,11 +664,22 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     end
   end
 
-  # A release's engine, in a home somebody set up: `setup` writes config.toml.
+  # A release's engine, in a home somebody set up.
   defp by_default(ctx, opts \\ []) do
-    File.write!(Path.join(ctx.home, "config.toml"), "")
+    set_up(ctx)
     start(ctx, [by_default?: true] ++ opts)
   end
+
+  defp set_up(ctx) do
+    provider = "[fermix_core.agent]\nprovider = \"openai\"\n"
+    File.write!(Path.join(ctx.home, "config.toml"), provider)
+    # A save of Fermix's own, not an edit made outside it.
+    :ok = RestartState.record_persisted_baseline()
+  end
+
+  # A standing without the command that Claude Code answered so.
+  defp plain({:not_working, {:command_failed, %{words: words}}}),
+    do: {:not_working, {:command_failed, %{words: words}}}
 
   # What asks for the next look of one that waits: of all that was scheduled, the last.
   defp next_look(last \\ nil) do
@@ -725,7 +736,12 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       waits = %{on?: true, state: {:waiting, :not_set_up}, failed: nil}
       assert ClaudeTerminalSwitch.shown() == waits
       refute File.exists?(MachineFile.path(ctx.home))
-      File.write!(Path.join(ctx.home, "config.toml"), "")
+      # A service install's port, and the role a cancelled join leaves, set nothing up.
+      :ok = ConfigStore.put_web_port(ctx.home, 4_100)
+      :ok = ConfigStore.put_engine_role(ctx.home, :primary)
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :not_set_up}
+      assert calls(ctx) == []
+      set_up(ctx)
       File.rename!(ctx.claude, ctx.claude <> "-away")
       first = next_look()
       assert looks?(first)
@@ -767,19 +783,101 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       refute File.exists?(ctx.socket)
     end
 
-    test "they leave nothing behind where they do not work, and are tried again", ctx do
+    test "they are given up where they do not work, until the owner or an engine tries", ctx do
       lists(ctx, [])
       ClaudePluginCli.answers(ctx.user, "install", 1, %{message: "Not allowed here."})
-      by_default(ctx)
-      looked = ClaudeTerminalSwitch.refresh()
-      assert {:not_working, {:command_failed, %{words: "Not allowed here."}}} = looked
-      assert %{on?: true, state: ^looked} = ClaudeTerminalSwitch.shown()
-      assert @remove in calls(ctx)
-      refute File.exists?(ctx.socket)
+      log = capture_log(fn -> by_default(ctx) && ClaudeTerminalSwitch.refresh() end)
+      assert log =~ "could not be turned on"
+      looked = ClaudeTerminalSwitch.state()
+      assert {:off, {:given_up, {:command_failed, %{words: "Not allowed here."}}}} = looked
+      assert ClaudeTerminalSwitch.shown() == %{on?: false, state: looked, failed: nil}
+      assert List.last(calls(ctx)) == @remove
       assert stored(ctx) == :absent
+      refute File.exists?(ctx.socket)
+      # Nothing of it is done again, whoever looks and however often.
+      done = calls(ctx)
+      assert next_look() == nil
+      assert ClaudeTerminalSwitch.refresh() == looked
+      assert %{state: ^looked} = ClaudeTerminalSwitch.glance()
+      assert calls(ctx) == done
+      # The next engine tries again, and so does the owner.
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      start(ctx, by_default?: true)
+      assert ClaudeTerminalSwitch.refresh() == looked
+      assert Enum.count(calls(ctx), &(&1 == add(ctx))) == 2
       ClaudePluginCli.answers(ctx.user, "install", 0, %{})
       ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      assert ClaudeTerminalSwitch.turn_on() == :ok
+      assert stored(ctx) == {:ok, "true"}
+    end
+
+    test "they are tried a few times more where Claude Code could not be asked", ctx do
+      ClaudePluginCli.answers(ctx.user, "list", 1, %{message: "Try again later."})
+      by_default(ctx)
+      failed = {:not_working, {:command_failed, %{words: "Try again later."}}}
+      assert ^failed = plain(ClaudeTerminalSwitch.refresh())
+
+      # The first look asked for one, and each that it asks for does, but the last.
+      for _ <- 1..4 do
+        assert looks?(next_look())
+        assert ^failed = plain(ClaudeTerminalSwitch.refresh())
+      end
+
+      _last = next_look()
+      assert ^failed = plain(ClaudeTerminalSwitch.refresh())
+      assert next_look() == nil
+      assert Enum.uniq(calls(ctx)) == [@look]
+      # Any look that finds Claude Code answering turns them on all the same.
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
       assert ClaudeTerminalSwitch.refresh() == :on
+    end
+
+    test "they go on waiting after a turn of the owner's that was undone", ctx do
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      by_default(ctx)
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :cli_unavailable}
+      assert ClaudeTerminalSwitch.turn_on() == {:error, :cli_unavailable}
+      assert %{on?: false, failed: {:turn_on, :cli_unavailable}} = ClaudeTerminalSwitch.shown()
+      assert looks?(next_look())
+      assert ClaudeTerminalSwitch.refresh() == {:waiting, :cli_unavailable}
+    end
+
+    test "they are not stored over an edit made while they were installed", ctx do
+      set_up(ctx)
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      start(ctx, [by_default?: true, restart_state: settings_of(ctx)] ++ held(ctx))
+      send(asks(), :go)
+      installing = asks()
+      change_outside(ctx)
+      changed = File.read!(MachineFile.path(ctx.home))
+      send(installing, :go_on)
+
+      assert {:off, {:given_up, {:not_saved, {:external_change, ["computer_use"]}}}} =
+               ClaudeTerminalSwitch.refresh()
+
+      assert File.read!(MachineFile.path(ctx.home)) == changed
+      assert List.last(calls(ctx)) == @remove
+      refute File.exists?(ctx.socket)
+    end
+
+    test "they are on though the write was not answered in time, once it was made", ctx do
+      lists(ctx, [])
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      set_up(ctx)
+      server = settings_of(ctx)
+      settings = suspend_settings()
+      start(ctx, by_default?: true, restart_state: server)
+
+      overheard(settings, fn ->
+        looking = Task.async(&ClaudeTerminalSwitch.refresh/0)
+        gives_up(settings, :record_persisted_baseline)
+        assert Task.await(looking, @answer_ms) == :on
+      end)
+
+      assert stored(ctx) == {:ok, "true"}
+      refute @remove in calls(ctx)
     end
 
     test "they are stored beside the approval this engine has", ctx do
@@ -793,10 +891,18 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     end
 
     test "they do not come outside a release, which this build is", ctx do
-      File.write!(Path.join(ctx.home, "config.toml"), "")
+      set_up(ctx)
       start(ctx)
       assert ClaudeTerminalSwitch.refresh() == :off
       assert calls(ctx) == []
+    end
+
+    test "they come in a release, and not where the home is on its server" do
+      primary = %{role: :primary, primary: nil}
+      assert ClaudeTerminalSwitch.by_default?(:prod, primary)
+      assert ClaudeTerminalSwitch.by_default?(:prod, nil)
+      refute ClaudeTerminalSwitch.by_default?(:prod, %{role: :device, primary: "server"})
+      refute ClaudeTerminalSwitch.by_default?(:dev, primary)
     end
   end
 
@@ -1656,6 +1762,15 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       assert ClaudeTerminalSwitch.refresh() == :on
       assert ClaudeTerminalSwitch.refresh() == :on
       assert points() == point(:look, :on, :by_default)
+    end
+
+    test "is one for a look that gave it up, and none for the next", ctx do
+      lists(ctx, [])
+      ClaudePluginCli.answers(ctx.user, "install", 1, %{message: "Not allowed here."})
+      by_default(ctx)
+      assert {:off, {:given_up, _why}} = ClaudeTerminalSwitch.refresh()
+      assert {:off, {:given_up, _why}} = ClaudeTerminalSwitch.refresh()
+      assert points() == point(:look, :not_working, :command_failed)
     end
 
     test "is none for a look, but for one that turned them off by itself", ctx do

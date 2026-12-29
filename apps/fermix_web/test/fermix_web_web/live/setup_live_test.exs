@@ -6269,6 +6269,20 @@ defmodule FermixWebWeb.SetupLiveTest do
       refute html =~ ~s(name="coding_form[harness_approved]")
       assert html =~ "No coding CLI detected"
       assert html =~ "disabled"
+      refute has_element?(view, "[data-harness-none] input[checked]")
+    end
+
+    # A new home has the approval on before any coding CLI is there.
+    test "coding pane shows a consent that is on where no CLI is detected", %{conn: conn} do
+      Application.put_env(:fermix_core, :harness, approved: true)
+
+      Application.put_env(:fermix_web, :harness_detector, fn ->
+        harness_detections(false, false)
+      end)
+
+      {:ok, view, _html} = live(conn, "/setup")
+      view |> element("button[phx-value-tab=\"coding\"]") |> render_click()
+      assert has_element?(view, "[data-harness-none] input[checked][disabled]")
     end
 
     test "selecting a harness default vendor persists it to config", %{
@@ -6303,7 +6317,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
       assert html =~ "Allow coding harnesses to run on this machine"
       assert html =~ ~s(name="coding_form[harness_approved]")
-      assert html =~ "Off. Approve before the first coding run."
+      assert html =~ "Off. Fermix starts no coding run from your chats or jobs."
     end
 
     test "toggling harness consent on persists approved=true to this computer's machine file", %{

@@ -3090,12 +3090,14 @@ floor-aware release refuses the file, and going back to it is not supported.
 without it: the toggle `claude_terminal_requests`. On, what Claude Code asks the
 owner's approval for in their own terminal on that computer comes to the apps as a
 card too (`priv/companion/PROTOCOL.md`, "Requests that wait in a terminal"). It
-installs a plugin into that computer's Claude Code. It is off until the owner
-turns it on, needs no restart, and is about Claude Code alone.
+installs a plugin into that computer's Claude Code. It is on by itself once the
+home is set up and Claude Code is on that computer, stays off where the owner
+turned it off, needs no restart, and is about Claude Code alone.
 
 - **`footer` is how it stands, so always show it.** With nothing to report it says
   what the switch does. Otherwise it says why the switch went off by itself, why
-  it does not work, why the last change failed, or that a change is going on.
+  it could not come on by itself, what it waits for (with `value` true), why it
+  does not work, why the last change failed, or that a change is going on.
   `value` is where the switch stands, or where a change that still runs takes it.
   While the engine takes its first look after a start, `value` is what is stored
   and the `footer` says what the switch does. Where the switch does not answer,

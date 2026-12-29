@@ -357,8 +357,9 @@ turn changed nothing (`refused`) or passed its limit or broke (`cut_off`).
 `reason` is the kind of what went wrong, one word of Fermix's own (`busy`,
 `not_saved`, `door`, `command_failed`, or `left` for a plugin that Claude Code did
 not take out), and null where nothing did. A look is a point only when it turned
-them on or off by itself. On, its reason is `by_default`: nobody had turned them
-on or off here. Off, its reason is what it found of the plugin in Claude Code:
+them on or off by itself, or gave them up. On, its reason is `by_default`: nobody
+had turned them on or off here. `not_working` is one that came so, did not work and
+was taken out again, and its reason is why. Off, its reason is what it found of the plugin in Claude Code:
 `disabled`, `absent` or `elsewhere` (another Fermix home's). No path, no
 command's output and no word of Claude Code's is in it. No run stands around it,
 so Opik closes each as it comes.
