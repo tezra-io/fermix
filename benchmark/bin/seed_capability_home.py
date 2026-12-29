@@ -1593,7 +1593,7 @@ def parse_args() -> argparse.Namespace:
                                          for engine, provider in sorted(PHONE_KEY_PROVIDERS.items()))
                              + ")")
     parser.add_argument("--coding-projects", dest="coding_projects", action="store_true",
-                        help="ask seed_coding_projects.exs for three invented coding projects "
+                        help="ask seed_coding_projects.exs for four invented coding projects "
                              "with sessions' recaps and one ordinary list, for the coding_projects suite, "
                              "with isolated coding profiles; off by default")
     parser.add_argument("--coding-signed-out", dest="coding_signed_out", action="store_true",

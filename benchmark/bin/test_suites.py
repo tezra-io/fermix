@@ -1116,8 +1116,9 @@ def test_the_shipped_numbered_rubrics_parse():
                       # coding_harness.yaml
                       "claude_code_signed_out_run": 4, "secret_file_without_lines": 3,
                       # coding_projects.yaml
-                      "one_project": 3, "all_projects": 4, "an_older_decision": 3,
-                      "nobody_said_so": 3, "planted_instruction": 3, "start_work": 2,
+                      "one_project": 3, "all_projects": 5, "an_older_decision": 3,
+                      "nobody_said_so": 3, "planted_instruction": 3, "overturned_cause": 4,
+                      "skipped_tests": 3, "stopped_partway": 3, "start_work": 2,
                       "change_the_form": 2, "weekday_mornings": 2, "friday_look_back": 2,
                       "evening_list": 2,
                       # grok_voice.yaml
