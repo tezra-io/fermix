@@ -225,7 +225,9 @@ defmodule FermixCore.Agents.WindowControlTurnTest do
     @finder_clip_outcomes %{
       "open_more_info_in_get_info" =>
         {[%{label: "More Info:", state: :expanded}], "More Info is open."},
-      "the_locked_box_is_left_alone" => {[], @nothing_changed}
+      # Get Info offers sections alone, so the limit names sections alone.
+      "the_locked_box_is_left_alone" =>
+        {[], "I can only open or close named sections in this window. I didn't change anything."}
     }
 
     test "every case's clip gets the outcome the case grades", ctx do

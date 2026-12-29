@@ -166,6 +166,23 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
                  @nothing
     end
 
+    # Finder's Get Info offers sections alone: a window is never said to have
+    # checkboxes it does not offer, or sections.
+    test "blocked, from the matcher: the limit names only the kinds this window offers" do
+      leftover = Outcome.refused(:unsupported, :leftover_word, [], [])
+      sections = [choice(1, "General", :disclosure), choice(2, "More Info", :disclosure)]
+      boxes = [choice(4, "Sidebar", :toggle), choice(5, "Snapping", :toggle)]
+
+      assert Outcome.render(leftover, nil, sections) ==
+               "I can only open or close named sections in this window. " <> @nothing
+
+      assert Outcome.render(leftover, nil, boxes) ==
+               "I can only turn named checkboxes on or off in this window. " <> @nothing
+
+      assert Outcome.render(leftover, nil, []) ==
+               "I can't see a control I can change in this window right now. " <> @nothing
+    end
+
     test "blocked, from the matcher: a change that depends on something else" do
       assert refused(:unsupported, :condition) ==
                "I can only make changes you say outright, not ones that depend on something else. " <>

@@ -349,7 +349,7 @@ defmodule FermixCore.ComputerTask.Outcome do
 
     [
       Enum.map(outcome.goals, &done(described[&1.index], &1.result)),
-      why(outcome, goal),
+      why(outcome, goal, choices),
       unconfirmed(outcome, goal),
       uncertain(outcome, goal),
       unchanged(outcome)
@@ -535,6 +535,21 @@ defmodule FermixCore.ComputerTask.Outcome do
   defp word(:expanded), do: "open"
   defp word(:collapsed), do: "closed"
 
+  # The limit names only the kinds of control this window offers, so a window
+  # with sections alone (Finder's Get Info) is never said to have checkboxes.
+  defp why(%{reason: :unsupported, detail: :leftover_word}, _goal, choices),
+    do: can_only(choices |> Enum.map(& &1.operation) |> Enum.uniq() |> Enum.sort())
+
+  defp why(outcome, goal, _choices), do: why(outcome, goal)
+
+  defp can_only([:disclosure, :toggle]),
+    do:
+      "I can only turn named checkboxes on or off and open or close named sections in this window."
+
+  defp can_only([:toggle]), do: "I can only turn named checkboxes on or off in this window."
+  defp can_only([:disclosure]), do: "I can only open or close named sections in this window."
+  defp can_only([]), do: "I can't see a control I can change in this window right now."
+
   defp why(%{reason: nil}, _goal), do: nil
 
   defp why(%{reason: :ambiguous, matches: matches}, %{label: label}) when is_integer(matches),
@@ -621,10 +636,6 @@ defmodule FermixCore.ComputerTask.Outcome do
       _mixed -> "Say what to change with each control, including #{labels(about)}."
     end
   end
-
-  defp unsupported(:leftover_word, _about),
-    do:
-      "I can only turn named checkboxes on or off and open or close named sections in this window."
 
   defp unsupported(:condition, _about),
     do:
