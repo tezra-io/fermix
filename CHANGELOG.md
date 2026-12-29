@@ -8,6 +8,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Code: work in your own Codex and Claude Code sessions from the Fermix
+  apps.** The apps' Code page lists the sessions of the Codex and Claude Code
+  CLIs on your computers, the ones you started in a terminal among them. Open
+  one, read what it did, write to it, or start a new one with its folder, model,
+  effort and permissions. What the harness asks comes as a card with the whole
+  action on it, and only you answer it: Fermix's own agent can neither see nor
+  steer these sessions. A turn goes on when you close the app, and its result
+  waits for you. Any number of sessions can work in one folder. A session can
+  be steered while it works, stopped, or forked, and can write to another on
+  the same computer. Each computer asks once before its sessions are shown and
+  once for each folder, and a computer linked to an Always On server has a
+  switch of its own, off until you turn it on there. Turns run on the CLI's own
+  sign-in and permissions, outside Fermix's sandbox. Asking for coding work in a
+  chat or a job works as before and keeps its own permission.
 - **Dictate into the message box and watch the words arrive.** The engine
   side of live dictation: an app sends what you say as you say it and gets the
   words back while you speak, corrected as they settle. **Dictate with**, in a
