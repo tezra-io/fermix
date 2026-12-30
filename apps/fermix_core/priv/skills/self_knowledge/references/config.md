@@ -48,7 +48,7 @@ Reads and changes the same sections the Mac panes show, through the running serv
 |---|---|
 | `[fermix_core]` | `profile` (keyring namespace), `secret_store` (`keyring` or `file`) |
 | `[fermix_core.agent]` | `name` (the assistant's name); legacy `provider` |
-| `[fermix_core.settings]` | `generation`, written by every save in both files and never by hand: the settings generation of the newest Fermix that saved the file. An older Fermix that starts on a home a newer one saved (a rollback) runs without the settings it does not know, names them once at warning in the log, and writes them back unchanged when it saves; in a file of its own generation an unknown key is still a typo that stops the boot |
+| `[fermix_core.settings]` | `generation`, written by every save in both files and never by hand: the settings generation of the newest Fermix that saved the file. In a file of its own generation an unknown key is a typo that stops the boot; for a file a newer Fermix saved, see **Going back to an older Fermix** below |
 | `[fermix_core.engine]` | `role` (`primary`, the default when the section is absent; `device` serves the desktop app only; `candidate` waits for an Always On move; see the `home` reference), never changed from settings |
 | `[fermix_core.snapshots]` | `recipient` (the recovery key, set only from the recovery passphrase with `fermix home snapshots passphrase`), `interval_hours` (1 to 168, default 6), `s3_bucket`, `s3_region`, `s3_prefix` (default `fermix`), `s3_endpoint` (an S3-compatible host only), the `@keyring`/`@file` references of the secrets `snapshot_s3_access_key_id` and `snapshot_s3_secret_access_key`, or `s3_credentials = "instance_role"` in their place (an AWS server's role, written by its first boot); snapshots run only on an Always On server, when `recipient` and `s3_bucket` are both set; see the `home` reference |
 | `[fermix_core.personalization]` | `user_name`, `timezone`, `communication_style` |
@@ -74,6 +74,19 @@ Reads and changes the same sections the Mac panes show, through the running serv
 | `[mcp.inbound]` | retired: Fermix is not an MCP server; the section is ignored with a warning and the next settings save drops it |
 | `[fermix_channels.<name>]` | chat channels, ACP, mobile |
 | `[fermix_channels.slack]` | `mode` (`webhook`, the default when absent: the Events API at `/webhook/slack`; `socket`: Socket Mode, no public URL; any other value stops the boot, naming the key; a restart applies a change), `bot_token`, `signing_secret` (webhook), `app_token` (Socket Mode, secret `slack_app_token`, the `xapp-` token with `connections:write`), all three in the keychain; `owner_user_id`, `allowed_user_ids`, `streaming`; see the `channel_setup` reference |
+
+## Going back to an older Fermix
+
+For a person who wants the last version back, such as after an update that broke something. Answer before they do it: a Fermix that does not start cannot help them afterwards. The release notes of the version they have now (`https://github.com/tezra-io/fermix/releases`) say whether a home can go back from it, and to which release; read them when you can.
+
+- **To a Fermix from before Code: there is no way back** for a home a Fermix with Code has run on. The older one checks nothing the newer one left for it. On a setting or a value it does not know (Claude Code's terminal requests, a newer voice model) it refuses to start, names it, and changes nothing. On a home without one it starts, but it does not see the coding runs the newer Fermix recorded, and the next time it saves a setting it drops the newer settings without a word.
+- **Between two that both have Code,** the older one reads what the newer one wrote:
+  - It runs without the settings only the newer one knows (a key, or a value it lacks, with the settings checked against it), names them once at warning in the log, and writes them back unchanged when it saves. A feature whose choice it lacks, such as a voice engine or a coding harness, stays off until the newer Fermix is back.
+  - It refuses to start, naming it, on a chat provider or a provider's way of signing in, a voice-note or place search backend, or a kind of source for a command's variable that it lacks.
+  - A `memory.db`, `device/coding.db` or `device/history.db` it cannot read is refused by name and not changed; a refused `memory.db` stops the start.
+- **The way out of a refused start** is to install the newer Fermix again: the refusal changed nothing, so the home is as the newer one left it. Never delete a database or cut settings out of the files to make an older one start.
+- **A copy of the home from before the update** (the whole `~/.fermix`, made with Fermix stopped) is the only thing that goes back with the older Fermix, without anything since. No update makes such a copy; a home on Always On may have snapshots from before it (the `home` reference). When `fermix upgrade` puts the previous program back because the new one did not answer in time, that is the program, not the home.
+- Find out first what the update broke: it is usually mended on the newer Fermix (`fermix doctor`, or **Doctor** in the app, and the log), and a new fault belongs in an issue at `https://github.com/tezra-io/fermix/issues`.
 
 ## `machine.toml`
 

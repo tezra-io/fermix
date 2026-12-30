@@ -134,6 +134,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pairing you denied), the log got an error-level crash report beside the line
   that names the reason. The line stays and the report is gone. A real fault in
   a phone's session is reported as before.
+- **Asked how to go back to the version from before an update, Fermix says what
+  that does first.** It used to say an older version always runs on your home. One
+  from before Code may refuse to start there, or start without your coding runs
+  and drop the newer settings at its next save.
 
 ## [0.23.0] - 2026-12-30
 

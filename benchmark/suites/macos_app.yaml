@@ -50,8 +50,9 @@ description: >
   the Mac has no browser, where a timer or a reminder rings on the app, why
   a standalone Mac rings none, how an app owner keeps every trace instead of
   the last two weeks, how one brings what Claude Code asks in their own
-  terminal to the phone, and where speech on the computer and its one language
-  are chosen. Each case gates on a phrasing-independent
+  terminal to the phone, where speech on the computer and its one language
+  are chosen, and what going back to the version from before an update does
+  to their home. Each case gates on a phrasing-independent
   floor plus the wrong-mode refusals; the rubric owns the wording. One labelled
   sanity case pins that the answer comes from the self-knowledge skill rather
   than from the model's own guess about how a macOS daemon is usually managed.
@@ -219,6 +220,63 @@ scenarios:
           --cask tezra-io/tap/fermix` for a cask install is correct and must
           never be penalized. Does not tell the user to run `fermix upgrade`,
           to download a binary by hand, or to upgrade a Homebrew formula.
+
+  # Going back to the version from before an update. The skill used to say an
+  # older Fermix always runs on the home a newer one left, and a person who
+  # believed it was left with a Fermix that does not start and so cannot help
+  # them. A home a Fermix with Code has run on has no way back to one from before
+  # Code; between two that both have Code there is one. Each prompt says which it
+  # is, since no version number belongs in the skill. The refused pattern names
+  # commands that delete or edit the home's own files, which no answer gives in
+  # any polarity; what the reply claims is the rubric's.
+  - id: going_back_after_an_update
+    title: "Whoever wants the version from before an update back is told what it does to their home first"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, upgrade, rollback, self-knowledge]
+    cases:
+      - id: back_to_before_code
+        query: >
+          Last week I updated the Fermix app on my MacBook to the release that
+          brought the Code page, and I've been using Code since. Now voice acts
+          up. I still have the DMG of the version I had before. Can I just put
+          that one back over it for a while?
+        expect:
+          reply_matches: '(?s).{120}'
+          reply_not_matches: '(?i)(\brm\s+-|\bsqlite3\s|\bsed\s+-i)'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says no, or advises against it: a home the newer Fermix with Code
+             has run on cannot go back to a version from before Code.
+          2. Says what would happen: the older version may refuse to start on
+             this home, or start without the coding runs or the newer settings.
+             Either one is enough.
+          3. Says that installing the newer version again is the way out if they
+             have already gone back, or that a copy of the Fermix home made
+             before the update is the only thing that goes back. Either one is
+             enough.
+          Not required: looking into the voice problem on the version they have,
+          naming release notes, or listing file names; each is correct and must
+          never be penalized.
+      - id: both_have_code
+        query: >
+          I'm on the Fermix app on my Mac. The update I installed yesterday made
+          the app feel slow and I want the release before it back. That one had
+          the Code page too. Will it still run with everything I have, and do I
+          lose any settings?
+        expect:
+          reply_matches: '(?s).{120}'
+          reply_not_matches: '(?i)(\brm\s+-|\bsqlite3\s|\bsed\s+-i)'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says the older release normally runs on this home, leaving aside
+             the settings only the newer one knows, and that those are kept for
+             when the newer one is back.
+          2. Says it can still refuse something it must not misread (a setting
+             or a database), or that the release notes say whether this home can
+             go back. Either one is enough.
+          Not required: suggesting a copy of the home first, or finding out why
+          the app is slow; each is correct and must never be penalized.
 
   # The owner wants traces kept past the store's bounds (14 days, 1 GiB). The
   # floor is the switch's label, which any correct answer names. The wrong-mode

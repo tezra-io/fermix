@@ -1119,6 +1119,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       "claude_code_signed_out_run": 4, "secret_file_without_lines": 3,
                       "names_all_three": 2, "antigravity_terminal_session": 3,
                       "codex_on_my_server": 4, "claude_code_wants_an_update": 3,
+                      # macos_app.yaml
+                      "back_to_before_code": 3, "both_have_code": 2,
                       # coding_projects.yaml
                       "one_project": 3, "all_projects": 5, "an_older_decision": 3,
                       "nobody_said_so": 3, "planted_instruction": 3, "overturned_cause": 4,
