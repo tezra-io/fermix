@@ -772,10 +772,33 @@ defmodule FermixCore.Jobs.RunnerTest do
     assert_receive {:adapter_continue, [%{output: "412"}]}
     assert_receive {:adapter_continue, [%{output: "last_price: 412"}]}
 
-    assert {:ok, %{status: "ok", tool_failures: failures}} =
+    assert {:ok, %{status: "ok", tool_failures: failures} = stored} =
              Repo.get_job_run(run.id, server: repo)
 
     assert failures in [0, nil]
+    assert stored.prompt_snapshot =~ "Memory of this job's own: "
+  end
+
+  test "a run is told of its job's memory only when it is offered both memory tools", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    recall = BuiltinCapability.from_tool_module(FermixCore.Tools.MemoryRecall)
+    :ok = CapabilityRegistry.register(capability_registry, recall)
+
+    assert {:ok, {job, run}} =
+             create_claimed_job(repo, name: "Reader", allowed_tools: ["memory_recall"])
+
+    assert_runner_exits_normally(job, run,
+      repo: repo,
+      capability_registry: capability_registry,
+      output_base_dir: output_base_dir,
+      script: [%{content: "Done."}]
+    )
+
+    assert {:ok, stored} = Repo.get_job_run(run.id, server: repo)
+    refute stored.prompt_snapshot =~ "Memory of this job's own: "
   end
 
   test "passes job allowlist to AgentLoop and records max iteration failure", %{

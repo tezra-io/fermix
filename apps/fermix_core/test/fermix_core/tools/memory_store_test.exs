@@ -174,7 +174,7 @@ defmodule FermixCore.Tools.MemoryStoreTest do
 
       other = Map.merge(context, run_of("other_job", "run_3"))
       assert {:ok, missing} = MemoryRecall.execute(%{"key" => "last_price"}, other)
-      assert missing.success == false
+      assert missing.output == "No memories stored for this job."
     end
 
     test "saving a key again replaces its value", %{context: context} do
@@ -217,7 +217,7 @@ defmodule FermixCore.Tools.MemoryStoreTest do
       assert {:ok, %{success: true}} = MemoryForget.execute(%{"id" => row.id}, context)
 
       assert {:ok, recalled} = MemoryRecall.execute(%{"key" => "last_price"}, context)
-      assert recalled.success == false
+      assert recalled.output == "No memories stored for this job."
     end
 
     test "without the job's memory source it is refused, never raised", %{context: context} do

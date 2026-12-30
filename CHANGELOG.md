@@ -278,7 +278,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tool failed with `no function clause matching in
   FermixCore.Memory.Store.assert_scope!/1`; only a search worked. A job now has
   notes of its own: what one run saves, its later runs read, and no other job
-  does. A long-term fact saved from a job reaches every conversation, as before.
+  does. A run is told so, and a lookup that finds nothing names what the job
+  has kept, so a job no longer starts over because it guessed another name. A
+  long-term fact saved from a job reaches every conversation, as before.
 - **A scheduled job that waits its turn is no longer skipped.** Fermix runs
   four scheduled jobs at once and the rest wait. A repeating job that waited
   more than an hour was treated as missed: it was skipped to its next time with

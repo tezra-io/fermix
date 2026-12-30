@@ -35,6 +35,11 @@ defmodule FermixCore.Tools.MemoryRecall do
   alias FermixCore.Tools.MemorySupport
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
+  @no_job_memories "No memories stored for this job."
+
+  # The most keys a job's recall that misses names.
+  @miss_keys_max 20
+
   @impl true
   @spec name() :: String.t()
   def name, do: "memory_recall"
@@ -167,14 +172,14 @@ defmodule FermixCore.Tools.MemoryRecall do
   defp recall_job(key, selector, context) when is_binary(key) do
     case Repo.get_memory(Map.put(selector, :key, key), server: memory_repo(context)) do
       {:ok, memory} -> {:ok, Tool.success(render_memory_value(memory))}
-      {:error, :not_found} -> {:ok, Tool.error("No memory found for key: #{key}")}
+      {:error, :not_found} -> job_miss("No memory found for key: #{key}.", selector, context)
       {:error, reason} -> {:ok, Tool.error(MemorySupport.refusal(reason))}
     end
   end
 
   defp recall_job(_no_key, selector, context) do
     case Repo.get_memories(selector, server: memory_repo(context)) do
-      {:ok, []} -> {:ok, Tool.success("No memories stored for this job.")}
+      {:ok, []} -> {:ok, Tool.success(@no_job_memories)}
       {:ok, memories} -> {:ok, Tool.success(Enum.map_join(memories, "\n", &job_line/1))}
       {:error, reason} -> {:ok, Tool.error(MemorySupport.refusal(reason))}
     end
@@ -260,7 +265,7 @@ defmodule FermixCore.Tools.MemoryRecall do
            limit: 10
          ) do
       {:ok, []} ->
-        {:ok, Tool.success("No lexical matches found for: #{search}")}
+        job_miss("No lexical matches found for: #{search}.", selector, context)
 
       {:ok, results} ->
         results = Enum.map(results, &Map.put(&1, :source, :memories))
@@ -269,6 +274,25 @@ defmodule FermixCore.Tools.MemoryRecall do
       {:error, reason} ->
         {:ok, Tool.error("memory search failed: #{inspect(reason)}")}
     end
+  end
+
+  # A run does not know the key an earlier run saved under, so its key or search
+  # is a guess. The miss names what the job holds, so it is not read as "nothing
+  # saved"; and it is an answer, not a failed call, since a first run always misses.
+  defp job_miss(sentence, selector, context) do
+    case Repo.get_memories(selector, server: memory_repo(context)) do
+      {:ok, []} -> {:ok, Tool.success(@no_job_memories)}
+      {:ok, memories} -> {:ok, Tool.success(sentence <> " " <> held(memories))}
+      {:error, reason} -> {:ok, Tool.error(MemorySupport.refusal(reason))}
+    end
+  end
+
+  defp held(memories) do
+    {named, rest} = memories |> Enum.map(& &1.key) |> Enum.split(@miss_keys_max)
+    more = if rest == [], do: "", else: " and #{length(rest)} more"
+
+    "This job's memory holds: #{Enum.join(named, ", ")}#{more}. Recall one by its key, or " <>
+      "all with no search and no key."
   end
 
   defp run_search(search, opts) do
