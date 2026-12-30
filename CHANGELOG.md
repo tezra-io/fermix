@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An upgrade over a slow line no longer goes back to the old version.** With
+  computer use or computer history on, a version with a newer screen helper
+  downloaded it before it answered at all, and `fermix upgrade` waits ten seconds
+  for that answer. Fermix now answers first and fetches the helper after that, so
+  the two features come a little later on a slow line, and the upgrade stays.
+- **The Code list goes on following your sessions by itself.** When what watches
+  the session folders had stopped a few times since Fermix started, the list
+  changed only now and then until you pressed **Refresh**. The same went for a CLI
+  that had no session yet when Code first looked.
+- **A restart refused for a coding session says so.** `fermix restart` while one
+  worked answered that another operation of this kind was running. It now says how
+  many coding sessions work, and to let them finish or stop them first.
+- **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
+  its line and then never ended.
+
 ## [0.23.0] - 2026-12-30
 
 ### Added
