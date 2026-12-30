@@ -3047,7 +3047,10 @@ same method. A changed set returns `busy` and needs a new decision.
   point aborts a deferred restart.
 - `now` returns an ordinary short lease. Only `lifecycle.commit` after a
   final check interrupts work. Cancel or expiry lets launches resume.
-- Older callers with empty params receive `busy` while there are writers.
+- Older callers with empty params, and `lifecycle.prepare`, receive `busy`
+  {`operation`: `lifecycle`, `sentence`} while there are writers. The
+  sentence says how many coding sessions work and how to go on. A client
+  shows it as it is; `busy` without it means another window is open.
 
 See `fixtures/coding_restart.jsonl` for the exchange.
 

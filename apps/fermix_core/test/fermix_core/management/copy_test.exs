@@ -49,6 +49,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Management.Accessories
   alias FermixCore.Management.AlwaysOn
   alias FermixCore.Management.AlwaysOn.Input, as: AlwaysOnInput
+  alias FermixCore.Management.CodeRestart
   alias FermixCore.Management.Computer, as: ComputerJournal
   alias FermixCore.Management.ComputerLink
   alias FermixCore.Management.ComputerSettings
@@ -1072,6 +1073,13 @@ defmodule FermixCore.Management.CopyTest do
       assert command?("Get a new code, then run `fermix home enroll-code` on the primary.")
       refute command?("Fermix restarts as a desktop of fermix-vm.")
       refute command?("Get a new code in Always On on the primary.")
+    end
+  end
+
+  describe "the restart copy" do
+    test "a restart that working coding sessions hold says so within the rules" do
+      for count <- [1, 2, 12],
+          do: assert_clean(CodeRestart.working_sentence(count), :prose, [], "restart #{count}")
     end
   end
 

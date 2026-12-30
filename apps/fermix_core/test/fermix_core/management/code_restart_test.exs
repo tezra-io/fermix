@@ -102,8 +102,15 @@ defmodule FermixCore.Management.CodeRestartTest do
   test "an old client cannot restart over a Code writer, a new one gets a revision-checked decision",
        c do
     assert {:ok, _} = reserve(c, "a")
-    assert {:error, :busy, _} = request(c, %{})
-    assert {:error, :busy} = Lifecycle.prepare(server: c.server)
+
+    # An old client shows the sentence it is given.
+    assert {:error, :busy, %{"operation" => "lifecycle", "sentence" => one}} = request(c, %{})
+
+    assert one ==
+             "A coding session is still working, and restarting Fermix now would stop it. " <>
+               "Let it finish, or stop it, then restart."
+
+    assert {:error, {:coding_working, 1}} = Lifecycle.prepare(server: c.server)
 
     assert {:ok,
             %{
@@ -115,6 +122,7 @@ defmodule FermixCore.Management.CodeRestartTest do
 
     refute inspect(prompt) =~ "/test/"
     assert {:ok, _} = reserve(c, "b", :one_shot)
+    assert {:error, :busy, %{"sentence" => "2 coding sessions" <> _}} = request(c, %{})
     assert {:error, :busy, _} = decide(c, "now", rev)
     assert {:error, :invalid_params, _} = decide(c, "force", rev)
     assert {:ok, %{"count" => 2, "revision" => new}} = request(c, %{"coding_v" => 1})

@@ -59,8 +59,12 @@ defmodule FermixCore.Management.Lifecycle do
   @spec max_remembered_leases() :: pos_integer()
   def max_remembered_leases, do: @max_remembered_leases
 
-  @doc "Opens the single drain window. `{:error, :busy}` when one is already open."
-  @spec prepare(keyword()) :: {:ok, lease()} | {:error, :busy}
+  @doc """
+  Opens the single drain window. `{:error, :busy}` when one is already open,
+  and `{:error, {:coding_working, count}}` while coding sessions work here.
+  """
+  @spec prepare(keyword()) ::
+          {:ok, lease()} | {:error, :busy | {:coding_working, pos_integer()}}
   def prepare(opts \\ []) when is_list(opts) do
     GenServer.call(server(opts), {:prepare, :ordinary})
   end
@@ -109,7 +113,7 @@ defmodule FermixCore.Management.Lifecycle do
     case CodeRestart.prepare(state.coding, mode) do
       {:lease, held} -> open_lease(state, held)
       {:ok, answer, coding} -> {:reply, {:ok, answer}, %{state | coding: coding}}
-      {:error, :busy} -> {:reply, {:error, :busy}, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 

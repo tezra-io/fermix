@@ -22,6 +22,21 @@ defmodule FermixCore.Management.CodeRestart do
     }
   end
 
+  @doc """
+  Why a restart is refused while `count` coding sessions work here, for a
+  client that takes no Code decision (`fermix restart`, an app from before Code).
+  """
+  @spec working_sentence(pos_integer()) :: String.t()
+  def working_sentence(1) do
+    "A coding session is still working, and restarting Fermix now would stop it. " <>
+      "Let it finish, or stop it, then restart."
+  end
+
+  def working_sentence(count) when is_integer(count) and count > 1 do
+    "#{count} coding sessions are still working, and restarting Fermix now would stop them. " <>
+      "Let them finish, or stop them, then restart."
+  end
+
   @doc "A server restart takes the same admission hold as a committed idle restart."
   @spec when_idle(GenServer.server(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
   def when_idle(store, restart) when not is_nil(store) and is_function(restart, 0) do
@@ -40,7 +55,9 @@ defmodule FermixCore.Management.CodeRestart do
   end
 
   @spec prepare(map(), :ordinary | :preview | {atom(), String.t()}) ::
-          {:lease, term()} | {:ok, map(), map()} | {:error, :busy}
+          {:lease, term()}
+          | {:ok, map(), map()}
+          | {:error, :busy | {:coding_working, pos_integer()}}
   def prepare(%{store: nil}, mode) when mode in [:ordinary, :preview], do: {:lease, nil}
 
   def prepare(%{pending: %{revision: rev} = p} = c, {:cancel, rev}) do
@@ -63,6 +80,8 @@ defmodule FermixCore.Management.CodeRestart do
 
   defp decide(c, mode, %{count: 0} = view) when mode in [:ordinary, :preview],
     do: hold(c, view, false)
+
+  defp decide(_c, :ordinary, %{count: working}), do: {:error, {:coding_working, working}}
 
   defp decide(c, :preview, view) do
     choices = if can_restart?(c), do: ["defer", "now", "cancel"], else: ["now", "cancel"]

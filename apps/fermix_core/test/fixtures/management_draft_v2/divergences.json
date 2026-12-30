@@ -2726,6 +2726,12 @@
     },
     {
       "method": "(errors)",
+      "field": "busy:operation,sentence",
+      "kind": "engine_only",
+      "why": "A restart that working coding sessions hold is busy with details {operation, sentence}: the sentence says how many work and how to go on, where the fixed message, that another management operation is already running, tells the owner neither. Every other busy keeps {operation}. The draft predates coding sessions; a client that does not read the sentence shows the message as before."
+    },
+    {
+      "method": "(errors)",
       "field": "primary_unreachable:primary,sentence",
       "kind": "engine_only",
       "why": "M75: after a move, a desktop's engine forwards every primary-class request to the primary, and answers one it cannot deliver with the error code primary_unreachable, details {primary, sentence}, primary omitted while its name is unknown. The draft predates the move, so its error catalog has no such code; the app re-vendors this export before it draws the Always On pane."

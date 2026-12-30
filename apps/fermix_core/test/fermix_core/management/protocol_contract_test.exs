@@ -39,6 +39,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
   alias FermixCore.Jobs.Registry, as: JobsRegistry
   alias FermixCore.Management.AlwaysOn
   alias FermixCore.Management.Capabilities
+  alias FermixCore.Management.CodeRestart
   alias FermixCore.Management.Copy
   alias FermixCore.Management.Cues.MandateRow, as: CueMandateRow
   alias FermixCore.Management.Cues.SourceRow, as: CueSourceRow
@@ -439,6 +440,11 @@ defmodule FermixCore.Management.ProtocolContractTest do
     assert details == golden_error_details("invalid_params_with_sentence")
     assert details["field"] == "provider"
     assert is_binary(details["sentence"]) and details["sentence"] != ""
+  end
+
+  test "the golden restart that working coding sessions hold says the engine's own sentence" do
+    details = golden_error_details("busy_coding_restart_held")
+    assert details["sentence"] == CodeRestart.working_sentence(1)
   end
 
   defp golden_error_details(name) do

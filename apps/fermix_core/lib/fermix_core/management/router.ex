@@ -18,6 +18,7 @@ defmodule FermixCore.Management.Router do
   alias FermixCore.Management.AlwaysOn
   alias FermixCore.Management.Auth
   alias FermixCore.Management.Capabilities
+  alias FermixCore.Management.CodeRestart
   alias FermixCore.Management.Computer, as: ComputerMethods
   alias FermixCore.Management.ComputerLink
   alias FermixCore.Management.ComputerSettings
@@ -1538,6 +1539,10 @@ defmodule FermixCore.Management.Router do
 
       {:ok, %{lease_id: lease_id, ttl_ms: ttl_ms}} ->
         {:ok, %{"lease_id" => lease_id, "ttl_ms" => ttl_ms}}
+
+      {:error, {:coding_working, count}} ->
+        sentence = CodeRestart.working_sentence(count)
+        {:error, :busy, %{"operation" => "lifecycle", "sentence" => sentence}}
 
       {:error, :busy} ->
         {:error, :busy, %{"operation" => "lifecycle"}}
