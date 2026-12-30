@@ -3,11 +3,13 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Hermetic tests for the checks verify_linux_package.sh runs on an installed
+"""Hermetic tests for the checks verify_linux_package.sh runs on a built
 package: the Landlock shim check and the pinned helper check are the script's
 own `landlock_shim_check` and `pinned_helper_check` texts, run against a fake
-payload that a stand-in `fermix` names, and the pins are read by the script
-itself, which stops before it would install anything."""
+payload that a stand-in `fermix` names, the check of what the package needs is
+its `curl_dependency_check`, run against stand-ins for the package tools, and
+the pins are read by the script itself, which stops before it would install
+anything."""
 
 import hashlib
 import json
@@ -47,6 +49,88 @@ def script_function(name):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class WorkerPackageTest(unittest.TestCase):
+    def test_both_installed_package_families_probe_the_extracted_worker(self):
+        body = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("verify_coding_worker.sh", body)
+        self.assertIn('sh -c "$WORKER_CHECK" worker-check "$(fermix maintenance directory)" "$PRODUCT_VERSION"', body)
+        self.assertIn('sh "$worker_check" "$(fermix maintenance directory)" "$version"', body)
+
+
+class CurlDependencyCheckTest(unittest.TestCase):
+    """What the package asks its package manager for, read as `dpkg-deb` and
+    `rpm` print it. The stand-ins answer exactly the one form of each that the
+    check uses (anything else exits 64)."""
+
+    READS = {"deb": ("dpkg-deb", "-f {package} Depends"), "rpm": ("rpm", "-qp --requires {package}")}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="fermix-linux-package-curl-")
+        self.bin = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, kind, needs, status=0):
+        package = f"/invented/fermix.{kind}"
+        name, asked = self.READS[kind]
+        tool = self.bin / name
+        tool.write_text(
+            f'#!/bin/sh\n[ "$*" = "{asked.format(package=package)}" ] || exit 64\n'
+            f"cat <<'NEEDS'\n{needs}\nNEEDS\nexit {status}\n",
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+        return subprocess.run(
+            ["sh", "-c", script_text("curl_dependency_check"), "curl-dependency-check", kind, package],
+            env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_accepts_a_package_that_asks_for_curl(self):
+        rpm = "/bin/sh\n/usr/bin/curl\nrpmlib(CompressedFileNames) <= 3.0.4-1"
+        for kind, needs in (("deb", "curl"), ("deb", "libc6 (>= 2.31), curl"), ("rpm", rpm)):
+            with self.subTest(kind=kind, needs=needs):
+                result = self._run(kind, needs)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_a_package_that_does_not(self):
+        for kind, needs, said in (
+            ("deb", "", "must depend on the package curl, and depends on: nothing"),
+            ("deb", "libcurl4, curlftpfs", "must depend on the package curl, and depends on: libcurl4, curlftpfs"),
+            ("rpm", "", "must require /usr/bin/curl, and requires: nothing"),
+            ("rpm", "/bin/sh\ncurl", "must require /usr/bin/curl, and requires: /bin/sh curl"),
+        ):
+            with self.subTest(kind=kind, needs=needs):
+                result = self._run(kind, needs)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+
+    def test_rejects_a_package_that_cannot_be_read(self):
+        for kind, needs in (("deb", "curl"), ("rpm", "/usr/bin/curl")):
+            with self.subTest(kind=kind):
+                result = self._run(kind, needs, status=1)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("could not say what the package needs", result.stderr)
+
+    # The installs bring curl themselves, so it is the package that is read.
+    def test_both_families_are_checked_before_they_are_installed(self):
+        body = SCRIPT.read_text(encoding="utf-8")
+        for check, install in (
+            ('sh -c "$CURL_DEPENDENCY_CHECK" curl-dependency-check rpm /pkg.rpm', "dnf install -y /pkg.rpm"),
+            ('sh -c "$curl_dependency_check" curl-dependency-check deb "$package"', 'apt-get install -y "$package"'),
+        ):
+            with self.subTest(install=install):
+                self.assertEqual(body.count(check), 1)
+                self.assertLess(body.index(check), body.index(install))
+        self.assertIn('-e CURL_DEPENDENCY_CHECK="$curl_dependency_check"', body)
 
 
 class LandlockShimCheckTest(unittest.TestCase):

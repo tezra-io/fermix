@@ -26,6 +26,9 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.IMessage
   alias FermixCore.IMessage.Control, as: IMessageControl
   alias FermixCore.Management.Lifecycle
+  alias FermixCore.Management.Plugins, as: ManagementPlugins
+  alias FermixCore.Management.Plugins.Connection, as: PluginConnection
+  alias FermixCore.Management.Plugins.Row, as: PluginRow
   alias FermixCore.Management.Protocol, as: ManagementProtocol
   alias FermixCore.Management.Settings, as: ManagementSettings
   alias FermixCore.Management.Settings.Voice, as: VoiceSettings
@@ -39,7 +42,6 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.Plugins.Catalog, as: PluginCatalog
   alias FermixCore.Plugins.Config, as: PluginConfig
   alias FermixCore.Plugins.Dist.Installer, as: DistInstaller
-  alias FermixCore.Plugins.Health, as: PluginHealth
   alias FermixCore.Plugins.Registry, as: PluginRegistry
   alias FermixCore.Plugins.RemoteSetup
   alias FermixCore.Plugins.Status, as: PluginStatus
@@ -70,6 +72,7 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixWebWeb.SetupLive.ModelSource
   alias FermixWebWeb.SetupLive.Phone
   alias FermixWebWeb.SetupLive.PhoneCalls
+  alias FermixWebWeb.SetupLive.TerminalRequests
 
   require AnthropicLogin
   require Logger
@@ -103,7 +106,12 @@ defmodule FermixWebWeb.SetupLive do
     %{id: "search", label: "Search", component: nil, description: "Web search"},
     %{id: "media", label: "Media", component: nil, description: "Image generation"},
     %{id: "sandbox", label: "Sandbox", component: nil, description: "Execution policy"},
-    %{id: "coding", label: "Coding Agents", component: nil, description: "Delegated coding CLIs"},
+    %{
+      id: "coding",
+      label: "Coding Harnesses",
+      component: nil,
+      description: "Delegated coding CLIs"
+    },
     %{id: "memory", label: "Memory", component: nil, description: "Recall tuning"},
     %{
       id: "personalization",
@@ -117,6 +125,8 @@ defmodule FermixWebWeb.SetupLive do
   ]
 
   @default_plugin_auth_url_timeout_ms 300_000
+  # Past the minute a server has to answer its first start (`MCP.Server`).
+  @plugin_start_ms 70_000
   @reload_settings_action "Reload settings from disk"
   @settings_reloaded_message "Settings reloaded from the settings file."
   @local_installing_message "Installing on-device speech…"
@@ -149,7 +159,6 @@ defmodule FermixWebWeb.SetupLive do
     :realtime_reasoning_effort,
     :realtime_voice,
     :realtime_max_session_minutes,
-    :realtime_max_cost_cents,
     :realtime_persist_transcripts
   ]
   @channel_restart_keys [
@@ -256,6 +265,8 @@ defmodule FermixWebWeb.SetupLive do
       |> Accessories.watch()
       |> assign(:phone_calls, PhoneCalls.initial())
       |> PhoneCalls.load()
+      |> assign(:terminal_requests, TerminalRequests.initial())
+      |> TerminalRequests.on_tab(active_tab)
       |> ModelSource.init()
       |> assign_report(report)
       |> AlwaysOn.watch()
@@ -433,7 +444,6 @@ defmodule FermixWebWeb.SetupLive do
       |> realtime_model_answers(params, socket.assigns.realtime_form)
       |> maybe_put_string(:realtime_voice, params["voice"])
       |> maybe_put_string(:realtime_max_session_minutes, params["max_session_minutes"])
-      |> maybe_put_string(:realtime_max_cost_cents, params["max_cost_cents"])
       |> maybe_put_string(:realtime_persist_transcripts, params["persist_transcripts"])
 
     {:noreply,
@@ -573,7 +583,10 @@ defmodule FermixWebWeb.SetupLive do
     if is_binary(refusal) do
       {:noreply, flash_error(socket, refusal)}
     else
-      selected = update_transcription_selection(form, backend, Map.get(params, "model"))
+      selected =
+        form
+        |> update_transcription_selection(backend, Map.get(params, "model"))
+        |> put_dictation_selection(params["dictation_backend"])
 
       {:noreply,
        socket
@@ -600,6 +613,8 @@ defmodule FermixWebWeb.SetupLive do
         |> maybe_put_string(:transcription_backend, params["backend"])
         |> maybe_put_string(:transcription_model, params["model"])
         |> maybe_put_string(:transcription_api_key, params["api_key"])
+        |> put_dictation_backend(params)
+        |> maybe_put_string(:dictation_api_key, params["dictation_api_key"])
 
       # Backends read [fermix_core.transcription] per call, so no daemon restart.
       {:noreply, save_answers(socket, answers, "Transcription saved.", Map.get(root, "__nav"))}
@@ -865,14 +880,17 @@ defmodule FermixWebWeb.SetupLive do
     end
   end
 
+  # The app's own check, which reaches the plugin's provider and starts a
+  # stopped helper again: it can take its whole budget, so it runs off the page.
   def handle_event("plugin_check", %{"name" => name}, socket) do
-    case PluginHealth.check(name) do
-      {:ok, _result} ->
-        {:noreply, flash_info(socket, "Plugin check passed.")}
+    check = fn -> plugin_check_impl().(name) end
 
-      {:error, reason} ->
-        {:noreply, flash_error(socket, "Plugin check failed: #{Redaction.format(reason)}")}
-    end
+    {:noreply,
+     with_provider_access(socket, fn ->
+       socket
+       |> flash_info("Checking the plugin…")
+       |> start_async({:plugin_check, name}, check)
+     end)}
   end
 
   # Open the OAuth-client modal on the credentials step (Connect on an
@@ -961,10 +979,14 @@ defmodule FermixWebWeb.SetupLive do
       |> maybe_put_harness_approved(params)
 
     {:noreply,
-     save_answers(socket, answers, "Coding agents saved.", Map.get(root, "__nav"),
+     save_answers(socket, answers, "Coding harnesses saved.", Map.get(root, "__nav"),
        restart_required?: runtime_restart_answers?(answers)
      )}
   end
+
+  # The switch below it for a terminal's Claude Code (M61, D10), its own setter.
+  def handle_event("terminal_requests_" <> _rest = event, params, socket),
+    do: {:noreply, TerminalRequests.handle_event(event, params, socket)}
 
   # The Always On tab (Always On setup §8.1).
   def handle_event("always_on_" <> _rest = event, params, socket),
@@ -1130,6 +1152,10 @@ defmodule FermixWebWeb.SetupLive do
   def handle_async({:always_on, _what} = key, result, socket),
     do: {:noreply, AlwaysOn.handle_async(key, result, socket)}
 
+  # A save refused for an outside edit asks for the reload that the banner has.
+  def handle_async(:terminal_requests, result, socket),
+    do: {:noreply, result |> TerminalRequests.handle_async(socket) |> assign_config_banner()}
+
   def handle_async({:model_source, _source} = key, result, socket),
     do: {:noreply, ModelSource.handle_async(key, result, socket)}
 
@@ -1162,6 +1188,28 @@ defmodule FermixWebWeb.SetupLive do
 
   def handle_async(:imessage_policy_confirm, {:exit, reason}, socket),
     do: {:noreply, on_imessage_card(socket, &imessage_confirm_flash(&1, {:error, reason}))}
+
+  def handle_async({:plugin_check, _name}, {:ok, result}, socket),
+    do: {:noreply, finish_plugin_check(socket, result)}
+
+  def handle_async({:plugin_check, name}, {:exit, reason}, socket) do
+    Logger.error("setup: the check of plugin #{name} crashed: #{Redaction.format(reason)}")
+
+    {:noreply,
+     finish_plugin_check(socket, {:error, "The check did not finish. See the daemon log."})}
+  end
+
+  # One that never ended its start in all that time is left as it reads: the
+  # next save, check or page load looks again.
+  def handle_async({:plugin_start, _name}, {:ok, :settled}, socket),
+    do: {:noreply, read_plugins_again(socket)}
+
+  def handle_async({:plugin_start, _name}, {:ok, :connecting}, socket), do: {:noreply, socket}
+
+  def handle_async({:plugin_start, name}, {:exit, reason}, socket) do
+    Logger.error("setup: waiting for plugin #{name} crashed: #{Redaction.format(reason)}")
+    {:noreply, socket}
+  end
 
   def handle_async({:resource_discovery, name}, {:ok, result}, socket) do
     {:noreply, finish_resource_discovery(socket, name, result)}
@@ -1291,6 +1339,7 @@ defmodule FermixWebWeb.SetupLive do
       phone={@phone}
       accessories={@accessories}
       phone_calls={@phone_calls}
+      terminal_requests={@terminal_requests}
       doctor_result={@doctor_result}
       memory_form={@memory_form}
       personalization_form={@personalization_form}
@@ -1409,7 +1458,7 @@ defmodule FermixWebWeb.SetupLive do
     |> assign(:harness_setup, build_harness_setup(snapshot))
     |> assign(:tool_summary, tool_summary())
     |> assign(:skill_summary, skill_summary())
-    |> assign(:plugin_summary, plugin_summary(snapshot))
+    |> assign_plugins(snapshot)
     |> assign(:cues, build_cues(snapshot))
   end
 
@@ -1949,7 +1998,11 @@ defmodule FermixWebWeb.SetupLive do
   # model list when that list's source is one the page has not read.
   defp assign_tab(socket, tab) do
     previous = socket.assigns.active_tab
-    socket |> assign(:active_tab, tab) |> ModelSource.shown(previous)
+
+    socket
+    |> assign(:active_tab, tab)
+    |> ModelSource.shown(previous)
+    |> TerminalRequests.on_tab(tab)
   end
 
   defp edited_provider_form(current, params) do
@@ -2086,7 +2139,6 @@ defmodule FermixWebWeb.SetupLive do
       models: realtime_model_options(),
       reasoning_efforts: RealtimeConfig.valid_reasoning_efforts(),
       max_session_minutes: config.max_session_minutes,
-      max_cost_cents: config.max_estimated_cost_cents_per_session,
       persist_transcripts: config.persist_transcripts?,
       api_keys_set: %{
         "openai" => provider_api_key_set?(snapshot, :openai),
@@ -2106,8 +2158,7 @@ defmodule FermixWebWeb.SetupLive do
       enabled: Map.get(params, "enabled", to_string(form.enabled)) == "true",
       persist_transcripts:
         Map.get(params, "persist_transcripts", to_string(form.persist_transcripts)) == "true",
-      max_session_minutes: Map.get(params, "max_session_minutes", form.max_session_minutes),
-      max_cost_cents: Map.get(params, "max_cost_cents", form.max_cost_cents)
+      max_session_minutes: Map.get(params, "max_session_minutes", form.max_session_minutes)
     })
     |> Map.merge(
       realtime_model_scope(
@@ -2368,6 +2419,8 @@ defmodule FermixWebWeb.SetupLive do
       backend: backend,
       model_options: options,
       model: transcription_model_for_options(Keyword.get(transcription, :model), options),
+      dictation_backend: safe_string(Keyword.get(transcription, :dictation_backend)),
+      dictation_options: dictation_options(),
       local_offer: LocalTranscription.offer(transcription, Atom.to_string(backend), local_opts),
       local_state: LocalTranscription.configured?(local_opts),
       openai_api_key_set: secret_set?(transcription, :openai_api_key),
@@ -2375,6 +2428,25 @@ defmodule FermixWebWeb.SetupLive do
       deepgram_api_key_set: secret_set?(transcription, :deepgram_api_key)
     }
   end
+
+  # What a person may dictate with: voice notes' backend, or one of its own that
+  # writes words as they are spoken.
+  defp dictation_options do
+    live = for {name, _module} <- TranscriptionRegistry.live_backends(), do: Atom.to_string(name)
+    [{"", "Same as voice notes"} | Enum.map(live, &{&1, TranscriptionRegistry.label(&1)})]
+  end
+
+  defp put_dictation_selection(form, chosen) do
+    if List.keymember?(form.dictation_options, chosen, 0),
+      do: %{form | dictation_backend: chosen},
+      else: form
+  end
+
+  # A blank is a choice here, "the same as voice notes", so it is written too.
+  defp put_dictation_backend(answers, %{"dictation_backend" => chosen}) when is_binary(chosen),
+    do: [{:dictation_backend, chosen} | answers]
+
+  defp put_dictation_backend(answers, _params), do: answers
 
   # A backend switch resets the model to the new backend's default (the prior
   # backend's model is invalid on a single shared `model` key); a same-backend
@@ -2761,7 +2833,7 @@ defmodule FermixWebWeb.SetupLive do
 
       {:error, reason} ->
         Logger.warning(
-          "setup: coding agents' sign-in marks could not be read: #{inspect(reason)}"
+          "setup: coding harnesses' sign-in marks could not be read: #{inspect(reason)}"
         )
 
         %{}
@@ -2977,6 +3049,45 @@ defmodule FermixWebWeb.SetupLive do
   defp format_index_error(nil), do: nil
   defp format_index_error(reason), do: Redaction.format(reason)
 
+  defp read_plugins_again(socket),
+    do: assign_plugins(socket, socket.assigns.report.wizard.config_snapshot)
+
+  # A save starts a helper and is answered before the helper is up, so a card
+  # drawn then says Connecting. The page waits for the end of that start, once
+  # for each start, and reads the cards again.
+  defp assign_plugins(socket, snapshot) do
+    summary = plugin_summary(snapshot)
+    socket = assign(socket, :plugin_summary, summary)
+
+    if connected?(socket),
+      do: summary.plugins |> connecting() |> Enum.reduce(socket, &follow_start/2),
+      else: socket
+  end
+
+  defp connecting(cards),
+    do: for(%{name: name, live: %{status: :connecting}} <- cards, do: name)
+
+  defp follow_start(name, socket) do
+    start_async(socket, {:plugin_start, name}, fn ->
+      PluginConnection.await_start(name, @plugin_start_ms)
+    end)
+  end
+
+  # `Management.Plugins.check/1`, or a test's stand-in.
+  defp plugin_check_impl,
+    do: Application.get_env(:fermix_web, :plugin_check, &ManagementPlugins.check/1)
+
+  # The cards are read again, since a check can start what a card says stopped;
+  # nothing else is, so a form in progress keeps what was typed.
+  defp finish_plugin_check(socket, result) do
+    socket = read_plugins_again(socket)
+
+    case result do
+      :ok -> flash_info(socket, "Plugin check passed.")
+      {:error, sentence} -> flash_error(socket, "Plugin check failed: " <> sentence)
+    end
+  end
+
   defp plugin_card(plugin, snapshot, yanked_installed) do
     {enabled?, status} = plugin_card_state(plugin, snapshot)
     configured = PluginConfig.plugin_settings(plugin.name)
@@ -2991,8 +3102,13 @@ defmodule FermixWebWeb.SetupLive do
       auth_type: plugin.auth.type,
       secret_prompt: Map.get(plugin.auth, :prompt),
       account: PluginStatus.account_label(plugin),
+      credential_present?: PluginRow.credential_present?(plugin),
       enabled?: enabled?,
       status: status,
+      # What runs for it, beside its own setup: the badge and the sentence are
+      # the live one's, while the buttons stay the setup's, so a helper that
+      # stopped never offers a new sign-in.
+      live: ManagementPlugins.live(plugin, status),
       client_rejection: client_rejection(plugin, status),
       checkable?: not computer_use_plugin?(plugin.name),
       # Manifest data, not a plugin name: a `resource_scope` is what earns the

@@ -221,8 +221,9 @@ defmodule FermixCore.Meetings.Delivery do
   # --- the delivered text --------------------------------------------------
 
   defp message_text(meeting, summary_text) do
-    lines = warning_line(meeting) ++ [header(meeting), summary_text, "", artifacts_line(meeting)]
-    Enum.join(lines, "\n")
+    warning = warning(Map.get(meeting, :end_reason), Map.fetch!(meeting, :duration_ms))
+    lines = [header(meeting), summary_text, "", artifacts_line(meeting)]
+    Enum.join(List.wrap(warning) ++ lines, "\n")
   end
 
   defp header(meeting) do
@@ -242,17 +243,26 @@ defmodule FermixCore.Meetings.Delivery do
     end
   end
 
-  # §2.7: a capture cut short is labelled degradation, never a quietly shorter
-  # set of notes. Every other end cause is a normal ending and says nothing.
-  defp warning_line(%{end_reason: reason} = meeting)
-       when reason in [:sidecar_crashed, :rtms_stream_lost, :stt_stream_failed] do
-    ["⚠️ Capture ended early (#{reason}) — notes cover the first #{mm_ss(meeting)} only."]
+  @doc """
+  What the notes of a meeting open with when they are not whole, or nil (§2.7):
+  a capture cut short, or one that ran to its end with speech missing from its
+  transcript, is labelled degradation and never quietly shorter notes. Every
+  other end cause is a normal ending and says nothing.
+  """
+  @spec warning(atom(), non_neg_integer()) :: String.t() | nil
+  def warning(reason, duration_ms)
+      when reason in [:sidecar_crashed, :rtms_stream_lost, :stt_stream_failed],
+      do: "⚠️ Capture ended early (#{reason}) — notes cover the first #{mm_ss(duration_ms)} only."
+
+  def warning(:transcript_gaps, _duration_ms) do
+    "⚠️ These notes have gaps: some of what was said was never transcribed, because the " <>
+      "connection was too slow or the provider failed."
   end
 
-  defp warning_line(_meeting), do: []
+  def warning(_reason, _duration_ms), do: nil
 
-  defp mm_ss(meeting) do
-    seconds = div(Map.fetch!(meeting, :duration_ms), 1_000)
+  defp mm_ss(duration_ms) do
+    seconds = div(duration_ms, 1_000)
     "#{pad(div(seconds, 60))}:#{pad(rem(seconds, 60))}"
   end
 

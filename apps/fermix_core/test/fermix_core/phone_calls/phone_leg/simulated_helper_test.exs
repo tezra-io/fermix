@@ -22,6 +22,9 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.SimulatedHelperTest do
   # Each wait is on an OS process the leg spawned: at least the 10 s a loaded
   # runner may need.
   @arrival_ms 10_000
+  # The helper is Python's to start, and a CI runner has taken longer than the
+  # leg's own ten seconds for that. No test here is about that limit.
+  @start_ms 45_000
   @sip_simulator Path.expand("../../../../../../benchmark/bin/fermix-sip-sim", __DIR__)
   @played Base.encode64(:binary.copy(<<0x55>>, 160))
 
@@ -31,7 +34,14 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.SimulatedHelperTest do
 
     on_exit(fn -> :gen_tcp.close(listener) end)
     {:ok, port} = :inet.port(listener)
-    {:ok, leg} = PhoneLeg.start_link(owner: self(), binary_path: @sip_simulator)
+
+    {:ok, leg} =
+      PhoneLeg.start_link(
+        owner: self(),
+        binary_path: @sip_simulator,
+        hello_timeout_ms: @start_ms
+      )
+
     %{listener: listener, port: port, leg: leg}
   end
 
@@ -126,7 +136,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.SimulatedHelperTest do
     :ok = PhoneLeg.dial(ctx.leg, dial)
 
     assert_receive {:phone_leg, _leg, {:failed, %{sent: false, reason: :unreachable}}},
-                   @arrival_ms
+                   @start_ms
 
     assert_receive {:phone_leg, _leg, {:down, :finished}}, @arrival_ms
     assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 0)
@@ -136,7 +146,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.SimulatedHelperTest do
   # upgrade request, the answer to it, and the call request it carries.
   defp dial!(ctx) do
     :ok = PhoneLeg.dial(ctx.leg, dial(ctx.port))
-    assert_receive {:phone_leg, _leg, {:dialed, os_pid}}, @arrival_ms
+    assert_receive {:phone_leg, _leg, {:dialed, os_pid}}, @start_ms
     assert is_integer(os_pid)
     {:ok, carrier} = :gen_tcp.accept(ctx.listener, @arrival_ms)
     assert {:ok, "GET /v1/sim/carrier HTTP/1.1\r\n"} = :gen_tcp.recv(carrier, 0, @arrival_ms)

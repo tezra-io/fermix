@@ -147,11 +147,19 @@ defmodule FermixCore.Providers.ModelCatalogTest do
                "mistral-large-latest",
                "mistral-large-4-0",
                "mistral-medium-latest",
-               "mistral-small-latest"
+               "mistral-small-latest",
+               "mistral-5-flash"
              ]
 
       assert ModelCatalog.default_model_for(:mistral) == "mistral-large-latest"
       assert ModelCatalog.context_window_for(:mistral, "mistral-large-4-0") == 524_288
+    end
+
+    test "Mistral 5 Flash is offered at the window Mistral's API serves" do
+      assert %{label: "Mistral 5 Flash (preview)"} =
+               ModelCatalog.entry_for(:mistral, "mistral-5-flash")
+
+      assert ModelCatalog.context_window_for(:mistral, "mistral-5-flash") == 1_048_576
     end
 
     test "the xAI list is ordered newest generation first" do

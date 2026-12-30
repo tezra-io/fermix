@@ -198,6 +198,8 @@ defmodule FermixCore.Management.SecretsEnvTest do
   @core_keys [:providers, :sandbox, :secret_writer, :profile, :plugin_secrets, :oauth]
   @value "alpaca-live-secret-0123"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     core = Map.new(@core_keys, fn key -> {key, Application.get_env(:fermix_core, key)} end)

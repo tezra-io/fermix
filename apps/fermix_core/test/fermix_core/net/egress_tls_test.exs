@@ -22,6 +22,12 @@ defmodule FermixCore.Net.EgressTlsTest do
 
   @origin "origin.test"
 
+  # A tunnel's dial gets a fifth of the connect budget, and a busy machine can
+  # take a second over a loopback dial: 10 s for the dial, and for each wait of
+  # the listener's.
+  @dial_ms 10_000
+  @budget_ms 5 * @dial_ms
+
   setup do
     {:ok, _apps} = Application.ensure_all_started(:ssl)
 
@@ -111,8 +117,8 @@ defmodule FermixCore.Net.EgressTlsTest do
   test "a proxy that refuses the tunnel fails the request with the proxy's answer", context do
     task =
       Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(context.listener, 5_000)
-        {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
+        {:ok, socket} = :gen_tcp.accept(context.listener, @dial_ms)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, @dial_ms)
 
         :ok =
           :gen_tcp.send(
@@ -133,42 +139,52 @@ defmodule FermixCore.Net.EgressTlsTest do
     Task.await(task)
   end
 
-  @tag timeout: 10_000
+  # Mint alone would wait 30 s for the tunnel. The proxy waits 20 s, and sees who
+  # left first. The caller's budget is small for its wait on the proxy's answer
+  # alone: the dial, which takes another part of it, gets the usual time here.
   test "a proxy that never answers CONNECT is bounded by the caller's connect budget", context do
     task =
       Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(context.listener, 5_000)
-        {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
+        {:ok, socket} = :gen_tcp.accept(context.listener, @dial_ms)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, @dial_ms)
         # Say nothing. The client must give up on its own clock.
-        _ = :gen_tcp.recv(socket, 0, 5_000)
+        left = :gen_tcp.recv(socket, 0, 20_000)
         :gen_tcp.close(socket)
+        left
       end)
-
-    started = System.monotonic_time(:millisecond)
 
     {result, _log} =
       with_log(fn ->
         Req.new(
           url: "https://#{@origin}/resource",
           retry: false,
-          connect_options: [timeout: 600]
+          adapter: &run_with_a_long_dial/1,
+          connect_options: [timeout: 3_000]
         )
         |> Egress.attach(:direct, context.egress)
         |> Req.request()
       end)
 
     assert result == {:error, %Req.TransportError{reason: :proxy_unreachable}}
+    assert Task.await(task, 30_000) == {:error, :closed}
+  end
 
-    # Two fifths of 600 ms for the tunnel; the request must not wait out Mint's 30 s.
-    assert System.monotonic_time(:millisecond) - started < 3_000
-    Task.await(task)
+  # `Egress` has put its route on the request by the time its adapter runs, so
+  # everything but the dial's own limit is what a caller's request gets.
+  defp run_with_a_long_dial(request) do
+    connect =
+      Keyword.update!(request.options.connect_options, :proxy, fn {scheme, host, port, opts} ->
+        {scheme, host, port, put_in(opts, [:transport_opts, :timeout], @dial_ms)}
+      end)
+
+    Req.Finch.run(%{request | options: Map.put(request.options, :connect_options, connect)})
   end
 
   defp request(context, url, transport_opts) do
     Req.new(
       url: url,
       retry: false,
-      connect_options: [timeout: 5_000, transport_opts: transport_opts]
+      connect_options: [timeout: @budget_ms, transport_opts: transport_opts]
     )
     |> Egress.attach(:direct, context.egress)
     |> Req.request()
@@ -179,10 +195,10 @@ defmodule FermixCore.Net.EgressTlsTest do
     parent = self()
 
     Task.async(fn ->
-      {:ok, socket} = :gen_tcp.accept(context.listener, 5_000)
+      {:ok, socket} = :gen_tcp.accept(context.listener, @dial_ms)
 
       try do
-        {:ok, request} = :gen_tcp.recv(socket, 0, 5_000)
+        {:ok, request} = :gen_tcp.recv(socket, 0, @dial_ms)
         send(parent, {:connect, request})
         :ok = :gen_tcp.send(socket, "HTTP/1.1 200 Connection Established\r\n\r\n")
         answer_as_origin(socket, context.tls)
@@ -193,10 +209,10 @@ defmodule FermixCore.Net.EgressTlsTest do
   end
 
   defp answer_as_origin(socket, tls) do
-    case :ssl.handshake(socket, tls, 5_000) do
+    case :ssl.handshake(socket, tls, @dial_ms) do
       {:ok, secure} ->
         try do
-          {:ok, _request} = :ssl.recv(secure, 0, 5_000)
+          {:ok, _request} = :ssl.recv(secure, 0, @dial_ms)
 
           :ssl.send(
             secure,

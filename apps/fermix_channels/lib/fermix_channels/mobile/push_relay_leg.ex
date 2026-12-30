@@ -84,6 +84,37 @@ defmodule FermixChannels.Mobile.Push.RelayLeg do
     end
   end
 
+  @doc "One already leased Code send. Never wait or repeat in the transport."
+  @spec code(Device.t(), String.t(), pos_integer(), pos_integer(), deps()) ::
+          :accepted | :rejected | {:retry, non_neg_integer()}
+  def code(%Device{} = phone, id, revision, ttl, deps)
+      when is_binary(id) and is_integer(revision) and
+             is_integer(ttl) and ttl > 0 and is_map(deps) do
+    with {:ok, payload} <- Payload.code(id, revision),
+         {:ok, text} <- Jason.encode(payload) do
+      {result, us} = timed_send(phone, text, ttl, deps.send)
+      Telemetry.emit_push(:mobile, if(result == :ok, do: :sent, else: :failed), us)
+      code_result(result, deps)
+    else
+      {:error, _invalid} -> :rejected
+    end
+  end
+
+  defp code_result(:ok, deps) do
+    report_outcome(deps.report, :reached)
+    :accepted
+  end
+
+  defp code_result({:error, {:retry, hint}}, _) when is_integer(hint) and hint >= 0,
+    do: {:retry, hint}
+
+  defp code_result({:error, :gone}, _), do: :rejected
+
+  defp code_result({:error, {type, _}}, _) when type in [:invalid, :refused, :rejected],
+    do: :rejected
+
+  defp code_result(_, _), do: {:retry, 0}
+
   defp encode(fields, count) do
     case Payload.encode(fields) do
       {:ok, plaintext} ->

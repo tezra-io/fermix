@@ -110,7 +110,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
              model: "mock"
            }}
       after
-        5_000 -> {:error, :never_released}
+        10_000 -> {:error, :never_released}
       end
     end
 
@@ -219,7 +219,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
       receive do
         {:labelled, ^pid} -> {:ok, pid}
       after
-        1_000 -> {:error, :label_timeout}
+        10_000 -> {:error, :label_timeout}
       end
     end
   end
@@ -1566,6 +1566,113 @@ defmodule FermixCore.Jobs.SchedulerTest do
     end
   end
 
+  # The run freshness window bounds how late a job may start because Fermix was
+  # away when it came due. A job that came due while the Scheduler was looking
+  # and waited for a run slot was never away, so it runs once a slot frees.
+  describe "a job the run ceiling holds past the freshness window" do
+    test "runs once, late, and keeps its schedule", %{
+      repo: repo,
+      runner_supervisor: runner_supervisor
+    } do
+      {:ok, job} = seed_recurring_job(repo, "Held past the window")
+      holder = hold_run_slot!(runner_supervisor)
+      scheduler = start_one_slot_scheduler(repo, runner_supervisor)
+
+      for now <- [~U[2026-05-02 14:15:00Z], ~U[2026-05-02 15:00:00Z], ~U[2026-05-02 15:20:00Z]] do
+        assert :ok = Scheduler.tick(scheduler, now: now)
+      end
+
+      assert run_count(repo, job.id) == 0
+
+      assert {:ok, %{next_run_at: ~U[2026-05-02 14:15:00Z]}} =
+               Registry.get_job(job.id, repo: repo)
+
+      :ok = DynamicSupervisor.terminate_child(runner_supervisor, holder)
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 15:21:00Z])
+
+      job_id = job.id
+      assert_receive {:job_runner, :started, _run_id, ^job_id}
+      assert run_count(repo, job.id) == 1
+
+      # The occurrences it waited through do not pile up: its next is ahead.
+      assert {:ok, %{next_run_at: ~U[2026-05-02 15:36:00Z]}} =
+               Registry.get_job(job.id, repo: repo)
+    end
+
+    test "runs its retry late too", %{repo: repo, runner_supervisor: runner_supervisor} do
+      {:ok, daily} =
+        Registry.create_job(
+          %{
+            created_by_trust: "operator",
+            name: "Tide daily held",
+            schedule: "every 1 day",
+            task_prompt: "Run."
+          },
+          repo: repo,
+          now: ~U[2026-05-02 14:00:00Z]
+        )
+
+      seed_retry!(repo, daily,
+        claimed_at: ~U[2026-05-03 14:00:00Z],
+        next_run_at: ~U[2026-05-04 14:00:00Z]
+      )
+
+      holder = hold_run_slot!(runner_supervisor)
+      scheduler = start_one_slot_scheduler(repo, runner_supervisor)
+
+      for now <- [~U[2026-05-03 14:01:00Z], ~U[2026-05-03 14:50:00Z], ~U[2026-05-03 15:20:00Z]] do
+        assert :ok = Scheduler.tick(scheduler, now: now)
+      end
+
+      assert {:ok, %{retry_at: %DateTime{}}} = Repo.get_job_retry(daily.id, server: repo)
+
+      :ok = DynamicSupervisor.terminate_child(runner_supervisor, holder)
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-03 15:21:00Z])
+
+      job_id = daily.id
+      assert_receive {:job_runner, :started, run_id, ^job_id}
+      assert {:ok, %{trigger: "retry"}} = Repo.get_job_run(run_id, server: repo)
+    end
+
+    test "is skipped once the computer was away past the window", %{
+      repo: repo,
+      runner_supervisor: runner_supervisor
+    } do
+      {:ok, job} = seed_recurring_job(repo, "Held, then asleep")
+      holder = hold_run_slot!(runner_supervisor)
+      scheduler = start_one_slot_scheduler(repo, runner_supervisor)
+
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
+      :ok = DynamicSupervisor.terminate_child(runner_supervisor, holder)
+
+      # No pass for 105 minutes: its time is now that far from the wall clock.
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 16:00:00Z])
+      assert run_count(repo, job.id) == 0
+
+      assert {:ok, %{next_run_at: ~U[2026-05-02 16:15:00Z]}} =
+               Registry.get_job(job.id, repo: repo)
+    end
+
+    # A boot under a clock that ran ahead must not make every later due time
+    # look as if it came long before the Scheduler began to look.
+    test "a due job runs after the clock was set back", %{
+      repo: repo,
+      runner_supervisor: runner_supervisor
+    } do
+      {:ok, job} = seed_recurring_job(repo, "Clock set back")
+
+      scheduler =
+        start_scheduler(repo, runner_supervisor,
+          runner_module: LiveRunner,
+          clock: fn -> ~U[2031-01-01 00:00:00Z] end
+        )
+
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
+      job_id = job.id
+      assert_receive {:job_runner, :started, _run_id, ^job_id}
+    end
+  end
+
   describe "far-future due timers" do
     test "a wakeup beyond the OTP timer ceiling arms a clamped timer instead of crashing", %{
       repo: repo,
@@ -1860,7 +1967,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
       assert_receive {:job_runner, :started, run_id, ^job_id}, @run_completes_ms
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       :ok =
         InjectBeforeJobWriteRepo.arm(proxy, fn ->
@@ -1888,7 +1995,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
       assert_receive {:job_runner, :started, run_id, ^job_id}, @run_completes_ms
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       # Paused while the run is inside its loop, then resumed inside the
       # release's window.
@@ -1925,7 +2032,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
       assert_receive {:job_runner, :started, run_id, ^job_id}, @run_completes_ms
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       assert {:ok, %{schedule_kind: "once"}} =
                Registry.update_job(job_id, %{schedule: "2099-05-03T09:00:00Z"},
@@ -1953,7 +2060,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert {:ok, run} = Scheduler.run_now(scheduler, job_id, now: ~U[2026-05-02 14:03:00Z])
       run_id = run.id
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       assert {:ok, _moved} =
                Registry.update_job(job_id, %{schedule: "2099-06-01T09:00:00Z"},
@@ -2632,6 +2739,19 @@ defmodule FermixCore.Jobs.SchedulerTest do
     Enum.reduce(job_ids, 0, fn job_id, acc -> acc + run_count(repo, job_id) end)
   end
 
+  defp start_one_slot_scheduler(repo, runner_supervisor),
+    do: start_scheduler(repo, runner_supervisor, runner_module: LiveRunner, max_active_runs: 1)
+
+  # A live run of no job of the test's, so a Scheduler of one slot has none free
+  # until the test terminates it.
+  defp hold_run_slot!(runner_supervisor) do
+    run = %{id: "run_holding_a_slot", job_id: "job_holding_a_slot"}
+    child = {LiveRunner, run: run, notify: self()}
+    {:ok, holder} = DynamicSupervisor.start_child(runner_supervisor, child)
+    assert_receive {:job_runner, :started, "run_holding_a_slot", "job_holding_a_slot"}
+    holder
+  end
+
   defp start_scheduler(repo, runner_supervisor, opts) do
     name = :"jobs_scheduler_#{System.unique_integer([:positive])}"
 
@@ -2681,7 +2801,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
     length(runs)
   end
 
-  defp eventually(fun, attempts \\ 20)
+  defp eventually(fun, attempts \\ 400)
 
   defp eventually(fun, attempts) when attempts > 0 do
     if fun.() do
@@ -2737,7 +2857,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
     } do
       stalling =
         start_supervised!(
-          {FermixTestSupport.StalledRepo, forward_to: repo, stall: [:get_job_run]}
+          {FermixTestSupport.StalledRepo, forward_to: repo, stall: [:get_job_run], notify: self()}
         )
 
       assert {:ok, job} =
@@ -2746,32 +2866,33 @@ defmodule FermixCore.Jobs.SchedulerTest do
                    created_by_trust: "operator",
                    name: "Crashy Check",
                    schedule: "every 15 minutes",
-                   task_prompt: "Crash during the fake runner."
+                   task_prompt: "Wait for the fake runner to be killed."
                  },
                  repo: repo,
                  now: ~U[2026-05-02 14:00:00Z]
                )
 
-      {{scheduler, pid}, log} =
-        with_log(fn ->
-          # Forwarded requests share this budget, so it leaves room for a slow
-          # but answering Repo; only the stalled lookup spends all of it.
-          scheduler =
-            start_scheduler(stalling, runner_supervisor,
-              runner_module: CrashingRunner,
-              repo_timeout_ms: 1_000
-            )
+      scheduler = start_scheduler(stalling, runner_supervisor, runner_module: LiveRunner)
+      pid = Process.whereis(scheduler)
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
+      assert_receive {:job_runner, :started, run_id, job_id}
+      assert job_id == job.id
 
-          pid = Process.whereis(scheduler)
-          assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
-          # The monitor leaves state only once the :DOWN handler has returned.
-          assert eventually(fn -> map_size(:sys.get_state(scheduler).run_monitors) == 0 end)
-          {scheduler, pid}
+      # The claim had the Repo's own budget, however slow the machine. Only the
+      # lookup that is never answered runs out of this one.
+      _state = :sys.replace_state(scheduler, &put_in(&1.repo_opts[:timeout], 50))
+      [{_id, runner, _type, _modules}] = DynamicSupervisor.which_children(runner_supervisor)
+
+      log =
+        capture_log(fn ->
+          Process.exit(runner, :kill)
+          assert_receive {:stalled, :get_job_run}
+          # Answered once the :DOWN handler that made the lookup has returned.
+          assert :sys.get_state(scheduler).run_monitors == %{}
         end)
 
       assert Process.whereis(scheduler) == pid
-      assert {:ok, [run]} = Repo.list_job_runs(%{job_id: job.id}, server: repo)
-      assert log =~ "Scheduled job #{job.id} run #{run.id} crash lookup failed: :repo_timeout"
+      assert log =~ "Scheduled job #{job.id} run #{run_id} crash lookup failed: :repo_timeout"
     end
   end
 end

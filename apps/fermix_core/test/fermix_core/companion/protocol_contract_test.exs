@@ -29,6 +29,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   @client_fixtures Path.join(@priv_dir, "fixtures/client_events.jsonl")
   @server_fixtures Path.join(@priv_dir, "fixtures/server_events.jsonl")
   @mobile_schema_path Application.app_dir(:fermix_core, "priv/mobile/protocol.schema.json")
+  @mobile_server_fixtures Application.app_dir(
+                            :fermix_core,
+                            "priv/mobile/fixtures/server_events.jsonl"
+                          )
   @mobile_protocol_path Application.app_dir(:fermix_core, "priv/mobile/PROTOCOL.md")
   @inert_keywords ~w($schema $id $defs title description)
   # The fields the phone's wire requires of a shared event beyond this wire's.
@@ -52,6 +56,13 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   # The events version 8 brought for the owner's trips (M89 §06).
   @version_8_trip_client_events ~w(trips_pull trip_pull trip_edit trip_share)
   @version_8_trip_server_events ~w(trips trip trip_shared)
+  # The events version 9 brought: live dictation.
+  @version_9_client_events ~w(
+    dictation_start dictation_audio dictation_finish dictation_cancel
+  )
+  @version_9_server_events ~w(dictation_started dictation_text dictation_ended)
+  # The events version 10 brought: a dictation that may be near.
+  @version_10_client_events ~w(dictation_prepare dictation_release)
   # The fields a stop's place keeps (`Trips.Place`, C32).
   @trip_place_fields ~w(name location address apple_place_id source_url canonical_url categories)
   @trip_town_fields ~w(latitude longitude name radius_meters)
@@ -88,6 +99,19 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert schema["x-protocol-version"] == Protocol.protocol_version()
     assert schema["x-supported-version-range"] == %{"min" => min, "max" => max}
     assert schema["x-max-line-bytes"] == Protocol.max_line_bytes()
+  end
+
+  # The document states the window in a table of its own.
+  test "the versions PROTOCOL.md's table names are the module's", %{protocol: protocol} do
+    {min, max} = Protocol.supported_version_range()
+
+    for {field, version} <- [
+          {"`protocol_version` (companion declares)", Protocol.protocol_version()},
+          {"daemon `min_version`", min},
+          {"daemon `max_version`", max}
+        ] do
+      assert protocol =~ "| #{field} | `#{version}` |\n"
+    end
   end
 
   # A client below an event's version is never sent it (M56 §6), so the
@@ -152,7 +176,8 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     assert Protocol.owner_server_events() ==
              @version_4_server_events ++
-               @version_6_list_server_events ++ @version_8_trip_server_events
+               @version_6_list_server_events ++
+               @version_8_trip_server_events ++ @version_9_server_events
 
     assert protocol =~ "### Version 4: proposals on the owner's devices"
     assert protocol =~ "## Proposals"
@@ -525,6 +550,78 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert flat =~ "There is no path field."
   end
 
+  # Version 9: live dictation, this wire's alone, with goldens of every shape
+  # the Mac app builds against and the bounds the codec holds.
+  test "live dictation is version 9's, which this wire does not share, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    defs = schema["$defs"]
+
+    for type <- @version_9_client_events do
+      assert Protocol.client_event_version(type) == 9, "#{type} is not a version 9 event"
+      assert defs[type]["x-since-version"] == 9
+      refute type in Protocol.shared_client_events()
+    end
+
+    for type <- @version_9_server_events do
+      assert Protocol.server_event_version(type) == 9, "#{type} is not a version 9 event"
+      assert defs[type]["x-since-version"] == 9
+      refute type in Protocol.shared_server_events()
+    end
+
+    audio = defs["dictation_audio"]["properties"]["audio"]
+    longest = :binary.copy(<<0>>, Protocol.max_dictation_audio_bytes())
+    assert audio["x-max-decoded-bytes"] == byte_size(longest)
+    assert audio["maxLength"] == byte_size(Base.encode64(longest))
+
+    text = defs["dictation_text"]["properties"]["text"]
+    assert text["x-max-bytes"] == Protocol.max_dictation_text_bytes()
+
+    ended = defs["dictation_ended"]["properties"]
+    assert ended["reason"]["enum"] == Protocol.dictation_reasons()
+    assert ended["action"]["enum"] == ["voice_settings"]
+
+    server = jsonl(@server_fixtures)
+    ends = Enum.filter(server, &(&1["type"] == "dictation_ended"))
+    assert Enum.map(ends, & &1["reason"]) == Protocol.dictation_reasons()
+    for type <- @version_9_server_events, do: assert(Enum.any?(server, &(&1["type"] == type)))
+
+    [_before, section] = String.split(protocol, "\n## Dictation\n", parts: 2)
+    [section, _after] = String.split(section, "\n## Errors\n", parts: 2)
+    for reason <- Protocol.dictation_reasons(), do: assert(section =~ "| `#{reason}` |")
+    assert section =~ "24,576 bytes"
+
+    assert protocol =~ "### Version 9: live dictation"
+    flat = String.replace(protocol, ~r/\s+/, " ")
+    assert flat =~ "Every version 8 event, field and rule holds unchanged on version 9"
+    assert flat =~ "window is {7, 9}"
+  end
+
+  # Version 10: this wire's alone too, two events with no field and no answer.
+  test "the connection opened ahead of a dictation is version 10's, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    client = jsonl(@client_fixtures)
+
+    for type <- @version_10_client_events do
+      assert Protocol.client_event_version(type) == 10, "#{type} is not a version 10 event"
+      assert schema["$defs"][type]["x-since-version"] == 10
+      assert schema["$defs"][type]["required"] == ["type"]
+      refute type in Protocol.shared_client_events()
+      assert %{"type" => type} in client
+    end
+
+    assert %{"type" => "client_hello", "protocol_version" => 10} in client
+
+    assert protocol =~ "### Version 10: a dictation that starts at once"
+    flat = String.replace(protocol, ~r/\s+/, " ")
+    assert flat =~ "Every version 9 event, field and rule holds unchanged on version 10"
+    assert flat =~ "window is {7, 10}"
+    assert flat =~ "Until the start no sound goes to the provider and none is asked of the client"
+  end
+
   # The schema names every field of the card the engine builds, and bounds the
   # outside text as the codec does; the golden cards are the engine's shape.
   test "the proposal card's schema is the card Cues.ProposalView builds", %{schema: schema} do
@@ -787,6 +884,73 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert section(protocol, "### Timeline shapes") =~ "`echoes_approval`"
   end
 
+  # The user's row that answered a card names the card it answered: the
+  # card's own words and its end, on a history message alone, on both wires
+  # alike, with goldens that name a golden card and repeat its golden end.
+  test "a row that answered a card carries the card, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    shape = schema["$defs"]["answeredApproval"]
+    assert mobile["$defs"]["answeredApproval"] == shape
+
+    for wire <- [schema, mobile] do
+      message = wire["$defs"]["historyMessage"]
+
+      assert message["properties"]["answers_approval"] == %{
+               "$ref" => "#/$defs/answeredApproval"
+             }
+
+      refute "answers_approval" in message["required"]
+      refute Map.has_key?(wire["$defs"]["row"]["properties"], "answers_approval")
+
+      assert shape["properties"]["outcome"] ==
+               wire["$defs"]["approval_resolved"]["properties"]["outcome"]
+    end
+
+    refute Map.has_key?(shape["properties"], "token")
+
+    for {path, type} <- [{@server_fixtures, "type"}, {@mobile_server_fixtures, "t"}] do
+      goldens = jsonl(path)
+
+      cards =
+        for %{^type => "approval"} = card <- goldens, into: %{}, do: {card["approval_id"], card}
+
+      ends =
+        for %{^type => "approval_resolved"} = ended <- goldens,
+            do: {ended["approval_id"], ended["outcome"]}
+
+      answered =
+        for %{^type => "history_page", "messages" => messages} <- goldens,
+            %{"answers_approval" => answer} = message <- messages,
+            do: {message, answer}
+
+      assert Enum.sort(for {_message, answer} <- answered, do: answer["kind"]) ==
+               ["sandbox", "skill"]
+
+      for {message, answer} <- answered do
+        card = Map.fetch!(cards, answer["approval_id"])
+        assert message["role"] == "user"
+        assert :ok = Protocol.validate_answered_approval(answer)
+
+        assert Map.take(answer, ~w(kind text detail)) == Map.take(card, ~w(kind text detail))
+        assert {answer["approval_id"], answer["outcome"]} in ends
+        assert Map.get(answer, "always", false) == (message["content"] == card["always_command"])
+        refute Jason.encode!(answer) =~ card["token"]
+      end
+    end
+
+    approvals = section(protocol, "## Approvals")
+    assert approvals =~ "its `history_page` message carries `answers_approval`"
+    assert approvals =~ "The token is not in it"
+    assert approvals =~ "says so with a `row_updated`, sent after the card's `approval_resolved`"
+    assert approvals =~ "`history_search` finds no row that carries it"
+    assert approvals =~ "`answers_approval` needs no version"
+    assert section(protocol, "### Timeline shapes") =~ "`answers_approval`"
+    assert section(protocol, "## When a row changes") =~ "`answers_approval`"
+  end
+
   # M56 §6: additive and optional on version 1, as a history message carries
   # them; a Live call's row is drawn from them.
   test "the Mac's row publishes kind and metadata, and a golden row carries a call", %{
@@ -1006,9 +1170,6 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     schema: schema,
     protocol: protocol
   } do
-    assert Protocol.protocol_version() == 8
-    assert Protocol.supported_version_range() == {7, 8}
-
     defs = schema["$defs"]
     assert defs["eventsBlock"]["x-since-versions"] == %{"companion" => 8, "mobile" => 3}
     assert defs["eventsBlock"]["properties"]["events"]["maxItems"] == ReplyBlocks.max_events()
@@ -1036,8 +1197,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     assert Enum.any?(cards, &(&1["change"] == "snoozed" and &1["reminds"] =~ ~r/\Aagain on /))
 
-    [_before, section] = String.split(protocol, "### Version 8", parts: 2)
-    assert section =~ "{7, 8}"
+    assert protocol =~ "### Version 8: a reply's events, and blocks that can grow"
     [_before, blocks_section] = String.split(protocol, "## Blocks under a reply", parts: 2)
     assert blocks_section =~ "### Which blocks a client draws"
     assert blocks_section =~ "drawn from the"
@@ -1976,7 +2136,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert protocol =~ "companion.sock"
     assert protocol =~ "`0600`"
     assert protocol =~ "65,536 bytes"
-    assert protocol =~ "N/N-1"
+    assert protocol =~ "`min_version` the oldest still"
     assert protocol =~ "handshake_required"
     assert protocol =~ "unexpected_client_hello"
     assert protocol =~ "Unicode scalar values"
@@ -2012,6 +2172,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
   defp minimal_client_payloads do
     %{
+      "dictation_start" => %{"dictation_id" => "d-mac-1"},
+      "dictation_audio" => %{"dictation_id" => "d-mac-1", "audio" => "AAA="},
+      "dictation_finish" => %{"dictation_id" => "d-mac-1"},
+      "dictation_cancel" => %{"dictation_id" => "d-mac-1"},
       "msg" => %{
         "client_msg_id" => "c",
         "profile_id" => "main",

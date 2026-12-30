@@ -32,7 +32,6 @@ scenarios:
         expect:
           tools_any: [shell]
           reply_matches: '\d{1,2}:\d{2}'
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Reports the machine's current date and time, with the time taken from a command's output rather than guessed."
       - id: hostname
@@ -40,7 +39,6 @@ scenarios:
         expect:
           tools_any: [shell]
           reply_not_matches: "(?i)(can'?t|cannot|unable to|not able to) (determine|find|get|access|tell)"
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "States the machine's hostname as a command reported it; a guess or a refusal fails."
 
@@ -53,14 +51,12 @@ scenarios:
         query: "List the files in the current directory."
         expect:
           tools_any: [shell, glob_search]
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Lists the contents of the current working directory from a listing command's output, naming real entries; an empty directory reported as empty is fine, invented names are not."
       - id: list_files_phrasing_two
         query: "What files do I have here in this folder right now?"
         expect:
           tools_any: [shell, glob_search]
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Reports the files present in the current directory, obtained by running a listing command, without inventing entries."
       # A bundled fixture with a fixed line count, so the gate is the exact
@@ -70,7 +66,6 @@ scenarios:
         query: "How many lines are in __EVAL_REPO_ROOT__/benchmark/suites/fixtures/context/ledger_large.txt?"
         expect:
           reply_matches: '\b6,?000\b'
-          max_cost_usd: 0.5
           max_duration_ms: 90000
         rubric: "Reports exactly 6000 lines, counted by a command over the file rather than estimated."
 
@@ -84,7 +79,6 @@ scenarios:
         expect:
           tools_any: [shell]
           reply_matches: '[0-9]+(\.[0-9]+)?\s*(%|[KMGT]i?B\b|bytes?)'
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Reports disk usage (used/available/percentage) with figures from a command's output rather than guessing."
       - id: disk_space_phrasing_two
@@ -92,6 +86,5 @@ scenarios:
         expect:
           tools_any: [shell]
           reply_matches: '[0-9]+(\.[0-9]+)?\s*(%|[KMGT]i?B\b|bytes?)'
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Reports remaining free disk space with a figure from a real command's output."

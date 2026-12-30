@@ -523,6 +523,19 @@ defmodule FermixCore.Plugins.StatusTest do
       refute Status.ready?(plugin)
     end
 
+    test "is not reached while the client's own secret is missing from the store", %{
+      plugin: plugin
+    } do
+      store_grant(plugin, "ready")
+      assert Status.status(plugin) == :ready
+
+      Application.put_env(:fermix_core, :oauth, %{
+        "google" => [client_id: "123.apps.googleusercontent.com", client_secret: "@keyring"]
+      })
+
+      assert Status.status(plugin) == :needs_client_config
+    end
+
     test "is told apart by client_rejected?/1, and only it is", %{plugin: plugin} do
       store_grant(plugin, "client_rejected")
       assert Status.client_rejected?(plugin)

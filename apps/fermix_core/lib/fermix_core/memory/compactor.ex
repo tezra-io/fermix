@@ -22,13 +22,22 @@ defmodule FermixCore.Memory.Compactor do
   fails, leaves no checkpoint behind. Its reads all come from one snapshot,
   and its writes all go in one replace.
 
-  One compaction makes one summary call. When everything older than the turns
-  it keeps is more than that call can take, it summarizes the oldest part that
-  fits and keeps the rest. While what it keeps is still over the budget its
-  result says that more remains (`more?`): its callers then run it again on a
-  new snapshot, whose prior is the checkpoint this one committed, up to
-  `max_passes/0` times for one request. Nothing a compaction does not
-  summarize is dropped.
+  A compaction keeps the newest exchanges word for word, a small tail
+  (`keep_tokens/0`), and summarizes everything older: the summary is what a
+  compacted conversation carries of its past. An exchange is a user message
+  and what followed it up to the next user message; it is kept whole or
+  summarized whole, so a reply is not kept without the message it answers,
+  and no message is ever cut.
+
+  A history within its budget is left as it is, unless the caller says
+  `force: true`, as a pass that continues a request does. One compaction
+  makes one summary call. When everything
+  older than the tail is more than that call can take, it summarizes the
+  oldest exchanges that fit, keeps the rest, and its result says that more
+  remains (`more?`): its callers then run it again on a new snapshot, whose
+  prior is the checkpoint this one committed, forced, since what the pass
+  before left may be within the budget, up to `max_passes/0` times for one
+  request. Nothing a compaction does not summarize is dropped.
   """
 
   alias FermixCore.ComputerHistory.Gate
@@ -54,6 +63,13 @@ defmodule FermixCore.Memory.Compactor do
   # model's ceiling and then switched to a 200,000-token one.
   @max_passes 4
 
+  # The most of the newest conversation a compaction keeps word for word
+  # (`keep_tokens/0`), by the byte estimate: the last exchanges, so the reply
+  # still has the thread it is in the middle of in exact words. The same on
+  # every model; a route whose budget is under twice this keeps half its
+  # budget, as every route once did.
+  @keep_tokens 8_000
+
   @doc """
   The most compaction passes one request (a turn's compaction, a `/compact`)
   makes. At the bound it stops with what the passes committed, and the next
@@ -61,6 +77,13 @@ defmodule FermixCore.Memory.Compactor do
   """
   @spec max_passes() :: pos_integer()
   def max_passes, do: @max_passes
+
+  @doc """
+  The size, by `estimate_tokens/1`, of the newest whole exchanges a compaction
+  keeps word for word; everything older is summarized.
+  """
+  @spec keep_tokens() :: pos_integer()
+  def keep_tokens, do: @keep_tokens
 
   @spec compact([message()], keyword()) :: {:ok, compact_result()} | {:error, term()}
   def compact(messages, opts \\ []) when is_list(messages) and is_list(opts) do
@@ -80,21 +103,30 @@ defmodule FermixCore.Memory.Compactor do
     |> count_tokens()
   end
 
+  # A history within its budget is left as it is, unless the compaction is
+  # forced: then whatever is older than the tail is summarized, whatever the
+  # history's size.
   defp do_compact(messages, opts) do
     budget = Keyword.get(opts, :token_budget, Config.compaction_token_budget(opts))
 
-    if estimate_tokens(messages) <= budget do
+    if not force!(opts) and estimate_tokens(messages) <= budget do
       {:ok, unchanged(messages)}
     else
-      compact_over_budget(messages, budget, opts)
+      compact_older(messages, budget, opts)
     end
   end
 
-  # The summary leads what the compaction keeps: the turns older than the
-  # newest it keeps that its one call could not take, then those newest. It
-  # may still be over the budget; what is over it is a later pass's to
-  # summarize, and nothing is dropped.
-  defp compact_over_budget(messages, budget, opts) do
+  defp force!(opts) do
+    case Keyword.get(opts, :force, false) do
+      force? when is_boolean(force?) -> force?
+      other -> raise ArgumentError, "force must be true or false, got: #{inspect(other)}"
+    end
+  end
+
+  # The summary leads what the compaction keeps: the exchanges older than the
+  # tail that its one call could not take, then the tail. What the call could
+  # not take is a later pass's to summarize, and nothing is dropped.
+  defp compact_older(messages, budget, opts) do
     {protected, history} = split_protected(messages)
     protected = Enum.reject(protected, &checkpoint_summary_message?/1)
     history = Enum.reject(history, &checkpoint_summary_message?/1)
@@ -118,20 +150,13 @@ defmodule FermixCore.Memory.Compactor do
          %{
            messages: kept,
            compacted?: true,
-           more?: more?(made.left, kept, budget),
+           more?: made.left != [],
            cache: made.cache,
            checkpoint: made.checkpoint
          }}
       end
     end
   end
-
-  # More remains for a next pass when this one left turns its call could not
-  # take and what it keeps is still over the budget: the next compaction of
-  # that history summarizes them. Left within the budget they stay as they
-  # are, and a next compaction would have nothing to do.
-  defp more?([], _kept, _budget), do: false
-  defp more?(_left, kept, budget), do: estimate_tokens(kept) > budget
 
   # §13.6: a checkpoint summary distilled from a history-tainted turn (or from a
   # tainted prior checkpoint) is itself activity-derived, so it carries the
@@ -182,13 +207,22 @@ defmodule FermixCore.Memory.Compactor do
     end
   end
 
-  # The oldest of `older` that one summary call can take, at least one, and
-  # the newer ones it leaves. The call's whole prompt, its instructions, the
-  # prior and the messages (`summary_prompt/3`), is held to
-  # `summary_call_tokens/1`.
+  # The oldest of `older` that one summary call can take, at least one
+  # message, and the newer ones it leaves. It takes whole exchanges, so a
+  # summary does not end between a message and its reply; only an exchange
+  # one call cannot take by itself is divided, between two of its messages.
+  # The call's whole prompt, its instructions, the prior and the messages
+  # (`summary_prompt/3`), is held to `summary_call_tokens/1`.
   defp split_for_summary_call(older, prior, budget) do
     room = summary_call_tokens(budget) - prompt_tokens([], prior, budget)
-    Enum.split(older, summary_call_count(older, room))
+
+    count =
+      case fitting(exchanges(older), room, &rendered_tokens/1) do
+        [] -> older |> Enum.map(&[&1]) |> fitting(room, &rendered_tokens/1) |> length() |> max(1)
+        whole -> whole |> Enum.concat() |> length()
+      end
+
+    Enum.split(older, count)
   end
 
   # One summary call is held to three quarters of the context its route keeps
@@ -198,13 +232,16 @@ defmodule FermixCore.Memory.Compactor do
   # the byte estimate.
   defp summary_call_tokens(budget), do: div(budget * 3, 2)
 
-  defp summary_call_count([first | rest], room) do
-    rest
-    |> Enum.reduce_while({1, rendered_tokens(first)}, fn message, {count, tokens} ->
-      tokens = tokens + rendered_tokens(message)
-      if tokens <= room, do: {:cont, {count + 1, tokens}}, else: {:halt, {count, tokens}}
+  # The leading groups of messages whose sizes, each message measured by
+  # `size`, add up to no more than `room`.
+  defp fitting(groups, room, size) do
+    groups
+    |> Enum.reduce_while({[], 0}, fn group, {taken, tokens} ->
+      tokens = tokens + Enum.sum_by(group, size)
+      if tokens <= room, do: {:cont, {[group | taken], tokens}}, else: {:halt, {taken, tokens}}
     end)
     |> elem(0)
+    |> Enum.reverse()
   end
 
   # A message as the summary prompt shows it, and the blank line after it.
@@ -309,17 +346,52 @@ defmodule FermixCore.Memory.Compactor do
     Enum.split_while(messages, fn message -> role(message) == "system" end)
   end
 
-  # The newest messages that fit half the budget are kept, the newest always,
-  # and the first that does not fit is summarized with everything older than
-  # it: the kept turns are a suffix of the history, each newer than every turn
-  # the summary covers (`put_checkpoint_timestamp/2` rests on that).
+  # The newest whole exchanges that fit the tail are kept, and every older
+  # one is summarized: the kept turns are a suffix of the history, each newer
+  # than every turn the summary covers (`put_checkpoint_timestamp/2` rests on
+  # that). The tail is `keep_tokens/0`, or half the budget where that is less.
+  # The newest exchange holds the message being answered, so it is kept
+  # though it is larger than the tail, up to half the budget; one larger than
+  # that keeps its newest messages that fit, the newest always.
   defp split_for_compaction(history, budget) do
-    target = max(div(budget, 2), 1)
-    Enum.split(history, length(history) - kept_count(Enum.reverse(history), target))
+    half = max(div(budget, 2), 1)
+
+    case Enum.reverse(exchanges(history)) do
+      [] -> {[], []}
+      [newest | older] -> keep_tail(Enum.reverse(older), newest, half)
+    end
   end
 
-  defp kept_count([], _target), do: 0
+  defp keep_tail(older, newest, half) do
+    if estimate_tokens(newest) > half do
+      kept = newest |> Enum.reverse() |> kept_count(half)
+      {summarized, recent} = Enum.split(newest, length(newest) - kept)
+      {Enum.concat(older) ++ summarized, recent}
+    else
+      room = min(half, @keep_tokens) - estimate_tokens(newest)
+      kept = older |> Enum.reverse() |> fitting(room, &estimate_tokens([&1])) |> Enum.reverse()
+      {older |> Enum.drop(-length(kept)) |> Enum.concat(), Enum.concat(kept) ++ newest}
+    end
+  end
 
+  # A history as its exchanges: each a user message and what followed it up to
+  # the next user message. What precedes the first user message is one too.
+  defp exchanges(history) do
+    Enum.chunk_while(history, [], &exchange_step/2, &exchange_end/1)
+  end
+
+  defp exchange_step(message, []), do: {:cont, [message]}
+
+  defp exchange_step(message, open) do
+    if role(message) == "user",
+      do: {:cont, Enum.reverse(open), [message]},
+      else: {:cont, [message | open]}
+  end
+
+  defp exchange_end([]), do: {:cont, []}
+  defp exchange_end(open), do: {:cont, Enum.reverse(open), []}
+
+  # How many of the newest messages fit `target`, the newest always.
   defp kept_count([newest | older], target) do
     older
     |> Enum.reduce_while({1, estimate_tokens([newest])}, fn message, {count, tokens} ->

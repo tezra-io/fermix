@@ -37,7 +37,22 @@ defmodule FermixCore.Transcription.WsSocketTest do
       assert ssl_options[:server_name_indication] == ~c"api.deepgram.com"
 
       assert opts[:extra_headers] == [{"Authorization", "Token secret"}]
-      assert opts[:handshake_timeout] == Timeouts.transcription_ws_connect()
+    end
+
+    # WebSockex ignores an option it does not know and keeps a limit of its own,
+    # which for the second is the same number as ours: both sides are looked at.
+    test "WebSockex takes both connect limits" do
+      url = "wss://api.deepgram.com/v1/listen"
+      assert {:ok, opts} = WsSocket.start_options(url, [])
+      conn = WebSockex.Conn.new(URI.parse(url), opts)
+
+      for {limit, ms} <- [
+            socket_connect_timeout: Timeouts.transcription_ws_connect(),
+            socket_recv_timeout: Timeouts.transcription_ws_upgrade()
+          ] do
+        assert opts[limit] == ms
+        assert Map.fetch!(conn, limit) == ms
+      end
     end
 
     test "refuses a URL with no host rather than dialing a peer it cannot verify" do
@@ -56,6 +71,16 @@ defmodule FermixCore.Transcription.WsSocketTest do
 
       assert {:ok, ^state} = WsSocket.handle_frame({:binary, <<1, 2, 3>>}, state)
       assert_receive {:transcription_ws, ^socket, {:frame, {:binary, <<1, 2, 3>>}}}
+    end
+
+    test "a pong is told to the parent, whether or not it carries anything" do
+      state = %{parent: self()}
+      socket = self()
+
+      for pong <- [:pong, {:pong, "payload"}] do
+        assert {:ok, ^state} = WsSocket.handle_pong(pong, state)
+        assert_receive {:transcription_ws, ^socket, :pong}
+      end
     end
 
     test "ignores frame kinds neither vendor uses" do
@@ -97,6 +122,26 @@ defmodule FermixCore.Transcription.WsSocketTest do
                WsSocket.handle_cast({:send_frame, {:text, "hi"}}, state)
 
       refute_received {:transcription_ws, _socket, {:sent, _bytes}}
+    end
+
+    test "audio inside a text frame is acknowledged by the audio it carries" do
+      state = %{parent: self()}
+      socket = self()
+
+      assert {:reply, {:text, "a-frame"}, ^state} =
+               WsSocket.handle_cast({:send_audio_text, "a-frame", 4_800}, state)
+
+      assert_receive {:transcription_ws, ^socket, {:sent, 4_800}}
+    end
+
+    # Nothing of ours is in it, and it is no audio, so nothing counts it.
+    test "a ping goes out as one WebSockex can write" do
+      state = %{parent: self()}
+      :ok = WsSocket.ping(self())
+      assert_received {:"$websockex_cast", ping}
+      assert {:reply, :ping, ^state} = WsSocket.handle_cast(ping, state)
+      assert {:ok, <<_frame::binary>>} = WebSockex.Frame.encode_frame(:ping)
+      refute_received {:transcription_ws, _socket, _payload}
     end
 
     test "close closes the connection" do

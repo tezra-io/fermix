@@ -49,6 +49,17 @@ defmodule FermixChannels.Mobile.WebPush.Payload do
           | :approval_with_content
           | :too_large
 
+  @doc "Code uses the same opaque payload inside either phone transport."
+  @spec code(String.t(), pos_integer()) :: {:ok, map()} | {:error, :invalid_reference}
+  def code(id, rev)
+      when is_binary(id) and byte_size(id) == 43 and rev in 1..9_007_199_254_740_991 do
+    if Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, id),
+      do: {:ok, %{"kind" => "code", "version" => 1, "notice_id" => id, "revision" => rev}},
+      else: {:error, :invalid_reference}
+  end
+
+  def code(_, _), do: {:error, :invalid_reference}
+
   @doc "The JSON plaintext for `fields`, cut to fit one record."
   @spec encode(fields()) :: {:ok, binary()} | {:error, error()}
   def encode(

@@ -311,6 +311,156 @@ benchmark rate card reads it there: a `fast` call is priced from the fast table
 `fast` call on a route the fast table lacks is reported unpriced rather than
 priced at the standard rate.
 
+## Interactive Code turns
+
+The existing harness lifecycle brackets every accepted Code turn with
+`rail = "code"` and a unique `harness_code_<turn_id>` session. Its
+`origin_kind` is `interactive`. A terminal owner failure closes the root
+with a safe failure class. A pending decision can span days. Opik closes
+these roots on a terminal bookend or shutdown, independently of the
+ordinary idle sweep.
+
+Never attach prompts, replies, paths, decisions, sign-in challenges,
+credentials or native stream content, including when capture is on.
+The external CLI stream does not emit tool or provider calls, but for the
+two tools Fermix itself answers (below).
+
+The `[:fermix, :code, :recap]` event is a point for each time a session was
+asked for its recap (`Coding.Executor.Recaps`), recorded once the store has
+kept what came of it. `state` is the store's word for that: `told` (the recap
+is kept and goes home), `retry` and `given_up` (it failed, and is asked again
+in five minutes, or not before the session works again), `waiting` (nothing was
+asked, for a reason that says nothing of the session, so the try is given back:
+its agent is still at work in its own terminal, a change to a startup file of
+its folder waits for the owner's review, or the CLI on this computer is too old
+to give a recap, which is found out once for each CLI), `moved` (the
+session worked again meanwhile), `gone` (the session or its project's switch
+went meanwhile) and `unsaved`. With the reason `recap_timeout`, an agent that took
+the question and had not answered in ten minutes, whether its answer is too long
+or the line was slow, the session is not asked for six hours, unless that was
+`unsaved`. The event carries the opaque task ID,
+the agent, the model that gave the recap, which attempt it was and Fermix's own
+word for a failure, and as measurements `duration_ms` and what the copy spent
+(`input_tokens`, `cached_tokens`, `output_tokens`). No provider call of
+Fermix's is made: the agent answers in a copy of its own session. An ask the
+engine did not live to hear back from has no point. It counts as a try, and the
+second is the last. The recap
+itself, its settled lines, the project and the title belong in no trace, even
+with content capture enabled. `coding_brief`, which reads them back to the owner, is an
+ordinary built-in on `[:fermix, :tool, :exec]`.
+
+The `[:fermix, :code, :terminal_switch]` event is a point for each time a
+terminal's approval requests were turned on or off on this computer
+(`Coding.Executor.ClaudeTerminalSwitch`). `asked` is `turn_on`, `turn_off` or
+`look`. `outcome` is how they stand then (`on`, `off`, `not_working`), or that the
+turn changed nothing (`refused`) or passed its limit or broke (`cut_off`).
+`reason` is the kind of what went wrong, one word of Fermix's own (`busy`,
+`not_saved`, `door`, `command_failed`, or `left` for a plugin that Claude Code did
+not take out), and null where nothing did. A look is a point only when it turned
+them on or off by itself, or gave them up. On, its reason is `by_default`: nobody
+had turned them on or off here. `not_working` is one that came so, did not work and
+was taken out again, and its reason is why. Off, its reason is what it found of the plugin in Claude Code:
+`disabled`, `absent` or `elsewhere` (another Fermix home's). No path, no
+command's output and no word of Claude Code's is in it. No run stands around it,
+so Opik closes each as it comes.
+
+The `[:fermix, :code, :terminal_request]` event is a point for each step of a
+request for approval that a session makes in the owner's terminal. All points of one
+request have its `request_id`, and with it the story reads from start to end: `state`
+is `asked` as it comes, `held` once a card is open for the owner's apps, and `ended`
+once, last. `waited_ms` is measured from its coming. An `ended` has its `outcome`:
+`allowed` or `denied`, with `by` (`app`, or `terminal` where no Fermix app gave the
+answer that counted); `unanswered`; or `no_card`, where Claude Code goes on as if Fermix
+were not there. `reason` is one word of Fermix's own for each of the last two, and it is
+the only place that says why a request had no card:
+
+- the request: `malformed`, `too_large` (its body is), `no_length`, `cut_short`,
+  `subagent`, `invalid_question` (the parts of a question are not as Claude Code writes
+  them), `too_long_to_show` (its card is), `nothing_to_show`, `unsupported_card`;
+- its session: `coding_off`, `unknown_session`, `agent_unavailable`, `not_approved`,
+  `archived`, `fermix_turn` (Fermix runs a turn in it);
+- the session's record: `other_record` (the request names another file than the
+  session's), `record_unavailable`, `record_unreadable`, `turn_unnamed` (the request has no
+  `prompt_id`), `turn_not_found` (the record has no line of the turn that it names),
+  `no_terminal` (the lines of that turn do not say that it runs in a terminal, as with
+  `claude -p`), `several_calls` (two open calls ask what the request does), `no_turn`;
+- what holds it: `already_asked` (another request of the session with the same tool and
+  input had a card, and still had it a second later), `session_full`, `full`,
+  `holder_unavailable`, `door_closed`, `hung_up`, and of the store `store_unavailable`,
+  `store_failed` and `no_coding_agent` (there is none on this computer);
+- `operation_failed` for a reason that is no word of Fermix's own, which the log has.
+
+An `unanswered` card's are `limit`, `hung_up`, `unconfirmed` (an app's answer was given,
+and the record did not say that the CLI took it), `answer_unusable` (the answer has no
+form that the CLI takes, so it was not given: a fault of Fermix's, told in the log),
+`call_over`, `several_calls`, `record_unreadable`, `door_closed`, `asker_lost`, and `lost`
+for a card that the engine or its holder went away with, which the next start ends. An
+app's answer that is not taken is a point of the request too, `answer_refused`, with why
+(`wrong_turn`, `changed_action`, `invalid_choice`, `answer_required`, `invalid_answer`,
+`confirmation_required`, `already_resolved`, `access_required`, one of the store's, or
+`operation_failed` as above). `preview_refused` is the same for a rule that an app asked
+to read before it saves it and was not shown, with one of the first three of these reasons
+or `already_resolved`. An answer that was given is `answer_unconfirmed`, once, where the
+record does not say within ten seconds that the CLI took it. The app hears that nobody
+knows, and the record is read for ten minutes more, since it says nothing of a call that
+only reads before that is over: what it says then is in the request's `ended`, whose reason
+is `unconfirmed` where it said nothing.
+
+An answer to a card nobody holds, or a look at its rule, has no request to name: its
+`request_id` and `vendor` are null, and its reason is `already_resolved`, `inactive`, one of
+the store's, `outcome_unknown` where the holder went away with the answer or gave no word on
+it, or `holder_unavailable` where it did so with a look at a rule. All the other points
+carry opaque IDs and the vendor. None has what is asked, a path, a command, a title or a
+word of the CLI's. No run stands around them, so Opik closes each as it comes.
+
+The `[:fermix, :code, :notice]` event is a delivery point recorded after
+the corresponding database commit. Its phase, opaque notice and executor
+IDs, revision and attempt count correlate an outcome, an alert, local
+presentation, an owner read, with one point for each result it marked, and an
+unseen result that aged out. Each is a self-closing Opik point. A
+late read cannot reopen the run. No device, pairing, address, payload or
+project information belongs in telemetry.
+
+The `[:fermix, :code, :message]` event is a point for each step of a message
+one Code session sends another, recorded after the database commit that made
+the step: `waiting`, `read`, `answered` or `returned`. It carries the opaque
+message ID, the two sessions' IDs, the kind (`message`, `answer` or `notice`),
+how many messages were sent up to it without a word from the owner (`depth`)
+and, as its measurement, `waited_ms`, the time since it was written. Each is a
+self-closing Opik point, since a message can wait longer than the turn that
+sent it runs. Its words, the titles and the projects never leave the database.
+
+A Code session's agent can call two tools of Fermix's, `list_sessions` and
+`message_session`. Each call is one `[:fermix, :tool, :exec]` event under the
+tool's own name on the session of the turn that made it
+(`harness_code_<turn_id>`), with neither its arguments nor its answer, even
+with content capture enabled.
+
+Code dictation sends one recorded file to dictation's provider
+(`FermixCore.Transcription.transcribe_dictation/2`), with agent `code_dictation`
+and its own session ID, `dictation_<id>`. Keep provider, status and timing,
+withhold all content and replace a raw error with a safe category before
+logging. No transcript becomes a chat row or coding prompt automatically.
+
+Live dictation, words into a message box as they are spoken, is one provider
+call for the whole stream (`FermixCore.Transcription.open_live/2`), with agent
+`live_dictation` and its own session ID, `live_dictation_<id>`. The same rule
+holds: provider, status and timing are kept, all content is withheld, and a
+failure is a safe category. A dictation somebody cancelled is the error
+`:consumer_down`, and no line is logged for it. The log names the provider, why
+it ended and the provider's code for an error when it gave one, never a word. A
+stream opened ahead of a dictation (`wait?: true`) is no provider call until the
+dictation begins: its timing counts from there, and one that ended unused has no
+event at all. The first one that fails is one log line and no call, and the next
+failures on that app connection are none, until a stream works again, which is a
+line too, or a dictation has started.
+
+Both are headless single provider calls with no bookends, like the
+computer-history summarizer: the provider span creates the session and the
+exporter keys the kind off the id prefix (`infer_kind("dictation_" <> _) →
+:code_dictation`, `infer_kind("live_dictation_" <> _) → :live_dictation`), so
+keep each prefix and its exporter clause in lockstep.
+
 ## Adding a new "run kind" (something that drives the agent loop)
 
 A subagent or scheduled job is a *run*. New run kinds (anything that calls
@@ -357,22 +507,87 @@ here.
 A turn's compaction of its conversation (before the main call and after the
 reply, `TurnRunner`) and `/compact` (`Commands.Compact`) each run in passes
 (`Memory.Compactor`): one summary call a pass, repeated while a committed pass
-says more remains, up to `Compactor.max_passes/0`. Each committed pass emits
-one point event, `[:fermix, :compaction, :auto]` for a turn's and
-`[:fermix, :compaction, :forced]` for `/compact`'s (measurements
+says more remains, up to `Compactor.max_passes/0`.
+`FermixCore.Memory.CompactionTelemetry` owns the three events they emit; never
+hand-roll them.
+
+Each committed pass emits one point event, `[:fermix, :compaction, :auto]` for
+a turn's and `[:fermix, :compaction, :forced]` for `/compact`'s (measurements
 `%{before_tokens, after_tokens, duration_us}`: that pass's history by the byte
 estimate before and after it, and its summary call's time with retries and
-failover; metadata `conversation_key`, `pass` (1 for a request's first),
-`max_passes`, `more?` (whether it left older turns for a next pass, with
-what it kept still over the budget), and for `:auto`
-the summarizing route's `provider` and `model`). A turn's compaction that
-does not run, or a pass of it that commits nothing, emits
+failover; metadata `agent` (`"main"`), `trigger` (`:auto` or `:forced`), `pass`
+(1 for a request's first), `max_passes`, `more?` (whether it left older turns
+its summary call could not take for a next pass), and for `:auto` the
+summarizing route's `provider` and `model`). A turn's compaction that does not
+run, or a pass of it that commits nothing, emits
 `[:fermix, :compaction, :auto_skipped]` (measurements `%{count: 1}`; metadata
-`conversation_key` and `reason`: below the threshold, in backoff, no earlier
-measure, nothing to compact, a stale read, a snapshot that could not be read,
-or the summary call's failure), and that ends the request: passes committed
-before it stay. These events carry no `session_id` and reach neither the
-JSONL trace nor `fermix_opik`.
+`agent` and `reason`: below the threshold `:under_threshold`, in backoff
+`:failure_backoff`, no earlier measure `:no_prior_measurement`, nothing to
+compact `:nothing_to_compact`, a stale read `:stale_history`, a snapshot that
+could not be read, or the summary call's failure as the provider gave it), and
+that ends the request: passes committed before it stay.
+
+Every event names its conversation: `conversation_key`, and the key's
+`channel` and `chat_id`, under the names the memory reviewer's events give
+them. A turn's `:auto` and `:auto_skipped` carry that turn's `session_id`, and
+its `parent_session` when it has one (a Live hand-off's call), so they
+correlate with the turn's provider calls. Before the main call the turn has its
+session in hand; for the compaction after the reply, `TurnRunner.run/5`
+returns it with the run's peak `context_tokens` (`t:TurnRunner.ran/0`) and the
+queue hands both to `commit/4`, so the commit neither mints a session nor reads
+one back. They also carry `phase`, which tells which of the turn's two
+compactions they belong to: `:preflight` for the one `run/5` makes before the
+main call, `:post_delivery` for the one `commit/4` makes after the reply was
+delivered; each of the two sites names its own to
+`CompactionTelemetry.subject/3`.
+`/compact` runs outside any turn, and its summary calls carry no session (their
+routes come from `Providers.Selection`), so `:forced` carries neither a session
+nor a phase, like a plugin distribution op.
+
+`Trace.TelemetryHandler` writes each as an `agent_event` row whose agent is
+`main`: `event: "conversation_compaction"` for a committed pass of either
+trigger, which `trigger` tells apart, and `"conversation_compaction_skipped"`
+for a skip. The row keeps `conversation_key`, as a string, beside `channel` and
+`chat_id`, and a turn's row its `phase`.
+
+`FermixOpik` renders a committed pass via `Mapper.conversation_compaction_span`
+as a `general` span named `conversation_compaction` spanning its summary call;
+the span metadata is `phase` (a turn's pass only), `trigger`, `pass`,
+`max_passes`, `more`, `before_tokens`, `after_tokens`, `duration_us`,
+`provider` and `model`, with atoms as strings. A skip whose pass was attempted
+and committed nothing or failed is a `general` span named
+`conversation_compaction_skipped` carrying its `phase` and `reason`
+(`Mapper.conversation_compaction_skipped_span`), so either span tells which of
+the turn's compactions it belongs to. **A compaction that was never due is
+nothing in Opik:** `:under_threshold`, `:failure_backoff` and
+`:no_prior_measurement` (`@compaction_never_due_reasons` in
+`FermixOpik.Aggregation`) come from nearly every ordinary turn, before its main
+call and after its reply, so they stay JSONL rows.
+
+**Every compaction is a trace of its own, beside its turn and never in it.**
+Every event but a never-due skip is its own self-closing trace holding its one
+span: `compaction:auto`, `compaction:auto_skipped` or `compaction:forced`.
+None nests under, opens or touches a turn's trace, whichever of the turn's
+compactions it belongs to; `phase` in the span and trace metadata tells a
+reader which. A compaction is a run beside its turn, as the memory review is:
+a pass reports only when its summary call ends, so nesting one would let a
+slow summary call open the turn's trace early (a main turn's trace opens at
+its first event) or leave it idle past the exporter's sweep, which then ships
+a stub and drops the rest of the turn.
+
+Each of these traces carries the tag `compaction`, trace metadata of its
+span's metadata plus the turn's `session_id` and `parent_session` when the
+event has them, and the thread `channel:chat_id` from the event: the
+conversation's Opik thread, where the memory reviewer's traces are too. For a
+turn in its own channel's conversation that is the thread of the turn's
+`agent:main` trace; the phone's turns (in the Mac's chat) and a Live
+hand-off's (in its chat's) run in another channel's conversation, and their
+compaction's thread is that conversation's. A compaction event opens no
+session, never reaches the closed-session tombstone and never counts toward
+`dropped_after_close`, however long after its turn it arrives. No span or
+trace carries `conversation_key` or any conversation content, and the thread
+id is the conversation's `channel:chat_id`, which its own turns' traces
+already carry, so it discloses nothing new.
 
 ## Plugin distribution ops
 
@@ -1195,7 +1410,11 @@ session mints a *separate* `"voice_delegation_<n>"` for every backend turn it
 delegates to, with `parent_session` = the call id. That parent link is the **only**
 correlation between a call and its turns — a delegation shares no other field
 with the call it came from — so it is what nests the turn's `llm`/`tool` spans
-under the call's trace. A call opened from a turn may carry its own
+under the call's trace. The turn's own close, `[:fermix, :agent, :message]` or
+`:message_error`, ends only that run inside the call's trace (its input, output
+and failure land on the delegation's wrapper span) and never ships the trace:
+the call's `call_stop` does, so a call is one trace however many turns it
+hands off. A call opened from a turn may carry its own
 `parent_session` as correlation metadata, but it never nests: the call outlives
 the turn that asked for it (the meeting precedent).
 
@@ -1216,12 +1435,13 @@ conversation key name the chat's too. The history read and the loop runtime
 carry `conversation_key` `{"companion","main",:root}` beside the message's
 `channel` `mobile`, and compaction's events carry that key; the queue's
 request events, the conversation store's `[:fermix, :memory,
-:message_persist]` and the memory review (its `session_id`, its
-`channel`/`chat_id` and the Opik `thread_id` they fill) take their `channel`
-from it and read `companion`. The turn's own events keep the message's
-channel (`[:fermix, :agent, :message]` and its Opik thread `mobile:main`, the
-queue's enqueue, the channel's message points), so a phone turn is still told
-apart there. Nothing new is emitted.
+:message_persist]`, compaction's events (their `channel`/`chat_id` and the
+Opik `thread_id` of a compaction's own trace) and the memory review (its
+`session_id`, its `channel`/`chat_id` and the Opik `thread_id` they fill) take
+their `channel` from it and read `companion`. The turn's own events keep the
+message's channel (`[:fermix, :agent, :message]` and its Opik thread
+`mobile:main`, the queue's enqueue, the channel's message points), so a phone
+turn is still told apart there. Nothing new is emitted.
 
 A message typed in the chat while a call in the chat is up is an ordinary
 chat turn (`main-*` session, M56 §4.4): it is told the call is up and may end
@@ -1255,10 +1475,14 @@ Every emission goes through `FermixCore.Realtime.LiveTelemetry` (the
 detached task's owner included) — never hand-rolled. The eight events are `[:fermix, :voice_live, :call_start |
 :session_started | :delegation_start | :delegation_stop | :provider_error |
 :call_stop | :phone_detached | :phone_resumed]`. Shared metadata: `agent: "voice_live"`, `session_id` (the call
-id), `call_uuid`, `engine`, `provider`, `device_id`, `model`, `voice`, and
+id), `call_uuid`, `engine`, `provider`, `device_id`, `model`, `voice`,
+`connection` on a GPT Live call (`websocket`, or `webrtc` for a GPT-Live 1.2
+call whose voice sees what it shows, M117 Stage 3; absent on Grok), and
 `provider_session_id` once the vendor has named its session — that last one is
 the only handle a vendor-side investigation has, and it exists nowhere else in
-the trace. `engine` and `provider` are **required on every event**, passed by
+the trace. A WebRTC connection's end is a `provider_error` whose `reason` is
+that connection's own sentence (the helper's failure, its error, its crash or
+OpenAI's refusal of the session's create), sent before the call stops. `engine` and `provider` are **required on every event**, passed by
 the caller and never defaulted: `openai_live` with `openai` on a GPT Live call,
 `xai_realtime` with `xai` and Grok's one pinned model on a Grok call. A caller
 that leaves either out raises at the emitter rather than being filed under
@@ -1286,8 +1510,9 @@ its socket to its server, M97 §9.2, the phone call's run type); the Realtime
 engine's `[:fermix, :realtime, :call_start]`
 carries it too, and the exporter puts it on both kinds of call root. That
 engine's `[:fermix, :realtime, :session_updated]` adds `kept_lines` (`left_out`,
-or `previous` on a refresh) and `kept_lines_reason` when the owner's lists and
-trips could not be read for that `session.update`, so a trace shows the call
+or `previous` on a refresh) and `kept_lines_reason` when the owner's lists,
+trips and coding projects, or the projects alone, could not be read for that
+`session.update`: the reason names which they were, so a trace shows the call
 ran without their lines; the exporter keeps both on its span. A phone's
 call (M87), and a linked computer's (M97 §9.2), outlives a closed session for
 its 20 s window: `phone_detached`
@@ -1348,10 +1573,11 @@ the first reply after each turn counts, a latency with no sample is absent
 rather than `0`, and a task's own time stays on its `delegation_stop`, so a
 slow provider, a slow client and a slow backend remain three findings.
 Metadata carries `reason` — `call_stop`, `goodbye` (the owner said goodbye and the
-call ended itself, M96), `cost_limit`, `max_session_duration`,
+call ended itself, M96), `max_session_duration`,
 `provider_disconnected`, `session_expired`, and on Grok also `playback_stalled`, `playback_overflow`
-and `call_ids_exhausted` — because a ceiling kill that read as a hang-up is
-exactly what makes a torn-down call undiagnosable. A non-numeric measurement
+and `call_ids_exhausted` — because a call Fermix ended that read as a hang-up
+is exactly what makes a torn-down call undiagnosable. A trace from an engine
+before the money limit went may also say `cost_limit`. A non-numeric measurement
 raises at the emitter rather than reaching a trace as an unpriceable field.
 
 **Voice is duration-priced and is never expressed as tokens.** A Live minute is
@@ -1911,8 +2137,11 @@ store, on a server most of all. `Providers.Telemetry.emit_call/3` therefore
 drops `:input`, `:output` and `:tool_calls` for every agent in
 `Providers.Telemetry.content_withheld/0` (this one), whatever
 `capture_content` says, and sets `content_withheld: true` instead; the call
-keeps its provider, model, tokens, status and timing. The rule keys on the
-agent the adapter puts in the call's metadata, so it holds for every adapter;
+keeps its provider, model, tokens, status and timing. A failed call's `error`
+text names only its `error_kind` (`"<kind> (body withheld)"`,
+`Providers.Telemetry.log_body/3`), since a vendor's error can echo the
+request. The rule keys on the agent the adapter puts in the call's metadata,
+so it holds for every adapter;
 `providers/telemetry_test.exs` and the two-engines history test pin it. The
 daily roll-up (`agent: "computer_history_rollup"`) reads notes, never raw
 activity, and keeps the content switch.
@@ -2202,7 +2431,9 @@ a `0700` `FERMIX_HOME` and the Opik instance is local, so the privacy argument
 for a lean default does not apply, and a trace missing the request and the
 response cannot answer the questions traces exist for. The cost is disk — a
 busy day's `tool_exec.jsonl` runs to tens of MB with content on, and
-`FermixCore.Trace.Retention` keeps 14 days and at most 1 GiB. The test env pins
+`FermixCore.Trace.Retention` keeps 14 days and at most 1 GiB, unless the owner
+turns on Keep every trace (`[fermix_core.trace_retention] keep_all`), which
+removes nothing, bodies included. The test env pins
 it off (`config/test.exs`) so every content assertion in the suite establishes
 its own precondition.
 
@@ -2212,7 +2443,7 @@ always-on `command`). An Always On server's disk is
 one its hosting provider can read, so there `Trace` writes those fields to the
 day's `<type>.bodies.jsonl`, kept about a day (through the previous UTC day),
 and the rest of the row to
-`<type>.jsonl`, kept 14 (M75 L20). A body under any other name stays with its
+`<type>.jsonl`, kept 14 (M75 L20); Keep every trace keeps both. A body under any other name stays with its
 row for 14 days on the server: add the name to `body_keys/0` (and the
 `observability` self-knowledge reference) rather than inventing one.
 
@@ -2225,8 +2456,17 @@ did not, and now does.
 ## When does the `fermix_opik` exporter also need a change?
 
 The exporter lives **in-umbrella** (`apps/fermix_opik`, dev-only opt-in via
-`FERMIX_OPIK_ENABLED`), so its mapper/test changes land in the same diff and
-the same `mix test` gate as the provider work. The dividing line:
+`FERMIX_OPIK_ENABLED` for Opik and `FERMIX_ARIZE_PHOENIX_ENABLED` for Arize
+Phoenix), so its mapper/test changes land in the same diff and the same
+`mix test` gate as the provider work.
+
+**One update, not one per destination.** Both destinations receive the one
+closed trace `FermixOpik.Aggregation` builds; Opik takes it as it is, and
+`FermixOpik.ArizePhoenix.Spans` translates it field by field into Phoenix spans
+(golden: `apps/fermix_opik/test/fixtures/arize_phoenix_contract.json`). So a
+new event or run kind is wired once, in the aggregation, and reaches both. The
+Phoenix translation changes only when the closed trace's own shape gains a
+field. The dividing line:
 
 | You added… | Plugin change needed? |
 |---|---|

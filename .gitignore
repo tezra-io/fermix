@@ -40,6 +40,11 @@
 /apps/fermix_core/priv/sip_helper/bin/
 /apps/fermix_core/priv/sip_helper/THIRD-PARTY-NOTICES.txt
 
+# The fermix-webrtc helper and its third-party notices: not released yet, so
+# nothing pins or installs them; a checkout places a local build there by hand
+/apps/fermix_core/priv/webrtc_helper/bin/
+/apps/fermix_core/priv/webrtc_helper/THIRD-PARTY-NOTICES.txt
+
 # SwiftPM macOS clients
 /clients/macos/*/.build/
 /clients/macos/*/.swiftpm/

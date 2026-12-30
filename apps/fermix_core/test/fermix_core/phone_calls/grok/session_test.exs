@@ -11,9 +11,13 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
 
   use ExUnit.Case, async: true
 
+  alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.BriefText
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Grok.Session
   alias FermixCore.PhoneCalls.Grok.Voice
   alias FermixCore.PhoneCalls.Limits
+  alias FermixCore.PhoneCalls.Prompt
   alias FermixCore.PhoneCalls.SecretScrub
   alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixTestSupport.TelemetryCapture
@@ -21,8 +25,7 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
   @api_key "xai-INVENTEDsessionKEY93zq"
   @password "INVENTEDtrunkPASS55wr"
   @instructions "You are an AI assistant making a phone call. INVENTED-INSTRUCTIONS"
-  @brief "Call brief. Objective: \"Ask whether a table for two is free at seven.\""
-  @opening "How the call opens: answer them."
+  @now ~U[2031-03-04 15:00:00Z]
   @heard Base.encode64(:binary.copy(<<0xFF>>, 160))
   @said :binary.copy(<<0x11>>, 160)
 
@@ -140,7 +143,7 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       model: "grok-voice-3.0",
       voice: "eve",
       instructions: @instructions,
-      context: [@brief, @opening],
+      context: [],
       destination: "+12125550147",
       caller_number: "+16465550108",
       sip_username: "invented-connection-94",
@@ -149,6 +152,32 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       parent_session: "main-invented-94"
     }
   end
+
+  # The words a Grok call runs on, as `Prompt` renders them for the certified
+  # Grok profile from an invented brief, with that brief's block beside them.
+  defp rendered do
+    {:ok, brief} =
+      Brief.new(
+        %{
+          "destination" => "+12125550147",
+          "destination_kind" => "business",
+          "number_source" => "The grill's own website.",
+          "contact_name" => "Copperleaf Grill",
+          "timezone" => "America/New_York",
+          "goal" => "Ask whether a table for two is free at seven.",
+          "completion_criteria" => ["The host says whether a table for two is free at seven."]
+        },
+        caller_number: "+16465550108",
+        now: @now
+      )
+
+    {:ok, profile} = CarrierProfile.for_engine("xai_realtime")
+    {:ok, rendered} = Prompt.render(brief, profile, now: @now)
+    Map.put(rendered, :brief, BriefText.block(brief, @now))
+  end
+
+  defp rendered_request(rendered),
+    do: %{request() | instructions: rendered.instructions, context: rendered.context}
 
   defp opts(ctx, creator, overrides) do
     test = ctx.me
@@ -220,6 +249,14 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
     event
   end
 
+  # Everything the bridge has sent the voice so far has reached the test: a
+  # sync with the bridge, then a marker through the socket behind what it sent.
+  defp voice_flushed!(call) do
+    _state = :sys.get_state(call.session)
+    send(call.socket, {:send, %{"type" => "test.flush"}})
+    assert_receive {:xai_sent, %{"type" => "test.flush"}}
+  end
+
   defp leg(call, event), do: send(call.session, {:phone_leg, call.leg, event})
 
   defp fire!(call, kind) do
@@ -249,9 +286,6 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       "session" => %{"turn_detection" => %{"type" => "server_vad"}}
     })
 
-    # The two texts the session knows from its start.
-    sent!("conversation.item.create")
-    sent!("conversation.item.create")
     assert_receive {:leg_started, leg, leg_opts}
     assert_receive {:leg_op, ^leg, {:dial, dial}}
     Map.merge(call, %{leg: leg, leg_opts: leg_opts, dial: dial})
@@ -350,7 +384,7 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       assert_receive {:scheduled, {:phone_call_timer, :voice_open, _token}, 15_000}
     end
 
-    test "configures the session on session.created, then the context, then dials", ctx do
+    test "configures the session on session.created, then dials once it is updated", ctx do
       call = start!(ctx)
       deliver(call, %{"type" => "session.created", "session" => %{"id" => "sess_invented_1"}})
 
@@ -362,12 +396,6 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
         "type" => "session.updated",
         "session" => %{"turn_detection" => %{"type" => "server_vad"}}
       })
-
-      assert %{"item" => %{"role" => "system", "content" => [%{"text" => @brief}]}} =
-               sent!("conversation.item.create")
-
-      assert %{"item" => %{"role" => "system", "content" => [%{"text" => @opening}]}} =
-               sent!("conversation.item.create")
 
       assert_receive {:leg_started, leg, leg_opts}
       assert leg_opts[:owner] == call.session
@@ -386,6 +414,29 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       # The request, the password with it, is dropped once the dial is written.
       held = :erlang.term_to_binary(:sys.get_state(call.session).request)
       assert :binary.match(held, @password) == :nomatch
+    end
+
+    # xAI documents a session's instructions and no `system` conversation
+    # item: the call's brief and how it opens end the instructions.
+    test "the brief and how the call opens ride in the session's instructions, never in an item",
+         ctx do
+      rendered = rendered()
+      call = start!(ctx, request: rendered_request(rendered))
+      deliver(call, %{"type" => "session.created", "session" => %{"id" => "sess_invented_1"}})
+
+      %{"session" => %{"instructions" => instructions}} = sent!("session.update")
+      assert instructions =~ "\n\n" <> rendered.brief <> "\n\n"
+      assert instructions =~ ~r/\n\nHow the call opens: [^\n]+\z/
+
+      deliver(call, %{
+        "type" => "session.updated",
+        "session" => %{"turn_detection" => %{"type" => "server_vad"}}
+      })
+
+      assert_receive {:leg_started, leg, _leg_opts}
+      assert_receive {:leg_op, ^leg, {:dial, _dial}}
+      voice_flushed!(call)
+      refute_received {:xai_sent, %{"type" => "conversation.item.create"}}
     end
 
     test "trying answers the create with a session id minted at random and the carrier's call id",
@@ -1064,20 +1115,41 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       refute_received {:phone_call_transport, ^session, {:event, {:delegation, _delegation}}}
     end
 
-    test "the opening, when nobody spoke, is a system note and one reply asked for", ctx do
-      call = live!(ctx)
-      assert {:ok, item_id} = Session.commentary(call.session, nil, "Greet the person now.")
+    # Talk to Fermix's greeting's way: the reply owed is asked for under the
+    # session's instructions followed by the opening (xAI's per-response
+    # instructions, which stand in for the session's for that reply alone).
+    test "the opening, when nobody spoke, is the instructions of the one reply asked for", ctx do
+      rendered = rendered()
+      call = live!(ctx, request: rendered_request(rendered))
+      assert {:ok, _id} = Session.commentary(call.session, nil, rendered.opening)
 
       assert %{
-               "item" => %{
-                 "id" => ^item_id,
-                 "role" => "system",
-                 "content" => [%{"text" => "Greet the person now."}]
+               "response" => %{
+                 "instructions" => said,
+                 "metadata" => %{"fermix_continuation" => _id}
                }
-             } =
-               sent!("conversation.item.create")
+             } = sent!("response.create")
 
-      sent!("response.create")
+      assert said == rendered.instructions <> "\n\n" <> rendered.opening
+      voice_flushed!(call)
+      refute_received {:xai_sent, %{"type" => "conversation.item.create"}}
+      refute_received {:xai_sent, %{"type" => "response.create"}}
+    end
+
+    # `GrokTurn` decides when the owed reply is due: never over a reply in
+    # progress, and asked for once that reply is done.
+    test "the opening waits out a reply in progress, and is asked for once it is done", ctx do
+      rendered = rendered()
+      call = live!(ctx, request: rendered_request(rendered))
+      deliver(call, created("resp_own"))
+      assert {:ok, _id} = Session.commentary(call.session, nil, rendered.opening)
+      voice_flushed!(call)
+      refute_received {:xai_sent, %{"type" => "response.create"}}
+      refute_received {:xai_sent, %{"type" => "conversation.item.create"}}
+
+      deliver(call, done("resp_own"))
+      assert %{"response" => %{"instructions" => said}} = sent!("response.create")
+      assert said == rendered.instructions <> "\n\n" <> rendered.opening
     end
   end
 

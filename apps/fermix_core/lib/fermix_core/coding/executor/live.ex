@@ -1,0 +1,1600 @@
+defmodule FermixCore.Coding.Executor.Live do
+  @moduledoc """
+  One temporary execution owner per task on this computer. A subscriber may
+  close, move between clients or lose its connection. None owns this process.
+  No silence timer is armed for a running turn or a live question.
+
+  A session whose turn completed with nothing left running stays loaded,
+  idle, for the next Send. It holds its slot until a
+  follow-up takes it, its idle time runs out, another session displaces it,
+  access is revoked, coding is turned off or its profile signs out.
+  """
+  use GenServer, restart: :temporary
+  require Logger
+  alias FermixCoding.Items
+  alias FermixCoding.Wire
+  alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Changes
+  alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Executor.Execution
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Replies
+  alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.SessionTools
+  alias FermixCore.Coding.Executor.Spec
+  alias FermixCore.Coding.Executor.Title
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Inventory
+  alias FermixCore.Coding.Store.Segments
+  alias FermixCore.Coding.Telemetry
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Management.Text
+
+  # The longest line one worker event has, which holds any item whole.
+  @limit 1_048_576
+  # How long a CLI may take from launch to its native session identity. It
+  # covers a cold worker boot, the launch and the CLI's own startup.
+  @handshake_ms 90_000
+  # How long a session stays loaded after its turn, with nothing running.
+  @retain_ms 600_000
+  # The most of a prompt, in characters, Claude Code is asked to title a
+  # session from.
+  @title_from 1_000
+  @outcomes Protocol.outcome_statuses()
+  # Failures that prove wrong what the CLI was last known to offer: it no
+  # longer has the model, or runs with other permissions than were asked.
+  @refuted ~w(model_unavailable incompatible)
+  # What the access check (`authorized/1`) finds changed: the folder moved,
+  # went or became one Code never opens, or its grant was forgotten.
+  @access_changes [:folder_changed, :folder_unavailable, :protected_root, :unknown_folder]
+
+  @spec revoke(atom() | nil, :all | {String.t(), String.t()}) :: :ok
+  def revoke(registry, match) when is_atom(registry) do
+    if registry && Process.whereis(registry) do
+      Registry.dispatch(registry, :managed_turns, &stop_owners(&1, match))
+    end
+
+    :ok
+  end
+
+  defp stop_owners(owners, match) do
+    for {pid, key} <- owners, match == :all or key == match, do: send(pid, :revoked)
+  end
+
+  @doc """
+  Asks every turn, loaded session and sign-in of `registry` to end because
+  the engine is stopping (`FermixCore.EngineStop`), and returns their
+  processes. A turn ends as the owner's Stop ends it, and says so in its own
+  word. `stopping?/1` tells a later caller it was done.
+  """
+  @spec engine_stopping(atom()) :: [pid()]
+  def engine_stopping(registry) when is_atom(registry) do
+    :ok = Registry.put_meta(registry, :engine_stopping, true)
+    owners = for {pid, _key} <- Registry.lookup(registry, :managed_turns), do: pid
+    Enum.each(owners, &send(&1, :engine_stopping))
+    owners
+  end
+
+  @doc "Whether the sessions of `registry` were asked to end with the engine (`engine_stopping/1`)."
+  @spec stopping?(atom()) :: boolean()
+  def stopping?(registry) when is_atom(registry),
+    do: Registry.meta(registry, :engine_stopping) == {:ok, true}
+
+  @spec question(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def question(s, task, id) when is_map(s) and is_binary(task) and is_binary(id),
+    do: call(s, task, {:question, id})
+
+  @spec start_link(tuple()) :: GenServer.on_start()
+  def start_link({scope, task, caller})
+      when is_map(scope) and is_binary(task) and is_pid(caller) do
+    name = {:via, Registry, {registry(scope), key(scope, task)}}
+    GenServer.start_link(__MODULE__, caller, name: name)
+  end
+
+  @spec view(map(), String.t(), non_neg_integer()) :: {:ok, map()} | {:error, term()}
+  def view(s, id, cursor) when is_binary(id) and is_integer(cursor) do
+    case call(s, id, {:view, s.client, s.stream, cursor}) do
+      {:error, :inactive} -> {:ok, %{pending: [], items: [], seq: 0, resync: cursor > 0}}
+      result -> result
+    end
+  end
+
+  @doc "Whether Fermix runs a turn on this task now. A session kept loaded runs none."
+  @spec active?(map(), String.t()) :: boolean()
+  def active?(s, id) when is_binary(id),
+    do: match?([{_, nil}], Registry.lookup(registry(s), key(s, id)))
+
+  @doc """
+  What claim `c`'s CLI is opened with for the name of a session it opens
+  new, on `prompt`, as fields of the worker's `open`. A session Claude Code
+  starts is titled by Claude Code itself, as one of its terminal's is, from
+  the opening of the prompt (`title_from`). Any other takes Code's title as
+  its name (`title`): the one a build's specification or a fork's source
+  gave it, and a Codex thread's first prompt, since Codex titles none. No
+  field for a session the CLI already holds, a prompt with nothing to show,
+  or a title that only stands in for a name (`Execution.untitled/0`,
+  `Inventory.untitled/1`).
+  """
+  @spec cli_name(map(), String.t()) :: %{optional(:title | :title_from) => String.t()}
+  def cli_name(%{native_id: nil, action: "start", agent: "claude"}, prompt)
+      when is_binary(prompt) do
+    if Title.from_prompt(prompt),
+      do: %{title_from: String.slice(prompt, 0, @title_from)},
+      else: %{}
+  end
+
+  def cli_name(%{native_id: nil, action: action, title: title, agent: agent}, _prompt)
+      when action in ~w(start build fork) and is_binary(title) do
+    if title in [Execution.untitled(), Inventory.untitled(agent)], do: %{}, else: %{title: title}
+  end
+
+  def cli_name(c, _prompt) when is_map(c), do: %{}
+
+  @doc "What a session kept loaded for task `t` was loaded with, if it is this thread's."
+  @spec loaded(map(), map()) :: map() | nil
+  def loaded(s, %{task_id: id} = t) when is_binary(id) do
+    case Registry.lookup(registry(s), key(s, id)) do
+      [{pid, {:idle, %{thread_id: thread, agent: agent} = loaded}}]
+      when thread == t.thread_id and agent == t.agent ->
+        Map.put(loaded, :pid, pid)
+
+      _ ->
+        nil
+    end
+  end
+
+  def loaded(_s, _t), do: nil
+
+  @doc """
+  Unload every kept Claude session another app has open too, of those Claude
+  Code lists as `{session, pid}` (`ClaudeHost.held/1`): it is that app's now, and
+  what Fermix holds in memory falls behind the history as that app goes on.
+  """
+  @spec yield(atom(), [{String.t(), integer()}]) :: :ok
+  def yield(registry, held) when is_atom(registry) and is_list(held) do
+    if Process.whereis(registry),
+      do: Registry.dispatch(registry, :retained, &yield_kept(&1, held))
+
+    :ok
+  end
+
+  defp yield_kept(entries, held) do
+    for {pid, {{_home, _owner, "claude"}, own}} <- entries,
+        Enum.any?(held, &elsewhere?(&1, own)),
+        do: send(pid, :release)
+  end
+
+  defp elsewhere?({id, pid}, {id, own}), do: pid != own
+  defp elsewhere?(_other, _own), do: false
+
+  @doc "Unload every session kept loaded for a signed-out `{home, owner, agent}`."
+  @spec release(atom() | nil, {String.t(), String.t(), String.t()}) :: :ok
+  def release(registry, {home, owner, agent} = profile)
+      when is_atom(registry) and is_binary(home) and is_binary(owner) and is_binary(agent) do
+    if registry && Process.whereis(registry),
+      do: Registry.dispatch(registry, :retained, &release_kept(&1, profile))
+
+    :ok
+  end
+
+  defp release_kept(entries, profile),
+    do: for({pid, {^profile, _own}} <- entries, do: send(pid, :release))
+
+  @spec control(map(), map()) :: {:ok, map()} | {:error, term()}
+  def control(s, %{"task_id" => task, "turn_id" => turn} = req)
+      when is_binary(task) and is_binary(turn) do
+    call(s, task, {:control, s.actor, turn, req})
+  end
+
+  @doc """
+  Hand the turn that runs on session `task_id` a message another session sent
+  it, as a steer of its own. `:ok` says it is on its way: the agent takes it
+  after the step it is on, which can be long, and only then does the store have
+  it read (`Store.Messages`). One it never takes waits again.
+  """
+  @spec deliver(map(), %{message_id: String.t(), task_id: String.t(), text: String.t()}) ::
+          :ok | {:error, term()}
+  def deliver(s, %{message_id: id, task_id: task, text: text})
+      when is_map(s) and is_binary(id) and is_binary(task) and is_binary(text),
+      do: call(s, task, {:message, %{id: id, text: text}})
+
+  @doc """
+  The turn a tool call of session owner `pid` belongs to (`SessionTools`), for a
+  CLI that calls the engine's own listener (`SessionDoor`). A session kept
+  loaded runs none, so its last turn's is over.
+  """
+  @spec tool_turn(pid()) :: {:ok, SessionTools.caller()} | {:error, term()}
+  def tool_turn(pid) when is_pid(pid), do: ask(pid, :tool_turn)
+
+  defp call(s, id, op) do
+    case Registry.lookup(registry(s), key(s, id)) do
+      [{pid, _}] -> ask(pid, op)
+      [] -> {:error, :inactive}
+    end
+  end
+
+  defp ask(pid, op) do
+    GenServer.call(pid, op, 15_000)
+  catch
+    :exit, {:timeout, _} -> {:error, :outcome_unknown}
+    :exit, {why, {GenServer, :call, _}} -> {:error, gone(op, why)}
+  end
+
+  # An owner that ended by itself answered every control it took first. One that
+  # died may have handed it to the CLI.
+  defp gone({:control, _, _, _}, why) when why not in [:noproc, :normal], do: :outcome_unknown
+  defp gone(_op, _why), do: :inactive
+
+  defp registry(s), do: Keyword.get(s.opts, :active, FermixCore.Coding.Active)
+  defp key(s, id), do: {s.home, s.executor_id, s.owner, id}
+
+  @impl true
+  def init(caller) do
+    Process.flag(:sensitive, true)
+    {:ok, {:waiting, caller, Process.monitor(caller)}}
+  end
+
+  # The child has returned to DynamicSupervisor before touching the
+  # checkout or waiting for the ledger. An abandoned start cannot linger.
+  @spec admit(pid(), map(), map(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def admit(pid, scope, claim, request, program)
+      when is_pid(pid) and is_map(scope) and is_map(claim) and is_map(request) and is_map(program),
+      do: GenServer.call(pid, {:admit, scope, claim, request, program}, :infinity)
+
+  defp begin(scope, c, req, program) do
+    registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
+    {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, c.folder_id})
+
+    case begin_turn(scope, c, registry) do
+      {{:ok, {:new, r}}, c} -> initialized(scope, r, c, req, program)
+      {{:ok, {:duplicate, r}}, c} -> refuse(c, {:ok, r})
+      {{:error, reason}, c} -> refuse(c, {:error, reason})
+    end
+  end
+
+  defp begin_turn(scope, c, registry) do
+    c = Map.put(c, :trace, Telemetry.metadata(c))
+
+    observation =
+      Map.take(scope, [:executor_id, :home, :owner])
+      |> Map.put(:opts, registry: registry)
+      |> Map.put(:trace, c.trace)
+      |> Map.put(:attached, c[:attached])
+
+    claim = Map.put(c, :observe, observation)
+
+    {MachineStore.operation({:turn, {:begin, claim}}, server: scope.store), c}
+  end
+
+  defp refuse(c, reply) do
+    :ok = Attachments.release(c[:attached])
+    {:stop, :normal, reply, nil}
+  end
+
+  defp initialized(scope, r, c, req, program) do
+    :ok = Telemetry.start(c.trace)
+    state = turn_state(scope, r, c, req, program)
+    {:reply, {:ok, r}, state, {:continue, {:launch, program}}}
+  end
+
+  defp turn_state(scope, r, c, req, program) do
+    %{
+      scope: scope,
+      r: r,
+      c: c,
+      prompt: req["text"],
+      resume_cli:
+        if(program[:resume_claim] == true and is_binary(c.native_id), do: program.program),
+      asked: nil,
+      claim: nil,
+      launch: nil,
+      handshake: nil,
+      stream: nil,
+      watch: nil,
+      positions: %{},
+      usage: nil,
+      observed_at: nil,
+      activity_tick: nil,
+      cards: %{},
+      buffer: "",
+      bound: false,
+      started: false,
+      turn_ref: nil,
+      steer: program[:steer] == true,
+      # What was sent into the turn and its agent has yet to read, oldest first:
+      # the owner's words, and one message of another session's at most.
+      steers: [],
+      stopping: false,
+      interrupt: program[:interrupt] == true or is_binary(program[:driver]),
+      outcome: nil,
+      reason: nil,
+      said: nil,
+      # Whether the CLI is given the tools to reach the owner's other sessions.
+      tools: program[:session_tools] == true,
+      # The tool calls being answered, by their task.
+      calls: %{},
+      # What the agent said since it read each message of another session.
+      replies: Replies.new(),
+      # The owner's steers the agent never read.
+      unread: [],
+      # The agent gave the turn's result, its outcome known whatever its
+      # process's end turns out to be.
+      reported: false,
+      binding: nil,
+      seen: nil,
+      rest: nil,
+      loaded: nil
+    }
+  end
+
+  @impl true
+  # A native interrupt gives the provider a chance to commit its own
+  # interrupted turn. The short cleanup grace only starts on explicit Stop
+  # and as the engine stops; `reason` says which of the two it is.
+  def handle_continue(:stop, %{interrupt: true, bound: true} = s) do
+    case input(s, %{type: "interrupt"}) do
+      :ok ->
+        Process.send_after(self(), :stop_group, 2_000)
+        {:noreply, s}
+
+      {:error, _reason} ->
+        halt(s, "interrupted", s.reason)
+    end
+  end
+
+  # A Stop while the worker starts is applied once the launch answers.
+  def handle_continue(:stop, %{launch: %{}} = s), do: {:noreply, s}
+  def handle_continue(:stop, s), do: halt(s, "interrupted", s.reason)
+
+  # The launch is answered as a message, so Stop, views and answers are
+  # served while the worker boots and prepares the process group.
+  def handle_continue({:launch, program}, s) do
+    worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
+
+    case authorized(s) do
+      {:ok, s} ->
+        launch = WorkerManager.request(spec(s, program), worker)
+        token = make_ref()
+        Process.send_after(self(), {:handshake, token}, @handshake_ms)
+        {:noreply, %{s | launch: launch, handshake: token}}
+
+      {:error, reason} ->
+        settle(s, "failed", refused(s, reason))
+    end
+  end
+
+  # A follow-up on a kept session: its process group is recorded for the
+  # new turn from the same worker generation, access is checked again, and
+  # the session's own binding is replayed as a cold launch would see it.
+  def handle_continue(:resume, s) do
+    dispatch = {:dispatch, s.r.thread_id, s.r.generation, s.stream.generation, s.stream.pgid}
+
+    with {:ok, s} <- authorized(s),
+         {:ok, :dispatching} <- MachineStore.operation(dispatch, server: s.scope.store) do
+      token = make_ref()
+      Process.send_after(self(), {:handshake, token}, @handshake_ms)
+
+      case event(%{s | handshake: token}, s.loaded.binding) do
+        {:ok, next} -> {:noreply, next}
+        {:end_turn, next, result, reason} -> halt(next, result, reason)
+        {:error, _reason} -> halt(s, "failed", "invalid_event")
+      end
+    else
+      {:error, reason} -> halt(s, "failed", refused(s, reason))
+    end
+  end
+
+  # A turn refused before its prompt: changed access, a folder the computer
+  # may not read, a store that could not answer, or a launch that failed for
+  # any other reason, which the log names. A store fault is named as its
+  # error replies name it (`Protocol.error/2`).
+  defp refused(_s, :vendor_config_changed), do: "access_changed"
+
+  defp refused(_s, reason) when reason in [:access_changed, :folder_unreadable],
+    do: Atom.to_string(reason)
+
+  defp refused(_s, {:store_unavailable, _}), do: "store_unavailable"
+  defp refused(_s, {:store_failed, _}), do: "operation_failed"
+  defp refused(s, reason), do: folded(s, reason, "launch_failed")
+
+  # A reason the turn has no word for ends it with the step's word; the log
+  # keeps what it was.
+  defp folded(s, reason, word) do
+    Logger.warning("Coding turn #{s.r.turn_id} failed #{word}: #{inspect(reason)}")
+    word
+  end
+
+  defp launched(s, {:ok, stream}) do
+    next = %{s | stream: stream, watch: Process.monitor(stream.host)}
+
+    cond do
+      s.outcome -> halt(next, s.outcome, s.reason)
+      s.stopping -> halt(next, "interrupted", s.reason)
+      true -> open(next)
+    end
+  end
+
+  defp launched(s, {:error, _reason}) do
+    cond do
+      s.outcome -> settle(s, s.outcome, s.reason)
+      s.stopping -> settle(s, "interrupted", s.reason)
+      true -> settle(s, "failed", "launch_failed")
+    end
+  end
+
+  # Of what reaches a turn still starting, only a revocation, the engine's
+  # stop or the handshake's bound concerns it. A stop is applied once the
+  # launch answers, as the owner's is.
+  defp launching(%{outcome: nil} = s, :revoked),
+    do: {:noreply, %{s | outcome: "interrupted", reason: "access_revoked"}}
+
+  defp launching(%{outcome: nil, stopping: false} = s, :engine_stopping),
+    do: {:noreply, stopping(s, "engine_stopped")}
+
+  defp launching(%{outcome: nil, stopping: false, handshake: token} = s, {:handshake, token}),
+    do: {:noreply, %{s | outcome: "failed", reason: "handshake_timeout"}}
+
+  defp launching(s, _message), do: {:noreply, s}
+
+  # A session the CLI opens new also gets its name there (`cli_name/2`).
+  defp open(s) do
+    open = %{
+      type: "open",
+      native_id: s.c.native_id,
+      fork_of: s.c[:fork_of],
+      model: s.c.model,
+      mode: s.c.mode
+    }
+
+    case input(s, open |> Map.merge(cli_name(s.c, s.prompt)) |> Map.merge(tools(s))) do
+      :ok -> {:noreply, s}
+      {:error, _} -> halt(s, "failed", "open_failed")
+    end
+  end
+
+  # How the session's CLI reaches the tools Fermix gives it (`SessionTools`):
+  # Claude Code calls them through its driver, Codex at the engine's own
+  # listener, with a key that is good while this process owns the session.
+  defp tools(%{tools: false}), do: %{}
+
+  defp tools(%{c: %{agent: "claude"}}),
+    do: %{tools: %{server: SessionTools.server(), tools: SessionTools.specs()}}
+
+  defp tools(s) do
+    case SessionDoor.admit(s.scope.opts) do
+      {:ok, door} ->
+        %{door: door}
+
+      :error ->
+        _ = without_tools(s, "Fermix's listener stopped")
+        %{}
+    end
+  end
+
+  defp spec(s, program) do
+    lease = %{holder: s.r.thread_id, generation: s.r.generation, store: s.scope.store}
+
+    Map.merge(program, %{
+      id: s.r.turn_id,
+      vendor: s.c.agent,
+      mode: "interactive",
+      source: "code",
+      task_id: s.r.task_id,
+      turn_id: s.r.turn_id,
+      lease: lease
+    })
+  end
+
+  # A crash report names the turn and nothing said in it or handed to its CLI.
+  @impl true
+  def format_status(status) when is_map(status),
+    do: status |> Map.replace_lazy(:state, &printable/1) |> Map.replace(:message, :private)
+
+  defp printable(%{r: r, c: c}),
+    do: r |> Map.take([:task_id, :turn_id]) |> Map.put(:agent, c.agent)
+
+  defp printable(_not_admitted), do: :waiting
+
+  @impl true
+  def handle_call({:admit, scope, c, request, program}, {caller, _}, {:waiting, caller, ref}) do
+    Process.demonitor(ref, [:flush])
+    begin(scope, c, request, program)
+  end
+
+  def handle_call(_, _, {:waiting, _, _} = state), do: {:reply, {:error, :inactive}, state}
+
+  def handle_call(:tool_turn, _, s), do: {:reply, {:ok, caller(s)}, s}
+
+  def handle_call({:admit, scope, c, request, program}, _, %{rest: {:idle, _}} = s),
+    do: follow(scope, c, request, program, s)
+
+  def handle_call({:admit, _, _, _, _}, _, %{rest: :unloading} = s),
+    do: {:reply, {:error, :unloading}, s}
+
+  def handle_call({:admit, _, _, _, _}, _, s), do: {:reply, {:error, :busy}, s}
+
+  # A kept session runs no turn: there is nothing to view, answer or stop.
+  def handle_call(_, _, %{rest: rest} = s) when not is_nil(rest),
+    do: {:reply, {:error, :inactive}, s}
+
+  def handle_call({:question, id}, _, s) do
+    case s.cards[id] do
+      %{answered: true} -> {:reply, {:error, :already_resolved}, s}
+      %{view: card} -> {:reply, {:ok, card}, s}
+      nil -> {:reply, {:error, :expired_decision}, s}
+    end
+  end
+
+  def handle_call({:view, client, reader, cursor}, _, s) do
+    {view, s} = Activity.serve(s, client, reader, cursor)
+    {:reply, {:ok, Map.put(view, :observed_at, s.observed_at)}, s}
+  end
+
+  def handle_call({:control, _, turn, _}, _, s) when turn != s.r.turn_id,
+    do: {:reply, {:error, :wrong_turn}, s}
+
+  def handle_call({:control, _, _, _}, _, %{stopping: true} = s),
+    do: {:reply, {:error, :stopping}, s}
+
+  def handle_call({:control, _, _, _}, _, %{outcome: result} = s) when not is_nil(result),
+    do: {:reply, {:error, :already_terminal}, s}
+
+  def handle_call({:control, actor, _, %{"type" => "coding_rule_preview"} = req}, _, s) do
+    with {:ok, card} <- open_card(s, req["decision_id"]),
+         {:ok, s} <- authorized(s) do
+      {:reply, preview(s, card, req, actor), s}
+    else
+      {:error, why} -> {:reply, {:error, why}, s}
+    end
+  end
+
+  def handle_call({:control, actor, _, %{"type" => "coding_answer"} = req}, _, s) do
+    {reply, next} = answer(s, actor, req)
+    {:reply, reply, next}
+  end
+
+  def handle_call({:control, _, _, %{"type" => "coding_cancel"} = req}, _, s) do
+    with {:ok, :stopping} <- transition(s, {:stopping, req["expected_rev"]}) do
+      :ok = Activity.publish(s.scope, s.r, :stopping)
+
+      {:reply, {:ok, %{status: "stopping"}}, stopping(s, "owner_stop"), {:continue, :stop}}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  # A message from another session is a steer whose sender waits for nothing
+  # here: the store holds it as handed to this turn until the agent has it.
+  def handle_call({:message, _}, _, %{stopping: stopping, outcome: result} = s)
+      when stopping or not is_nil(result),
+      do: {:reply, {:error, :stopping}, s}
+
+  def handle_call({:message, message}, _, s) do
+    with true <- steerable?(s) and Enum.all?(s.steers, &is_nil(&1.message)),
+         {:ok, s} <- authorized(s),
+         {:ok, :handed} <- messages(s, {:hand, message.id, s.r.turn_id}) do
+      handed(s, message)
+    else
+      false -> {:reply, {:error, :steering_unavailable}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  # A steer takes a running native turn, never one still starting. Its caller
+  # is answered once the CLI holds it for the agent, the agent has it, or
+  # neither will be, as when the turn holds as many as it can
+  # (`FermixCoding.Driver.steers/0`).
+  def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, from, s) do
+    with true <- steerable?(s),
+         {:ok, s} <- authorized(s) do
+      steer(s, from, req)
+    else
+      false -> {:reply, {:error, :steering_unavailable}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp steer(s, from, req) do
+    with {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
+         {:ok, s} <- steered(s, %{text: req["text"], from: from, message: nil}) do
+      {:noreply, s}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  # The worker names each steer by its `ref` in all it says of it.
+  defp steered(s, steer) do
+    ref = Protocol.id()
+
+    with :ok <- input(s, %{type: "steer", ref: ref, text: steer.text}),
+         do: {:ok, %{s | steers: s.steers ++ [Map.put(steer, :ref, ref)]}}
+  end
+
+  defp steerable?(s), do: s.steer and s.started and s.cards == %{}
+
+  defp handed(s, %{id: id, text: text}) do
+    case steered(s, %{text: text, from: nil, message: id}) do
+      {:ok, s} ->
+        {:reply, :ok, s}
+
+      {:error, reason} ->
+        :ok = back(s, id)
+        {:reply, {:error, reason}, s}
+    end
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, pid, _}, {:waiting, pid, ref} = state),
+    do: {:stop, :normal, state}
+
+  def handle_info(message, %{rest: rest} = s) when not is_nil(rest), do: kept(s, message)
+
+  def handle_info(message, %{launch: %{} = launch} = s) do
+    case WorkerManager.launched(message, launch) do
+      :no_reply -> launching(s, message)
+      result -> launched(%{s | launch: nil}, result)
+    end
+  end
+
+  def handle_info({ref, result}, %{claim: {%Task{ref: ref}, ev}} = s) do
+    Process.demonitor(ref, [:flush])
+    verified(%{s | claim: nil}, ev, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{claim: {%Task{ref: ref}, ev}} = s),
+    do: verified(%{s | claim: nil}, ev, {:error, :resume_unconfirmed})
+
+  def handle_info({ref, answer}, %{calls: calls} = s) when is_map_key(calls, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, tool_answered(s, ref, answer)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{calls: calls} = s) when is_map_key(calls, ref),
+    do: {:noreply, tool_answered(s, ref, :outcome_unknown)}
+
+  def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, outcome: nil} = s) do
+    :ok = WorkerManager.ack(s.stream)
+    decode(s, data)
+  end
+
+  # The turn's end is decided and its CLI asked to go. Only one thing it still
+  # says counts: that the agent had read a steer, which is then neither sent
+  # again nor shown as unread.
+  def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, steers: [_ | _]} = s) do
+    :ok = WorkerManager.ack(s.stream)
+
+    with {:ok, event} <- Jason.decode(data),
+         {:ok, "steer", _ref} <- Wire.accepted(event),
+         {:ok, next} <- event(s, event) do
+      {:noreply, next}
+    else
+      _other -> {:noreply, s}
+    end
+  end
+
+  def handle_info({:command_host_exit, ref, result}, %{stream: %{ref: ref}} = s) do
+    Process.demonitor(s.watch, [:flush])
+
+    cond do
+      WorkerManager.unconfirmed?(result) -> unconfirmed(s, Wire.reason(result))
+      s.outcome -> settle(s, s.outcome, s.reason)
+      s.stopping -> settle(s, "interrupted", s.reason)
+      true -> settle(s, "failed", ended(s, result))
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{watch: ref} = s),
+    do: unconfirmed(s, "worker_lost")
+
+  def handle_info(:activity, s) do
+    Activity.progress(s.scope, s.r, s.positions)
+    {:noreply, %{s | activity_tick: nil, positions: %{}}}
+  end
+
+  def handle_info(:stop_group, %{stopping: true, outcome: nil} = s),
+    do: halt(s, "interrupted", s.reason)
+
+  def handle_info(:revoked, %{outcome: nil} = s), do: halt(s, "interrupted", "access_revoked")
+
+  def handle_info(:engine_stopping, %{outcome: nil, stopping: false} = s),
+    do: {:noreply, stopping(s, "engine_stopped"), {:continue, :stop}}
+
+  def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
+      when is_nil(s.outcome) and not s.stopping,
+      do: halt(s, "failed", "handshake_timeout")
+
+  def handle_info(:answer_failed, %{outcome: nil} = s),
+    do: halt(s, "failed", "answer_unconfirmed")
+
+  def handle_info(_other, s), do: {:noreply, s}
+
+  defp decode(s, data) do
+    {tail, lines} = (s.buffer <> data) |> :binary.split("\n", [:global]) |> List.pop_at(-1)
+
+    if byte_size(tail) > @limit do
+      halt(s, "failed", "invalid_event")
+    else
+      lines |> Enum.reduce_while({:noreply, %{s | buffer: tail}}, &line/2) |> rested()
+    end
+  end
+
+  # Only a session that went quiet after its completed result stays loaded.
+  defp rested({:rest, %{buffer: ""} = s}), do: retain(s)
+  defp rested({:rest, s}), do: halt(s, "completed", nil)
+  defp rested(result), do: result
+
+  defp line(_line, {:rest, s}), do: {:halt, halt(s, "completed", nil)}
+
+  defp line(line, {:noreply, s}) do
+    with true <- byte_size(line) <= @limit,
+         {:ok, event} <- Jason.decode(line),
+         {:ok, next} <- event(s, event) do
+      {:cont, {:noreply, next}}
+    else
+      {:rest, next} -> {:cont, {:rest, next}}
+      {:end_turn, next, result, reason} -> {:halt, halt(next, result, reason)}
+      _ -> {:halt, halt(s, "failed", "invalid_event")}
+    end
+  end
+
+  # The CLI holds a steer its agent reads only after the step it is on. The
+  # owner hears so now, since that step can take many minutes.
+  defp event(s, %{"type" => "queued"} = ev) do
+    with {:ok, "steer", ref} <- Wire.queued_control(ev),
+         {:ok, _steer, _others} <- steer_of(s, ref) do
+      steers = Enum.map(s.steers, &if(&1.ref == ref, do: held(&1), else: &1))
+      item(%{s | steers: steers}, %{}, fn s, _none -> Activity.moved(s) end)
+    else
+      :error -> {:error, :unexpected_event}
+    end
+  end
+
+  # The agent has a steer: only now are they the owner's words, or a session's,
+  # in the view.
+  defp event(s, %{"type" => "accepted"} = ev) do
+    with {:ok, "steer", ref} <- Wire.accepted(ev),
+         {:ok, steer, others} <- steer_of(s, ref),
+         {:ok, next} <- item(%{s | steers: others}, said(steer.text, nil)) do
+      {:ok, taken(next, steer)}
+    else
+      :error -> {:error, :unexpected_event}
+    end
+  end
+
+  # The provider no longer takes a control this turn sent: an answer that
+  # raced its request's withdrawal, a steer or a Stop's interrupt that
+  # reached a native turn just ending, or a new session's name. The turn
+  # runs on. A refused steer is refused to its caller; the others' outcome
+  # is already visible, but for the name, which only the log shows.
+  defp event(s, %{"type" => "rejected"} = ev) do
+    case Wire.rejected(ev) do
+      {:ok, "rename", reason, _ref} ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id}: #{s.c.agent} did not take the new session's name " <>
+            "at rename (#{reason}), so it lists the session under a name of its own"
+        )
+
+        {:ok, s}
+
+      {:ok, "title", reason, _ref} ->
+        {:ok, title_refused(s, reason)}
+
+      {:ok, control, reason, ref} ->
+        Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
+        if control == "steer", do: refused_steer(s, ref), else: {:ok, s}
+
+      :error ->
+        {:error, :unexpected_event}
+    end
+  end
+
+  # The turn ended before its CLI answered the name a new session sent
+  # (`cli_name/2`), so the session is not kept loaded: said once, in
+  # Fermix's words.
+  defp event(s, %{"type" => "result", "name" => "unanswered"} = ev) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: #{s.c.agent} had not answered the new session's name " <>
+        "when the turn ended, so the session is not kept loaded"
+    )
+
+    event(s, Map.delete(ev, "name"))
+  end
+
+  defp event(%{stopping: true} = s, %{"type" => "result", "outcome" => status})
+       when status in ~w(completed interrupted failed),
+       do: {:end_turn, %{s | reported: true}, status, if(status == "interrupted", do: s.reason)}
+
+  defp event(%{stopping: true} = s, _), do: {:ok, s}
+
+  # The agent calls one of the tools Fermix gave it (`SessionTools`), also in a
+  # turn of its own before the owner's message. It is answered from a task, so
+  # this owner goes on serving the turn meanwhile. An answer to a turn that has
+  # ended by then has no one to go to.
+  defp event(s, %{"type" => "tool_call", "ref" => ref, "name" => name, "arguments" => arguments})
+       when is_binary(ref) and is_binary(name) do
+    caller = caller(s)
+
+    job =
+      Task.Supervisor.async_nolink(tasks(s), fn ->
+        Process.flag(:sensitive, true)
+        SessionTools.call(caller, name, arguments)
+      end)
+
+    {:ok, put_in(s.calls[job.ref], {ref, name})}
+  end
+
+  # Either CLI says so as it opens the session, before it is bound too.
+  defp event(s, %{"type" => "tools_unavailable", "reason" => reason}) when is_binary(reason),
+    do: {:ok, without_tools(s, reason)}
+
+  defp event(
+         %{bound: false, claim: nil, resume_cli: exe} = s,
+         %{"type" => "bound", "native_id" => id} = ev
+       )
+       when is_binary(exe) and id == s.c.native_id do
+    opts = Keyword.get(s.scope.opts, :vendor_opts, []) |> Keyword.put(:worker, s.stream.host)
+    pid = s.stream.pgid
+    job = Task.Supervisor.async_nolink(tasks(s), fn -> ClaudeHost.claim(exe, id, pid, opts) end)
+    {:ok, %{s | claim: {job, ev}}}
+  end
+
+  defp event(%{bound: false, resume_cli: nil} = s, %{"type" => "bound", "native_id" => id} = ev) do
+    with {:ok, s} <- authorized(s),
+         {:ok, :running} <-
+           transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
+         {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
+         :ok <- input(s, Attachments.send(text, s.c[:attached])) do
+      Activity.publish(s.scope, s.r, :running)
+      s = read(s, s.c[:message_id])
+      asked = said(text, s.c[:attached])
+      {:ok, %{s | bound: true, prompt: nil, asked: asked, binding: ev}}
+    else
+      {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
+    end
+  end
+
+  # Each item the turn shows names its turn as history names it, so an app
+  # groups a live item where the same item from history goes. The message
+  # that started the turn waits for that name.
+  defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
+    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}) do
+      if ev["model"], do: Activity.publish(s.scope, s.r, :running)
+      # The turn takes a steer from here on, so a message that waits may go.
+      :ok = Activity.look(s.scope.opts)
+      ref = Segments.reference(s.r.task_id, id)
+      opened(%{s | started: true, seen: ev["model"], turn_ref: ref})
+    end
+  end
+
+  # An item can come before the session is bound: Claude Code may start a
+  # turn of its own as a session reopens, before the owner's message reaches
+  # it, and that turn shows as this one's (`FermixCoding.Claude`).
+  defp event(s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
+       when scope in ["thread", "turn"] do
+    counts =
+      for key <- ~w(input output cached reasoning total),
+          value = ev[key],
+          is_integer(value) and value >= 0,
+          into: %{"scope" => scope},
+          do: {key, value}
+
+    usage = Map.merge(counts, %{"kind" => "usage", "type" => "item"})
+    item(%{s | usage: counts}, usage)
+  end
+
+  # A message that reached the agent by Claude Code's own messaging, which
+  # names no session of Fermix's. Nothing else tells the view of it.
+  defp event(s, %{"type" => "item", "kind" => "user", "from" => %{} = from} = ev)
+       when not is_map_key(from, "task_id"),
+       do: item(s, ev)
+
+  # The owner's own words, and a message Fermix delivered, enter the live view
+  # as the message that started the turn (`opened/1`) and through an accepted
+  # steer, never as the CLI echoes them.
+  defp event(s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
+
+  defp event(s, %{"type" => "item"} = ev), do: item(s, ev)
+
+  defp event(%{bound: true, cards: cards} = s, %{"type" => "decision"})
+       when map_size(cards) >= 8,
+       do: {:end_turn, s, "failed", "too_many_decisions"}
+
+  defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
+    with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
+         false <- Enum.any?(s.cards, fn {_, c} -> c.ref == card.ref end),
+         {:ok, _} <- transition(s, {:question, card.id, card.digest, card.worker}) do
+      Activity.publish(s.scope, s.r, :needs_input)
+      {:ok, put_in(s.cards[card.id], card)}
+    else
+      _ -> {:end_turn, s, "failed", "unsupported_decision"}
+    end
+  end
+
+  defp event(s, %{"type" => "resolved", "ref" => ref}) do
+    with {id, _} <- Enum.find(s.cards, fn {_, c} -> c.ref == ref end),
+         {:ok, _} <- transition(s, {:resolve, id}) do
+      left = Map.delete(s.cards, id)
+      Activity.publish(s.scope, s.r, if(left == %{}, do: :resolved, else: :needs_input))
+      {:ok, %{s | cards: left}}
+    else
+      _ -> {:error, :invalid_resolution}
+    end
+  end
+
+  defp event(
+         %{bound: true, cards: cards} = s,
+         %{"type" => "result", "outcome" => "completed", "idle" => true}
+       )
+       when cards == %{},
+       do: {:rest, %{s | reported: true}}
+
+  defp event(%{bound: true} = s, %{"type" => "result", "outcome" => status})
+       when is_map_key(@outcomes, status) do
+    reported = %{s | reported: true}
+
+    if status == "completed" and s.cards != %{},
+      do: {:end_turn, reported, "failed", "pending_decision"},
+      else: {:end_turn, reported, status, nil}
+  end
+
+  # The failure word is Fermix's; the words beside it are the provider's own.
+  # Which check a driver failed goes to this computer's log alone.
+  defp event(s, %{"type" => "error"} = ev) do
+    case Wire.failure_code(ev) do
+      {:ok, code} ->
+        :ok = logged(s, code, Wire.failure_detail(ev))
+        {:end_turn, %{s | said: Wire.failure_words(ev), reported: true}, "failed", code}
+
+      :error ->
+        {:error, :unexpected_event}
+    end
+  end
+
+  defp event(_, _), do: {:error, :unexpected_event}
+
+  defp logged(_s, _code, nil), do: :ok
+
+  defp logged(s, code, detail),
+    do: Logger.warning("Coding turn #{s.r.turn_id} failed #{code}: #{detail}")
+
+  # The CLI refused to title its new session (`cli_name/2`): said once, in
+  # Fermix's words.
+  defp title_refused(s, reason) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: #{s.c.agent} did not make the new session a title " <>
+        "(#{reason}), so Code keeps the one from its first prompt"
+    )
+
+    s
+  end
+
+  defp without_tools(s, reason) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: #{s.c.agent} runs without the tools to message other " <>
+        "sessions (#{Text.truncate(reason, 300)})"
+    )
+
+    s
+  end
+
+  # The steer the worker names, and the others the agent has yet to read.
+  defp steer_of(s, ref) do
+    case Enum.split_with(s.steers, &(&1.ref == ref)) do
+      {[steer], others} -> {:ok, steer, others}
+      {[], _all} -> :error
+    end
+  end
+
+  defp held(%{from: {_, _} = from} = steer) do
+    GenServer.reply(from, {:ok, %{accepted: true, queued: true}})
+    %{steer | from: nil}
+  end
+
+  defp held(steer), do: steer
+
+  defp refused_steer(s, ref) do
+    case steer_of(s, ref) do
+      {:ok, %{message: nil} = steer, others} ->
+        unread(%{s | steers: others}, steer)
+
+      {:ok, %{message: id}, others} ->
+        :ok = back(s, id)
+        {:ok, %{s | steers: others}}
+
+      :error ->
+        {:error, :unexpected_event}
+    end
+  end
+
+  # The agent never reads this steer of the owner's. An owner told that the CLI
+  # held it finds that said in the view, with the words.
+  defp unread(s, %{from: nil, text: text}) do
+    unread = s.unread ++ [text]
+    notice = named(Protocol.unread_steer(s.r.turn_id, length(unread), text))
+    item(%{s | unread: unread}, notice)
+  end
+
+  defp unread(s, %{from: from}) do
+    GenServer.reply(from, {:error, :steering_unavailable})
+    {:ok, s}
+  end
+
+  # A message the agent did not take waits again. Should the store not say so
+  # now, the end of this turn does (`Store.Messages.settled/3`).
+  defp back(s, id) do
+    case messages(s, {:back, id, "steering_unavailable"}) do
+      {:ok, point} ->
+        :ok = Telemetry.message(point)
+
+      {:error, reason} ->
+        Logger.warning("Coding message #{id} waits for its turn's end: #{inspect(reason)}")
+    end
+  end
+
+  # What the owner says sets how deep an exchange of messages is back to
+  # nothing (`Store.Messages`). Left as it was, a message is refused too early.
+  defp taken(s, %{message: nil, from: from}) do
+    with {:error, reason} <- messages(s, {:owner_word, s.r.turn_id}) do
+      Logger.warning("Coding turn #{s.r.turn_id} keeps its depth: #{inspect(reason)}")
+    end
+
+    if from, do: GenServer.reply(from, {:ok, %{accepted: true}})
+    s
+  end
+
+  defp taken(s, %{message: id}) do
+    s = read(s, id)
+    :ok = Activity.look(s.scope.opts)
+    s
+  end
+
+  # Its agent has the message, so it is never sent again: what the store does
+  # not record now it does as the turn ends.
+  defp read(s, nil), do: s
+
+  defp read(s, id) do
+    case messages(s, {:read, id, s.r.turn_id}) do
+      {:ok, point} ->
+        :ok = Telemetry.message(point)
+
+      {:error, reason} ->
+        Logger.warning("Coding message #{id} is recorded as read later: #{inspect(reason)}")
+    end
+
+    %{s | replies: Replies.read(s.replies, id)}
+  end
+
+  # Who calls a tool from this turn, and whether it is still the turn's to call.
+  defp caller(s) do
+    over = s.stopping or not is_nil(s.outcome) or not is_nil(s.rest)
+    who = %{scope: s.scope, task_id: s.r.task_id, turn_id: s.r.turn_id, agent: s.c.agent}
+    Map.put(who, :over, over)
+  end
+
+  defp tool_answered(s, job, answer) do
+    {{ref, name}, calls} = Map.pop(s.calls, job)
+    {text, error} = if is_atom(answer), do: SessionTools.failed(name, answer), else: answer
+    reply = %{type: "tool_answer", ref: ref, text: text, error: error}
+
+    with false <- caller(s).over,
+         {:error, reason} <- input(s, reply) do
+      Logger.warning("Coding turn #{s.r.turn_id}: a tool's answer was lost: #{inspect(reason)}")
+    end
+
+    %{s | calls: calls}
+  end
+
+  defp tasks(s), do: Keyword.get(s.scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
+
+  defp bind_failure(_s, :vendor_config_changed), do: "access_changed"
+
+  defp bind_failure(_s, reason)
+       when reason in [:access_changed, :folder_unreadable, :stale_spec, :binding_mismatch],
+       do: Atom.to_string(reason)
+
+  defp bind_failure(_s, :invalid_transition), do: "invalid_event"
+  defp bind_failure(_s, {:store_unavailable, _}), do: "store_unavailable"
+  defp bind_failure(_s, {:store_failed, _}), do: "operation_failed"
+  defp bind_failure(s, reason), do: folded(s, reason, "input_failed")
+
+  defp verified(%{stopping: true} = s, _, _), do: {:noreply, s}
+  defp verified(%{outcome: outcome} = s, _, _) when not is_nil(outcome), do: {:noreply, s}
+
+  defp verified(s, ev, :ok) do
+    case event(%{s | resume_cli: nil}, ev) do
+      {:ok, next} -> {:noreply, next}
+      {:end_turn, next, result, reason} -> halt(next, result, reason)
+      {:error, _reason} -> halt(s, "failed", "resume_unconfirmed")
+    end
+  end
+
+  defp verified(s, _, {:error, held}) when held in [:external_writer, :held_elsewhere],
+    do: halt(s, "failed", Atom.to_string(held))
+
+  defp verified(s, _, {:error, _reason}), do: halt(s, "failed", "resume_unconfirmed")
+
+  @impl true
+  def terminate(_, %{claim: {%Task{} = job, _}}) do
+    Task.shutdown(job, :brutal_kill)
+    :ok
+  end
+
+  def terminate(_, _), do: :ok
+
+  defp answered(s, %{"kind" => "reply", "phase" => "final", "text" => text}),
+    do: %{s | replies: Replies.said(s.replies, s.turn_ref, text)}
+
+  defp answered(s, _), do: s
+
+  # What the agent was sent, as history will show it.
+  defp said(text, attached) do
+    item = text |> Items.message(Attachments.shown(attached)) |> named()
+    if item["from"], do: Map.update!(item, "from", &named/1), else: item
+  end
+
+  defp named(fields), do: Map.new(fields, fn {key, value} -> {to_string(key), value} end)
+
+  defp opened(%{asked: nil} = s), do: {:ok, s}
+  defp opened(%{asked: message} = s), do: item(%{s | asked: nil}, message, &Activity.opening/2)
+
+  defp item(s, ev, add \\ &Activity.append/2) do
+    s = answered(s, ev)
+    tick = s.activity_tick || Process.send_after(self(), :activity, 350)
+    ev = if s.turn_ref, do: Map.put(ev, "turn_ref", s.turn_ref), else: ev
+    updated = add.(%{s | observed_at: System.system_time(:second)}, ev)
+
+    changed =
+      for role <- [:phone, :desktop],
+          Activity.position(s, role) != Activity.position(updated, role),
+          into: s.positions,
+          do: {role, Activity.position(updated, role)}
+
+    {:ok, %{updated | activity_tick: tick, positions: changed}}
+  end
+
+  defp open_card(s, id) do
+    case s.cards[id] do
+      %{answered: true} -> {:error, :already_resolved}
+      %{} = card -> {:ok, card}
+      nil -> {:error, :already_resolved}
+    end
+  end
+
+  defp preview(s, card, req, actor) do
+    with {:ok, :current} <- transition(s, {:rule_preview, req["expected_rev"]}),
+         do: Decision.preview(card, req, actor)
+  end
+
+  # The reply and the state the turn goes on with: access checked again may
+  # have found settings the owner took meanwhile.
+  defp answer(s, actor, req) do
+    with {:ok, card} <- open_card(s, req["decision_id"]),
+         {:ok, response} <- Decision.answer(card, req, actor),
+         {:ok, s} <- authorized(s) do
+      claim(s, card, actor, req, response)
+    else
+      {:error, reason} -> {{:error, reason}, s}
+    end
+  end
+
+  defp claim(s, card, actor, req, response) do
+    case transition(s, {:claim, card.id, card.digest, card.worker, actor, req}) do
+      {:ok, :claimed} -> respond(s, card, card.choices[req["choice_id"]], response)
+      {:error, reason} -> {{:error, reason}, s}
+    end
+  end
+
+  defp respond(s, card, choice, response) do
+    :ok = confirm(s, choice)
+
+    case input(s, response) do
+      :ok ->
+        {{:ok, %{accepted: true}}, put_in(s.cards[card.id], Map.put(card, :answered, true))}
+
+      {:error, _reason} ->
+        send(self(), :answer_failed)
+        {{:error, :outcome_unknown}, s}
+    end
+  end
+
+  # A confirmed rule is kept with the folder's checks before the answer goes out,
+  # which goes out whatever comes of that.
+  defp confirm(s, %{"kind" => "save_rule", "update" => update, "rule" => %{"match" => match}}) do
+    _kept = ConfigReview.keep_rule(s.scope.store, s.c, update, match)
+    :ok
+  end
+
+  defp confirm(_s, _choice), do: :ok
+
+  # Access is checked again before a launch, a resume, the prompt, a steer,
+  # a rule preview and an answer. A folder or grant that changed
+  # (`@access_changes`), or a grant withdrawn or moved on is changed access;
+  # project settings nobody reviewed (`config/2`) are the owner's to review,
+  # and end a turn that has yet to begin. Any other reason passes
+  # as it came, for each caller to name: a store fault, a folder the
+  # computer may not read, or settings it cannot verify, none of which is a
+  # change of access. The turn goes on with the state the check returns.
+  defp authorized(s) do
+    with :ok <- Folders.recheck(s.c, s.scope, s.scope.opts),
+         {:ok, files} <- VendorConfig.project(s.c.root, s.c.cwd),
+         {:ok, s} <- config(s, files),
+         {:ok, %{approved: true, revision: rev}} <-
+           MachineStore.operation(
+             {:catalog, {:folder, s.scope, s.c.folder_id}},
+             server: s.scope.store
+           ),
+         true <- rev == s.c.folder_revision do
+      {:ok, s}
+    else
+      false -> {:error, :access_changed}
+      {:ok, %{approved: false}} -> {:error, :access_changed}
+      {:error, reason} when reason in @access_changes -> {:error, :access_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The project's settings as `files` finds them: as the turn last saw them, or
+  # as the folder's check holds them by now, since the owner accepted them or
+  # confirmed the rule that was saved there, in this session or another. Any
+  # other difference waits for the owner's review.
+  defp config(s, files) do
+    fingerprint = Protocol.digest(files)
+
+    if fingerprint == s.c.fingerprint do
+      {:ok, s}
+    else
+      case ConfigReview.holds(s.scope.store, s.c.root, s.r.turn_id, files) do
+        {:ok, true} -> {:ok, %{s | c: %{s.c | vendor_config: files, fingerprint: fingerprint}}}
+        {:ok, false} -> {:error, :vendor_config_changed}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp input(s, record) do
+    with {:ok, json} <- Jason.encode(record), do: WorkerManager.input(s.stream, json <> "\n")
+  end
+
+  # The first to stop a turn is what ends it: a Stop already under way when
+  # the engine stops stays the owner's.
+  defp stopping(s, reason), do: %{s | stopping: true, reason: reason, cards: %{}}
+
+  defp transition(s, event), do: operation(s, {:transition, s.r, event})
+  defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)
+  defp messages(s, op), do: MachineStore.operation({:message, op}, server: s.scope.store)
+
+  defp halt(s, result, reason) do
+    case WorkerManager.cancel(s.stream) do
+      :ok -> {:noreply, %{s | outcome: result, reason: reason}}
+      {:error, :stale_operation} -> {:noreply, %{s | outcome: result, reason: reason}}
+      {:error, _reason} -> unconfirmed(%{s | outcome: result, reason: reason}, "stop_unconfirmed")
+    end
+  end
+
+  # An end of the CLI the worker could not confirm fences the session's
+  # row: it counts, and its folder stays reserved, until the fence check
+  # proves the process group gone. A turn whose agent gave its result keeps
+  # that outcome and its words; any other is unknown, for the worker's reason.
+  defp unconfirmed(%{reported: true} = s, why) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: its CLI's end was not confirmed (#{why}); it keeps its outcome #{s.outcome} and its folder stays reserved until its process group is proven gone"
+    )
+
+    settle(s, s.outcome, s.reason, :fence)
+  end
+
+  defp unconfirmed(s, why), do: settle(s, "unknown", why, :fence)
+
+  # An incomplete comparison leaves the review pending, including after a
+  # crash. A rule the owner confirmed is taken into the folder's checks first
+  # (`config/2`); any other change is the review's.
+  defp final_config(s) do
+    case VendorConfig.project(s.c.root, s.c.cwd) do
+      {:ok, files} -> {settled(s, files), files}
+      {:error, reason} -> {s, {:unverified, reason}}
+    end
+  end
+
+  defp settled(s, files) do
+    case config(s, files) do
+      {:ok, next} ->
+        next
+
+      {:error, :vendor_config_changed} ->
+        s
+
+      {:error, reason} ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id}: the folder's settings check could not be read (#{inspect(reason)}); a rule saved there waits for a review"
+        )
+
+        s
+    end
+  end
+
+  # The exit code is not a word the apps know: it goes to the log.
+  defp ended(s, {:ok, %{exit: code} = exit} = result) when is_integer(code) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: the CLI exited #{code} without a result#{last_words(exit)}"
+    )
+
+    Wire.reason(result)
+  end
+
+  defp ended(_s, result), do: Wire.reason(result)
+
+  # The CLI's own words stay in this computer's log, scrubbed of secrets;
+  # the app sees only the reason.
+  defp last_words(%{stderr: text}),
+    do: ". Its last words on stderr: " <> Text.truncate(Text.scrub(text), 2_000)
+
+  defp last_words(%{stderr_error: posix}), do: ". Its stderr could not be read (#{posix})"
+  defp last_words(_exit), do: ""
+
+  defp settle(s, outcome, reason, release \\ :release) do
+    s = record(s, outcome, reason, release)
+    {:stop, :normal, Map.drop(s, [:cards, :prompt, :phone, :desktop])}
+  end
+
+  defp record(s, outcome, reason, release) do
+    s = left_unread(s)
+    {s, current} = if release != :fence, do: final_config(s), else: {s, nil}
+
+    record =
+      Map.merge(s.r, %{
+        usage: s.usage,
+        failure: Protocol.failure(reason),
+        # The provider's words travel only with the failure they explain.
+        vendor_message: if(reason == s.reason, do: s.said),
+        answers: Replies.answers(s.replies),
+        unread: s.unread,
+        after_config: current
+      })
+
+    case operation(s, {:settle, record, outcome, release}) do
+      {:ok, change} ->
+        :ok = Activity.exchanged(s.scope, change[:messages] || [])
+        :ok = forget_account(s, record.failure)
+        :ok = forget_facts(s, record.failure)
+        :ok = Telemetry.finish(s.c.trace, outcome, reason)
+        Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
+        _asked = read_git(s)
+
+      {:error, error} ->
+        exit({:outcome_not_recorded, error})
+    end
+
+    s
+  end
+
+  # What the agent had not read as its turn ended it never reads. The owner
+  # hears so of each steer, in the order they were sent; a message is the
+  # store's, which settles it with the turn (`Store.Messages.settled/3`).
+  defp left_unread(s) do
+    for %{message: nil} = steer <- s.steers, reduce: %{s | steers: []} do
+      s ->
+        {:ok, s} = unread(s, steer)
+        s
+    end
+  end
+
+  # A turn that found its CLI signed out ends the answer kept for its
+  # account, whatever the sign-in file shows: the next Send asks the CLI.
+  defp forget_account(%{scope: scope, c: c}, failure) do
+    if failure in Protocol.account_failures(),
+      do: AccountCheck.forget({scope.home, scope.owner, c.agent}, scope.opts),
+      else: :ok
+  end
+
+  defp forget_facts(%{scope: scope, c: c}, failure) do
+    if failure in @refuted,
+      do: AgentFacts.forget({scope.home, scope.owner, c.agent}, scope.opts),
+      else: :ok
+  end
+
+  # Once the store has ended the turn, the session's reader reads its
+  # folder's Git state as the turn left it, while this process answers; a
+  # changed one is a row change.
+  defp read_git(s) do
+    task = s.c |> Map.take([:folder_id, :root, :cwd]) |> Map.put(:task_id, s.r.task_id)
+    Changes.refresh(s.scope, task)
+  end
+
+  # The outcome is recorded and nothing in the session runs: it stays loaded
+  # and idle, holding its slot, for the next Send.
+  defp retain(s) do
+    s = record(s, "completed", nil, :idle)
+    :ok = flush(s)
+    loaded = loaded_with(s)
+    profile = {s.scope.home, s.scope.owner, s.c.agent}
+    own = {s.binding["native_id"], s.stream.pgid}
+    # `release/2` reads this entry by profile, `yield/2` by the session's own
+    # process. A displacement needs no lookup: the store watches this owner
+    # and asks it to unload (`Harness.MachineStore`).
+    {:ok, _} = Registry.register(streams(s.scope), :retained, {profile, own})
+
+    {_, _} =
+      Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ ->
+        {:idle, loaded}
+      end)
+
+    token = make_ref()
+    Process.send_after(self(), {:expire, token}, @retain_ms)
+
+    kept = %{
+      rest: {:idle, token},
+      loaded: loaded,
+      cards: %{},
+      activity_tick: nil,
+      positions: %{}
+    }
+
+    {:noreply, Map.merge(Map.drop(s, [:phone, :desktop, :prompt]), kept)}
+  end
+
+  defp flush(%{activity_tick: nil}), do: :ok
+
+  defp flush(s) do
+    Process.cancel_timer(s.activity_tick)
+    Activity.progress(s.scope, s.r, s.positions)
+    :ok
+  end
+
+  # What the next Send must match to run in this process: the same thread,
+  # CLI account, permissions, effort, Ultracode position, model and project
+  # configuration.
+  defp loaded_with(s) do
+    %{
+      thread_id: s.r.thread_id,
+      agent: s.c.agent,
+      login: s.c[:login],
+      generation: s.r.generation,
+      turn_ref: s.turn_ref,
+      host: s.c[:host],
+      permissions: s.c[:permissions],
+      effort: s.c[:effort],
+      ultracode: s.c[:ultracode],
+      models: Enum.uniq(Enum.reject([s.c.model, s.binding["model"], s.seen], &is_nil/1)),
+      fingerprint: s.c.fingerprint,
+      binding: s.binding
+    }
+  end
+
+  # A follow-up on a kept session: a new turn on the same lease, in the same
+  # loaded process. A refused one leaves the session kept as it was. A begin
+  # the store did not answer in time may have committed after all: the
+  # session unloads and this owner ends, as a cold start's does, so the store
+  # ends the turn it reserved.
+  defp follow(scope, c, req, program, s) do
+    case begin_turn(scope, c, streams(scope)) do
+      {{:ok, {:new, r}}, c} ->
+        resumed(scope, r, c, req, program, s)
+
+      {{:ok, {:duplicate, r}}, c} ->
+        :ok = Attachments.release(c[:attached])
+        {:reply, {:ok, r}, s}
+
+      {{:error, {:store_unavailable, _} = reason}, c} ->
+        :ok = Attachments.release(c[:attached])
+        unanswered(unload(s), reason)
+
+      {{:error, reason}, c} ->
+        :ok = Attachments.release(c[:attached])
+        {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp unanswered({:noreply, s}, reason), do: {:reply, {:error, reason}, s}
+  defp unanswered({:stop, :normal, s}, reason), do: {:stop, :normal, {:error, reason}, s}
+
+  defp resumed(scope, r, c, req, program, s) do
+    :ok = Telemetry.start(c.trace)
+    :ok = Registry.unregister(streams(scope), :retained)
+    {_, _} = Registry.update_value(registry(scope), key(scope, r.task_id), fn _ -> nil end)
+    state = turn_state(scope, r, c, req, program)
+
+    {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded])),
+     {:continue, :resume}}
+  end
+
+  defp kept(%{rest: {:idle, token}} = s, {:expire, token}), do: unload(s)
+
+  defp kept(%{rest: {:idle, _}} = s, message)
+       when message in [:revoked, :release, :engine_stopping],
+       do: unload(s)
+
+  defp kept(%{rest: {:idle, _}, r: %{generation: g}} = s, {:unload, g}), do: unload(s)
+
+  # Output from a kept session means it no longer rests, but for a refusal
+  # of the title its CLI was still making as its turn ended, and the word that
+  # it lost Fermix's tools.
+  defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, data}) do
+    :ok = WorkerManager.ack(s.stream)
+
+    case aside(data) do
+      {:title, reason} -> {:noreply, title_refused(s, reason)}
+      {:tools, reason} -> {:noreply, without_tools(s, reason)}
+      :error -> unload(s)
+    end
+  end
+
+  defp kept(%{stream: %{ref: ref}} = s, {:command_host_exit, ref, result}) do
+    Process.demonitor(s.watch, [:flush])
+
+    if WorkerManager.unconfirmed?(result),
+      do:
+        Logger.warning(
+          "Coding session #{s.r.thread_id}: its unload was not confirmed (#{Wire.reason(result)}); its slot stays counted until its process group is proven gone"
+        )
+
+    {:stop, :normal, s}
+  end
+
+  defp kept(%{watch: ref} = s, {:DOWN, ref, :process, _, _}), do: {:stop, :normal, s}
+  defp kept(s, _message), do: {:noreply, s}
+
+  # The worker sends one event a chunk (`FermixCoding.Session`).
+  defp aside(data) do
+    case Jason.decode(data) do
+      {:ok, %{"type" => "tools_unavailable", "reason" => reason}} when is_binary(reason) ->
+        {:tools, reason}
+
+      {:ok, event} ->
+        with {:ok, "title", reason, _ref} <- Wire.rejected(event),
+             do: {:title, reason},
+             else: (_ -> :error)
+
+      {:error, _} ->
+        :error
+    end
+  end
+
+  # The slot frees only once the worker confirms the exit of the session's
+  # own process group; until then the session counts as unloading. If the
+  # worker cannot be asked, this owner ends and the store marks the session
+  # releasing, still counted, for the fence check to prove.
+  defp unload(s) do
+    :ok = Registry.unregister(streams(s.scope), :retained)
+
+    {_, _} =
+      Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ -> :unloading end)
+
+    :ok = closing(s)
+
+    case WorkerManager.cancel(s.stream) do
+      :ok ->
+        {:noreply, %{s | rest: :unloading}}
+
+      {:error, :stale_operation} ->
+        {:noreply, %{s | rest: :unloading}}
+
+      {:error, reason} ->
+        Logger.warning("Coding session #{s.r.thread_id}: could not unload (#{inspect(reason)})")
+        {:stop, :normal, s}
+    end
+  end
+
+  # The CLI writes to its session as it closes. Without this mark, those
+  # records read as another app's until the store learns the process is gone.
+  defp closing(%{r: r, scope: scope}) do
+    case MachineStore.operation({:closing, r.thread_id, r.generation}, server: scope.store) do
+      {:ok, :closing} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Coding session #{r.thread_id}: its close was not recorded (#{inspect(reason)}); what its CLI writes as it ends may read as another app's"
+        )
+    end
+  end
+
+  defp streams(scope), do: Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
+end

@@ -29,6 +29,8 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
   @bare_owner "owner-bare"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("channel-sandbox-command")
     root = Path.join(home, "project")
@@ -69,6 +71,14 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
     assert :ok = dispatch(message("/confirm #{token}", user_id: "owner-1"))
     assert_receive {:sandbox_reply, "Confirmation failed: :unknown_token"}
+  end
+
+  # A Fermix app draws the change and the two answers itself.
+  test "a grant asks its question on an app's card", %{root: root} do
+    assert :ok = dispatch(message("/grant path #{root}", user_id: "owner-1"))
+    assert_receive {:sandbox_approval, spec}
+    assert %{"text" => "Change the sandbox settings?", "detail" => diff} = Output.approval(spec)
+    assert diff =~ PathPolicy.canonical_path(root)
   end
 
   test "deny discards a pending grant without applying it", %{root: root} do

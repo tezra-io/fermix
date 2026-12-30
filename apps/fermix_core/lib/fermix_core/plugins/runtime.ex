@@ -5,11 +5,15 @@ defmodule FermixCore.Plugins.Runtime do
 
   alias FermixCore.Agents.MainAgent
   alias FermixCore.Agents.SkillRegistry
+  alias FermixCore.Auth.Redaction
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Plugins.Capabilities
+  alias FermixCore.Plugins.Config
   alias FermixCore.Realtime.SessionSupervisor
   alias FermixCore.Setup.ConfigStore
+
+  require Logger
 
   @type reload_summary :: %{
           capabilities: map() | :skipped,
@@ -29,6 +33,28 @@ defmodule FermixCore.Plugins.Runtime do
   @spec apply_persisted() :: {:ok, reload_summary()} | {:error, term()}
   def apply_persisted do
     with :ok <- ConfigStore.bootstrap_runtime_config(), do: reload()
+  end
+
+  @doc """
+  What this daemon does once plugin `name` is installed: one that is turned on
+  already (a move brought it, or its build was replaced) is put to use as an
+  enable puts it, since nothing else will; one that is off waits for its
+  switch. The install stands either way, so a failed reload is logged.
+  """
+  @spec installed(String.t(), keyword()) :: :ok
+  def installed(name, opts \\ []) when is_binary(name) and is_list(opts) do
+    if name in Config.enabled_plugins(), do: put_to_use(name, reload(opts)), else: :ok
+  end
+
+  defp put_to_use(_name, {:ok, _summary}), do: :ok
+
+  defp put_to_use(name, {:error, reason}) do
+    Logger.error(
+      "plugins: #{name} is installed, but the running agent will not use it until a " <>
+        "restart: #{Redaction.format(reason)}"
+    )
+
+    :ok
   end
 
   @spec reload(keyword()) :: {:ok, reload_summary()} | {:error, term()}

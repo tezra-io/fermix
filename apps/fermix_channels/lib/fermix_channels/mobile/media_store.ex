@@ -170,6 +170,10 @@ defmodule FermixChannels.Mobile.MediaStore do
   @spec max_media_bytes(server()) :: pos_integer()
   def max_media_bytes(server \\ __MODULE__), do: GenServer.call(server, :max_media_bytes)
 
+  @doc "The folder `materialize_attachment/2` makes its disposable copies in."
+  @spec copies_dir(server()) :: String.t()
+  def copies_dir(server \\ __MODULE__), do: GenServer.call(server, :copies_dir)
+
   @spec put_bytes(server(), binary(), map()) :: {:ok, String.t()} | {:error, term()}
   def put_bytes(server \\ __MODULE__, bytes, metadata \\ %{})
       when is_binary(bytes) and is_map(metadata) do
@@ -264,6 +268,7 @@ defmodule FermixChannels.Mobile.MediaStore do
   end
 
   def handle_call(:max_media_bytes, _from, state), do: {:reply, state.max_media_bytes, state}
+  def handle_call(:copies_dir, _from, state), do: {:reply, state.materialized_dir, state}
 
   def handle_call({:fetch, ref}, _from, state) do
     case existing_blob(state, ref) do

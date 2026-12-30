@@ -36,10 +36,11 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
     test "says the harness is off, or not allowed, before anything else", ctx do
       register!(ctx, "codex_run")
 
-      assert {:not_ready, "Coding agents are turned off: turn them on in the coding agents " <> _} =
+      assert {:not_ready,
+              "Coding harnesses are turned off: turn them on in the coding harnesses " <> _} =
                FollowUpReadiness.check(job(["codex_run"]), opts(ctx, harness: [enabled: false]))
 
-      assert {:not_ready, "Coding agents are not allowed on this computer yet" <> _} =
+      assert {:not_ready, "Coding harnesses are not allowed on this computer yet" <> _} =
                FollowUpReadiness.check(job(["codex_run"]), opts(ctx, harness: [approved: false]))
     end
 
@@ -262,8 +263,8 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
              )
 
     assert sentence ==
-             "Coding agents are not allowed on this computer yet: allow them in the coding " <>
-               "agents settings. deploy_check is not set up on this computer (its program was " <>
+             "Coding harnesses are not allowed on this computer yet: allow them in the coding " <>
+               "harnesses settings. deploy_check is not set up on this computer (its program was " <>
                "not found or its plugin is not installed). Telegram, where the follow-up " <>
                "reports, is not set up: set it up under Channels in settings."
   end
@@ -286,7 +287,7 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
       assert {:error, "Codex and Claude Code are both ready and neither is the default" <> _} =
                FollowUpReadiness.coding_agent(opts(ctx))
 
-      assert {:error, "No coding agent is ready on this computer, so say which one" <> rest} =
+      assert {:error, "No coding harness is ready on this computer, so say which one" <> rest} =
                FollowUpReadiness.coding_agent(opts(ctx, path: []))
 
       assert rest =~ "Codex is not installed"

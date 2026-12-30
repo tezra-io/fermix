@@ -1,0 +1,501 @@
+defmodule FermixCore.Coding.Executor.Options do
+  @moduledoc """
+  Owner-visible native choices. Each choice belongs to one host, approved
+  folder and configuration revision, under whatever account the CLI is
+  signed in to. A preference is a local setting. A draft override never
+  writes provider or Fermix configuration.
+  """
+  alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.ObservedPolicy
+  alias FermixCore.Coding.Executor.Permissions
+  alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ModelLabels
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+
+  # An effort reads as the word Fermix's own model settings use for it
+  # (`Management.Settings.Providers`); one Fermix has no word for reads as
+  # the vendor's, its first letter a capital. The CLI is sent the vendor's.
+  @effort_words %{
+    "none" => "None",
+    "minimal" => "Minimal",
+    "low" => "Low",
+    "medium" => "Medium",
+    "high" => "High",
+    "xhigh" => "Extra high",
+    "max" => "Maximum"
+  }
+
+  # A linked computer stops a request at its deadline (`Computers.Invocation`,
+  # 30 s unless the home names one). One that may ask the CLI covers a whole
+  # Send with nothing kept and each wait at its limit: the account check
+  # (45 s), its version asked beside it, and the settings probe with its model
+  # list on one page (65 s), both twice when a kept session must unload in
+  # between (30 s), then the store.
+  @deadline_ms 330_000
+
+  @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
+  @spec deadline_ms() :: pos_integer()
+  def deadline_ms, do: @deadline_ms
+
+  @spec describe(map(), map()) :: {:ok, map()} | {:error, term()}
+  def describe(s, req) when is_map(s) and is_map(req) do
+    with {:ok, task} <- target(s, req),
+         {:ok, info} <- look(s, task, &shown/2) do
+      page(info.view, req["cursor"])
+    end
+  end
+
+  # Continue after an offered, policy-bound model handle. A different
+  # inventory invalidates the page.
+  defp page(%{models: models} = view, cursor) when is_list(models) do
+    with {:ok, rest} <- start(models, cursor) do
+      size = byte_size(Jason.encode!(%{view | models: []}))
+      {rows, _} = Enum.reduce_while(Enum.take(rest, 50), {[], size}, &budget/2)
+      finish_page(view, rest, rows)
+    end
+  end
+
+  defp start(models, nil), do: {:ok, models}
+
+  defp start(models, cursor) do
+    case Enum.drop_while(models, &(&1.id != cursor)) do
+      [_ | remaining] -> {:ok, remaining}
+      [] -> {:error, :stale_page}
+    end
+  end
+
+  defp budget(model, {prior, bytes} = state) do
+    total = bytes + byte_size(Jason.encode!(model)) + 1
+    if total > 28_000, do: {:halt, state}, else: {:cont, {[model | prior], total}}
+  end
+
+  defp finish_page(_, [_ | _], []), do: {:error, :model_limit}
+
+  defp finish_page(view, rest, rows) do
+    next = if length(rest) > length(rows), do: hd(rows).id
+    {:ok, Map.merge(view, %{models: Enum.reverse(rows), next_cursor: next})}
+  end
+
+  @spec save(map(), map()) :: {:ok, map()} | {:error, term()}
+  def save(s, req) when is_map(s) and is_map(req) do
+    with {:ok, t} <- target(s, req),
+         {:ok, info} <- look(s, t, &account/2),
+         :ok <- fresh(info.view, req),
+         {:ok, p} <- permission(info.view, req["permission_id"]) do
+      catalog(s, {:save_preference, s, t.agent, req["expected_rev"], p})
+    end
+  end
+
+  @doc """
+  The launch plan of a Send, the host facts it was built from and the
+  account the CLI was signed in to when they were read.
+  """
+  @spec prepare(map(), map(), map()) ::
+          {:ok, map(), map(), String.t() | nil} | {:error, term()}
+  def prepare(t, req, s) when is_map(t) and is_map(req) and is_map(s) do
+    t = inherit(t, s)
+
+    with :ok <- resumable(s, t),
+         {:ok, info} <- look(s, t, &account/2),
+         :ok <- fresh(info.view, req),
+         do: plan(t, info, req, s)
+  end
+
+  @doc """
+  The launch plan of a turn no app chose anything for, which a message from
+  another session starts: what session `t` itself runs with, read now, so no
+  view of the choices can be out of date. A session Fermix has yet to run, or
+  whose permissions are no longer offered, needs its owner's choice first: what
+  another app ran it with is no choice made here.
+  """
+  @spec keep(map(), map()) :: {:ok, map(), map(), String.t() | nil} | {:error, term()}
+  def keep(%{task_id: _} = t, s) when is_map(s) do
+    with :ok <- resumable(s, t),
+         {:ok, info} <- look(s, t, &account/2),
+         do: plan(t, info, %{}, s)
+  end
+
+  defp plan(t, info, req, s) do
+    with {:ok, p} <- permission(info.view, req["permission_id"]),
+         {:ok, model, effort} <- selection(info, req),
+         :ok <- eligible(info.host, p, model),
+         {:ok, ultracode} <- switch(info, req) do
+      selected = %{
+        permissions: p,
+        model: model,
+        effort: effort,
+        ultracode: ultracode,
+        mode_id: p["mode"] || p["sandbox"]
+      }
+
+      tools = session_tools?(t, s)
+      opts = Keyword.put(vendor_opts(s), :session_tools, tools)
+
+      with {:ok, plan} <- Provider.plan(t, info.host, selected, opts),
+           do: {:ok, Map.put(plan, :session_tools, tools), info.host, info.login}
+    end
+  end
+
+  # Whether the session is told of the tools that reach the owner's other ones,
+  # and opened with them (`Live`): decided once, so neither is without the other.
+  # Codex calls them at a listener of the engine's, which may be down.
+  defp session_tools?(%{agent: "claude"}, _s), do: true
+  defp session_tools?(%{agent: "codex"}, s), do: SessionDoor.open(s.opts)
+
+  # Claude Code resumes a session from its transcript: with none this computer
+  # can confirm, nothing starts. Codex confirms a thread as it resumes it.
+  defp resumable(s, %{agent: "claude", native_id: id} = t) when is_binary(id) do
+    case Transcript.resolve(t, vendor_opts(s)) do
+      {:ok, _path} -> :ok
+      {:error, _reason} -> {:error, :resume_unconfirmed}
+    end
+  end
+
+  defp resumable(_s, _t), do: :ok
+
+  @doc "The options a vendor CLI of scope `s` runs with: its vendor settings and the scope's worker."
+  @spec vendor_opts(map()) :: keyword()
+  def vendor_opts(%{opts: opts} = s) when is_list(opts) do
+    vendor = Keyword.get(s.opts, :vendor_opts, [])
+    Keyword.merge(vendor, Keyword.take(s.opts, [:worker]))
+  end
+
+  defp fresh(view, req) do
+    if view.policy_revision == req["policy_revision"], do: :ok, else: {:error, :stale_options}
+  end
+
+  defp eligible(host, choice, model) do
+    if Permissions.eligible?(host, choice, model),
+      do: :ok,
+      else: {:error, :permission_unavailable}
+  end
+
+  defp permission(%{selected_permission_id: id, selected: p}, nil) when is_binary(id),
+    do: {:ok, p}
+
+  defp permission(view, id) when is_binary(id) do
+    case Enum.find(view.permissions, &(&1.id == id)) do
+      %{values: values} -> {:ok, values}
+      nil -> {:error, :invalid_permission}
+    end
+  end
+
+  defp permission(_, _), do: {:error, :permission_required}
+
+  defp selection(info, %{"model_id" => id} = req) do
+    with %{model: name, efforts: efforts} <- Map.get(info.models, id),
+         {:ok, value} <- effort(efforts, req["effort_id"]) do
+      {:ok, name, value}
+    else
+      nil -> {:error, :invalid_model}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp selection(_, %{"effort_id" => _}), do: {:error, :invalid_effort}
+  defp selection(info, _), do: {:ok, info.preserve, info.effort}
+
+  defp effort(_, nil), do: {:ok, nil}
+
+  defp effort(options, id) do
+    case List.keyfind(options, id, 0) do
+      {^id, value} -> {:ok, value}
+      nil -> {:error, :invalid_effort}
+    end
+  end
+
+  # The Ultracode position a Send runs with: the one it names, else the one
+  # the options show, nil where the CLI offers no switch.
+  defp switch(%{ultracode: nil}, %{"ultracode" => _}), do: {:error, :ultracode_unavailable}
+  defp switch(_info, %{"ultracode" => on}) when is_boolean(on), do: {:ok, on}
+  defp switch(info, _req), do: {:ok, info.ultracode}
+
+  # A session shows what its latest Fermix turn ran with, so every device
+  # shows one position, and a fork its source's; with none kept, what the
+  # CLI reports in effect.
+  defp position(nil, _kept), do: nil
+  defp position(reported, nil) when is_boolean(reported), do: reported
+  defp position(_reported, kept) when is_boolean(kept), do: kept
+
+  defp target(s, %{"task_id" => id} = req) do
+    with {:ok, task} <- catalog(s, {:open, s, id}),
+         true <- task.agent == req["agent"] and task.folder_id == req["folder_id"],
+         :ok <- between_turns(task),
+         :ok <- Folders.recheck(task, s, s.opts),
+         {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
+      {:ok, task |> Map.put(:folder_revision, folder.revision) |> inherit(s)}
+    else
+      false -> {:error, :binding_mismatch}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp target(s, %{"folder_id" => id, "agent" => v}) do
+    with {:ok, %{approved: true} = folder} <- catalog(s, {:folder, s, id}),
+         {:ok, %{folder_id: ^id} = task} <- Folders.folder(folder.cwd, s, s.opts) do
+      {:ok,
+       Map.merge(task, %{
+         agent: v,
+         native_id: nil,
+         folder_revision: folder.revision
+       })}
+    else
+      {:ok, _} -> {:error, :access_required}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp between_turns(%{holder: "managed"}), do: {:error, :turn_active}
+  defp between_turns(_task), do: :ok
+
+  @doc """
+  The CLI's login on the same worker and profile used to prepare the
+  launch: whatever account it is signed in to runs it. Codex's last ready
+  answer stands while its sign-in file is unchanged (`AccountCheck.current/3`);
+  every other login is checked now. What a check found is recorded as the Index
+  records its own (`{:login, ...}`), so a switch no sign-in file shows, such
+  as Claude Code's in the macOS keychain, still moves the sign-in alert to
+  the account signed in now. A kept answer was recorded by its own check and
+  is no new evidence, so it withdraws no alert, and neither is one that a newer
+  check overtook.
+  """
+  @spec account(map(), map()) :: {:ok, map(), keyword()} | {:error, term()}
+  def account(%{opts: options} = s, %{agent: agent}) when is_binary(agent) and is_list(options) do
+    opts = vendor_opts(s)
+
+    case AccountCheck.current({s.home, s.owner, agent}, opts, options) do
+      {:kept, login} -> {:ok, login, opts}
+      {:asked, found} -> with :ok <- record_login(s, agent, found), do: signed_in(found, opts)
+    end
+  end
+
+  defp signed_in(%{ready: true} = login, opts), do: {:ok, login, opts}
+  defp signed_in(%{ready: false, state: state}, _opts), do: {:error, refusal(state)}
+  defp signed_in({:error, reason}, _opts), do: {:error, reason}
+
+  defp record_login(s, agent, %{} = found) do
+    case catalog(s, {:login, %{home: s.home, owner: s.owner, vendor: agent}, found}) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp record_login(_s, _agent, {:error, _}), do: :ok
+
+  # A check state with no operation word of its own reads as what it means
+  # for a launch: a CLI that failed its check could not start, and one that
+  # is gone is unavailable.
+  defp refusal(:unverified), do: :launch_failed
+  defp refusal(:missing), do: :cli_unavailable
+  defp refusal(state), do: state
+
+  # The CLI's login for a view of the choices, which runs nothing: the last
+  # ready one, checked behind it (`AccountCheck.shown/4`), so a menu waits for
+  # no CLI. That check is recorded as `account/2` records its own.
+  defp shown(%{opts: options} = s, %{agent: agent, folder_id: folder}) do
+    opts = vendor_opts(s)
+    view = %{scope: s, folder_id: folder, record: &record_login(s, agent, &1)}
+    {s.home, s.owner, agent} |> AccountCheck.shown(opts, options, view) |> signed_in(opts)
+  end
+
+  # The model list read here, for every options page and Send, records its
+  # names (`Store.ModelLabels`) before anything reads them, so every page
+  # after names those models in the CLI's own words. Sessions whose rows
+  # that changed are read again by the apps showing the list. `sign_in` is
+  # `shown/2` for a view, and `account/2` for what acts on the choices.
+  defp look(s, t, sign_in) do
+    with :ok <- ConfigReview.before_launch(s, t.root),
+         {:ok, files} <- VendorConfig.project(t.root, t.cwd),
+         {:ok, login, opts} <- sign_in.(s, t),
+         {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),
+         {:ok, named} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
+         :ok <- renamed(s, named),
+         {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent}) do
+      {:ok, Map.put(build(s, t, host, pref, rev, files), :login, login[:account_id])}
+    end
+  end
+
+  defp renamed(_s, 0), do: :ok
+  defp renamed(s, _sessions), do: Activity.announce(s, {:coding_index, s.executor_id})
+
+  # A session Fermix keeps loaded runs its next turn in the process these
+  # facts describe, so they are that process's own, but only while the
+  # project's settings and the CLI's account are the ones it loaded with: a
+  # Send on any other unloads it and loads afresh (`Execution`), so the facts
+  # that key the options are the ones that load reads.
+  defp agent_facts(s, t, {login, fingerprint}, opts) do
+    account = login[:account_id]
+
+    case Live.loaded(s, t) do
+      %{host: %{} = host, fingerprint: ^fingerprint, login: ^account} ->
+        {:ok, host}
+
+      _ ->
+        now = %{account_id: account, cli_version: login[:version], fingerprint: fingerprint}
+        AgentFacts.current(s, Map.merge(t, now), opts)
+    end
+  end
+
+  defp build(s, t, host, pref, rev, files) do
+    key =
+      Protocol.digest(%{
+        executor: s.executor_id,
+        link: s.binding_revision,
+        folder: t.folder_id,
+        revision: t.folder_revision,
+        agent: t.agent,
+        version: host.version,
+        binary: host.binary,
+        config: host.config,
+        requirements: host[:requirements],
+        models: host.models,
+        ultracode: host[:ultracode],
+        preference: rev,
+        session: t.native_id || t[:fork_of],
+        inherited: t[:inherited],
+        # A Send that looked at the hold anew names what was shown before.
+        task_revision: t[:shown_as] || t[:revision],
+        fingerprint: files
+      })
+
+    {source, selected} = selected(t, host, pref)
+    settings = Permissions.describe(t, host, key, source, selected)
+    models = Map.new(host.models, &model(key, &1))
+    ordered = offered(t, host, key, settings)
+    binding = Map.take(t, [:folder_id, :folder_revision, :agent, :task_id, :revision])
+    ultracode = position(host[:ultracode], t[:ultracode])
+
+    view =
+      Map.merge(settings, %{
+        binding:
+          Map.merge(binding, %{executor_id: s.executor_id, binding_revision: s.binding_revision}),
+        policy_revision: key,
+        version: host.version,
+        preference_revision: rev,
+        models: ordered,
+        effective_model: t[:model],
+        effective_model_label: ModelLabels.label(ModelLabels.entries(host.models), t[:model])
+      })
+
+    {row, effort} = running(host.models, t)
+    now = now(models, key, row, effort) |> Map.put(:ultracode, ultracode)
+
+    %{
+      view: Map.merge(view, Map.reject(now, fn {_, value} -> is_nil(value) end)),
+      host: host,
+      models: models,
+      preserve: t[:model],
+      effort: effort,
+      ultracode: ultracode
+    }
+  end
+
+  # The row the session runs, and the effort of that row its latest Fermix
+  # turn was sent, which a Send that names no model keeps. One sent for
+  # another model, which the owner has since left in the terminal, says
+  # nothing of this one. Several rows can run one model, as a Claude Code
+  # alias and that model's own id do: the one the owner picked comes first,
+  # then the first listed.
+  defp running(rows, %{model: name} = t) when is_binary(name) do
+    rows = Enum.filter(rows, &runs?(&1, [name]))
+    row = Enum.find(rows, &(&1.model == t[:sent_model])) || List.first(rows)
+    kept? = row && runs?(row, [t[:sent_model]]) && t[:sent_effort] in row.efforts
+    {row, if(kept?, do: t.sent_effort)}
+  end
+
+  defp running(_rows, _t), do: {nil, nil}
+
+  # That row and effort by the handles the menu gives them.
+  defp now(_models, _key, nil, _effort), do: %{}
+
+  defp now(models, key, row, effort) do
+    {id, _} = model(key, row)
+    chosen = for {handle, ^effort} <- models[id].efforts, do: handle
+    %{effective_model_id: id, effective_effort_id: List.first(chosen)}
+  end
+
+  # Each row as the menu draws it, with the permissions it allows. A row
+  # goes under More models (`overflow`) only when its vendor puts it there
+  # (`ClaudeHost.models/1`, `Provider.codex_overflow/1`) and it is neither
+  # the row a new session starts on (`Provider.mark_default/2`) nor one that
+  # runs the session's model, which may name a row by its own id or, for
+  # Claude Code, by the id it resolves to.
+  defp offered(t, host, key, settings) do
+    current = List.wrap(t[:model])
+
+    for row <- host.models do
+      {id, entry} = model(key, row)
+
+      permissions =
+        for choice <- settings.permissions,
+            Permissions.eligible?(host, choice.values, row.model),
+            do: choice.id
+
+      efforts = for {handle, name} <- entry.efforts, do: %{id: handle, name: effort_word(name)}
+      overflow = row.overflow and not row.default and not runs?(row, current)
+
+      entry
+      |> Map.delete(:model)
+      |> Map.merge(%{id: id, efforts: efforts, permission_ids: permissions, overflow: overflow})
+    end
+  end
+
+  defp runs?(row, current), do: row.model in current or row[:resolved] in current
+
+  defp selected(%{native_id: nil, fork_of: native} = t, host, pref) when is_binary(native),
+    do: selected(%{t | native_id: native}, host, pref)
+
+  defp selected(%{native_id: native} = t, host, _) when is_binary(native),
+    do: {"session", picked(t[:effective]) || Permissions.offered(t.agent, host, t[:inherited])}
+
+  defp selected(_, _, pref) when map_size(pref) == 0, do: {"host", %{}}
+  defp selected(_, _, pref), do: {"preference", pref}
+
+  # Of what a session runs with, the part its owner picks, or nil for none.
+  defp picked(ran) do
+    values = Map.take(ran || %{}, ~w(approval reviewer sandbox mode))
+    if map_size(values) > 0, do: values
+  end
+
+  # A session Fermix has yet to run starts on what another app, such as a
+  # terminal, runs it with, by its own file. Once Fermix ran it, the choice made
+  # here stands. It is part of what keys the options, so a Send on a choice that
+  # app has changed since is out of date.
+  defp inherit(%{source_path: _} = t, s) do
+    if picked(t[:effective]) do
+      t
+    else
+      source = Watcher.source(%{vendor: t.agent}, vendor_opts(s))
+      session = %{t | native_id: t.native_id || t[:fork_of]}
+      Map.put(t, :inherited, ObservedPolicy.known(source, session, :warning))
+    end
+  end
+
+  defp inherit(draft, _s), do: draft
+
+  # Each effort as its handle and the vendor's own effort, the one the CLI is sent.
+  defp model(key, row) do
+    id = Protocol.digest(%{revision: key, model: row.model})
+    efforts = for name <- row.efforts, do: {Protocol.digest(%{id: id, effort: name}), name}
+    {id, %{model: row.model, label: row.label, efforts: efforts, default: row.default}}
+  end
+
+  defp effort_word(effort) do
+    Map.get_lazy(@effort_words, effort, fn ->
+      {first, rest} = String.split_at(effort, 1)
+      String.upcase(first) <> rest
+    end)
+  end
+
+  defp catalog(s, op), do: MachineStore.operation({:catalog, op}, server: s.store)
+end

@@ -269,13 +269,11 @@ jobs:
         # with every core busy makes the change that wrote it the one that
         # sees it. See AGENTS.md, Tests under load.
         # No run starts after --budget-s, and a later run starts only when its
-        # app's previous run would still end inside it. 720 s of the 20-minute
-        # timeout leaves 8 minutes for uv's start, the burners' stop and the
-        # overrun of the last run started, which the budget never cuts short:
-        # one run of fermix_web's 6 files took 7 minutes under load (0.18.0's
-        # release pull request). A run takes at most 30 of an app's files, so
-        # that overrun stays one chunk long however large the change. Raise the
-        # two together; test_stress_changed_tests.py reads this timeout.
+        # app's previous run would still end inside it. The run then going has
+        # until --limit-s: the script kills it and reports what did finish,
+        # because a step killed by its own timeout reports nothing. The two
+        # minutes left are for uv's start and the last lines. Raise the three
+        # together; test_stress_changed_tests.py reads them here.
         timeout-minutes: 20
         env:
           STRESS_BASE: ${{ steps.base.outputs.sha }}
@@ -283,6 +281,7 @@ jobs:
           uv run scripts/ci/stress_changed_tests.py
           --base "${STRESS_BASE}"
           --budget-s 720
+          --limit-s 1080
           --log-dir "${RUNNER_TEMP}/stress"
 
       - name: Upload stress evidence
@@ -429,8 +428,8 @@ jobs:
     # by `zig cc` under strict flags — while dev macOS builds use the lenient
     # host cc. That split already shipped one release-only C break (the v0.6.0
     # NIF), so compile the shim here with the release-exact zig flags on every
-    # run. Keep the flags in lockstep with DISCLAIM_CFLAGS (and SERIAL_CFLAGS,
-    # for the accessory serial helper built beside the shim) in
+    # run. Keep the flags in lockstep with DISCLAIM_CFLAGS (and SERIAL_CFLAGS
+    # and WATCH_CFLAGS, for the two helpers built beside the shim) in
     # apps/fermix_nif/Makefile and ZIG_VERSION with release.yml.
     #
     # The NIF (fermix_nif.c) is cross-compiled by zig for every release target
@@ -454,25 +453,30 @@ jobs:
               apps/fermix_nif/c_src/fermix_disclaim.c -o "${RUNNER_TEMP}/disclaim_${target}"
             echo "built ${target}"
           done
-      # The accessory serial helper ships beside the shim in every macOS payload,
-      # cross-built by zig per target the same way (SERIAL_CFLAGS in the
-      # Makefile). It links no framework: zig has none for macOS.
-      - name: Cross-compile the accessory serial helper for both macOS targets
+      # The accessory serial helper and the session directory listener ship
+      # beside the shim in every macOS payload, cross-built by zig per target the
+      # same way (SERIAL_CFLAGS and WATCH_CFLAGS in the Makefile). They link no
+      # framework: zig has none for macOS.
+      - name: Cross-compile the accessory serial helper and session observer for both macOS targets
         run: |
           set -euo pipefail
           for target in aarch64-macos x86_64-macos; do
             zig cc -target "$target" -std=c99 -O2 -Wall -Wextra -Werror \
               apps/fermix_nif/c_src/fermix_serial.c -o "${RUNNER_TEMP}/fermix_serial_${target}"
+            zig cc -target "$target" -std=c99 -Os -s -Wall -Wextra -Werror \
+              apps/fermix_nif/c_src/fermix_watch_mac.c -o "${RUNNER_TEMP}/fermix_watch_${target}"
             echo "built ${target}"
           done
       # The Linux Landlock exec shim ships in every Linux payload, cross-built
       # by zig per target the same way (LANDLOCK_CFLAGS in the Makefile).
-      - name: Cross-compile the Landlock shim for both Linux targets
+      - name: Cross-compile the Landlock shim and session observer for both Linux targets
         run: |
           set -euo pipefail
           for target in aarch64-linux-musl x86_64-linux-musl; do
             zig cc -target "$target" -std=c99 -O2 -Wall -Wextra -Werror \
               apps/fermix_nif/c_src/fermix_landlock.c -o "${RUNNER_TEMP}/fermix_landlock_${target}"
+            zig cc -target "$target" -std=c99 -Os -s -Wall -Wextra -Werror \
+              apps/fermix_nif/c_src/fermix_watch.c -o "${RUNNER_TEMP}/fermix_watch_${target}"
             echo "built ${target}"
           done
       # erl_nif.h only; the OTP the release builds with (release.yml).

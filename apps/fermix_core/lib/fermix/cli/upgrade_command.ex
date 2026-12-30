@@ -70,6 +70,10 @@ defmodule Fermix.CLI.UpgradeCommand do
       {:error, {:app_managed, :update}} ->
         open_update_settings(opts)
 
+      {:error, {:managed_install, :linux_app, hint}} ->
+        IO.puts(:stderr, "fermix upgrade: the Fermix app updates this install; use #{hint}")
+        2
+
       {:error, {:managed_install, name, hint}} ->
         IO.puts(
           :stderr,
@@ -90,6 +94,10 @@ defmodule Fermix.CLI.UpgradeCommand do
 
   defp open_update_settings(opts) do
     AppRoute.open_and_report(:update, "fermix upgrade", Keyword.get(opts, :route_opts, []))
+  end
+
+  defp print_install_method({:managed, :linux_app, hint}) do
+    IO.puts("The Fermix app updates this install; use #{hint}")
   end
 
   defp print_install_method({:managed, name, hint}) do

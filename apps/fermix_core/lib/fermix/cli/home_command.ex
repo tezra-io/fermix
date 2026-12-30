@@ -180,7 +180,9 @@ defmodule Fermix.CLI.HomeCommand do
   # with the recovery key its passphrase and the header's salt derive; anything
   # else is an archive, as it always was.
   defp restore(file, root, opts, deps) do
-    restore_opts = Keyword.take(deps, [:host, :keyring_usable?])
+    # This command runs without the engine's processes, so its keyring
+    # question cannot be a supervised one.
+    restore_opts = [supervised: false] ++ Keyword.take(deps, [:host, :keyring_usable?])
     kind = if Format.snapshot?(file), do: :snapshot, else: :archive
 
     with {:ok, passphrase} <- passphrase(opts, deps, kind),

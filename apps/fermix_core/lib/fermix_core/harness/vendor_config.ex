@@ -21,16 +21,37 @@ defmodule FermixCore.Harness.VendorConfig do
       (`unresolved/2`) until the owner acknowledges it once through the sandbox
       `/confirm` flow, or the file is reverted or committed.
 
+  Claude Code reads one file more in a linked worktree: the personal settings of
+  the repository's main checkout (seen with 2.1.358), where it keeps them once for
+  all its worktrees. So a worktree's run or turn watches that checkout too, for
+  that file alone (`personal/1`). Who starts or ends there asks for the same review
+  as in the checkout itself, and no other file of the checkout is any concern of
+  the worktree's, which has its own.
+
   Whole files, never keys. A key-level allowlist would go stale with every
-  vendor release, and harness runs are serialized per lock root, so a whole-file
-  diff across one run window flags no more of the owner's own edits than a key
-  diff would. A file planted deeper than the run's cwd, for a later run started
-  further down the tree, is outside the watch.
+  vendor release. Several Code sessions and a run may work in one folder at
+  once, so a change is no proof of who made it: whoever ends or starts there
+  asks for the same review, which answers for them all
+  (`Coding.Store.ConfigReview`). A file planted deeper than the run's cwd, for a
+  later run started further down the tree, is outside the watch.
+
+  One change is not flagged: the "Always allow" rule an owner has just
+  confirmed, which Claude Code saves into `.claude/settings.local.json` or
+  `.claude/settings.json` of the project. That file is read just before the
+  answer is relayed, and what it holds then and with the rule is kept with the
+  checks there (`saved_rule/3`). A changed directory is taken as known only by
+  who saw that file as it was then, and only when it alone changed and now holds
+  exactly that plus the one rule in `permissions.allow` (`rule_saved?/4`). This
+  is still a whole-file comparison, against the one content the owner approved a
+  moment before, so any other edit, to that file or another, before the answer
+  or after it, is still a change.
 
   A fingerprint is `%{dir => %{relative_path => entry}}`, where an entry is a
   content hash for a regular file (a symlink is followed, as the CLI follows it)
   or a marker for anything else; an absent file has no entry. A directory with
-  no vendor config maps to `%{}`, so the terminal pass still covers it.
+  no vendor config maps to `%{}`, so the terminal pass still covers it. A main
+  checkout watched from a worktree says so in its entry (`"only"`), wherever the
+  fingerprint is kept, and is compared by that file alone (`as_seen/2`).
 
   The names under `.agents` are the child's own choosing, and what is shown of a
   change reaches the agent outside the untrusted-content frame and the owner in
@@ -40,6 +61,7 @@ defmodule FermixCore.Harness.VendorConfig do
 
   require Logger
 
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.GitCommand
@@ -50,8 +72,20 @@ defmodule FermixCore.Harness.VendorConfig do
   # servers), the `.agents` tree Codex reads skills from, and VS Code's
   # auto-running tasks and settings.
   @files ~w(.claude/settings.json .claude/settings.local.json .mcp.json .codex/config.toml
-            .vscode/tasks.json .vscode/settings.json)
+            .codex/hooks.json .vscode/tasks.json .vscode/settings.json)
   @trees ~w(.agents)
+  # The settings Claude Code keeps once for a checkout and its linked worktrees.
+  @personal ".claude/settings.local.json"
+  # In the files of a directory that is watched for one of them alone: which one.
+  @only "only"
+  # Where Claude Code saves an "Always allow" rule, by the destination its own
+  # permission update names: in which directory of `rule_dirs`, and in which file.
+  # Its other destinations, this session and the user's own settings, are no
+  # project file.
+  @rule_files %{
+    "localSettings" => {:personal, @personal},
+    "projectSettings" => {:shared, ".claude/settings.json"}
+  }
 
   # The `.agents` walk visits at most this many entries (files and directories)
   # at most this deep, in sorted order, so a huge or hostile tree costs admission
@@ -62,21 +96,280 @@ defmodule FermixCore.Harness.VendorConfig do
   @file_max_bytes 262_144
   @git_timeout_ms 5_000
 
-  @type fingerprint :: %{String.t() => %{String.t() => String.t()}}
+  @type files :: %{String.t() => String.t()}
+  @type fingerprint :: %{String.t() => files()}
   @type change :: %{String.t() => String.t() | boolean() | nil}
   @type changes :: %{String.t() => %{String.t() => change()}}
   @type unresolved :: %{run_id: String.t(), changes: changes()}
+  @typedoc """
+  A rule Claude Code is to save: its file in its directory, that file's entry in
+  a fingerprint `before` it is saved, nil for none, and what the file holds once
+  the rule is in it, as a digest of its settings and never the text.
+  """
+  @type saved_rule :: %{file: String.t(), before: String.t() | nil, holds: String.t()}
+  @typedoc "Where the project's personal settings are, and the ones it shares."
+  @type rule_dirs :: %{personal: String.t(), shared: String.t()}
 
   @doc """
   Fingerprints the auto-executing vendor config a run in `cwd` could obey: in
-  each lock root and in every directory from a lock root down to `cwd`. Reads
-  files.
+  each lock root and in every directory from a lock root down to `cwd`, and the
+  personal settings of the checkouts `beside/1` them. Reads files.
   """
   @spec fingerprint([String.t()], String.t()) :: fingerprint()
   def fingerprint(lock_roots, cwd) when is_list(lock_roots) and is_binary(cwd) do
     (lock_roots ++ cwd_chain(lock_roots, cwd))
     |> Enum.uniq()
     |> Map.new(fn dir -> {dir, dir_fingerprint(dir)} end)
+    |> Map.merge(Map.new(beside(lock_roots), &{&1, personal(&1)}))
+  end
+
+  @doc """
+  The main checkouts whose personal settings Claude Code reads in `roots`: those of
+  the linked worktrees among them. One inside `roots` is watched whole there and is
+  none of these. Reads git's own files.
+  """
+  @spec beside([String.t()]) :: [String.t()]
+  def beside(roots) when is_list(roots) do
+    for root <- roots,
+        main = Folders.main_checkout(root),
+        not Enum.any?(roots, &inside?(main, &1)),
+        uniq: true,
+        do: main
+  end
+
+  @doc """
+  The files of the main checkout `dir` as a linked worktree watches them. A link is
+  followed and a file too large to read counts by its size, as for a run, so none
+  keeps a worktree from starting that the CLI itself would let start. Reads one file.
+  """
+  @spec personal(String.t()) :: files()
+  def personal(dir) when is_binary(dir) do
+    case entry(Path.join(dir, @personal)) do
+      nil -> %{@only => @personal}
+      entry -> %{@only => @personal, @personal => entry}
+    end
+  end
+
+  @doc """
+  `files` of a directory as who has `seen` of it watches them: the personal settings
+  alone where that is all they saw, else all of `files`. Pure.
+  """
+  @spec as_seen(files(), files()) :: files()
+  def as_seen(files, %{@only => _}) when is_map(files),
+    do: files |> Map.take([@personal]) |> Map.put(@only, @personal)
+
+  def as_seen(files, seen) when is_map(files) and is_map(seen), do: files
+
+  @doc "`files` of a directory with the personal settings that `now` has, and no others. Pure."
+  @spec with_personal(map(), map()) :: map()
+  def with_personal(files, now) when is_map(files) and is_map(now),
+    do: files |> Map.delete(@personal) |> Map.merge(Map.take(now, [@personal]))
+
+  @doc """
+  How the owner is told of file `name` of `dir`, whose place is `root`: by its path
+  in it. The one file watched outside it is the main checkout's, whose own path is
+  not told. Pure.
+  """
+  @spec told(String.t(), String.t(), String.t()) :: String.t()
+  def told(root, dir, name) when is_binary(root) and is_binary(dir) and is_binary(name) do
+    if inside?(dir, root),
+      do: Path.relative_to(Path.join(dir, name), root),
+      else: name <> " (main checkout)"
+  end
+
+  @doc "Whether `dir` is `root` or in it. Pure."
+  @spec inside?(String.t(), String.t()) :: boolean()
+  def inside?(dir, root) when is_binary(dir) and is_binary(root),
+    do: dir == root or under?(dir, root)
+
+  @doc """
+  A settings review must bind whole, readable files inside the approved checkout.
+  A size marker or a partial tree cannot identify the changes being accepted. A
+  linked worktree's main checkout is with them (`beside/1`).
+  """
+  @spec project(String.t(), String.t() | [String.t()]) :: {:ok, fingerprint()} | {:error, atom()}
+  def project(root, cwd) when is_binary(root) and is_binary(cwd) do
+    case cwd_chain([root], cwd) do
+      [^root | _] = dirs -> project(root, dirs ++ beside([root]))
+      _ -> {:error, :config_unverifiable}
+    end
+  end
+
+  def project(root, dirs) when is_binary(root) and is_list(dirs) and length(dirs) <= 128 do
+    beside = beside([root])
+
+    Enum.reduce_while(dirs, {:ok, %{}}, fn dir, {:ok, acc} ->
+      case project_dir(root, beside, dir) do
+        {:ok, files} -> {:cont, {:ok, Map.put(acc, dir, files)}}
+        {:error, :config_too_large} -> {:halt, {:error, :config_too_large}}
+        _ -> {:halt, {:error, :config_unverifiable}}
+      end
+    end)
+  end
+
+  def project(_, _), do: {:error, :config_too_large}
+
+  defp project_dir(root, beside, dir) do
+    if dir in beside do
+      {:ok, personal(dir)}
+    else
+      with true <- inside?(dir, root),
+           {:ok, ^dir} <- PathPolicy.resolve_links(dir),
+           do: project_files(root, dir)
+    end
+  end
+
+  defp project_files(root, dir) do
+    Enum.reduce_while(entries(dir), {:ok, %{}}, fn
+      :limit, _ -> {:halt, {:error, :config_too_large}}
+      :unreadable, _ -> {:halt, {:error, :config_unverifiable}}
+      name, {:ok, acc} -> project_file(name, acc, root, dir)
+    end)
+  end
+
+  defp project_file(name, acc, root, dir) do
+    with true <- String.valid?(name),
+         {:ok, path} <- PathPolicy.resolve_links(Path.join(dir, name)),
+         true <- under?(path, root) do
+      case entry(path) do
+        nil -> {:cont, {:ok, acc}}
+        "sha256:" <> _ = digest -> {:cont, {:ok, Map.put(acc, name, digest)}}
+        "oversize" <> _ -> {:halt, {:error, :config_too_large}}
+        _ -> {:halt, {:error, :config_unverifiable}}
+      end
+    else
+      _ -> {:halt, {:error, :config_unverifiable}}
+    end
+  end
+
+  @doc """
+  What Claude Code saves for an "Always allow" whose own permission `update`
+  adds the one rule `match` to a watched file in one of `dirs`: the directory,
+  and the file as it is and as it is with that rule added. `:none` for an update
+  that saves no one rule in a watched file (this session, the user's own
+  settings, another vendor's); an error when the file is not settings a rule can
+  be added to. Reads one file.
+  """
+  @spec saved_rule(map(), String.t(), rule_dirs()) ::
+          {:ok, String.t(), saved_rule()} | :none | {:error, atom()}
+  def saved_rule(
+        %{
+          "type" => "addRules",
+          "behavior" => "allow",
+          "destination" => destination,
+          "rules" => [%{"toolName" => tool, "ruleContent" => content}]
+        },
+        match,
+        %{personal: _, shared: _} = dirs
+      )
+      when is_map_key(@rule_files, destination) and is_binary(tool) and is_binary(content) and
+             is_binary(match) do
+    {whose, file} = Map.fetch!(@rule_files, destination)
+    dir = Map.fetch!(dirs, whose)
+
+    with :ok <- check(tool <> "(" <> content <> ")" == match, :rule_mismatch),
+         {:ok, held, before} <- settings(Path.join(dir, file)),
+         {:ok, now} <- object(held),
+         {:ok, allowed} <- allowed(now) do
+      holds = settings_digest(now, [written(tool, content) | allowed])
+      {:ok, dir, %{file: file, before: before, holds: holds}}
+    end
+  end
+
+  def saved_rule(update, match, %{personal: _, shared: _})
+      when is_map(update) and is_binary(match),
+      do: :none
+
+  # A rule as Claude Code writes it: the marks it reads a rule by are escaped.
+  defp written(tool, content),
+    do: tool <> "(" <> String.replace(content, ["\\", "(", ")"], &("\\" <> &1)) <> ")"
+
+  @doc """
+  Whether what `dir` holds `now` differs from what it held `before` (both one
+  directory's files of a fingerprint) by exactly the rule `saved` names: only
+  its one file changed, from what it was when the rule was allowed, and that
+  file now holds those settings with the rule added to `permissions.allow`,
+  every other key and value as it was. A file that was absent holds that rule
+  alone. Reads that one file.
+  """
+  @spec rule_saved?(String.t(), files(), files(), saved_rule()) :: boolean()
+  def rule_saved?(dir, before, now, %{file: file, before: was, holds: holds})
+      when is_binary(dir) and is_map(before) and is_map(now) and is_binary(holds) do
+    with true <- before[file] == was and Map.delete(before, file) == Map.delete(now, file),
+         {:ok, bytes, digest} <- settings(Path.join(dir, file)),
+         true <- digest == now[file],
+         {:ok, %{} = content} <- object(bytes),
+         {:ok, allowed} <- allowed(content) do
+      settings_digest(content, allowed) == holds
+    else
+      _ -> false
+    end
+  end
+
+  defp check(true, _why), do: :ok
+  defp check(false, why), do: {:error, why}
+
+  # A watched settings file's bytes and the entry its fingerprint gives
+  # them, or `:absent` with none. Only a regular file is ever opened.
+  defp settings(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size <= @file_max_bytes ->
+        bounded(path)
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        {:ok, :absent, nil}
+
+      _ ->
+        {:error, :config_unverifiable}
+    end
+  end
+
+  defp bounded(path) do
+    case File.open(path, [:read, :binary], &IO.binread(&1, @file_max_bytes + 1)) do
+      {:ok, bytes} when is_binary(bytes) and byte_size(bytes) <= @file_max_bytes ->
+        {:ok, bytes, hash(bytes)}
+
+      {:ok, :eof} ->
+        {:ok, "", hash("")}
+
+      _ ->
+        {:error, :config_unverifiable}
+    end
+  end
+
+  defp object(:absent), do: {:ok, :absent}
+
+  defp object(bytes) do
+    case Jason.decode(bytes) do
+      {:ok, %{} = object} -> {:ok, object}
+      _ -> {:error, :invalid_settings}
+    end
+  end
+
+  # A file that was absent allows nothing yet.
+  defp allowed(:absent), do: {:ok, []}
+
+  defp allowed(settings) do
+    with %{} = permissions <- Map.get(settings, "permissions", %{}),
+         allow when is_list(allow) <- Map.get(permissions, "allow", []) do
+      {:ok, allow}
+    else
+      _ -> {:error, :invalid_settings}
+    end
+  end
+
+  # The settings with `allow` as their rules, in no order, since Claude Code may
+  # put a rule anywhere. Every other key and value counts as it is.
+  defp settings_digest(:absent, allow), do: settings_digest(%{}, allow)
+
+  defp settings_digest(settings, allow) do
+    permissions = settings |> Map.get("permissions", %{}) |> Map.put("allow", Enum.uniq(allow))
+    sorted = Map.update!(permissions, "allow", &Enum.sort/1)
+
+    settings
+    |> Map.put("permissions", sorted)
+    |> :erlang.term_to_binary([:deterministic])
+    |> hash()
   end
 
   @doc """
@@ -109,10 +402,15 @@ defmodule FermixCore.Harness.VendorConfig do
     |> Map.new()
   end
 
-  @doc "Whether any changed file lies under one of `roots`. Pure."
+  @doc """
+  Whether any changed file is one a run in `roots` could obey: it lies under one of
+  them, or is the personal settings of a checkout `beside/1` them. Reads git's own
+  files.
+  """
   @spec touches?(changes(), [String.t()]) :: boolean()
   def touches?(changes, roots) when is_map(changes) and is_list(roots) do
-    Enum.any?(paths(changes), fn path -> Enum.any?(roots, &under?(path, &1)) end)
+    places = roots ++ Enum.map(beside(roots), &Path.join(&1, @personal))
+    Enum.any?(paths(changes), fn path -> Enum.any?(places, &inside?(path, &1)) end)
   end
 
   @doc """
@@ -121,7 +419,7 @@ defmodule FermixCore.Harness.VendorConfig do
   """
   @spec note(map()) :: String.t()
   def note(%{vendor_config_changes: changes}) when is_map(changes) and map_size(changes) > 0 do
-    "This run changed coding-agent config that runs on its own when a coding agent " <>
+    "This run changed coding-harness config that runs on its own when a coding harness " <>
       "starts: #{Enum.map_join(shown(changes), ", ", &label/1)}. The next coding run there " <>
       "waits for the owner to acknowledge it once, unless it is reverted or committed first."
   end
@@ -136,8 +434,8 @@ defmodule FermixCore.Harness.VendorConfig do
   """
   @spec guidance(unresolved()) :: String.t()
   def guidance(%{run_id: run_id, changes: changes}) when is_binary(run_id) and is_map(changes) do
-    "Coding run #{run_id} changed coding-agent config that runs on its own when a " <>
-      "coding agent starts: #{Enum.map_join(shown(changes), ", ", &label/1)}. No coding " <>
+    "Coding run #{run_id} changed coding-harness config that runs on its own when a " <>
+      "coding harness starts: #{Enum.map_join(shown(changes), ", ", &label/1)}. No coding " <>
       "run starts there until the owner clears it: ask Fermix in a chat to start the " <>
       "coding run there and confirm the change when asked, or revert or commit the change."
   end
@@ -151,7 +449,7 @@ defmodule FermixCore.Harness.VendorConfig do
   def acknowledgment_prompt(%{run_id: run_id, changes: changes})
       when is_binary(run_id) and is_map(changes) do
     """
-    Coding run #{run_id} changed config that coding agents run on their own when they start here:
+    Coding run #{run_id} changed config that coding harnesses run on their own when they start here:
 
     #{Enum.map_join(shown(changes), "\n", &prompt_line/1)}
 
@@ -215,8 +513,15 @@ defmodule FermixCore.Harness.VendorConfig do
     |> Enum.filter(fn dir -> Enum.any?(lock_roots, &(dir == &1 or under?(dir, &1))) end)
   end
 
+  @doc "The fingerprint of one directory. Reads files."
+  @spec files(String.t()) :: files()
+  def files(dir) when is_binary(dir), do: dir_fingerprint(dir)
+
+  defp entries(dir), do: @files ++ Enum.flat_map(@trees, &tree_files(dir, &1))
+
   defp dir_fingerprint(dir) do
-    (@files ++ Enum.flat_map(@trees, &tree_files(dir, &1)))
+    entries(dir)
+    |> Enum.filter(&is_binary/1)
     |> Enum.map(fn rel -> {rel, entry(Path.join(dir, rel))} end)
     |> Enum.reject(fn {_rel, entry} -> is_nil(entry) end)
     |> Map.new()
@@ -227,7 +532,10 @@ defmodule FermixCore.Harness.VendorConfig do
   defp tree_files(root, tree), do: walk(root, [{tree, 0}], [], 0)
 
   defp walk(_root, [], files, _visits), do: Enum.reverse(files)
-  defp walk(_root, _queue, files, visits) when visits >= @tree_max_visits, do: Enum.reverse(files)
+  defp walk(_root, _queue, files, visits) when visits >= @tree_max_visits, do: [:limit | files]
+
+  defp walk(root, [{issue, _} | queue], files, visits) when is_atom(issue),
+    do: walk(root, queue, [issue | files], visits + 1)
 
   defp walk(root, [{rel, depth} | queue], files, visits) do
     case File.lstat(Path.join(root, rel)) do
@@ -237,23 +545,31 @@ defmodule FermixCore.Harness.VendorConfig do
       {:ok, _file_or_link} ->
         walk(root, queue, [rel | files], visits + 1)
 
-      {:error, _absent} ->
-        walk(root, queue, files, visits)
+      {:error, :enoent} ->
+        walk(root, queue, files, visits + 1)
+
+      {:error, _reason} ->
+        walk(root, queue, [:unreadable | files], visits + 1)
     end
   end
 
-  defp children(_root, _rel, depth) when depth >= @tree_max_depth, do: []
+  defp children(_root, _rel, depth) when depth >= @tree_max_depth, do: [{:limit, depth}]
 
   defp children(root, rel, depth) do
     case File.ls(Path.join(root, rel)) do
       {:ok, names} -> names |> Enum.sort() |> Enum.map(&{Path.join(rel, &1), depth + 1})
-      {:error, _unreadable} -> []
+      {:error, _unreadable} -> [{:unreadable, depth}]
     end
   end
 
-  # Only a regular file is ever opened, so a FIFO planted in place of a settings
-  # file cannot block admission.
-  defp entry(path) do
+  @doc """
+  What a fingerprint says of the file at `path`: a digest of its content, a
+  marker for anything but a readable regular file, nil for none. Only a regular
+  file is ever opened, so a FIFO planted in place of a settings file cannot block
+  admission.
+  """
+  @spec entry(Path.t()) :: String.t() | nil
+  def entry(path) when is_binary(path) do
     case File.stat(path) do
       {:ok, %File.Stat{type: :regular, size: size}} when size > @file_max_bytes ->
         "oversize:#{size}"
@@ -288,7 +604,7 @@ defmodule FermixCore.Harness.VendorConfig do
   # --- Changes ------------------------------------------------------------
 
   defp changed_files(dir, before) do
-    now = dir_fingerprint(dir)
+    now = dir |> dir_fingerprint() |> as_seen(before)
 
     (Map.keys(before) ++ Map.keys(now))
     |> Enum.uniq()

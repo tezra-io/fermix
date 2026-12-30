@@ -57,7 +57,6 @@ defmodule FermixCore.Management.PhoneCallsTest do
   @password "invented-trunk-password"
   @openai_key "sk-invented-openai-key"
   @xai_key "xai-invented-voice-key"
-  @apps [:fermix_core, :fermix_channels]
   # What a test host cannot settle for readiness: this engine runs as the
   # primary, durable memory is on, and the backend a call's turns run on is
   # wired (the test build configures none). Everything else is read as it is.
@@ -125,9 +124,10 @@ defmodule FermixCore.Management.PhoneCallsTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     FermixTestSupport.NamedTest.register!(@sink)
-    envs = for app <- @apps, do: {app, Application.get_all_env(app)}
     fermix_home = System.get_env("FERMIX_HOME")
     home = SafeRm.make_tmp_dir!("management_phone_calls")
     unique = System.unique_integer([:positive])
@@ -146,7 +146,6 @@ defmodule FermixCore.Management.PhoneCallsTest do
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path}, id: repo)
 
     on_exit(fn ->
-      Enum.each(envs, fn {app, env} -> restore_all(app, env) end)
       SecretWriterStub.reset()
 
       case fermix_home do
@@ -1696,13 +1695,5 @@ defmodule FermixCore.Management.PhoneCallsTest do
      RealtimeConfig.normalize(Application.get_env(:fermix_core, :realtime)),
      providers[:openai][:api_key], providers[:xai][:api_key],
      SecretWriterStub.get(:openai_api_key), SecretWriterStub.get(:xai_api_key)}
-  end
-
-  defp restore_all(app, env) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(env, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- env, do: Application.put_env(app, key, value)
   end
 end

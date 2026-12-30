@@ -4,9 +4,14 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   Two prompts belong to a Live call and they are deliberately different
   documents. The FRONTEND prompt is `LIVE.md` — the owner-editable, versioned
-  bootstrap resource — plus a compact list of the backend's capability
-  categories, so the voice model knows what Fermix can be asked to do without
-  ever seeing a tool schema. The BACKEND addendum (`backend_addendum/1`) rides
+  bootstrap resource: the voice's persona and its backchannel and interruption
+  policies — plus the delegation policy generated here: a compact list of the
+  backend's capability categories, so the voice model knows what Fermix can be
+  asked to do without ever seeing a tool schema, and when to hand work to it,
+  in the words the call's model takes (`Config.delegation_wording/1`). That
+  policy is engine-owned because both halves of it are the call's own: its
+  tools, and its model's handoff wording, which an owner's copy of `LIVE.md`
+  could not follow. The BACKEND addendum (`backend_addendum/1`) rides
   along on Live-origin Core turns only; it never mutates the shared prompt
   that text conversations use.
 
@@ -71,6 +76,29 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   @backend_heading "Backend tools:"
 
+  # A Live voice's delegation policy, in the structure of OpenAI's *Prompting
+  # GPT-Live*: its backend tools, when to hand work to Fermix and when not to,
+  # and the guide's two closing lines. GPT-Live 1 hands off by generating its
+  # marker, so the guide's labels name the marker for it.
+  @delegation_heading "Delegation policy:"
+
+  @delegate_when [
+    "The request needs a backend tool, current information, the owner's own files, " <>
+      "messages, schedule or computer, or careful reasoning.",
+    "The owner asks you to do something, or changes, confirms or cancels work you " <>
+      "already handed off."
+  ]
+
+  @answer_yourself_when [
+    "You can answer from the conversation or a still-current result.",
+    "You need a brief clarification to understand the request."
+  ]
+
+  @delegation_labels %{
+    plain: {"Delegate to the backend", "Do not delegate"},
+    spawn_thinking: {"Generate <|SpawnThinking|>", "Do not generate <|SpawnThinking|>"}
+  }
+
   # M56 §4.5, §4.6: told, after the capability names, only to a call whose
   # results can be shown in the chat, and whose tasks outlive it.
   @shown_in_chat "Fermix puts a result that is too long to say, or cannot be said (a link, " <>
@@ -102,23 +130,40 @@ defmodule FermixCore.Realtime.LivePrompt do
   credentials, and do not instruct the voice model to promise unverified success.
   """
 
-  # M87 Phase 2: the one rule a task-engine voice gains the first time a
-  # phone's camera turns on in its call. It sees nothing (M41's screen-share
-  # rule says the same of a screen), so it hands off whatever is about the
-  # picture, and the task reads the camera's newest frame.
-  @camera_rule "The owner can now show things with their phone's camera. You cannot see the " <>
-                 "picture: never say or imply that you can see anything. Hand off anything " <>
-                 "about what the camera shows, and your Fermix agent reads the newest picture."
+  # M87 Phase 2 and M117: the one rule a task-engine voice gains the first
+  # time its call shows something, a camera (the phone's or the Mac's) or the
+  # Mac's shared screen. Said once, so it covers both. It sees nothing (M41's
+  # screen-share rule says the same of the Realtime engine's screen), so it
+  # hands off whatever is about the picture, and the task reads the newest.
+  @sharing_rule "The owner can now show things with a camera or a shared screen. You cannot " <>
+                  "see the picture: never say or imply that you can see anything. Hand off " <>
+                  "anything about what the camera or screen shows, and your Fermix agent " <>
+                  "reads the newest picture."
+
+  # M117 Stage 3: a voice that sees (GPT-Live 1.2 on the WebRTC connection)
+  # is told of each change to what the call shows instead, in the words of
+  # OpenAI's video guide (*Keep the conversation in sync*), silently. A voice
+  # told only not to announce a change still described the picture unasked,
+  # so it is told to speak of it only when asked; and, as *Prompting GPT-Live*
+  # tells a voice that missed a line, to ask to see what it cannot make out
+  # rather than guess.
+  @sharing_on_note "with you now. Use new frames to describe the current view only when the " <>
+                     "owner asks; never mention it unprompted. If you can't make out what they " <>
+                     "ask about, ask to see it more clearly. Hand off anything to be done with " <>
+                     "what it shows; your Fermix agent gets the newest picture. Don't announce " <>
+                     "this change."
+  @sharing_off_note "Treat earlier images as history. If asked what's visible now, say you " <>
+                      "have no live view. Don't announce this change."
 
   # M96 §5.4: told only to a call that ends on the owner's goodbye.
   @goodbye_rule "When the owner says goodbye, say a short goodbye back and ask nothing more: " <>
                   "the call ends once you've said it."
 
-  # M87 Phase 2: what a task is told when the phone's camera is on and no
-  # fresh frame came with it, so its reply says so rather than guessing.
-  @no_picture_note "The owner's phone camera is on, but there is no current picture of " <>
-                     "what it shows. Say you cannot see it right now, and do not guess " <>
-                     "what it shows."
+  # M87 Phase 2 and M117: what a task is told when a camera or a screen share
+  # is on and no fresh still came with it, so its reply says so rather than
+  # guessing.
+  @no_picture_note "is on, but there is no current picture of what it shows. Say you " <>
+                     "cannot see it right now, and do not guess what it shows."
 
   @addendum_media """
   A picture or file you send with send_attachment or generate_image appears in
@@ -163,6 +208,12 @@ defmodule FermixCore.Realtime.LivePrompt do
   USER.md, and the omission is logged. Nothing else is cut, so a `live_md`
   that alone passes the bound is sent whole.
 
+  `opts[:delegation]` is a Live call's `Config.delegation_wording/1`
+  (`:plain` or `:spawn_thinking`): the tool categories then open its
+  delegation policy, which says in those words when to hand work to Fermix.
+  Without it the categories stand alone under their heading, as the Grok
+  voice reads them beside `GROK.md`'s own rules for `fermix_task`.
+
   `opts[:ends_on_goodbye]` (default `false`) adds `goodbye_rule/0` last: a
   call whose client hears the call end on a goodbye (M96 §5.4, §6.3).
   """
@@ -190,7 +241,7 @@ defmodule FermixCore.Realtime.LivePrompt do
       )
 
     tools = [
-      @backend_heading <> "\n" <> capability_lines(capabilities),
+      tools_block(capabilities, Keyword.get(opts, :delegation)),
       shown_in_chat(conversation),
       goodbye_line(Keyword.get(opts, :ends_on_goodbye, false))
     ]
@@ -289,12 +340,29 @@ defmodule FermixCore.Realtime.LivePrompt do
       ])
 
   @doc """
-  The rule a task-engine voice is told the first time a phone's camera turns
-  on in its call (M87 Phase 2): it cannot see, and hands off anything about
-  the picture.
+  The rule a task-engine voice is told the first time its call shows
+  something, a camera or a shared screen (M87 Phase 2, M117): it cannot see,
+  and hands off anything about the picture.
   """
-  @spec camera_rule() :: String.t()
-  def camera_rule, do: @camera_rule
+  @spec sharing_rule() :: String.t()
+  def sharing_rule, do: @sharing_rule
+
+  @doc """
+  What a voice that sees is told as its call starts showing `source`, a
+  camera or the shared screen (M117 Stage 3): to speak of the current view
+  only when asked, and to hand off what is to be done with it.
+  """
+  @spec sharing_on_note(:camera | :screen) :: String.t()
+  def sharing_on_note(source) when source in [:camera, :screen],
+    do: "The owner is sharing their #{source} " <> @sharing_on_note
+
+  @doc """
+  What a voice that sees is told as its call stops showing `source`
+  (M117 Stage 3): earlier pictures are history, and it has no live view.
+  """
+  @spec sharing_off_note(:camera | :screen) :: String.t()
+  def sharing_off_note(source) when source in [:camera, :screen],
+    do: "The owner stopped sharing their #{source}. " <> @sharing_off_note
 
   @doc """
   What a task-engine voice is told when its call is ready (M96 §4): the owner
@@ -323,10 +391,12 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   @doc """
   What a task-engine call's hand-off is told, beside `backend_addendum/1`, when
-  the phone's camera is on and the task carries no fresh frame (M87 Phase 2).
+  a camera or a screen share is on and the task carries no fresh still (M87
+  Phase 2, M117).
   """
-  @spec no_picture_note() :: String.t()
-  def no_picture_note, do: @no_picture_note
+  @spec no_picture_note(:camera | :screen) :: String.t()
+  def no_picture_note(:camera), do: "The owner's camera " <> @no_picture_note
+  def no_picture_note(:screen), do: "The owner's screen share " <> @no_picture_note
 
   @doc """
   The capabilities a Live call in `conversation` (`"chat"` or `"private"`)
@@ -414,6 +484,26 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   defp separator_bytes([]), do: 0
   defp separator_bytes(_kept), do: 1
+
+  # The Grok voice reads the tool categories alone; a Live voice reads them as
+  # the opening of its delegation policy, in its model's labels.
+  defp tools_block(capabilities, nil),
+    do: @backend_heading <> "\n" <> capability_lines(capabilities)
+
+  defp tools_block(capabilities, wording) do
+    {delegate, do_not} = Map.fetch!(@delegation_labels, wording)
+
+    join([
+      @delegation_heading <> "\n" <> tools_block(capabilities, nil),
+      delegate <> " when:\n" <> bullets(@delegate_when),
+      do_not <> " when:\n" <> bullets(@answer_yourself_when),
+      delegate <>
+        " before giving an answer that depends on backend work.\n" <>
+        "Do not guess the result while waiting."
+    ])
+  end
+
+  defp bullets(lines), do: Enum.map_join(lines, "\n", &("- " <> &1))
 
   # A private call shows nothing in the chat (M56 §5), so it is told nothing.
   defp shown_in_chat("chat"), do: @shown_in_chat

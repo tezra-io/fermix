@@ -14,7 +14,7 @@ defmodule FermixCore.Jobs.CueSurfaceTest do
   @notes ~w(memory_store memory_recall memory_forget)
   @never ~w(web_search web_fetch shell browser send_attachment file_write file_edit git_write
             schedule_job update_job run_job_now subagents skill_run tool_search tool_describe
-            tool_call recall_activity voice_call_context memory_sources_list list_jobs
+            tool_call coding_brief recall_activity voice_call_context memory_sources_list list_jobs
             get_job_run list_job_runs codex_run claude_code_run computer_use)
 
   @notes_off %{task_notes?: false}

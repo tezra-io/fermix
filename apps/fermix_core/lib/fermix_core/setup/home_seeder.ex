@@ -1,6 +1,6 @@
 defmodule FermixCore.Setup.HomeSeeder do
   @moduledoc """
-  Seeds a home that has no `config.toml` yet, on the daemon's first boot.
+  Seeds a new home (`Setup.ConfigStore.new_home?/1`), on the daemon's first boot.
 
   Until this ran, a first boot created the home's folders and nothing else: the
   config file and the prompt files (`IDENTITY.md`, `USER.md`, `SOUL.md` and
@@ -23,8 +23,8 @@ defmodule FermixCore.Setup.HomeSeeder do
   listed after `Prompt.TemplateReconciler`, because the prompt seed needs the
   resource registry and the memory repo, and before `Setup.RestartState` and
   `Setup.BootReport`, so both baselines and the boot report see the seeded
-  file rather than a change made behind their backs. A home whose config
-  exists is left alone: this runs once, and never reconciles a chosen value
+  file rather than a change made behind their backs. A home whose settings were
+  saved before is left alone: this runs once, and never reconciles a chosen value
   against the machine on a later boot. A failure is logged and never takes the
   tree down: a daemon on placeholders beats no daemon.
   """
@@ -69,10 +69,14 @@ defmodule FermixCore.Setup.HomeSeeder do
     )
   end
 
-  @doc "Seeds the home when it carries no config, and reports what happened."
+  @doc "Seeds the home when it is new, and reports what happened."
   @spec run() :: outcome()
   def run do
-    if File.exists?(ConfigStore.path()), do: :existing, else: seed()
+    case ConfigStore.new_home?(ConfigStore.fermix_home()) do
+      {:ok, true} -> seed()
+      {:ok, false} -> :existing
+      {:error, reason} -> not_seeded(reason)
+    end
   end
 
   defp seed do
@@ -88,13 +92,17 @@ defmodule FermixCore.Setup.HomeSeeder do
         {:seeded, answers}
 
       {:error, reason} ->
-        Logger.error(
-          "home seed failed on first boot: #{inspect(reason)}; " <>
-            "the daemon runs on placeholders until a setup save lands"
-        )
-
-        {:error, reason}
+        not_seeded(reason)
     end
+  end
+
+  defp not_seeded(reason) do
+    Logger.error(
+      "home seed failed on first boot: #{inspect(reason)}; " <>
+        "the daemon runs on placeholders until a setup save lands"
+    )
+
+    {:error, reason}
   end
 
   defp machine_answers do

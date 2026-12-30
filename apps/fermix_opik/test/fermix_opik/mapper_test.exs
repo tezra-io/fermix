@@ -261,7 +261,7 @@ defmodule FermixOpik.MapperTest do
     # The shape `Realtime.SessionServer.tokens_from_usage/1` has always emitted.
     # The allowlist here used to drop `:cached` silently, so every realtime span
     # in the live instance carries only the three generic keys — and the split
-    # the session's own cost ceiling turns on was unrecoverable after the fact.
+    # a call's cost turns on was unrecoverable after the fact.
     metadata = %{
       provider: :openai,
       model: "gpt-realtime",
@@ -1062,6 +1062,7 @@ defmodule FermixOpik.MapperTest do
             device_id: "dev-1",
             model: "gpt-live-1",
             voice: "marin",
+            connection: "webrtc",
             provider_session_id: "sess_live_abc",
             delegation_id: "dlg_1",
             revision: 2,
@@ -1086,6 +1087,8 @@ defmodule FermixOpik.MapperTest do
       assert span.metadata.status == "completed"
       assert span.metadata.provider_session_id == "sess_live_abc"
       assert span.metadata.model == "gpt-live-1"
+      # M117 Stage 3: which connection a GPT Live call opened.
+      assert span.metadata.connection == "webrtc"
 
       # The delegation's elapsed time is the span's own extent, not a dropped
       # measurement: a point span would erase how long the backend turn took.
@@ -1360,6 +1363,120 @@ defmodule FermixOpik.MapperTest do
         )
 
       assert span.metadata == %{iteration: 1, round: 1, outcome: "recovered"}
+    end
+  end
+
+  describe "conversation_compaction_span/3" do
+    test "builds a general span over the pass's summary call, carrying what it did" do
+      metadata = %{
+        session_id: "main-7",
+        conversation_key: {"telegram", "40417", :root},
+        channel: "telegram",
+        chat_id: "40417",
+        phase: :post_delivery,
+        agent: "main",
+        trigger: :auto,
+        provider: :anthropic,
+        model: "claude-sonnet-4-6",
+        pass: 2,
+        max_passes: 4,
+        more?: false
+      }
+
+      measurements = %{before_tokens: 61_250, after_tokens: 9_830, duration_us: 1_450_000}
+
+      span =
+        Mapper.conversation_compaction_span(metadata, measurements,
+          trace_id: "trace-1",
+          project_name: "fermix",
+          ended: @ended
+        )
+
+      assert span.name == "conversation_compaction"
+      assert span.type == "general"
+      assert span.trace_id == "trace-1"
+      # The one span of a trace of its own: it has no parent.
+      refute Map.has_key?(span, :parent_span_id)
+      assert span.project_name == "fermix"
+      assert span.start_time == "2026-06-02T12:00:01.750Z"
+      assert span.end_time == "2026-06-02T12:00:03.200Z"
+
+      # Neither the conversation key nor its channel and chat ride the span.
+      assert span.metadata == %{
+               phase: "post_delivery",
+               trigger: "auto",
+               pass: 2,
+               max_passes: 4,
+               more: false,
+               before_tokens: 61_250,
+               after_tokens: 9_830,
+               duration_us: 1_450_000,
+               provider: "anthropic",
+               model: "claude-sonnet-4-6"
+             }
+
+      # The span has random ids, which can hold the same digits.
+      refute inspect(span) =~ ~r/\b40417\b/
+    end
+
+    test "a /compact pass names its trigger, and no phase or route" do
+      span =
+        Mapper.conversation_compaction_span(
+          %{trigger: :forced, pass: 1, max_passes: 4, more?: true, agent: "main"},
+          %{before_tokens: 80_000, after_tokens: 52_000, duration_us: 900},
+          trace_id: "t",
+          project_name: "fermix",
+          ended: @ended
+        )
+
+      refute Map.has_key?(span, :parent_span_id)
+
+      assert span.metadata == %{
+               trigger: "forced",
+               pass: 1,
+               max_passes: 4,
+               more: true,
+               before_tokens: 80_000,
+               after_tokens: 52_000,
+               duration_us: 900
+             }
+    end
+  end
+
+  describe "conversation_compaction_skipped_span/3" do
+    test "builds a general point span naming why the pass committed nothing" do
+      span =
+        Mapper.conversation_compaction_skipped_span(
+          %{session_id: "main-7", phase: :preflight, agent: "main", reason: :stale_history},
+          %{count: 1},
+          trace_id: "trace-1",
+          project_name: "fermix",
+          ended: @ended
+        )
+
+      assert span.name == "conversation_compaction_skipped"
+      assert span.type == "general"
+      refute Map.has_key?(span, :parent_span_id)
+      assert span.start_time == "2026-06-02T12:00:03.200Z"
+      assert span.end_time == span.start_time
+      assert span.metadata == %{phase: "preflight", reason: "stale_history"}
+    end
+
+    test "a provider's reason is told as the term it is" do
+      span =
+        Mapper.conversation_compaction_skipped_span(
+          %{
+            phase: :post_delivery,
+            reason: {:http_error, 529},
+            conversation_key: {"telegram", "40417", :root}
+          },
+          %{count: 1},
+          trace_id: "t",
+          project_name: "fermix",
+          ended: @ended
+        )
+
+      assert span.metadata == %{phase: "post_delivery", reason: "{:http_error, 529}"}
     end
   end
 end

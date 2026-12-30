@@ -187,8 +187,6 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
   defp answered!(ctx, call) do
     assert_receive {:voice_socket, socket}, @arrival_ms
     got!("session.update")
-    got!("conversation.item.create")
-    got!("conversation.item.create")
     attaching!()
     session = session!(ctx, call)
     FakeSipHelper.say!(ctx.helper, [~s({"event":"ringing"}), ~s({"event":"answered"})])
@@ -345,6 +343,33 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
     assert row.carrier_call_id == "invented-call-id-1"
   end
 
+  # xAI documents a session's instructions and a reply's own, and no `system`
+  # conversation item: the worker's brief and how the call opens end the
+  # session's instructions, and its opening, on a line nobody spoke on, is the
+  # instructions of the one reply that says it, after the session's own.
+  test "the brief rides in the session's instructions and the opening in its reply's, never an item",
+       ctx do
+    call = start!(ctx, voice!())
+    assert_receive {:voice_socket, _socket}, @arrival_ms
+    %{"session" => %{"instructions" => instructions}} = got!("session.update")
+    assert instructions =~ ~s(\nObjective: "Ask for a table for two on Saturday at 19:30."\n)
+    assert instructions =~ ~r/\n\nHow the call opens: [^\n]+\z/
+    attaching!()
+    FakeSipHelper.say!(ctx.helper, [~s({"event":"ringing"}), ~s({"event":"answered"})])
+    assert_receive {:scheduled, {:phone_call_timer, :opening, _token} = opening, _ms}, @arrival_ms
+
+    # Nobody spoke within the opening's wait.
+    send(call.pid, opening)
+    %{"response" => %{"instructions" => said}} = got!("response.create")
+    assert said == instructions <> "\n\n" <> :sys.get_state(call.pid).opening
+    refute_received {:voice_got, %{"type" => "conversation.item.create"}}
+
+    # The voice it asked to speak has had its time: the deadline hangs up at once.
+    Fakes.advance_clock!(ctx.clock, call.pid, Limits.speech_quiet_ms())
+    fire!(call, :deadline)
+    assert ended!(call).failure_reason == "call_deadline_reached"
+  end
+
   # The called party opens the call and speaks for longer than the opening's
   # wait. xAI transcribes them only once they stop, but the bridge reports
   # their speech start, so the worker hears them from it: the voice's own
@@ -353,8 +378,6 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
     call = start!(ctx, voice!())
     assert_receive {:voice_socket, socket}, @arrival_ms
     got!("session.update")
-    got!("conversation.item.create")
-    got!("conversation.item.create")
     attaching!()
     FakeSipHelper.say!(ctx.helper, [~s({"event":"ringing"}), ~s({"event":"answered"})])
     assert_receive {:scheduled, {:phone_call_timer, :silence, _token}, _ms}, @arrival_ms
@@ -638,6 +661,8 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
             destination: "2125550101",
             caller_number: "+0",
             instructions: " ",
+            # A Grok call's brief rides in its instructions: no item carries a context.
+            context: ["Call brief. Objective: \"Ask about a table.\""],
             sip_password: String.duplicate("p", 4_097)
           ] do
         assert {:error, {:not_sent, {:invalid, ^field}}} =

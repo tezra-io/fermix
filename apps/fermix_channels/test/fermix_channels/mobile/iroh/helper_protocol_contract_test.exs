@@ -19,7 +19,7 @@ defmodule FermixChannels.Mobile.Iroh.HelperProtocolContractTest do
   end
 
   test "every event fixture is one line, newline-terminated, and decodes" do
-    assert {:ok, %{event: :hello, protocol_version: 4, iroh_version: "1.3.0"}} =
+    assert {:ok, %{event: :hello, protocol_version: 4, iroh_version: "1.7.0"}} =
              HelperProtocol.decode_event(line("hello.json"))
 
     assert {:ok, %{event: :ready, endpoint_id: @endpoint_id}} =

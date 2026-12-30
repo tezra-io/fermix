@@ -9,6 +9,7 @@ defmodule FermixCore.Management.SetupStateTest do
 
   use ExUnit.Case, async: false
 
+  alias FermixCore.Auth.Store, as: AuthStore
   alias FermixCore.Management.SetupState
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ModelCatalog
@@ -18,6 +19,8 @@ defmodule FermixCore.Management.SetupStateTest do
   alias FermixTestSupport.SafeRm
 
   @core_keys [:providers, :personalization, :profile, :realtime, :computer_use, :computer_history]
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     core = Map.new(@core_keys, fn key -> {key, Application.get_env(:fermix_core, key)} end)
@@ -157,18 +160,82 @@ defmodule FermixCore.Management.SetupStateTest do
     assert row["auth_mode"] == "api_key"
   end
 
-  # Presence is "a sentinel or a plaintext value sits at the path", never "the
-  # keychain holds an item": a key stored without its sentinel is never read
-  # back, so calling it present would describe a credential nothing can use.
-  test "present_key follows the sentinel at the provider's own path" do
-    Application.put_env(:fermix_core, :providers, openai: [api_key: SecretWriter.sentinel()])
+  # Presence is the key itself in the live settings, never "the keychain holds an
+  # item" nor the reference to one: a reference still there after boot is a key
+  # the store did not give back, which nothing can use.
+  test "a key counts as set up once the runtime holds it, not by the reference to one" do
+    Application.put_env(:fermix_core, :providers,
+      openai: [api_key: "sk-invented"],
+      xai: [api_key: SecretWriter.sentinel()]
+    )
 
-    report = SetupState.report(sources())
-    openai = Enum.find(report["providers"], &(&1["id"] == "openai"))
-    anthropic = Enum.find(report["providers"], &(&1["id"] == "anthropic"))
+    rows = provider_rows(sources())
 
-    assert openai["present_key"] == true
-    assert anthropic["present_key"] == false
+    assert rows["openai"]["present_key"] == true
+    assert rows["xai"]["present_key"] == false
+    assert rows["anthropic"]["present_key"] == false
+
+    assert rows["openai"]["configured"] == true
+    assert rows["xai"]["configured"] == false
+  end
+
+  # "expired" is what a surface shows as a sign-in to renew by hand, so it is
+  # said only where the daemon cannot renew it itself.
+  describe "token_state" do
+    setup do
+      home = System.get_env("FERMIX_HOME")
+      tmp = SafeRm.make_tmp_dir!("setup_state_token")
+      System.put_env("FERMIX_HOME", tmp)
+
+      on_exit(fn ->
+        case home do
+          nil -> System.delete_env("FERMIX_HOME")
+          value -> System.put_env("FERMIX_HOME", value)
+        end
+
+        SafeRm.rm_rf!(tmp)
+      end)
+
+      :ok
+    end
+
+    test "a sign-in waiting for its next refresh is valid" do
+      store_sign_in(expires_in: -60, refresh_token: "RT")
+      assert token_state() == "valid"
+
+      store_sign_in(expires_in: 3600, refresh_token: "RT")
+      assert token_state() == "valid"
+    end
+
+    test "one that ran out with nothing to renew it is expired" do
+      store_sign_in(expires_in: -60, refresh_token: nil)
+      assert token_state() == "expired"
+
+      store_sign_in(expires_in: 3600, refresh_token: nil)
+      assert token_state() == "valid"
+    end
+
+    test "one whose refresh was refused for good is expired, whatever its clock says" do
+      for status <- ["reauthorization_required", "client_rejected"] do
+        store_sign_in(expires_in: 3600, refresh_token: "RT", status: status)
+        assert token_state() == "expired"
+      end
+    end
+
+    defp token_state do
+      provider_rows(Keyword.delete(sources(), :accounts))["anthropic"]["token_state"]
+    end
+
+    defp store_sign_in(opts) do
+      :ok =
+        AuthStore.write(AuthStore.profile(:anthropic), %{
+          auth_mode: "oauth",
+          tokens: %{access_token: "AT", refresh_token: opts[:refresh_token]},
+          expires_at: DateTime.add(DateTime.utc_now(), opts[:expires_in], :second),
+          last_refresh: nil,
+          status: Keyword.get(opts, :status, "ready")
+        })
+    end
   end
 
   test "one channel row per readiness channel, and a disabled one has no status or mode" do
@@ -367,6 +434,10 @@ defmodule FermixCore.Management.SetupStateTest do
 
       assert report["coexistence"]["secret_acl_restricted"] == %{"present" => nil, "keys" => []}
     end
+  end
+
+  defp provider_rows(sources) do
+    Map.new(SetupState.report(sources)["providers"], &{&1["id"], &1})
   end
 
   defp sources do

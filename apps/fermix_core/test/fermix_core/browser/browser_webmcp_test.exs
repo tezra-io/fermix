@@ -306,6 +306,9 @@ defmodule FermixCore.Browser.BrowserWebmcpTest do
     assert_receive {:cdp, "Runtime.callFunctionOn", params, _timeout}
     assert [%{value: "chess_move"}, %{value: input_json}, %{value: _cap}] = params.arguments
     assert Jason.decode!(input_json) == %{"from" => "e2", "to" => "e4"}
+    # `executeTool` takes the input as an object: the page parses the JSON text
+    # before the call, since Chrome refuses a string as its second parameter.
+    assert params.functionDeclaration =~ "mc.executeTool(tool, JSON.parse(inputJson))"
     assert params.awaitPromise == true
     assert params.objectId == "OBJ-DOC"
     refute params.functionDeclaration =~ "e2"

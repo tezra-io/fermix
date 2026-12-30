@@ -33,7 +33,7 @@ defmodule FermixCore.Capabilities.MCP.OperatorSecretLifecycleTest do
   @source {:operator, @server}
   @secret "lifecycle-secret-51be0d"
 
-  # `Management.Secrets` takes the module whose `restart_server/2` and
+  # `Management.Secrets` takes the module whose `restart_server/1` and
   # `stop_server/1` it calls; this one calls them on the case's supervisor.
   defmodule Restarter do
     @moduledoc false
@@ -49,14 +49,16 @@ defmodule FermixCore.Capabilities.MCP.OperatorSecretLifecycleTest do
       ]
     end
 
-    def restart_server(source_id, spec),
-      do: McpSupervisor.restart_server(supervisor(), source_id, spec, opts())
+    def restart_server(source_id),
+      do: McpSupervisor.restart_server(supervisor(), source_id, opts())
 
     def stop_server(source_id), do: McpSupervisor.stop_server(supervisor(), source_id, opts())
   end
 
   @supervisor Restarter.supervisor()
   @opts Restarter.opts()
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = System.get_env("FERMIX_HOME")

@@ -117,7 +117,7 @@ defmodule FermixCore.Memory.ReplyWithoutQuestionTest do
         assert turns == pairs(stored_turns) ++ [{"user", @now}]
         assert pairs(summaries) -- prompt == []
 
-        assert :ok = TurnRunner.commit(message, commit_state(ctx), @answer, 21)
+        assert :ok = TurnRunner.commit(message, commit_state(ctx), @answer, ran(21))
 
         assert pairs(ConversationStore.get_history(ctx.key, server: ctx.store)) ==
                  pairs(history) ++ [{"user", @now}, {"assistant", @answer}]
@@ -327,6 +327,9 @@ defmodule FermixCore.Memory.ReplyWithoutQuestionTest do
       last_context_tokens: 21
     }
   end
+
+  # What `run/5` hands its commit, for a test that commits a turn it did not run.
+  defp ran(context_tokens), do: %{context_tokens: context_tokens, session_id: "main-41"}
 
   defp commit_state(ctx) do
     %{

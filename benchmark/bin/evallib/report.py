@@ -7,6 +7,7 @@ import json
 import os
 
 from .rubric import numbered_requirements
+from .traces import BACKENDS
 
 
 def _pct(n: int, d: int) -> str:
@@ -199,6 +200,11 @@ def _not_evaluated_markdown(r: dict) -> list[str]:
     return lines
 
 
+def _store(r: dict) -> str:
+    """The trace store the run read, by name (`opik_project` is its project in either)."""
+    return BACKENDS[r["config"]["trace_backend"]].label
+
+
 def _markdown(r: dict) -> str:
     t = r["totals"]
     overall = {"pass": "✅ PASS", "fail": "❌ FAIL",
@@ -207,7 +213,8 @@ def _markdown(r: dict) -> str:
         f"# Fermix E2E Eval — {overall}",
         "",
         f"- **Run:** `{r['run_id']}`  ·  {r['started_at']} → {r['finished_at']}",
-        f"- **Daemon:** `{r['config']['daemon_home']}`  ·  **Opik project:** `{r['config']['opik_project']}`",
+        f"- **Daemon:** `{r['config']['daemon_home']}`  ·  **Trace store:** "
+        f"{_store(r)}, project `{r['config']['opik_project']}`",
         f"- **Judge:** {r['config']['judge_backend']} ({'on' if r['config']['judge_enabled'] else 'off'})",
         *_abort_markdown(r.get("aborted")),
         "",
@@ -486,7 +493,8 @@ def _html(r: dict) -> str:
            f"<title>Fermix E2E Eval {_e(r['run_id'])}</title><style>{_CSS}</style></head><body><div class='wrap'>"]
     out.append(f"<h1>Fermix E2E Eval</h1>")
     out.append(f"<div class='meta'>{_e(r['run_id'])} · {_e(r['started_at'])} → {_e(r['finished_at'])} · "
-               f"daemon <code>{_e(r['config']['daemon_home'])}</code> · project <code>{_e(r['config']['opik_project'])}</code> · "
+               f"daemon <code>{_e(r['config']['daemon_home'])}</code> · {_e(_store(r))} "
+               f"project <code>{_e(r['config']['opik_project'])}</code> · "
                f"judge {_e(r['config']['judge_backend'])} ({'on' if r['config']['judge_enabled'] else 'off'})</div>")
     out.append(f"<div class='banner {banner_cls}'>{_e(banner)}</div>")
     if r.get("aborted"):

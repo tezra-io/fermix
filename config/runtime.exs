@@ -384,13 +384,6 @@ realtime_env =
   |> put_overlay.(:model, env_string.("FERMIX_REALTIME_MODEL"))
   |> put_overlay.(:voice, env_string.("FERMIX_REALTIME_VOICE"))
   |> put_overlay.(:max_session_minutes, env_positive_int.("FERMIX_REALTIME_MAX_SESSION_MINUTES"))
-  |> put_overlay.(
-    :max_estimated_cost_cents_per_session,
-    case env_positive_int.("FERMIX_REALTIME_MAX_COST_CENTS") do
-      :__unset__ -> env_positive_int.("FERMIX_REALTIME_MAX_ESTIMATED_COST_CENTS_PER_SESSION")
-      value -> value
-    end
-  )
   |> put_overlay.(:persist_transcripts, env_bool.("FERMIX_REALTIME_PERSIST_TRANSCRIPTS"))
   |> FermixCore.Realtime.Config.normalize()
   |> FermixCore.Realtime.Config.to_keyword()
@@ -414,9 +407,10 @@ config :fermix_core,
 existing_telemetry = Application.get_env(:fermix_core, :telemetry, [])
 
 # Content capture (prompt/response/tool bodies in traces). ON by default. The
-# JSONL traces live under FERMIX_HOME (0700) and the Opik instance is local, so
-# full-fidelity bodies never leave the machine — and a trace without the request
-# and the response cannot answer the questions traces exist to answer.
+# JSONL traces live under FERMIX_HOME (0700) and the trace destinations run on
+# this machine by default, so full-fidelity bodies never leave the machine — and
+# a trace without the request and the response cannot answer the questions
+# traces exist to answer.
 # `FERMIX_TRACE_CONTENT=0` suppresses it.
 #
 # This is the ONE place the default is decided. A value already set at

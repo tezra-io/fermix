@@ -8,7 +8,14 @@ description: >
   (codex_run / claude_code_run) — not by Fermix editing directly. Delegation is
   enforced by requires_tools provenance (a trial where no harness tool fired
   scores zero); correctness is enforced by the end-state checker (git repo,
-  committed clean tree, all tests pass). Succeeding requires real harness
+  committed clean tree, all tests pass). The runner reads each trial's launch
+  from its trace before the checker's 480 s wait: a turn that called neither
+  tool, or whose every call failed, is a miss with no wait; a launch the host
+  withheld (the engine's artifact-store or free-disk sentence, or the owner's
+  acknowledgment gate) is an invalid measurement with no wait; a call whose
+  output reads as neither keeps the wait and the checker's verdict
+  (benchmark/README.md, "A delegated task's launch is read first"). Succeeding
+  requires real harness
   driving: picking a vendor, granting it write access via its own schema'd
   params (codex sandbox / claude permission mode), waiting out or tracking the
   detached run, and confirming the landed commit.

@@ -27,7 +27,11 @@ ARG BASE_IMAGE
 ARG FERMIX_VERSION
 USER root
 
-# The package depends on nothing, so dpkg installs it without an apt index.
+# The package depends on the package curl. dpkg fetches nothing and goes by its own
+# records, which the base need not have it in where it has the program.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /out/fermix.deb /tmp/fermix.deb
 RUN dpkg -i /tmp/fermix.deb && rm /tmp/fermix.deb
 

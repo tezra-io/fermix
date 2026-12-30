@@ -14,6 +14,38 @@ Enum.each(
   &System.delete_env/1
 )
 
+# A temp folder of this run's own, for every test and everything a test starts.
+# Tests name their files there with `System.unique_integer/1`, which begins again
+# with every VM, so in a shared folder a run that was killed leaves databases a
+# later run opens as its own. Once per VM: a re-read of this file mid-run must not
+# move the folder. The name does not begin with "fermix", which `SafeRm` takes as
+# a test's own mark.
+if :persistent_term.get(:fermix_test_tmp_dir, nil) == nil do
+  shared = System.tmp_dir!()
+
+  # Every path of every test holds this name, and a socket's path has 103 bytes
+  # on macOS, so it is as short as can be: `mkdir`, which takes a name once,
+  # keeps two runs apart, not the name.
+  tmp_dir =
+    Enum.find_value(1..200, fn _try ->
+      name =
+        46_656 |> :rand.uniform() |> Kernel.-(1) |> Integer.to_string(36) |> String.downcase()
+
+      own = Path.join(shared, "fx" <> name)
+
+      case File.mkdir(own) do
+        :ok -> own
+        {:error, :eexist} -> nil
+        {:error, reason} -> raise "cannot make the run's temp folder #{own}: #{reason}"
+      end
+    end) || raise "no free name for the run's temp folder in #{shared}"
+
+  :persistent_term.put(:fermix_test_tmp_dir, tmp_dir)
+  System.put_env("TMPDIR", tmp_dir)
+  # Only an empty folder goes, as a compile leaves it; `rmdir` refuses any other.
+  System.at_exit(fn _status -> File.rmdir(tmp_dir) end)
+end
+
 # Hermetic boot. The umbrella starts before a single test runs: the config
 # provider hydrates `config.toml`, `SkillRegistry` loads the installed plugin
 # store, `ensure_workspace/0` creates directories. With `FERMIX_HOME` unset all
@@ -64,6 +96,16 @@ config :fermix_core, :log, enabled: false
 # machine has it, so the suite has none; a test that wants frames passes
 # `ffmpeg:` a stub executable it made (`FermixCore.Attachments.Frames`).
 config :fermix_core, :ffmpeg, :missing
+
+# How long a test waits for a store that does not answer
+# (`FermixCore.Timeouts.repo_call/0`, five seconds as it ships). A CI runner can
+# stand still for longer than five, and a test about that limit gives its own.
+config :fermix_core, :repo_call_ms, 30_000
+
+# How long a test waits for the coding worker, a program of its own, to start
+# (`FermixCore.Coding.Executor.WorkerManager`, fifteen seconds as it ships). A CI
+# runner has taken longer.
+config :fermix_core, :coding_worker_boot_ms, 45_000
 
 config :fermix_core, :memory,
   enabled: false,

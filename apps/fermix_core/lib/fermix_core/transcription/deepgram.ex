@@ -22,7 +22,8 @@ defmodule FermixCore.Transcription.Deepgram do
   `capabilities().streaming?` is `true`: `open_stream/2` hands the same key and
   the resolved model to `FermixCore.Transcription.DeepgramStream`, which
   speaks Deepgram's live WebSocket endpoint and serves the
-  `FermixCore.Transcription.StreamSession` contract.
+  `FermixCore.Transcription.StreamSession` contract. `open_live/2` is the same
+  session with the words before they are final.
   """
 
   @behaviour FermixCore.Transcription.Backend
@@ -44,7 +45,7 @@ defmodule FermixCore.Transcription.Deepgram do
 
   @impl true
   @spec capabilities() :: FermixCore.Transcription.Backend.capabilities()
-  def capabilities, do: %{streaming?: true, local?: false}
+  def capabilities, do: %{streaming?: true, local?: false, live?: true}
 
   @impl true
   @spec configured?(keyword()) :: :ok | {:error, term()}
@@ -77,6 +78,18 @@ defmodule FermixCore.Transcription.Deepgram do
     case credential(opts) do
       {:ok, key} -> DeepgramStream.open(consumer, key, model(opts), opts)
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  @spec open_live(pid(), keyword()) :: {:ok, pid()} | {:error, term()}
+  def open_live(consumer, opts) when is_pid(consumer) and is_list(opts) do
+    case credential(opts) do
+      {:ok, key} ->
+        DeepgramStream.open(consumer, key, model(opts), Keyword.put(opts, :live?, true))
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

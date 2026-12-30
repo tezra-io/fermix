@@ -84,6 +84,7 @@ defmodule FermixCore.Home.Role do
     {FermixCore.Temporal.DeliverySupervisor, "delivers a fired reminder to a channel"},
     {FermixCore.OpenLoops.Scheduler, "scans open loops and starts their check-ins"},
     {FermixCore.OpenLoops.CheckInSupervisor, "runs an open loop's check-in turn"},
+    {FermixCore.Coding.Home.Follow, "projects the linked execution journals into the home inbox"},
     {FermixCore.Harness.Supervisor,
      "reconciles coding runs and delivers a finished one as a continuation turn"},
     {FermixCore.PhoneCalls.Supervisor,
@@ -101,6 +102,8 @@ defmodule FermixCore.Home.Role do
      "takes iMessages into turns; a Mac whose home is on a server carries them for it " <>
        "(the bridge, device-only)"},
     {FermixChannels.Channels.Acp.Supervisor, "runs an ACP client's prompts as turns"},
+    {FermixChannels.Companion.CodeDispatcher,
+     "dispatches committed Code notices from the primary"},
     {FermixChannels.Mobile.Supervisor,
      "admits the home's phones and computers through the identity bundle, which moved with " <>
        "the primary"},
@@ -111,6 +114,9 @@ defmodule FermixCore.Home.Role do
        "local Mac primary, and a device runs no realtime session"},
     {FermixChannels.Voice.CallRowSweep,
      "settles the rows and detached tasks the primary's calls owe"},
+    {FermixChannels.Companion.ApprovalBackfill,
+     "gives earlier approval answers their card on memory.db's timeline, which a device " <>
+       "does not open"},
     {FermixCore.Auth.TokenSupervisor,
      "the token file here is a retired copy; refreshing it would invalidate the primary's"},
     {FermixCore.Realtime.Supervisor,
@@ -206,6 +212,10 @@ defmodule FermixCore.Home.Role do
           | {:config, Path.t(), File.posix() | String.t()}
   @type refusal :: {:device_role, String.t()}
   @type child :: Supervisor.child_spec() | {module(), term()} | module()
+
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @config_keys
 
   @doc """
   The role `root` runs in under `config`, the `[fermix_core.engine]` section in

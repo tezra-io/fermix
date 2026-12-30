@@ -43,7 +43,19 @@ defmodule FermixCore.Setup.WizardTest do
     end
   end
 
+  # Sections of this computer's machine.toml that a save here applies to app env.
+  # A save takes each one it did not change from that file
+  # (`ConfigStore.save_changes/3`), so an answer that only repeats what an
+  # earlier test left in app env is no change, and the empty home's default is
+  # saved in its place. Every test starts from the empty home's own.
+  @machine_sections [:computer_use, :computer_history, :computer, :harness, :browser]
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
+    machine_sections =
+      Enum.map(@machine_sections, &{&1, Application.fetch_env(:fermix_core, &1)})
+
     providers = Application.fetch_env(:fermix_core, :providers)
     # Every save applies its sandbox to app env, and a provider key answer adds
     # a keyring-backed `[sandbox.env]` allow entry under the stub writer.
@@ -64,6 +76,7 @@ defmodule FermixCore.Setup.WizardTest do
     agent = Application.get_env(:fermix_core, :agent, [])
     realtime = Application.get_env(:fermix_core, :realtime, [])
     open_loops = Application.fetch_env(:fermix_core, :open_loops)
+    trace_retention = Application.fetch_env(:fermix_core, :trace_retention)
     secret_writer = Application.get_env(:fermix_core, :secret_writer)
     fermix_home = System.get_env("FERMIX_HOME")
     tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-wizard")
@@ -71,6 +84,7 @@ defmodule FermixCore.Setup.WizardTest do
     System.put_env("FERMIX_HOME", tmp_home)
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
+    Enum.each(@machine_sections, &Application.put_env(:fermix_core, &1, []))
     Application.put_env(:fermix_core, :providers, [])
     Application.put_env(:fermix_core, :tools, [])
     Application.delete_env(:fermix_channels, :telegram)
@@ -104,6 +118,7 @@ defmodule FermixCore.Setup.WizardTest do
     Application.put_env(:fermix_core, :agent, name: "fermix")
 
     on_exit(fn ->
+      Enum.each(machine_sections, fn {key, value} -> restore_env(:fermix_core, key, value) end)
       restore_env(:fermix_core, :providers, providers)
       restore_env(:fermix_core, :sandbox, sandbox)
       restore_env(:fermix_core, :tools, tools)
@@ -119,6 +134,7 @@ defmodule FermixCore.Setup.WizardTest do
       Application.put_env(:fermix_core, :agent, agent)
       Application.put_env(:fermix_core, :realtime, realtime)
       restore_env(:fermix_core, :open_loops, open_loops)
+      restore_env(:fermix_core, :trace_retention, trace_retention)
       restore_secret_writer(secret_writer)
       FermixTestSupport.SecretWriterStub.reset()
 
@@ -954,6 +970,86 @@ defmodule FermixCore.Setup.WizardTest do
     assert Keyword.get(persisted.fermix_core, :open_loops) == [enabled: false]
   end
 
+  # `[fermix_core.trace_retention] keep_all` is off unless the file says so, so
+  # turning it on writes the key and turning it off removes it; the settings
+  # door is the one writer, and setup asks nothing about it.
+  test "save_answers writes trace_retention keep_all on true and removes it on false" do
+    tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-trace-retention")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    Application.put_env(:fermix_core, :trace_retention, [])
+    Application.delete_env(:fermix_channels, :telegram)
+    start_memory_repo!()
+
+    assert {:ok, _} =
+             Wizard.report().wizard
+             |> Wizard.save_answers(
+               provider: "openai",
+               openai_api_key: "sk-x",
+               trace_retention_keep_all: true
+             )
+
+    assert {:ok, kept} = ConfigStore.load_runtime_config()
+    assert Keyword.get(kept.fermix_core, :trace_retention) == [keep_all: true]
+
+    assert File.read!(Path.join(tmp_home, "config.toml")) =~
+             "[fermix_core.trace_retention]\nkeep_all = true"
+
+    assert {:ok, _} =
+             Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: false)
+
+    assert {:ok, bounded} = ConfigStore.load_runtime_config()
+    assert Keyword.get(bounded.fermix_core, :trace_retention) == []
+    refute File.read!(Path.join(tmp_home, "config.toml")) =~ "[fermix_core.trace_retention]"
+  end
+
+  test "a blank or absent trace_retention answer writes nothing and keeps the current state" do
+    tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-trace-retention-preserve")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    Application.put_env(:fermix_core, :trace_retention, [])
+    Application.delete_env(:fermix_channels, :telegram)
+    start_memory_repo!()
+
+    assert {:ok, _} =
+             Wizard.report().wizard
+             |> Wizard.save_answers(
+               provider: "openai",
+               openai_api_key: "sk-x",
+               trace_retention_keep_all: ""
+             )
+
+    refute File.read!(Path.join(tmp_home, "config.toml")) =~ "[fermix_core.trace_retention]"
+
+    assert {:ok, _} =
+             Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: true)
+
+    assert {:ok, _} = Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: "")
+    assert {:ok, _} = Wizard.report().wizard |> Wizard.save_answers(anthropic_api_key: "sk-ant")
+
+    assert {:ok, persisted} = ConfigStore.load_runtime_config()
+    assert Keyword.get(persisted.fermix_core, :trace_retention) == [keep_all: true]
+  end
+
+  test "a trace_retention answer that is no switch's is refused" do
+    tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-trace-retention-refused")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    start_memory_repo!()
+
+    assert_raise ArgumentError, ~r/trace_retention_keep_all/, fn ->
+      Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: "forever")
+    end
+
+    refute File.exists?(Path.join(tmp_home, "config.toml"))
+  end
+
   # M106 §8: the skill-curation question names where proposals arrive: the
   # Fermix app as a place, every other inbox by its platform's word as before.
   test "the skill-curation question names the Fermix app as a place, a DM as it always did" do
@@ -1654,7 +1750,6 @@ defmodule FermixCore.Setup.WizardTest do
         realtime_enabled: "yes",
         realtime_voice: "marin",
         realtime_max_session_minutes: "20",
-        realtime_max_cost_cents: "35",
         realtime_persist_transcripts: "true"
       )
 
@@ -1667,7 +1762,6 @@ defmodule FermixCore.Setup.WizardTest do
     refute Keyword.has_key?(realtime, :activation)
     refute Keyword.has_key?(realtime, :turn_detection)
     assert Keyword.get(realtime, :max_session_minutes) == 20
-    assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 35
     assert Keyword.get(realtime, :persist_transcripts) == true
   end
 
@@ -1910,7 +2004,7 @@ defmodule FermixCore.Setup.WizardTest do
   # M70 §06: Grok is on SpaceXAI, so the journey onto it moves the provider with
   # the engine, drops what only the Realtime engine takes, lands on Grok's own
   # model and default voice, and turns off the screen sharing Grok cannot do.
-  # Budget and transcript choices are the owner's and survive every move.
+  # The time limit and transcript choices are the owner's and survive every move.
   test "save_answers moving to Grok carries the provider, model, voice and screen sharing" do
     tmp_home = realtime_engine_home!()
 
@@ -1921,7 +2015,6 @@ defmodule FermixCore.Setup.WizardTest do
         realtime_voice: "cedar",
         realtime_reasoning_effort: "high",
         realtime_max_session_minutes: "20",
-        realtime_max_cost_cents: "250",
         realtime_persist_transcripts: "true"
       )
 
@@ -1936,15 +2029,15 @@ defmodule FermixCore.Setup.WizardTest do
     assert Keyword.get(realtime, :engine) == "xai_realtime"
     assert Keyword.get(realtime, :model) == "grok-voice-3.0"
     assert Keyword.get(realtime, :voice) == "eve"
-    assert Keyword.get(realtime, :screen_share) == false
+    # M117: Grok takes the Mac's screen as GPT Live does; the move keeps it on.
+    assert Keyword.get(realtime, :screen_share) == true
     refute Keyword.has_key?(realtime, :reasoning_effort)
     assert Keyword.get(realtime, :max_session_minutes) == 20
-    assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 250
     assert Keyword.get(realtime, :persist_transcripts) == true
 
     contents = File.read!(Path.join(tmp_home, "config.toml"))
     assert contents =~ ~s(provider = "xai")
-    assert contents =~ "screen_share = false"
+    assert contents =~ "screen_share = true"
     refute contents =~ "reasoning_effort"
 
     assert RealtimeConfig.normalize(realtime) == RealtimeConfig.current()
@@ -1966,7 +2059,7 @@ defmodule FermixCore.Setup.WizardTest do
     assert persisted.fermix_core |> Keyword.get(:realtime, []) |> Keyword.get(:voice) == "rex"
   end
 
-  test "save_answers moving from Grok to Live puts OpenAI back and keeps the conversation" do
+  test "save_answers moving from Grok to Live puts OpenAI back and keeps the owner's switches" do
     realtime_engine_home!()
 
     {:ok, _report} =
@@ -1974,7 +2067,8 @@ defmodule FermixCore.Setup.WizardTest do
       |> Wizard.save_answers(
         realtime_enabled: "yes",
         realtime_model: "grok-voice-3.0",
-        realtime_conversation: "private"
+        realtime_conversation: "private",
+        realtime_screen_share: "false"
       )
 
     {:ok, _report} =
@@ -1988,8 +2082,8 @@ defmodule FermixCore.Setup.WizardTest do
     assert Keyword.get(realtime, :engine) == "openai_live"
     assert Keyword.get(realtime, :voice) == "marin"
     assert Keyword.get(realtime, :conversation) == "private"
-    # Leaving Grok drops the screen-sharing switch its move turned off.
-    assert Keyword.get(realtime, :screen_share) == true
+    # Screen sharing is the owner's on every engine: no move changes it.
+    assert Keyword.get(realtime, :screen_share) == false
   end
 
   test "save_answers moving from Grok to Realtime drops the conversation and restores effort" do
@@ -2132,7 +2226,6 @@ defmodule FermixCore.Setup.WizardTest do
 
     assert Enum.any?(opt_in_prompts, &(&1.key == :realtime_voice))
     assert Enum.any?(opt_in_prompts, &(&1.key == :realtime_max_session_minutes))
-    assert Enum.any?(opt_in_prompts, &(&1.key == :realtime_max_cost_cents))
     refute Enum.any?(opt_in_prompts, &(&1.key == :realtime_persist_transcripts))
   end
 
@@ -2172,7 +2265,6 @@ defmodule FermixCore.Setup.WizardTest do
     assert :realtime_enabled in disabled_keys
     refute :realtime_voice in disabled_keys
     refute :realtime_max_session_minutes in disabled_keys
-    refute :realtime_max_cost_cents in disabled_keys
 
     enabled_keys =
       state
@@ -2181,7 +2273,6 @@ defmodule FermixCore.Setup.WizardTest do
 
     assert :realtime_voice in enabled_keys
     assert :realtime_max_session_minutes in enabled_keys
-    assert :realtime_max_cost_cents in enabled_keys
     refute :realtime_persist_transcripts in enabled_keys
   end
 
@@ -3311,16 +3402,6 @@ defmodule FermixCore.Setup.WizardTest do
   # writes the machine tables it changed and nothing else of the machine
   # file: every other is the file's at save time, and so is what runs.
   describe "a page that went stale" do
-    setup do
-      saved =
-        for key <- [:computer, :computer_history, :computer_use],
-            do: {key, Application.fetch_env(:fermix_core, key)}
-
-      on_exit(fn ->
-        Enum.each(saved, fn {key, value} -> restore_env(:fermix_core, key, value) end)
-      end)
-    end
-
     test "never turns a machine switch back on, loosens the sandbox or starts the recorder" do
       home = System.get_env("FERMIX_HOME")
 

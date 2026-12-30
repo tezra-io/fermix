@@ -14,7 +14,7 @@
 (*                                                                         *)
 (* Every message a socket sends names it: its events and errors carry     *)
 (* self() (OpenAIClient.handle_frame -> notify_parent, openai_client.ex:  *)
-(* 443, :475), and its death reaches the session only as its EXIT through *)
+(* 443, :477), and its death reaches the session only as its EXIT through *)
 (* the link. "disc" below is that EXIT.                                   *)
 (* OpenAIClient overrides no handle_disconnect/2. Its SOURCE pin names    *)
 (* functions, so that absence is pinned by openai_client_test.exs         *)
@@ -27,7 +27,7 @@
 (* create). The model has it by construction: ProvRead queues the         *)
 (* rejection while the response is active, and RespDone queues its done   *)
 (* in a later step on the same socket. The re-armed trigger rests on it   *)
-(* (handle_active_response_race, session_server.ex:1664-1684).            *)
+(* (handle_active_response_race, session_server.ex:1669-1689).            *)
 (*                                                                         *)
 (* Observed of OpenAI (2026-09-26, a wrong key): it accepts the WebSocket, *)
 (* then answers session.update with an error (invalid_api_key) and never  *)
@@ -41,22 +41,22 @@
 (*  - interrupt: its response.cancel only ends the active response early, *)
 (*    which RespDone already allows at any time;                          *)
 (*  - a tool task crash: its :DOWN is answered exactly like a result      *)
-(*    (session_server.ex:503-508), so TaskFinish covers both; likewise a  *)
-(*    confirmed run's crash (:495-499) and DispatchFinish;                *)
+(*    (session_server.ex:484-489), so TaskFinish covers both; likewise a  *)
+(*    confirmed run's crash (:476-480) and DispatchFinish;                *)
 (*  - a second confirmed run: Yeses is at most 1, so at most one outcome  *)
-(*    is held (held_outcomes is a list, oldest first, :1520-1525);        *)
+(*    is held (held_outcomes is a list, oldest first, :1526-1531);        *)
 (*  - the warning terminate/2 logs for an outcome still held when the     *)
-(*    call ends (warn_unspoken_outcomes, :606, :1530-1537);               *)
+(*    call ends (warn_unspoken_outcomes, :575, :1536-1543);               *)
 (*  - the access gate's own state: what a call has read from outside      *)
 (*    (outside_sources), the waiting stamp tool_call_context gives each   *)
-(*    tool task (:1423-1433), and the binding of the owner's answer to    *)
+(*    tool task (:1429-1439), and the binding of the owner's answer to    *)
 (*    the first input item committed after the park (bind_access_answer   *)
-(*    and answer_access, :1443-1472). The owner's yes is one step, Yes,   *)
+(*    and answer_access, :1449-1478). The owner's yes is one step, Yes,   *)
 (*    and needs only that a tool call has run. A spoken no only adds a    *)
 (*    passive status item (no response.create) and starts nothing;        *)
 (*  - call_start: the call starts connected on socket 1, configured, with *)
 (*    the operator's first response under way. OpenAI refusing socket 1's *)
-(*    session.update takes the same clause (session_server.ex:457) as a   *)
+(*    session.update takes the same clause (session_server.ex:438) as a   *)
 (*    reconnect's refusal, which is modelled; ExUnit covers socket 1's;   *)
 (*  - the network between OpenAI and the socket process: an event OpenAI *)
 (*    emits lands in the session's mailbox in the same step;              *)
@@ -69,10 +69,10 @@
 (*    (handle_initial_conn_failure defaults to false, websockex.ex:610).  *)
 (*    WebSockex does not trap exits, so any non-normal exit of the        *)
 (*    session kills its sockets through the link: end_call and call_stop  *)
-(*    exit with {:shutdown, _} (:755-759, :319-330), and a crash or a     *)
+(*    exit with {:shutdown, _} (:756-760, :320-331), and a crash or a     *)
 (*    supervisor shutdown is non-normal too. terminate/2 also closes      *)
-(*    openai_pid (:581-596);                                              *)
-(*  - SessionServer.handle_provider_event/2 (session_server.ex:113): a    *)
+(*    openai_pid (:569-584);                                              *)
+(*  - SessionServer.handle_provider_event/2 (session_server.ex:115): a    *)
 (*    test seam nothing in lib calls. It acts on an event without the pid *)
 (*    check, and an error before session.updated does not end the call    *)
 (*    through it, so NoFreeze, NoStrayTimer, NoTickWhileConnected and     *)
@@ -81,7 +81,7 @@
 (* One step = one session callback, one task finishing, one timer firing, *)
 (* or one thing OpenAI, the network or the owner does.                    *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/realtime/session_server.ex @ 5292558c5583
+\* SOURCE: apps/fermix_core/lib/fermix_core/realtime/session_server.ex @ f814eebb6573
 \* SOURCE: apps/fermix_core/lib/fermix_core/realtime/openai_client.ex#start_link,send_event,close,turn_detection,decode_server_event,handle_frame,handle_cast,notify_parent @ 68769ed69762
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -89,7 +89,7 @@ CONSTANTS
     Calls,          \* the tool calls the model may make, e.g. {c1, c2}; each at most once
     MaxSockets,     \* upstream sockets the call may open, socket 1 included. Past it,
                     \* every further open fails, as if the network were down.
-    MaxAttempts,    \* Len(reconnect_backoff_ms): 3 in production (session_server.ex:71)
+    MaxAttempts,    \* Len(reconnect_backoff_ms): 3 in production (session_server.ex:73)
     None,
     \* Environment: what OpenAI, the network and the operator may do.
     Drops,          \* how many times the network or OpenAI may drop an open socket
@@ -97,10 +97,10 @@ CONSTANTS
                     \* speech (turn_detection create_response: true, openai_client.ex:432)
     Yeses,          \* 0 or 1: the owner says yes to an access-sensitive command a tool
                     \* call parked, and the session starts its confirmed run
-                    \* (answer_access -> start_access_dispatch, session_server.ex:1462-1490)
+                    \* (answer_access -> start_access_dispatch, session_server.ex:1468-1496)
     OpensCanFail,   \* a reconnect's WebSocket handshake fails (start_link returns an error)
     UpdatesCanFail, \* a reconnect's socket opens, but sending session.update to it fails
-    UsersCanStop,   \* the operator ends the call (call_stop, session_server.ex:338)
+    UsersCanStop,   \* the operator ends the call (call_stop, session_server.ex:341)
     LateVadCreated, \* a VAD response takes its context in one step and OpenAI emits its
                     \* response.created in a later one; FALSE emits it in the same step
     OpenAICanRefuse, \* OpenAI answers a reconnect's session.update with an error instead
@@ -108,32 +108,32 @@ CONSTANTS
     \* Mechanism switches: what the code does about it. TRUE is the real code;
     \* each is switched off only by the checks that show a property needs it.
     DefersWhileCallsPending,   \* finish_tool_turn holds the trigger while other calls
-                               \* of the batch are in flight (session_server.ex:1638)
+                               \* of the batch are in flight (session_server.ex:1643)
     DefersWhileResponseActive, \* ... and while OpenAI's response is active; the
-                               \* response.done then sends it (:1642, flush_deferred_response :1651)
+                               \* response.done then sends it (:1647, flush_deferred_response :1656)
     RearmsOnRejection,         \* a response.create OpenAI rejected for an active response
-                               \* is owed again (handle_active_response_race, :1677)
+                               \* is owed again (handle_active_response_race, :1682)
     CancelsToolsOnReconnect,   \* schedule_reconnect kills in-flight tool tasks, and
-                               \* Task.shutdown flushes their replies (:793 -> :900-901)
+                               \* Task.shutdown flushes their replies (:791 -> :898-899)
     ClosesUnconfigured,        \* resume_provider_session closes a socket whose
-                               \* session.update failed (:838)
-    EndsWhenExhausted,         \* no reconnect left ends the call (end_call, :854)
+                               \* session.update failed (:836)
+    EndsWhenExhausted,         \* no reconnect left ends the call (end_call, :852)
     ResetsAttemptsOnSuccess,   \* a reconnect OpenAI confirms resets reconnect_attempts: the
-                               \* new socket's first session.updated (:1049)
-    ResetsOnlyWhenConfirmed,   \* ... and nothing earlier does (:563). FALSE resets it as soon
+                               \* new socket's first session.updated (:1047)
+    ResetsOnlyWhenConfirmed,   \* ... and nothing earlier does (:544). FALSE resets it as soon
                                \* as the socket opens and takes its session.update, as the code
-                               \* did before the reset moved (:486 at 35a6acdc)
+                               \* did before the reset moved (:488 at 35a6acdc)
     OwnSocketOnly,             \* only openai_pid's events, errors and EXIT are acted on;
-                               \* any other socket's are dropped (:457, :464, :526, :535,
-                               \* :541)
+                               \* any other socket's are dropped (:438, :445, :507, :516,
+                               \* :522)
     HoldsOutcome,              \* a confirmed run's outcome that lands while the call is not
                                \* live, or whose status item cannot be sent, is held and told
                                \* once OpenAI confirms the next socket (speak_outcome
-                               \* :1503-1518, speak_held_outcomes :1053, :1524-1525). FALSE
-                               \* sends it whatever the call's state, as before (:1384-1388
+                               \* :1509-1524, speak_held_outcomes :1051, :1530-1531). FALSE
+                               \* sends it whatever the call's state, as before (:1415-1419
                                \* at 82a91e60)
     EndsOnRefusal              \* an error on openai_pid before its session.updated ends
-                               \* the call (:457 -> refuse_call :869 -> end_call :854)
+                               \* the call (:438 -> refuse_call :867 -> end_call :852)
 
 ASSUME Yeses \in {0, 1}
 
@@ -235,10 +235,10 @@ NextSock ==
 \* or its EXIT.
 Emit(k, kind, c) == mbox' = Append(mbox, <<kind, k, c>>)
 
-\* send_openai/2 -> OpenAIClient.send_event (session_server.ex:1716,
+\* send_openai/2 -> OpenAIClient.send_event (session_server.ex:1721,
 \* openai_client.ex:70): a call into the socket process, which writes the frames
 \* in order. To a socket that is closing or gone, or with no openai_pid
-\* (:1612), the send fails and is only reported (send_openai_events). The
+\* (:1586), the send fails and is only reported (send_openai_events). The
 \* session learns which from the send's result.
 CanSend == sock /= None /\ sstate[sock] = "open"
 
@@ -250,17 +250,17 @@ SendUp(es) ==
 KillTasks == [c \in Calls |-> IF task[c] \in {"running", "replied"} THEN "killed" ELSE task[c]]
 
 \* Task.shutdown(task, :brutal_kill) also takes the task's reply out of the
-\* mailbox (session_server.ex:894-895, :901). A confirmed run's reply is not a
+\* mailbox (session_server.ex:892-893, :899). A confirmed run's reply is not a
 \* tool task's, and stays queued.
 NotResult(m) == m[1] /= "result"
 
-\* terminate/2 (session_server.ex:600-615) and what the exit causes: kill the tool
+\* terminate/2 (session_server.ex:569-584) and what the exit causes: kill the tool
 \* tasks, cancel the timers, close openai_pid. Every socket is linked to the
 \* session, which exits with {:shutdown, _}, so every socket dies with it, and
 \* nothing reaches a dead session's mailbox. s is sstate as the calling callback
 \* left it. A confirmed run is not stopped (cancel_pending_tool_calls covers
 \* only tool tasks); its reply then reaches no one. An outcome still held is
-\* only logged (warn_unspoken_outcomes, :606).
+\* only logged (warn_unspoken_outcomes, :575).
 EndSession(why, s) ==
     /\ alive' = FALSE
     /\ ended' = why
@@ -274,16 +274,16 @@ EndSession(why, s) ==
     /\ respActive' = FALSE /\ needsResp' = FALSE
     /\ UNCHANGED <<attempts, ready, disp, held>>
 
-\* schedule_reconnect/1 (session_server.ex:777-819), and end_call/2 (:854) when
+\* schedule_reconnect/1 (session_server.ex:775-817), and end_call/2 (:852) when
 \* it returns :exhausted. m and s are the mailbox and sstate as the calling
 \* callback left them.
 \*  - It does not close openai_pid: its callers reach it only once that socket
 \*    is dead, or with none.
-\*  - Process.send_after (:806) replaces reconnect_timer. A timer still armed
+\*  - Process.send_after (:804) replaces reconnect_timer. A timer still armed
 \*    would fire with no ref left to it; with OwnSocketOnly nothing reaches
 \*    here while one is armed (NoStrayTimer).
 \*  - It leaves a confirmed run alone: cancel_pending_tool_calls kills only
-\*    pending_tool_calls (:900-901), so the run's reply may land in the
+\*    pending_tool_calls (:898-899), so the run's reply may land in the
 \*    reconnect window or on the next socket. It leaves a held outcome held.
 Reconnect(m, s) ==
     IF attempts < MaxAttempts
@@ -300,7 +300,7 @@ Reconnect(m, s) ==
     ELSE IF EndsWhenExhausted
     THEN EndSession("exhausted", s)
     \* The teardown end_call replaced: the session lived on with no socket and
-    \* no timer (the comment at session_server.ex:845-853).
+    \* no timer (the comment at session_server.ex:843-851).
     ELSE /\ sock' = None /\ ready' = FALSE /\ timer' = "none"
          /\ task' = KillTasks /\ pending' = {} /\ mbox' = SelectSeq(m, NotResult)
          /\ respActive' = FALSE /\ needsResp' = FALSE
@@ -309,7 +309,7 @@ Reconnect(m, s) ==
 
 \* A response starts in k's conversation. It reads the outputs appended so
 \* far, and the confirmed run's status item if it is there; the comment at
-\* session_server.ex:1627-1637 records that a response "snapshotted context"
+\* session_server.ex:1632-1642 records that a response "snapshotted context"
 \* when it began, so an item appended later is not part of it.
 StartResponse(k) ==
     /\ pActive' = [pActive EXCEPT ![k] = TRUE]
@@ -319,7 +319,7 @@ StartResponse(k) ==
 -----------------------------------------------------------------------------
 (* The session GenServer: one callback per message, oldest first *)
 
-\* The trigger rule finish_tool_turn (session_server.ex:1638-1649) applies after
+\* The trigger rule finish_tool_turn (session_server.ex:1643-1654) applies after
 \* the session has put es on the wire to openai_pid: with calls of the batch in
 \* flight, or OpenAI's response active, the trigger is owed; otherwise it goes
 \* with es.
@@ -331,37 +331,37 @@ FinishTurn(p, es) ==
     ELSE needsResp' = FALSE /\ SendUp(es \o <<<<"create", None>>>>)
 
 \* The confirmed run's outcome, told: Fermix's status item goes to openai_pid
-\* (speak_outcome -> send_openai_seq, session_server.ex:1505-1507), then
-\* finish_tool_turn (:1508), as for a tool result.
+\* (speak_outcome -> send_openai_seq, session_server.ex:1511-1513), then
+\* finish_tool_turn (:1514), as for a tool result.
 Tell ==
     /\ noteSent' = (noteSent \/ CanSend)
     /\ FinishTurn(pending, <<<<"note", None>>>>)
 
-\* speak_held_outcomes (:1524-1525) runs each held outcome through
+\* speak_held_outcomes (:1530-1531) runs each held outcome through
 \* speak_outcome again, with provider_ready? already true: told now, or held
-\* again when its status item cannot be sent (:1510-1516).
+\* again when its status item cannot be sent (:1516-1522).
 SpeakHeld ==
     IF held /\ CanSend
     THEN Tell /\ held' = FALSE
     ELSE UNCHANGED <<held, noteSent, needsResp, up>>
 
 \* A message from openai_pid, or from any socket when OwnSocketOnly is off:
-\* handle_info({:openai_realtime_event, pid, event}) (session_server.ex:464),
-\* and the EXIT clause (:541) for "disc". An error before session.updated
+\* handle_info({:openai_realtime_event, pid, event}) (session_server.ex:445),
+\* and the EXIT clause (:522) for "disc". An error before session.updated
 \* does not get here with EndsOnRefusal: see Refuse.
 OnSocketMsg(msg, rest) ==
     CASE msg[1] = "disc" ->
-           \* :541 -> schedule_reconnect, or end_call when exhausted
+           \* :522 -> schedule_reconnect, or end_call when exhausted
            /\ Reconnect(rest, sstate)
            /\ UNCHANGED <<tries, noteSent>>
       [] msg[1] = "created" ->
-           \* {:response_created, _} (:1105)
+           \* {:response_created, _} (:1103)
            /\ respActive' = TRUE
            /\ mbox' = rest
            /\ UNCHANGED <<alive, sock, ready, attempts, timer, stray, pending, needsResp, held,
                           task, disp, sockets, book>>
       [] msg[1] = "done" ->
-           \* {:response_done, _} (:1113), ending in flush_deferred_response (:1651)
+           \* {:response_done, _} (:1111), ending in flush_deferred_response (:1656)
            /\ respActive' = FALSE
            /\ IF needsResp /\ pending = {}
               THEN needsResp' = FALSE /\ SendUp(<<<<"create", None>>>>)
@@ -370,32 +370,32 @@ OnSocketMsg(msg, rest) ==
            /\ UNCHANGED <<alive, sock, ready, attempts, timer, stray, pending, held, task, disp,
                           sstate, book>>
       [] msg[1] = "call" ->
-           \* {:function_call, call} (:1097) -> dispatch_tool_call (:1151)
+           \* {:function_call, call} (:1095) -> dispatch_tool_call (:1149)
            /\ task' = [task EXCEPT ![msg[3]] = "running"]
            /\ pending' = pending \cup {msg[3]}
            /\ mbox' = rest
            /\ UNCHANGED <<alive, sock, ready, attempts, timer, stray, respActive, needsResp,
                           held, disp, sockets, book>>
       [] msg[1] = "reject" ->
-           \* {:error, conversation_already_has_active_response} (:1124) ->
-           \* handle_active_response_race (:1677) owes the trigger again; the
+           \* {:error, conversation_already_has_active_response} (:1122) ->
+           \* handle_active_response_race (:1682) owes the trigger again; the
            \* rejecting response's response.done sends it
            /\ needsResp' = (needsResp \/ RearmsOnRejection)
            /\ mbox' = rest
            /\ UNCHANGED <<alive, sock, ready, attempts, timer, stray, pending, respActive,
                           held, task, disp, sockets, book>>
       [] msg[1] = "refused" ->
-           \* any other {:error, _} (:1124) is only reported; without EndsOnRefusal
+           \* any other {:error, _} (:1122) is only reported; without EndsOnRefusal
            \* (the old code) even one that came before session.updated
            /\ mbox' = rest
            /\ UNCHANGED <<alive, sock, ready, attempts, timer, stray, pending, respActive,
                           needsResp, held, task, disp, sockets, book>>
       [] msg[1] = "updated" ->
-           \* {:session_updated, _} (:1037-1054). The first one for a socket sets
-           \* provider_ready?, resets reconnect_attempts (:1049), and runs
-           \* start_timers -> cancel_timers (:1918-1935), which forgets
+           \* {:session_updated, _} (:1035-1052). The first one for a socket sets
+           \* provider_ready?, resets reconnect_attempts (:1047), and runs
+           \* forget_reconnect_timer (:1923-1926), which cancels and forgets
            \* reconnect_timer: an armed timer is cancelled, and a fired one's tick
-           \* stays queued. Then speak_held_outcomes (:1053): OpenAI has confirmed
+           \* stays queued. Then speak_held_outcomes (:1051): OpenAI has confirmed
            \* this socket, so a held outcome is told.
            /\ ready' = TRUE
            /\ timer' = IF ready THEN timer ELSE "none"
@@ -407,8 +407,8 @@ OnSocketMsg(msg, rest) ==
            /\ UNCHANGED <<alive, sock, stray, pending, respActive, task, disp, sstate, ended>>
       [] msg[1] = "yes" ->
            \* The owner's yes to the parked command: {:input_audio_committed, _}
-           \* (:1067) -> bind_access_answer (:1443), then {:user_transcript_done, _, _}
-           \* (:1027) -> answer_access (:1462) -> start_access_dispatch (:1478), which
+           \* (:1065) -> bind_access_answer (:1449), then {:user_transcript_done, _, _}
+           \* (:1025) -> answer_access (:1468) -> start_access_dispatch (:1484), which
            \* runs AccessGate.confirm off the loop.
            /\ disp' = "running"
            /\ mbox' = rest
@@ -416,7 +416,7 @@ OnSocketMsg(msg, rest) ==
                           needsResp, held, task, sockets, book>>
 
 \* A message from a socket that is not openai_pid: the catch-all for events and
-\* errors (session_server.ex:535) or the EXIT catch-all (:558). Nothing but the
+\* errors (session_server.ex:516) or the EXIT catch-all (:539). Nothing but the
 \* mailbox changes.
 DropStale(rest) ==
     /\ mbox' = rest
@@ -424,17 +424,17 @@ DropStale(rest) ==
                    held, task, disp, sockets, book>>
 
 \* An error from openai_pid before its session.updated, of any kind: the clause
-\* at session_server.ex:457 matches {:error, _} while provider_ready? is false.
+\* at session_server.ex:438 matches {:error, _} while provider_ready? is false.
 Refuses(msg) == EndsOnRefusal /\ ~ready /\ msg[1] \in {"reject", "refused"}
 
-\* refuse_call (session_server.ex:869) -> end_call(:provider_refused) (:854):
+\* refuse_call (session_server.ex:867) -> end_call(:provider_refused) (:852):
 \* the call ends, and terminate/2 closes the refused socket.
 Refuse ==
     /\ EndSession("refused", sstate)
     /\ UNCHANGED <<tries, noteSent>>
 
-\* A tool task's reply: handle_info({ref, result}) (session_server.ex:472) ->
-\* apply_tool_result (:1588) -> append_tool_output (:1612) -> finish_tool_turn.
+\* A tool task's reply: handle_info({ref, result}) (session_server.ex:453) ->
+\* apply_tool_result (:1593) -> append_tool_output (:1617) -> finish_tool_turn.
 \* The output always goes to openai_pid; the trigger goes with it only when
 \* nothing defers it.
 OnResult(c, rest) ==
@@ -447,11 +447,11 @@ OnResult(c, rest) ==
                    book>>
 
 \* The confirmed run's reply: handle_info({ref, {status, outcome}})
-\* (session_server.ex:485), or its :DOWN (:495), answered alike ->
-\* access_dispatched (:1492) -> speak_outcome (:1503-1518). While the call is
-\* not live (provider_ready? false, :1503), or when the status item's send
-\* fails (openai_pid is dead, its EXIT still queued, :1510-1516), the outcome is
-\* held (hold_outcome, :1520) for the next socket OpenAI confirms. Otherwise it
+\* (session_server.ex:466), or its :DOWN (:476), answered alike ->
+\* access_dispatched (:1498) -> speak_outcome (:1509-1524). While the call is
+\* not live (provider_ready? false, :1509), or when the status item's send
+\* fails (openai_pid is dead, its EXIT still queued, :1516-1522), the outcome is
+\* held (hold_outcome, :1526) for the next socket OpenAI confirms. Otherwise it
 \* is told. The run is not one of pending_tool_calls, so it holds back no
 \* batch's trigger, and nothing tells it apart from a trigger already on the
 \* wire. With HoldsOutcome off, the status item and the trigger go out
@@ -465,9 +465,9 @@ OnDispatched(rest) ==
     /\ UNCHANGED <<alive, sock, ready, attempts, timer, stray, pending, respActive,
                    task, sstate, tries, ended>>
 
-\* handle_info(:reconnect_attempt) (session_server.ex:560-581) ->
-\* attempt_reconnect (:821) -> open_openai_session (:619; start_link returns
-\* after the handshake) -> resume_provider_session (:832). It does not check
+\* handle_info(:reconnect_attempt) (session_server.ex:541-562) ->
+\* attempt_reconnect (:819) -> open_openai_session (:588; start_link returns
+\* after the handshake) -> resume_provider_session (:830). It does not check
 \* whether the call is already connected.
 OnTick(rest) ==
     LET k == NextSock IN
@@ -476,12 +476,12 @@ OnTick(rest) ==
        /\ tries' = tries + 1
        /\ Reconnect(rest, sstate)
        /\ UNCHANGED noteSent
-    \/ \* the socket opens but session.update fails: close it (:838), schedule again
+    \/ \* the socket opens but session.update fails: close it (:836), schedule again
        /\ UpdatesCanFail /\ k /= None
        /\ tries' = tries + 1
        /\ Reconnect(rest, [sstate EXCEPT ![k] = IF ClosesUnconfigured THEN "closing" ELSE "open"])
        /\ UNCHANGED noteSent
-    \/ \* connected, with session.update on the wire (:563-570); the ref to an
+    \/ \* connected, with session.update on the wire (:544-551); the ref to an
        \* armed timer is dropped. The attempt stays counted until the socket's
        \* session.updated: OpenAI has not confirmed it yet.
        /\ k /= None
@@ -513,7 +513,7 @@ HandleNext ==
             [] FromSocket(msg) /\ ~Stale(msg) /\ ~Refuses(msg) -> OnSocketMsg(msg, rest)
     /\ UNCHANGED provider
 
-\* Process.send_after(self(), :reconnect_attempt, delay) (session_server.ex:806) fires.
+\* Process.send_after(self(), :reconnect_attempt, delay) (session_server.ex:804) fires.
 TimerFires ==
     /\ alive /\ timer = "armed"
     /\ timer' = "fired"
@@ -529,7 +529,7 @@ StrayFires ==
     /\ UNCHANGED <<alive, sock, ready, attempts, timer, pending, respActive, needsResp,
                    held, task, disp, sockets, provider, book>>
 
-\* handle_call(:call_stop) (session_server.ex:338) -> {:stop, ...} -> terminate/2.
+\* handle_call(:call_stop) (session_server.ex:341) -> {:stop, ...} -> terminate/2.
 \* Modelled as handled at any moment, ahead of anything queued. Ending the call
 \* early only removes behaviour, so no property can pass because of it.
 Stop ==
@@ -641,7 +641,7 @@ RespDone(k) ==
 \* The owner says yes to the command a tool call parked: server VAD commits the
 \* utterance (input_audio_buffer.committed, openai_client.ex:382) and its
 \* transcript follows with the item id (conversation.item.input_audio_transcription.
-\* completed, :367-375), both on openai_pid, the only socket audio goes to. One
+\* completed, :368-376), both on openai_pid, the only socket audio goes to. One
 \* step here, and one message: the binding by item id is not modelled. The
 \* utterance's own VAD response is Vad's, so checks that allow the yes may leave
 \* it out.
@@ -751,14 +751,14 @@ Settled ==
     /\ ~pActive[sock]
     /\ timer = "none"
 
-\* finish_tool_turn (session_server.ex:1627-1637): racing triggers left "a
+\* finish_tool_turn (session_server.ex:1632-1642): racing triggers left "a
 \* silent stall until the operator spoke again". Read as: once the call has
 \* settled, every tool output in the live conversation has had a response
 \* start after it.
 NoSilentStall ==
     Settled => \A c \in Calls : ~(out[c] = "appended" /\ outAt[c] = sock)
 
-\* The comment on the confirmed run's reply (session_server.ex:480-484): "The
+\* The comment on the confirmed run's reply (session_server.ex:461-465): "The
 \* model is told through Fermix's status item, and one response is owed so it
 \* can tell the owner, in this conversation or, when the call is not live, the
 \* next one OpenAI confirms." Read as: once the call has settled, a run that
@@ -771,40 +771,40 @@ OutcomeAnswered ==
     Settled => /\ disp = "done" => noteSent
                /\ ~(note = "appended" /\ noteAt = sock)
 
-\* finish_tool_turn (session_server.ex:1627-1637): "a trigger sent before its
+\* finish_tool_turn (session_server.ex:1632-1642): "a trigger sent before its
 \* response.done is the race itself", and the deferral "avoids every rejection
 \* the session can foresee". Read as: with no server-VAD response the session
 \* has not heard of, and no confirmed run (Witness_OutcomeTriggerRejected),
 \* OpenAI never rejects a response.create.
 NoRejectedTrigger == ~rejected
 
-\* schedule_reconnect (session_server.ex:785-787): abandon in-flight tool tasks
+\* schedule_reconnect (session_server.ex:783-785): abandon in-flight tool tasks
 \* "rather than let a late result fire at (or tear down) the new session".
 \* Read as: a tool output only ever joins the conversation that called it.
 LateResultStaysHome ==
     \A c \in Calls : out[c] /= "none" => outAt[c] = issuer[c]
 
-\* resume_provider_session (session_server.ex:828-831): leaving an unconfigured
+\* resume_provider_session (session_server.ex:826-829): leaving an unconfigured
 \* socket open "leaks an upstream connection per retry". Read as: while the
 \* call lives, every open socket is openai_pid.
 NoOrphanSocket ==
     alive => \A k \in SockIds : sstate[k] = "open" => k = sock
 
-\* end_call (session_server.ex:845-853) makes a live call with no provider
-\* connection "unrepresentable"; audio_chunk (:387-388): "openai_pid is nil
+\* end_call (session_server.ex:843-851) makes a live call with no provider
+\* connection "unrepresentable"; audio_chunk (:389-390): "openai_pid is nil
 \* ONLY inside the bounded reconnect window". Read as: a live session has a
 \* socket, or a reconnect timer on the way.
 NoFreeze ==
     alive => sock /= None \/ timer /= "none"
 
-\* Proposed rule: @default_reconnect_backoff_ms (session_server.ex:71) names one
+\* Proposed rule: @default_reconnect_backoff_ms (session_server.ex:73) names one
 \* delay per attempt, so a call gives up on OpenAI only after running every
 \* attempt.
 EveryAttemptTried ==
     ended = "exhausted" => tries >= MaxAttempts
 
 \* Proposed rule (Rule 2, bounded retries): the call runs at most one reconnect
-\* attempt per delay in @default_reconnect_backoff_ms (session_server.ex:71)
+\* attempt per delay in @default_reconnect_backoff_ms (session_server.ex:73)
 \* between two confirmations, however often a socket opens and drops before
 \* its session.updated.
 AttemptsBounded ==
@@ -816,13 +816,13 @@ AttemptsBounded ==
 NoStrayTimer ==
     stray = 0 /\ (timer /= "none" => sock = None)
 
-\* Proposed rule: handle_info(:reconnect_attempt) (session_server.ex:560) has no
+\* Proposed rule: handle_info(:reconnect_attempt) (session_server.ex:541) has no
 \* guard, so a tick that reached a connected call would open a second socket and
 \* orphan the first. No tick is ever queued while the call is connected.
 NoTickWhileConnected ==
     ~(alive /\ sock /= None /\ <<"tick", None, None>> \in Range(mbox))
 
-\* The clause at session_server.ex:445-462: after an error that answers its
+\* The clause at session_server.ex:426-443: after an error that answers its
 \* session.update, "this socket will never configure the call", and a call left
 \* on it "waits for a listening that never comes". Read as: once nothing is in
 \* flight to or from the call's socket, the call is configured.

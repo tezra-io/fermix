@@ -62,7 +62,7 @@ A change that adds a root, an allowed variable, a preset or a command asks for `
 - When a filesystem call is refused as outside the roots and the task genuinely needs that folder, the agent calls `request_directory_access`, only in an attended operator turn. Guests, scheduled jobs, sub-agents and unattended runs never get it, and it never asks for a path it would refuse (`$HOME` wholesale, the Fermix home, `~/.ssh`, OS roots).
 - The owner sees the canonical path, the reason and the config diff, and answers `/confirm TOKEN` or `/deny TOKEN` (a visible refusal that discards the grant). Tokens are single-use, bound to that conversation, owner-only and expire in 60 s; a `/confirm` from a process Fermix started is refused. On Telegram and Discord the prompt also has **Approve**/**Deny** buttons that deliver the token privately, and a group chat's text leaves the token out (button mechanics: `channel_presentation` reference).
 - On confirm the grant persists to `[sandbox] allowed_roots` in `machine.toml`. On a chat channel the original request resumes by itself; on the one-shot CLI the owner re-runs it.
-- The same prompt also acknowledges a coding agent's config change and holds an access-sensitive plugin command or, where the kernel cannot hold commands, a command after outside content.
+- The same prompt also acknowledges a coding harness's config change and holds an access-sensitive plugin command or, where the kernel cannot hold commands, a command after outside content.
 
 ## Command profiles and presets
 

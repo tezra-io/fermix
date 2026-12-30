@@ -18,8 +18,9 @@ defmodule FermixCore.Realtime.Endpoint do
       person reads it as "on <the computer's name>".
 
   The voice policy that differs by endpoint lives here and nowhere else, so a
-  new kind is one more clause per function: screen sharing is offered to the
-  desktop alone and a camera to the phone alone, the safety identifier an
+  new kind is one more clause per function: the Realtime voice's screen feed
+  is offered to the desktop alone, a camera to the phone and the desktop, a
+  screen's stills to the desktop alone, the safety identifier an
   OpenAI Realtime call sends is derived from the endpoint (the task engines
   send none), and a phone takes a call only on a task engine, while a
   computer's call runs on whatever engine the server's voice setting names
@@ -84,16 +85,42 @@ defmodule FermixCore.Realtime.Endpoint do
   def screen_share?({:computer, _device_id}), do: false
 
   @doc """
-  Whether a call for this endpoint may share a camera (M87 Phase 2): a phone's,
-  whose frames ride its own mobile session. The Mac's socket and an accessory
-  have no way to carry a frame, so the Realtime wire's `camera` is refused from
-  them whatever their hello says.
+  Whether a call for this endpoint may share a camera: a phone's (M87 Phase
+  2), whose stills ride its own mobile session, and the Mac's (M117), whose
+  stills ride the Realtime wire's `frame`. An accessory has no way to carry a
+  still, and a computer's call runs on its server (M97 D21), so the wire's
+  `camera` is refused from them whatever their hello says.
   """
   @spec camera?(t()) :: boolean()
   def camera?({:phone, _device_id}), do: true
-  def camera?(:desktop), do: false
+  def camera?(:desktop), do: true
   def camera?({:accessory, _accessory_id}), do: false
   def camera?({:computer, _device_id}), do: false
+
+  @doc """
+  Whether a call for this endpoint may share a screen as stills (M117): the
+  Mac's, which the app captures itself and sends as the Realtime wire's
+  `frame`. This is not `screen_share?/1`, the Realtime voice's own screen
+  feed. A phone's screen is not a source, and the wire's `screen` is refused
+  from every other endpoint whatever its hello says.
+  """
+  @spec screen?(t()) :: boolean()
+  def screen?(:desktop), do: true
+  def screen?({:phone, _device_id}), do: false
+  def screen?({:accessory, _accessory_id}), do: false
+  def screen?({:computer, _device_id}), do: false
+
+  @doc """
+  Whether a call for this endpoint carries its stills on the Realtime wire,
+  as `frame` (M117): the Mac's socket. A phone carries its camera's on its
+  own session (`call_frame`), and a `frame` from any endpoint but the Mac is
+  refused.
+  """
+  @spec wire_frames?(t()) :: boolean()
+  def wire_frames?(:desktop), do: true
+  def wire_frames?({:phone, _device_id}), do: false
+  def wire_frames?({:accessory, _accessory_id}), do: false
+  def wire_frames?({:computer, _device_id}), do: false
 
   @doc """
   Whether a call for this endpoint may run on `engine`, refused before any

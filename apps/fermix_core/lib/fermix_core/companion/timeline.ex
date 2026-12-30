@@ -189,6 +189,25 @@ defmodule FermixCore.Companion.Timeline do
   end
 
   @doc """
+  Keep, on the user's row that answered an approval card, the card and how it
+  ended (`Companion.Protocol.validate_answered_approval/1`): the row's history
+  message names it from then on, and a search finds the row no more, since its
+  text is only the command that answered.
+  """
+  @spec record_answered_approval(String.t(), pos_integer(), map(), keyword()) ::
+          {:ok, Repo.mobile_timeline_row()} | {:error, term()}
+  def record_answered_approval(profile_id, server_seq, answer, opts \\ [])
+      when is_binary(profile_id) and is_integer(server_seq) and server_seq > 0 and
+             is_map(answer) do
+    Repo.record_mobile_answered_approval(
+      profile_selector(profile_id, opts),
+      server_seq,
+      answer,
+      repo_opts(opts)
+    )
+  end
+
+  @doc """
   Move the profile's read frontier to `reported_seq`, never backward and never
   past the newest row: a frontier ahead of the timeline would mark every later
   row read before it exists.

@@ -1,12 +1,81 @@
 defmodule FermixCore.Sandbox.CommandToolTest do
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.CommandTool
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.Env
   alias FermixCore.Sandbox.OsSandbox
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.LaunchRecord
   alias FermixTestSupport.RunnerCallTrace
+
+  test "a coding preset never runs as a plain command when the worker is missing" do
+    root = FermixTestSupport.SafeRm.make_tmp_dir!("coding-preset")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(root) end)
+    prev = Application.get_env(:fermix_core, :harness)
+
+    on_exit(fn ->
+      if prev,
+        do: Application.put_env(:fermix_core, :harness, prev),
+        else: Application.delete_env(:fermix_core, :harness)
+    end)
+
+    Application.put_env(:fermix_core, :harness, approved: true, enabled: true)
+    cfg = Config.normalize(mode: :strict, workspace_root: root)
+    store = FermixTestSupport.CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: store}
+      )
+
+    # A Code turn that got lost in the folder and changed nothing holds up none.
+    {:ok, %{home: home}} = Cutover.ensure(server: repo)
+    :ok = FermixTestSupport.CodingStore.lose_turn!(store, home, root)
+    worker = start_supervised!({WorkerManager, name: nil})
+
+    ctx = %{
+      sandbox_config: cfg,
+      coding_worker: {:global, {:missing_worker, make_ref()}},
+      coding_repo: repo
+    }
+
+    host = FermixTestSupport.SafeRm.make_tmp_dir!("coding-preset-host")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(host) end)
+
+    for {name, command} <- [{"codex", echo_cli(host, "a")}, {"claude_code", echo_cli(host, "b")}] do
+      preset = Map.merge(spec(), %{name: name, command: command, confined?: false})
+
+      assert {:ok, %{success: false, error: error}} =
+               CommandTool.execute(%{"prompt" => "hello"}, ctx, preset)
+
+      assert error =~ "worker_unavailable"
+      live = %{ctx | coding_worker: worker}
+
+      assert {:ok, %{success: true, output: "hello\n"}} =
+               CommandTool.execute(%{"prompt" => "hello"}, live, preset)
+
+      assert {:ok, %{success: false}} =
+               CommandTool.execute(%{"args" => ["--continue"], "prompt" => "guess"}, live, preset)
+    end
+
+    # Each preset started its CLI once, and told it who did.
+    launches = LaunchRecord.launches(Path.join(host, "launches"))
+    assert Enum.map(launches, & &1.args) == ["hello", "hello"]
+    assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
+  end
+
+  defp echo_cli(host, name) do
+    file = Path.join(host, name)
+    File.write!(file, "#!/bin/sh\necho \"$@\"\n")
+    File.chmod!(file, 0o700)
+    LaunchRecord.install!(file, Path.join(host, "launches"))
+    file
+  end
 
   test "denies blocked default working dir before spawning command and emits telemetry" do
     root = FermixTestSupport.SafeRm.make_tmp_dir!("sandbox-command-tool")

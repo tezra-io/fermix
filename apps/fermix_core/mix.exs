@@ -4,7 +4,7 @@ defmodule FermixCore.MixProject do
   def project do
     [
       app: :fermix_core,
-      version: "0.22.1",
+      version: "0.23.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -39,8 +39,9 @@ defmodule FermixCore.MixProject do
       {:anubis_mcp, "~> 2.0.0"},
       {:floki, "~> 0.36"},
       {:jason, "~> 1.4"},
-      {:compux, github: "tezra-io/compux", ref: "ff990b5814650eb91f30e81b73fefdc662370011"},
+      {:compux, github: "tezra-io/compux", ref: "9efc6d1f1b9a2af5cd08aeaa5248e73638236117"},
       # Native kill(2) process-group shim used by the command-sweep (ProcessGroup).
+      {:fermix_coding, in_umbrella: true, runtime: false},
       {:fermix_nif, in_umbrella: true},
       # The cue door (M60 §6.7): a loopback Bandit listener with a Plug router,
       # inside `Cues.Supervisor`, so it exists under `--no-web` too.
@@ -80,12 +81,14 @@ defmodule FermixCore.MixProject do
     ] ++ opik_dep()
   end
 
-  # Observability exporter (Opik) — an in-repo umbrella app (`apps/fermix_opik`),
-  # compiled into every dev/prod build (so a `brew`-installed binary carries it),
-  # INERT until `FERMIX_OPIK_ENABLED` is set in the daemon env: `FermixOpik.enabled?`
-  # gates startup (empty supervisor, no telemetry handler attached, zero overhead
-  # when off). `only: [:dev, :prod]` keeps `fermix_core`'s recursive test run from
-  # loading it, so `mix test` can never ship fixture traces to Opik.
+  # Observability exporter (Opik, Arize Phoenix) — an in-repo umbrella app
+  # (`apps/fermix_opik`), compiled into every dev/prod build (so a
+  # `brew`-installed binary carries it), inert until a destination's switch,
+  # `FERMIX_OPIK_ENABLED` or `FERMIX_ARIZE_PHOENIX_ENABLED`, is set in the daemon
+  # env: `FermixOpik.enabled?` gates startup (empty supervisor, no telemetry
+  # handler attached, zero overhead when off). `only: [:dev, :prod]` keeps
+  # `fermix_core`'s recursive test run from loading it, so `mix test` can never
+  # ship fixture traces to a trace destination.
   #
   # It lives in core because it is BEAM code (a telemetry handler in this VM) — it
   # must be compiled in and cannot be a pull-on-enable plugin (runtime BEAM loading

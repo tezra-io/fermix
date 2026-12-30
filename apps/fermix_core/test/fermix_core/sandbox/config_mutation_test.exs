@@ -64,6 +64,8 @@ defmodule FermixCore.Sandbox.ConfigMutationTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   describe "persist/2 supervised threading (tree-less fermix grant chain)" do
     setup do
       core = Application.get_all_env(:fermix_core)
@@ -87,6 +89,7 @@ defmodule FermixCore.Sandbox.ConfigMutationTest do
           value -> System.put_env("FERMIX_HOME", value)
         end
 
+        # Before the refresh below, which reads them.
         Enum.each(core, fn {k, v} -> Application.put_env(:fermix_core, k, v) end)
         Enum.each(channels, fn {k, v} -> Application.put_env(:fermix_channels, k, v) end)
 

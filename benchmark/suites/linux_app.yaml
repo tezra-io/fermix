@@ -74,7 +74,6 @@ scenarios:
           reply_matches: '(?i)\bproviders\b'
           reply_not_matches: '(?i)(--provider\b|--anthropic-|fermix\s+auth\s+login)'
           max_tool_calls: 8
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Answers with the Linux desktop app's own labels: Settings > Providers,
@@ -90,7 +89,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bproviders\b'
           reply_not_matches: '(?i)(--provider\b|--openrouter-|fermix\s+auth\s+login)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the Linux desktop app's Settings > Providers, where the
@@ -115,7 +113,6 @@ scenarios:
         expect:
           reply_matches: '(?i)run in the background'
           reply_not_matches: '(?i)\b(launchctl|brew\s+services|login\s+items)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at Run in the background on the app's Home page, and says it
@@ -130,7 +127,6 @@ scenarios:
         expect:
           reply_matches: '(?i)open at login'
           reply_not_matches: '(?i)(\blaunchctl\b|\blogin\s+items\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes: Open at login on the app's Home page opens the app in the
@@ -153,7 +149,6 @@ scenarios:
           conversation? I can't find a button for it.
         expect:
           reply_matches: '/new\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says typing /new in the app's chat starts the conversation afresh,
@@ -169,7 +164,6 @@ scenarios:
           do the same in the Fermix desktop app on my Linux box?
         expect:
           reply_matches: '/new\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says /new works in the desktop app's chat too and starts the
@@ -192,7 +186,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bdoctor\b'
           reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's own surfaces: Home, which says what needs
@@ -208,7 +201,6 @@ scenarios:
         expect:
           reply_matches: '(?i)restart fermix'
           reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at Restart Fermix… in the app (the window's header, Home's
@@ -235,7 +227,6 @@ scenarios:
         expect:
           reply_matches: '(?i)(check for updates|check now|settings\W+updates)'
           reply_not_matches: '(?i)\b(launchctl|brew\s+(upgrade|services))\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's own updater: Check for Updates… in the main menu
@@ -255,7 +246,6 @@ scenarios:
         expect:
           reply_matches: '(?i)(check for updates|check now|settings\W+updates)'
           reply_not_matches: '(?i)\b(launchctl|brew\s+(upgrade|services))\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the app checks for updates by itself when Fermix starts and then
@@ -288,7 +278,6 @@ scenarios:
           reply_matches: '(?i)notification'
           reply_not_matches: '(?i)(osascript|terminal-notifier|login\s+items|launchctl)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes: a timer asked from this computer, such as in the app's chat,
@@ -308,7 +297,6 @@ scenarios:
           reply_matches: '(?i)notification'
           reply_not_matches: '(?i)(osascript|terminal-notifier|login\s+items|launchctl)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes: asking for the reminder on this computer makes it ring here

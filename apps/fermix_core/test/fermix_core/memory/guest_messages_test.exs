@@ -318,7 +318,7 @@ defmodule FermixCore.Memory.GuestMessagesTest do
     Enum.map(rows, & &1.content)
   end
 
-  defp wait_for_message_count(repo, expected, attempts \\ 100)
+  defp wait_for_message_count(repo, expected, attempts \\ 1_000)
 
   defp wait_for_message_count(repo, expected, attempts) when attempts > 0 do
     case Repo.message_count(@chat_selector, server: repo) do

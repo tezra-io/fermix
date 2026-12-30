@@ -12,6 +12,7 @@ defmodule FermixCore.Home.ArchiveTest do
   alias FermixCore.Home.Moved
   alias FermixCore.Home.Readable
   alias FermixCore.Memory.Repo.ComputerHistorySql
+  alias FermixCore.StoreFloor
   alias FermixTestSupport.SafeRm
 
   @passphrase "invented-harbour-lantern"
@@ -250,6 +251,20 @@ defmodule FermixCore.Home.ArchiveTest do
         ])
 
       assert {:error, {:history_identity, _reason}} = restore(archive, into)
+      refute File.exists?(into)
+    end
+
+    # A memory.db holding a floor this engine does not know is one it changes
+    # nothing in (`StoreFloor`): the restore refuses it before the identity
+    # write, and nothing it wrote stays.
+    test "a memory.db a newer engine raised a floor in refuses it, and nothing it wrote stays",
+         %{tmp: tmp, into: into} do
+      bytes = newer_store!(tmp)
+      archive = craft!(tmp, [{%{path: "memory.db", content: bytes}, bytes}])
+
+      assert restore(archive, into) ==
+               {:error, {:history_identity, {:store_too_new, "memory.db", 9001}}}
+
       refute File.exists?(into)
     end
 
@@ -615,6 +630,25 @@ defmodule FermixCore.Home.ArchiveTest do
 
     :ok = Sqlite3.close(conn)
     File.chmod!(db, @included["memory.db"])
+  end
+
+  # A store in rollback-journal mode, so its bytes are the whole store, that
+  # a newer engine raised a floor in, with the identity a restore renews.
+  defp newer_store!(tmp) do
+    db = Path.join(tmp, "newer-memory.db")
+    {:ok, conn} = Sqlite3.open(db)
+
+    :ok =
+      Sqlite3.execute(
+        conn,
+        StoreFloor.schema() <>
+          "INSERT INTO store_floor (floor) VALUES (9001); " <>
+          "CREATE TABLE computer_history_home (id INTEGER PRIMARY KEY, token TEXT NOT NULL); " <>
+          "INSERT INTO computer_history_home VALUES (1, 'invented-token');"
+      )
+
+    :ok = Sqlite3.close(conn)
+    File.read!(db)
   end
 
   defp history_rows(db) do

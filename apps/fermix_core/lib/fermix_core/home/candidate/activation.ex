@@ -107,9 +107,12 @@ defmodule FermixCore.Home.Candidate.Activation do
   alias FermixCore.Home.Snapshot
   alias FermixCore.Home.Snapshot.Recipient
   alias FermixCore.Home.Snapshot.Status
+  alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Plugins.Dist.Reinstall
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
 
   require Logger
 
@@ -304,11 +307,14 @@ defmodule FermixCore.Home.Candidate.Activation do
   defp settle_config(home, staging, facts, mode) do
     file = Path.join(staging, @config)
 
-    with {:ok, text} <- read_config(file),
-         {:ok, text} <- rebase(text, staging, home),
+    with {:ok, old} <- read_config(file),
+         {:ok, text} <- rebase(old, staging, home),
          {:ok, text, _adopted} <- MoveSecrets.adopt(text, staging),
          {:ok, text} <- settle_for(mode, moved_settings(text, facts), home, staging) do
-      Candidate.write_private(file, text)
+      Candidate.write_private(
+        file,
+        SettingsGeneration.stamped(text, ConfigStore.decode(old), @config)
+      )
     end
   end
 
@@ -392,12 +398,15 @@ defmodule FermixCore.Home.Candidate.Activation do
 
   defp rename_in(db, from, to) do
     case Sqlite3.open(db, mode: :readwrite) do
-      {:ok, conn} ->
-        renamed(ComputerHistorySql.rename_machine(conn, from, to), Sqlite3.close(conn))
-
-      {:error, reason} ->
-        {:error, {:history_notes, reason}}
+      {:ok, conn} -> renamed(rename_readable(conn, from, to), Sqlite3.close(conn))
+      {:error, reason} -> {:error, {:history_notes, reason}}
     end
+  end
+
+  # A store a newer engine raised a floor in is one this engine changes
+  # nothing in (`Memory.Repo.readable/1`), so the move is refused.
+  defp rename_readable(conn, from, to) do
+    with :ok <- Repo.readable(conn), do: ComputerHistorySql.rename_machine(conn, from, to)
   end
 
   defp renamed({:ok, :unnamed}, :ok) do

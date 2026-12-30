@@ -129,14 +129,19 @@ defmodule FermixCore.Plugins.Dist.McpSourceTest do
     assert spec.source_id == {:plugin, "obsidian"}
     assert spec.name == "obsidian"
     assert spec.prefix == "obsidian_"
-    assert spec.command == "node"
+    assert spec.transport == :stdio
+    # The program that was probed, by the path the probe found it at.
+    assert spec.command == "/usr/bin/node"
     assert spec.args == [Path.join(dir, "src/index.js")]
     assert spec.env == %{"OBSIDIAN_VAULT_PATH" => "/tmp/vault"}
+    assert spec.env_secrets == []
     assert spec.pass_env == []
     assert spec.tools_overrides == %{}
     assert spec.cwd == dir
     assert spec.capability_metadata.plugin_owned? == true
     assert spec.capability_metadata.plugin == "obsidian"
+    # An upgrade is another spec, so the program of the old build is stopped.
+    assert spec.version == "1.0.0"
     assert spec.capability_metadata.plugin_display_name == "obsidian"
     assert spec.capability_metadata.category == :plugin
   end

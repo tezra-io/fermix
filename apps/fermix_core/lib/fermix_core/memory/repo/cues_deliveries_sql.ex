@@ -124,7 +124,9 @@ defmodule FermixCore.Memory.Repo.CuesDeliveriesSql do
          validator, proposal_id, result_status, substr(result_summary, 1, ?), created_at,
          decided_at, finished_at, total
   FROM (
-    SELECT *, ROW_NUMBER() OVER (PARTITION BY delivery_id ORDER BY created_at, id) AS n,
+    SELECT id, delivery_id, mandate, tool, args_json, decision, reason, validator, proposal_id,
+           result_status, result_summary, created_at, decided_at, finished_at,
+           ROW_NUMBER() OVER (PARTITION BY delivery_id ORDER BY created_at, id) AS n,
            COUNT(*) OVER (PARTITION BY delivery_id) AS total
     FROM cue_mandate_calls WHERE delivery_id IN (__IDS__)
   )
@@ -137,7 +139,9 @@ defmodule FermixCore.Memory.Repo.CuesDeliveriesSql do
          created_at, expires_at, decided_at, substr(refusal_reason, 1, ?), result_status,
          substr(result_summary, 1, ?), finished_at, total
   FROM (
-    SELECT *, ROW_NUMBER() OVER (PARTITION BY delivery_id ORDER BY created_at, id) AS n,
+    SELECT id, delivery_id, mandate_call_id, mandate, tool, args_json, state, created_at,
+           expires_at, decided_at, refusal_reason, result_status, result_summary, finished_at,
+           ROW_NUMBER() OVER (PARTITION BY delivery_id ORDER BY created_at, id) AS n,
            COUNT(*) OVER (PARTITION BY delivery_id) AS total
     FROM cue_proposals WHERE delivery_id IN (__IDS__)
   )

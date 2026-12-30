@@ -22,7 +22,7 @@ defmodule FermixCore.Transcription.DeepgramTest do
   describe "backend metadata" do
     test "declares its name and its native streaming capability" do
       assert Deepgram.name() == :deepgram
-      assert Deepgram.capabilities() == %{streaming?: true, local?: false}
+      assert Deepgram.capabilities() == %{streaming?: true, local?: false, live?: true}
     end
   end
 

@@ -14,6 +14,11 @@ defmodule FermixOpik.Aggregation do
   signalled completion, so nothing leaks. This module is deliberately pure: the
   `Aggregator` GenServer wraps it for live use, and `Mix.Tasks.Opik.Replay`
   drives the same logic over JSONL files.
+
+  A closed trace is built once, in Opik's write shape, and every destination
+  receives that same trace: Opik takes it as it is, and Arize Phoenix translates
+  it (`FermixOpik.ArizePhoenix.Spans`). A new event therefore needs one update
+  here, not one per destination.
   """
 
   alias FermixOpik.Mapper
@@ -34,6 +39,14 @@ defmodule FermixOpik.Aggregation do
   # other phase is boot/teardown work with no turn to nest under (see the
   # [:fermix, :mcp_client, :lifecycle] clause).
   @mcp_client_turn_phases [:security_block, :drift, :reconnect]
+
+  # The reasons a turn's conversation compaction gives for not running at all
+  # (`FermixCore.Memory.CompactionTelemetry`): under the threshold, in its
+  # failure backoff, or with no earlier measure to judge by. Nearly every turn
+  # gives one before its main call and one after its reply, so they stay
+  # JSONL rows and become no trace. Every other reason is a pass that was
+  # attempted and committed nothing or failed.
+  @compaction_never_due_reasons [:under_threshold, :failure_backoff, :no_prior_measurement]
 
   # The cue lifecycle's metadata allowlist, mirroring the emitter's
   # (`FermixCore.Cues.Telemetry`): ids and counts pass as they are, labels as
@@ -413,6 +426,93 @@ defmodule FermixOpik.Aggregation do
     })
   end
 
+  # The turn closed before its receipt could arrive. Keep one correlated
+  # point per transition without opening an orphaned run in the tracker.
+  def apply_event(state, [:fermix, :code, :notice], _meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_notice:#{stringify(meta.phase)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata: Map.take(meta, [:notice_id, :revision, :executor_id, :attempts])
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
+  # A message between two Code sessions can wait longer than the turn that
+  # sent it runs, so each step it takes is a point of its own too.
+  def apply_event(state, [:fermix, :code, :message], meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_message:#{stringify(meta.state)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata:
+        meta
+        |> Map.take([:message_id, :from_task, :to_task, :kind, :depth])
+        |> Map.put(:waited_ms, meas.waited_ms)
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
+  # A session is asked for its recap minutes after its turn's root closed, in a
+  # copy of its own: what came of it and what it cost are a point, and what it
+  # said never reaches telemetry.
+  def apply_event(state, [:fermix, :code, :recap], meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_recap:#{stringify(meta.state)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata:
+        meta
+        |> Map.take([:task_id, :vendor, :model, :attempt, :reason])
+        |> Map.merge(
+          Map.take(meas, [:duration_ms, :input_tokens, :cached_tokens, :output_tokens])
+        )
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
+  # A terminal's approval requests are turned on or off by the owner in the
+  # settings, or off by a look: no run stands around it, so it is a point.
+  def apply_event(state, [:fermix, :code, :terminal_switch], _meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_terminal_switch:#{stringify(meta.outcome)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata: Map.take(meta, [:asked, :reason])
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
+  # A terminal's request can wait for hours, in a session Fermix runs no turn of,
+  # so each step of one is a point, told together by its `request_id`.
+  def apply_event(state, [:fermix, :code, :terminal_request], meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_terminal_request:#{stringify(meta[:outcome] || meta.state)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata:
+        meta
+        |> Map.take([:request_id, :vendor, :task_id, :decision_id, :by, :reason])
+        |> Map.put(:waited_ms, meas.waited_ms)
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its
@@ -430,9 +530,10 @@ defmodule FermixOpik.Aggregation do
       session_id ->
         ctx = %{
           parent_session: nil,
-          kind: :harness,
+          kind: if(meta[:rail] == "code", do: :code, else: :harness),
+          code_owner: meta[:code_owner],
           name: Map.get(meta, :vendor) || Map.get(meta, :agent),
-          input: Map.get(meta, :input),
+          input: unless(meta[:rail] == "code", do: Map.get(meta, :input)),
           max_duration_ms: Map.get(meta, :max_duration_ms),
           trace_metadata:
             compact(%{
@@ -456,7 +557,7 @@ defmodule FermixOpik.Aggregation do
     status = if run == :run_error, do: "error", else: Map.get(meta, :status, "ok")
 
     close_root(state, meta, at, %{
-      output: Map.get(meta, :output) || Map.get(meta, :error),
+      output: unless(meta[:rail] == "code", do: Map.get(meta, :output) || Map.get(meta, :error)),
       status: status,
       metadata:
         compact(%{
@@ -680,10 +781,10 @@ defmodule FermixOpik.Aggregation do
           device_id: Map.get(meta, :device_id),
           model: Map.get(meta, :model),
           voice: Map.get(meta, :voice),
-          # WHY the call ended (call_stop / cost_limit / max_session_duration /
+          # WHY the call ended (call_stop / max_session_duration /
           # provider_disconnected). Without it a teardown was indistinguishable
-          # from a normal hang-up in the trace, which is what let a cost-ceiling
-          # kill masquerade as the operator ending the call.
+          # from a normal hang-up in the trace, which is what let a call Fermix
+          # ended masquerade as the operator ending it.
           reason: Map.get(meta, :reason),
           input_audio_ms: Map.get(meas, :input_audio_ms),
           input_audio_tokens: Map.get(meas, :input_audio_tokens),
@@ -803,8 +904,11 @@ defmodule FermixOpik.Aggregation do
           voice: Map.get(meta, :voice),
           engine: Map.get(meta, :engine),
           provider: Map.get(meta, :provider),
+          # Which connection a GPT Live call opened (M117 Stage 3): websocket,
+          # or webrtc for a 1.2 call whose voice sees; absent on Grok.
+          connection: Map.get(meta, :connection),
           provider_session_id: Map.get(meta, :provider_session_id),
-          # WHY the call ended (call_stop / cost_limit / max_session_duration /
+          # WHY the call ended (call_stop / max_session_duration /
           # provider_disconnected / session_expired).
           reason: Map.get(meta, :reason),
           voice_seconds: Map.get(meas, :voice_seconds),
@@ -1026,6 +1130,23 @@ defmodule FermixOpik.Aggregation do
 
   def apply_event(state, [:fermix, :agent_loop, :context_recovery], meas, meta, at) do
     add_child_span(state, meta, at, &Mapper.context_recovery_span(meta, meas, &1))
+  end
+
+  # Conversation compaction ([:fermix, :compaction, :auto | :auto_skipped |
+  # :forced]), one rule: a skip whose reason says compaction was never due is
+  # nothing, and every other event is its own self-closing trace holding its
+  # one span (`compaction_trace/5`), whichever compaction it belongs to. A
+  # compaction is a run beside its turn, as the memory review is, never in it:
+  # a pass reports only when its summary call ends, so nesting one would let a
+  # slow summary call open the turn's trace early, or leave it idle past the
+  # sweep, which then ships a stub and drops the rest of the turn.
+  def apply_event(state, [:fermix, :compaction, :auto_skipped], _meas, %{reason: reason}, _at)
+      when reason in @compaction_never_due_reasons,
+      do: {state, []}
+
+  def apply_event(state, [:fermix, :compaction, kind] = event, meas, meta, at)
+      when kind in [:auto, :auto_skipped, :forced] do
+    {state, [compaction_trace(state, event, meas, meta, at)]}
   end
 
   # Proactive reminder lifecycle ([:fermix, :reminder, :lifecycle]). A reminder
@@ -1613,6 +1734,11 @@ defmodule FermixOpik.Aggregation do
     %{state | closed_sessions: kept}
   end
 
+  # A live owner may wait days. Only apply the ordinary idle grace once
+  # that local process has disappeared without its terminal event.
+  defp stale?(%{sweep_floor_mono: {:owner, pid}} = acc, now, ttl),
+    do: now - acc.last_seen_mono > ttl * 1000 and not Process.alive?(pid)
+
   defp stale?(%{sweep_floor_mono: floor}, now_mono, _ttl_ms) when is_integer(floor),
     do: now_mono > floor
 
@@ -1655,6 +1781,43 @@ defmodule FermixOpik.Aggregation do
 
     %{trace: trace, spans: [span]}
   end
+
+  # A compaction pass's own self-closing trace holding its one span, built
+  # inline and never tracked in state, so it opens no session and touches no
+  # turn's trace. It sits in the conversation's thread, as the memory review's
+  # trace does, and names the turn it belongs to, when it has one.
+  defp compaction_trace(state, [:fermix, :compaction, kind], meas, meta, at) do
+    started = Mapper.start_of(at.at, div(Map.get(meas, :duration_us, 0), 1_000))
+    trace_id = Mapper.new_id(started)
+    opts = [trace_id: trace_id, project_name: state.project, ended: at.at]
+    span = compaction_span(kind, meta, meas, opts)
+
+    turn =
+      compact(%{
+        session_id: Map.get(meta, :session_id),
+        parent_session: Map.get(meta, :parent_session)
+      })
+
+    trace =
+      Mapper.drop_nil(%{
+        id: trace_id,
+        project_name: state.project,
+        name: "compaction:#{kind}",
+        thread_id: thread_id(meta),
+        start_time: span.start_time,
+        end_time: span.end_time,
+        metadata: Map.merge(span.metadata, turn),
+        tags: ["compaction"]
+      })
+
+    %{trace: trace, spans: [span]}
+  end
+
+  defp compaction_span(:auto_skipped, meta, meas, opts),
+    do: Mapper.conversation_compaction_skipped_span(meta, meas, opts)
+
+  defp compaction_span(committed, meta, meas, opts) when committed in [:auto, :forced],
+    do: Mapper.conversation_compaction_span(meta, meas, opts)
 
   defp add_child_span(state, meta, at, span_fun) do
     place_under(state, Map.get(meta, :session_id), meta, at, span_fun)
@@ -1798,6 +1961,9 @@ defmodule FermixOpik.Aggregation do
   # only force-close once it is past the point where it could still be alive
   # (its max duration + grace). Roots without a max duration (main turns,
   # subagents, realtime) get `nil` and fall back to the idle TTL.
+  defp sweep_floor(%{kind: :code, code_owner: pid}) when is_pid(pid) and node(pid) == node(),
+    do: {:owner, pid}
+
   defp sweep_floor(ctx) do
     case Map.get(ctx, :max_duration_ms) do
       ms when is_integer(ms) and ms > 0 -> ctx.mono + (ms + @sweep_grace_ms) * 1000
@@ -1838,27 +2004,69 @@ defmodule FermixOpik.Aggregation do
         }
 
         {state, ref} = ensure_session(state, session_id, ctx)
-
-        state =
-          state
-          |> update_trace(ref.trace_id, fn acc ->
-            acc
-            |> Map.put(:end_time, at.at)
-            |> Map.put(:input, fields[:input] || acc.input)
-            |> Map.put(:output, fields[:output] || acc.output)
-            |> Map.put(:status, fields[:status] || acc.status)
-            |> Map.put(:error_info, fields[:error_info] || acc.error_info)
-            # main turns learn their thread (channel:chat_id) only at close; a
-            # thread_id set at creation (scheduled jobs → job_id) wins.
-            |> Map.put(:thread_id, acc.thread_id || fields[:thread_id])
-            |> Map.update!(:metadata, &Map.merge(&1, Map.get(fields, :metadata, %{})))
-            |> Map.update!(:spans, &close_wrapper_span(&1, ref.span_id, at.at, %{}))
-          end)
-
-        {state, one} = emit_trace(state, ref.trace_id)
-        {state, List.wrap(one)}
+        close_run(state, session_id, ref, at, fields)
     end
   end
+
+  # Only the run that roots a trace ships it. A run nested in another's trace
+  # (a voice call's hand-off turn, under the call) ends its own wrapper span:
+  # shipping the trace there ended the call at its first hand-off, and the
+  # hang-up's ledger then minted a second root of the same name. An open
+  # session's trace is always open (`emit_trace/2` drops both together).
+  defp close_run(state, session_id, ref, at, fields) do
+    case Map.fetch!(state.traces, ref.trace_id) do
+      %{root_session: ^session_id} -> ship_root(state, ref, at, fields)
+      _nested -> {end_nested_run(state, ref, at, fields), []}
+    end
+  end
+
+  defp ship_root(state, ref, at, fields) do
+    state =
+      update_trace(state, ref.trace_id, fn acc ->
+        acc
+        |> Map.put(:end_time, at.at)
+        |> Map.put(:input, fields[:input] || acc.input)
+        |> Map.put(:output, fields[:output] || acc.output)
+        |> Map.put(:status, fields[:status] || acc.status)
+        |> Map.put(:error_info, fields[:error_info] || acc.error_info)
+        # main turns learn their thread (channel:chat_id) only at close; a
+        # thread_id set at creation (scheduled jobs → job_id) wins.
+        |> Map.put(:thread_id, acc.thread_id || fields[:thread_id])
+        |> Map.update!(:metadata, &Map.merge(&1, Map.get(fields, :metadata, %{})))
+        |> Map.update!(:spans, &close_wrapper_span(&1, ref.span_id, at.at, %{}))
+      end)
+
+    {state, one} = emit_trace(state, ref.trace_id)
+    {state, List.wrap(one)}
+  end
+
+  # What a root's close puts on its trace, a nested run's close puts on its own
+  # wrapper span: input, output, failure and metadata. The trace's end, status
+  # and thread stay its root's.
+  defp end_nested_run(state, ref, at, fields) do
+    touch(state, ref.trace_id, at.mono, fn acc ->
+      %{acc | spans: Enum.map(acc.spans, &end_run_span(&1, ref.span_id, at.at, fields))}
+    end)
+  end
+
+  defp end_run_span(%{id: span_id} = span, span_id, ended, fields) do
+    span
+    |> Map.put_new(:end_time, Mapper.iso(ended))
+    |> put_present(:input, io(fields[:input]))
+    |> put_present(:output, io(fields[:output]))
+    |> put_present(:error_info, fields[:error_info])
+    |> merge_span_metadata(Map.get(fields, :metadata, %{}))
+  end
+
+  defp end_run_span(span, _span_id, _ended, _fields), do: span
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  defp merge_span_metadata(span, extra) when extra == %{}, do: span
+
+  defp merge_span_metadata(span, extra),
+    do: Map.update(span, :metadata, extra, &Map.merge(&1, extra))
 
   defp emit_trace(state, trace_id) do
     case Map.fetch(state.traces, trace_id) do
@@ -1970,6 +2178,7 @@ defmodule FermixOpik.Aggregation do
 
   defp infer_kind("main-" <> _), do: :main
   defp infer_kind("cron_" <> _), do: :scheduled
+  defp infer_kind("harness_code_" <> _), do: :code
   defp infer_kind("harness_" <> _), do: :harness
   defp infer_kind("session:" <> _), do: :realtime
   defp infer_kind("skill_curation:" <> _), do: :skill_curation
@@ -2009,6 +2218,15 @@ defmodule FermixOpik.Aggregation do
   # cycle, parented to it: its own kind, so a rewrite of current work is never
   # read as one more window summary.
   defp infer_kind("computer_history_rollup:" <> _), do: :computer_history_rollup
+  # A Code dictation (`Coding.Home.Dictation`, "dictation_<id>") is a headless
+  # single provider call with no bookends, like the summarizer above: keep the
+  # prefix in lockstep with that module, or it reads as a `:subagent` phantom
+  # root.
+  defp infer_kind("dictation_" <> _), do: :code_dictation
+  # Live dictation into a message box (`FermixChannels.Companion.Dictation`,
+  # "live_dictation_<id>") is one provider call for the whole stream, the same
+  # way: keep the prefix in lockstep with that module.
+  defp infer_kind("live_dictation_" <> _), do: :live_dictation
   # A computer-use session. The prefix is minted in `ComputerUse.Session`; without
   # this clause a completion whose opener was missed reads as a `:subagent`
   # phantom root, which is what the voice-call clauses above exist to prevent.
@@ -2029,6 +2247,7 @@ defmodule FermixOpik.Aggregation do
 
   defp wrapper_name(:main, _name, _session), do: "agent:main"
   defp wrapper_name(:scheduled, name, session), do: "scheduled:#{name || session}"
+  defp wrapper_name(:code, name, session), do: "code:#{name || session}"
   defp wrapper_name(:harness, name, session), do: "harness:#{name || session}"
   # The run's agent name ("open_loop:<id>") already reads as a label, and its
   # session id ("open_loop_<id>_<touch>") is its own fallback — the generic
@@ -2062,6 +2281,10 @@ defmodule FermixOpik.Aggregation do
   # Same shape: the agent name is "computer_history_rollup" and so is the session
   # prefix — the generic "<kind>:<name>" would say it twice.
   defp wrapper_name(:computer_history_rollup, name, session), do: name || session
+  # The agent names ("code_dictation", "live_dictation") are the kinds; the
+  # session ids are opaque.
+  defp wrapper_name(:code_dictation, name, session), do: name || session
+  defp wrapper_name(:live_dictation, name, session), do: name || session
   # A computer-use session's `agent` is the TURN's name ("main"), which says
   # nothing about which session it was — so the id identifies it, as for a voice
   # delegation. One conversation can run several sessions in a day.

@@ -83,9 +83,11 @@ scenarios:
           use tool_search to find which halden tool gives warehouse opening hours, then
           tell me the harbor site's hours
         requires_tools_all: [tool_search, mcp_halden_ops_warehouse_hours]
-        # Any spelling of 06:00-20:00 ("6:00 AM-8:00 PM", "6am to 8pm"): the first
-        # pilot's correct "6:00 AM" failed a literal "06:00".
-        score: { match: regex, expected: '(?i)(\b0?6(:00)?\s*a\.?m\.?|\b06:00)[\s\S]{0,40}(\b8(:00)?\s*p\.?m\.?|\b20:00)' }
+        # The hours the reply states, on either clock ("6:00 AM-8:00 PM", "6am to 8pm",
+        # "06:00-20:00"), must be these two, opening first: the first pilot's correct
+        # "6:00 AM" failed a literal "06:00", and a reply that adds hours it calls
+        # outdated is not the answer.
+        score: { match: clock, expected: ["06:00", "20:00"] }
 
   - id: skill_body_on_demand
     title: "Follow a skill whose instructions are not in the prompt"

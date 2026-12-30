@@ -109,9 +109,9 @@ defmodule FermixCore.Cues.FollowUpReadiness do
     whatsapp: "WhatsApp"
   }
 
-  @agents_off "Coding agents are turned off: turn them on in the coding agents settings."
-  @agents_not_allowed "Coding agents are not allowed on this computer yet: allow them in " <>
-                        "the coding agents settings."
+  @agents_off "Coding harnesses are turned off: turn them on in the coding harnesses settings."
+  @agents_not_allowed "Coding harnesses are not allowed on this computer yet: allow them in " <>
+                        "the coding harnesses settings."
   @cloud_off "Codex cloud is off: set `[fermix_core.harness] cloud_enabled = true` in the " <>
                "settings file, then restart Fermix."
 
@@ -200,7 +200,7 @@ defmodule FermixCore.Cues.FollowUpReadiness do
 
       [] ->
         {:error,
-         "No coding agent is ready on this computer, so say which one the follow-up uses, " <>
+         "No coding harness is ready on this computer, so say which one the follow-up uses, " <>
            "Codex or Claude Code. " <> (gaps |> Map.values() |> Enum.uniq() |> Enum.join(" "))}
 
       _both ->

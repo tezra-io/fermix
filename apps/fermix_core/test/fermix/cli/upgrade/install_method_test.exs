@@ -72,15 +72,20 @@ defmodule Fermix.CLI.Upgrade.InstallMethodTest do
     assert {:error, :fermix_not_on_path} = InstallMethod.detect(nil, opts)
   end
 
-  describe "the distribution identity guard" do
-    test "a packaged engine refuses with the per-family hint before any query" do
-      raising = fn _name -> raise "the identity guard must answer before any filesystem query" end
+  defp packaged(tool, output) do
+    [
+      build_info: PackagedBuild,
+      find_executable: fn name -> if name == tool, do: "/usr/bin/#{name}" end,
+      cmd: fn _executable, [_flag, "/usr/bin/fermix"] -> {output, 0} end
+    ]
+  end
 
+  describe "the distribution identity guard" do
+    test "a packaged engine refuses with the per-family hint, whoever owns its binary" do
       assert {:managed, :linux_package, hint} =
-               InstallMethod.detect("/usr/bin/fermix",
-                 build_info: PackagedBuild,
-                 find_executable: raising,
-                 resolve_self: raising
+               InstallMethod.detect(
+                 "/usr/bin/fermix",
+                 packaged("dpkg", "fermix: /usr/bin/fermix")
                )
 
       assert hint ==
@@ -94,6 +99,23 @@ defmodule Fermix.CLI.Upgrade.InstallMethodTest do
                  build_info: PackagedBuild,
                  find_executable: fn _name -> nil end
                )
+    end
+
+    # The app's package provides the engine and no repository carries it, so
+    # neither front end can move it.
+    test "an engine from the desktop app's package names the app's own updates" do
+      for {tool, output} <- [
+            {"dpkg", "fermix-desktop: /usr/bin/fermix\n"},
+            {"rpm", "fermix-desktop-0.23.0-1.x86_64\n"}
+          ] do
+        assert {:managed, :linux_app, "Settings > Updates in the Fermix app"} =
+                 InstallMethod.detect("/usr/bin/fermix", packaged(tool, output))
+      end
+    end
+
+    test "a packaged engine that is not on PATH still refuses" do
+      opts = [resolve_self: fn -> nil end] ++ packaged("dpkg", "fermix-desktop: /usr/bin/fermix")
+      assert {:managed, :linux_package, _hint} = InstallMethod.detect(nil, opts)
     end
   end
 

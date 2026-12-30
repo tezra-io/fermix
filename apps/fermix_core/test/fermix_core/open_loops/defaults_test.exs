@@ -21,6 +21,11 @@ defmodule FermixCore.OpenLoops.DefaultsTest do
       assert Defaults.fault_floor_ms() == 5_000
     end
 
+    test "an owner is sent at most two unprompted check-ins a day, three hours apart" do
+      assert Defaults.checkins_per_day() == 2
+      assert Defaults.checkin_gap_ms() == 3 * 60 * 60 * 1000
+    end
+
     test "active hours derive from 28 days and at least 40 messages, else 09:00 to 21:00" do
       assert Defaults.active_hours_default() == {~T[09:00:00], ~T[21:00:00]}
       assert Defaults.active_hours_lookback_days() == 28

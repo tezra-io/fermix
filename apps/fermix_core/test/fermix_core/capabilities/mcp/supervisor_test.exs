@@ -104,6 +104,24 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     end
   end
 
+  # Holds the caller where a restart builds its server's children, inside the
+  # turn it took, until the test lets it go on.
+  defmodule HeldStarter do
+    @moduledoc false
+    @behaviour FermixCore.Capabilities.MCP.AnubisStarter
+
+    @impl true
+    def child_specs_for(%{reporter: reporter}, _config) do
+      send(reporter, {:held, self()})
+
+      receive do
+        :go_on -> %{children: [], client_name: nil}
+      after
+        30_000 -> raise "the test never let the start go on"
+      end
+    end
+  end
+
   # Answers the three supervisor calls `stop_server/3` makes, and reports a
   # child that never dies — the case a stop must refuse to call proven.
   defmodule WedgedSupervisor do
@@ -379,8 +397,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     # discovery retries once, its whole subtree (client + discovery) is torn down
     # and NOT respawned until an explicit reload. `:permanent` re-ran discovery
     # ~4x (until the sub-supervisor's restart intensity tripped); the fix stops
-    # it after the first cycle. Obsidian is a plugin, whose server is bounded by
-    # its attempts (an operator's has a first-connection window instead).
+    # it after the first cycle, which its first-connection window ends.
     Process.flag(:trap_exit, true)
     sup_name = :"mcp_sup_giveup_#{suffix}"
     reporter = self()
@@ -399,7 +416,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
             discoverer: CountingSadDiscoverer,
             caller: StubCaller,
             client: reporter,
-            max_discovery_attempts: 1,
+            first_connection_ms: 0,
             retry_base_ms: 1
           }
         ]
@@ -455,119 +472,44 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     assert opts[:env]["TOKEN"] == "secret"
   end
 
-  test "resolves pass_env through Sandbox.Env and preserves literal env precedence", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
+  # An OTP child spec is kept for the child's lifetime and printed in crash
+  # reports, so a value the daemon passes on is read by the process that starts
+  # the program (`StdioTransport`), never put into the spec here.
+  test "a value the daemon passes on is never in the spec", ctx do
     System.put_env("FERMIX_MCP_PASS_TOKEN", "from-env")
+    sandbox = SandboxConfig.normalize(env: [allow: ["FERMIX_MCP_PASS_TOKEN"]])
+    Application.put_env(:fermix_core, :sandbox, sandbox)
 
-    Application.put_env(
-      :fermix_core,
-      :sandbox,
-      SandboxConfig.normalize(env: [allow: ["FERMIX_MCP_PASS_TOKEN"]])
-    )
+    server = %{
+      name: "github",
+      source_id: {:plugin, "github"},
+      transport: :stdio,
+      discoverer: HappyDiscoverer,
+      caller: StubCaller,
+      command: "npx",
+      env: %{"LITERAL" => "kept"},
+      pass_env: ["FERMIX_MCP_PASS_TOKEN"],
+      reporter: self()
+    }
 
     {:ok, _} =
       start_supervised(
         {McpSupervisor,
          [
-           name: :"mcp_sup_pass_env_#{suffix}",
+           name: :"mcp_sup_pass_env_#{ctx.suffix}",
            serve?: true,
-           mcp_registry: :"mcp_sup_pass_env_reg_#{suffix}",
-           capability_registry: cap_registry,
+           mcp_registry: :"mcp_sup_pass_env_reg_#{ctx.suffix}",
+           capability_registry: ctx.cap_registry,
            anubis_starter: RecordingAnubisStarter,
-           servers: [
-             %{
-               name: "github",
-               discoverer: HappyDiscoverer,
-               caller: StubCaller,
-               command: "npx",
-               env: %{"PATH" => "/opt/custom/bin"},
-               pass_env: ["FERMIX_MCP_PASS_TOKEN"],
-               reporter: self()
-             }
-           ]
+           servers: [server]
          ]},
         id: :mcp_supervisor_pass_env_test
       )
 
-    assert_receive {:fake_anubis_started, opts}
-    assert opts[:env]["FERMIX_MCP_PASS_TOKEN"] == "from-env"
-    assert opts[:env]["PATH"] == "/opt/custom/bin"
-  end
-
-  test "allows undeclared pass_env in all env mode", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
-    System.put_env("FERMIX_MCP_PASS_TOKEN", "from-env")
-    Application.put_env(:fermix_core, :sandbox, SandboxConfig.normalize(env: [mode: :all]))
-
-    {:ok, _} =
-      start_supervised(
-        {McpSupervisor,
-         [
-           name: :"mcp_sup_pass_env_all_#{suffix}",
-           serve?: true,
-           mcp_registry: :"mcp_sup_pass_env_all_reg_#{suffix}",
-           capability_registry: cap_registry,
-           anubis_starter: RecordingAnubisStarter,
-           servers: [
-             %{
-               name: "github",
-               discoverer: HappyDiscoverer,
-               caller: StubCaller,
-               command: "npx",
-               pass_env: ["FERMIX_MCP_PASS_TOKEN"],
-               reporter: self()
-             }
-           ]
-         ]},
-        id: :mcp_supervisor_pass_env_all_test
-      )
-
-    assert_receive {:fake_anubis_started, opts}
-    assert opts[:env]["FERMIX_MCP_PASS_TOKEN"] == "from-env"
-  end
-
-  test "rejects selected-mode pass_env names that are not allowed", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
-    Application.put_env(:fermix_core, :sandbox, SandboxConfig.normalize(env: [allow: []]))
-
-    assert_raise ArgumentError, ~r/FERMIX_MCP_PASS_TOKEN is not allowed/, fn ->
-      McpSupervisor.init(
-        name: :"mcp_sup_pass_env_denied_#{suffix}",
-        serve?: true,
-        mcp_registry: :"mcp_sup_pass_env_denied_reg_#{suffix}",
-        capability_registry: cap_registry,
-        anubis_starter: RecordingAnubisStarter,
-        servers: [%{name: "github", command: "npx", pass_env: ["FERMIX_MCP_PASS_TOKEN"]}]
-      )
-    end
-  end
-
-  test "rejects denied pass_env names in all env mode", %{
-    cap_registry: cap_registry,
-    suffix: suffix
-  } do
-    Application.put_env(
-      :fermix_core,
-      :sandbox,
-      SandboxConfig.normalize(env: [mode: :all, deny: ["FERMIX_MCP_PASS_TOKEN"]])
-    )
-
-    assert_raise ArgumentError, ~r/FERMIX_MCP_PASS_TOKEN is denied/, fn ->
-      McpSupervisor.init(
-        name: :"mcp_sup_pass_env_all_denied_#{suffix}",
-        serve?: true,
-        mcp_registry: :"mcp_sup_pass_env_all_denied_reg_#{suffix}",
-        capability_registry: cap_registry,
-        anubis_starter: RecordingAnubisStarter,
-        servers: [%{name: "github", command: "npx", pass_env: ["FERMIX_MCP_PASS_TOKEN"]}]
-      )
-    end
+    assert_receive {:anubis_starter_invoked, started}
+    assert started.env == %{"LITERAL" => "kept"}
+    assert started.pass_env == ["FERMIX_MCP_PASS_TOKEN"]
+    refute inspect(started) =~ "from-env"
   end
 
   test "a plugin-owned server registers tools under its <plugin>_ prefix with merged metadata",
@@ -873,7 +815,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
       assert server_child_pid(sup, "alpha") == nil
       assert McpSupervisor.reload(sup, [{:servers, [server]} | opts]) == {:ok, @none}
 
-      assert McpSupervisor.restart_server(sup, {:operator, "alpha"}, server, opts) ==
+      assert McpSupervisor.restart_server(sup, {:operator, "alpha"}, [{:servers, [server]} | opts]) ==
                {:error, :not_serving}
 
       assert server_child_pid(sup, "alpha") == nil
@@ -916,9 +858,92 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
 
       assert McpSupervisor.reload(sup, [{:servers, [server]} | opts]) == {:ok, @none}
 
-      assert McpSupervisor.restart_server(sup, {:operator, "alpha"}, server, opts) ==
+      assert McpSupervisor.restart_server(sup, {:operator, "alpha"}, [{:servers, [server]} | opts]) ==
                {:error, :not_serving}
 
+      assert server_child_pid(sup, "alpha") == nil
+
+      assert McpSupervisor.serving?(serving_registry)
+      refute McpSupervisor.serving?(:"mcp_sup_not_serving_reg_#{suffix}")
+      refute McpSupervisor.serving?(:"mcp_sup_no_reg_#{suffix}")
+    end
+  end
+
+  # A start takes its spec from the configuration as it stands when it is its
+  # turn, never from its caller: what a caller read may have been changed, or
+  # turned off, since.
+  describe "restart_server/3 and the configuration" do
+    setup %{cap_registry: cap_registry, suffix: suffix} do
+      previous = Application.get_env(:fermix_core, :mcp_servers)
+      on_exit(fn -> Application.put_env(:fermix_core, :mcp_servers, previous || []) end)
+      Application.put_env(:fermix_core, :mcp_servers, [])
+
+      opts = [mcp_registry: :"mcp_sup_turn_reg_#{suffix}", capability_registry: cap_registry]
+
+      sup =
+        start_supervised!(
+          {McpSupervisor, [name: :"mcp_sup_turn_#{suffix}", serve?: true, servers: []] ++ opts},
+          id: :mcp_supervisor_turn_test
+        )
+
+      server = %{
+        name: "alpha",
+        transport: :stdio,
+        command: "fake-server",
+        enabled?: true,
+        discoverer: HappyDiscoverer,
+        caller: StubCaller,
+        reporter: self(),
+        tools_overrides: %{},
+        env_secrets: []
+      }
+
+      %{sup: sup, server: server, opts: opts ++ [anubis_starter: RecordingAnubisStarter]}
+    end
+
+    test "starts what is configured now", %{sup: sup, server: server, opts: opts} do
+      Application.put_env(:fermix_core, :mcp_servers, [%{server | command: "changed-server"}])
+
+      assert {:ok, pid} = McpSupervisor.restart_server(sup, {:operator, "alpha"}, opts)
+      assert server_child_pid(sup, "alpha") == pid
+      assert_receive {:anubis_starter_invoked, %{command: "changed-server"}}
+    end
+
+    test "starts nothing that is turned off or gone", %{sup: sup, server: server, opts: opts} do
+      Application.put_env(:fermix_core, :mcp_servers, [%{server | enabled?: false}])
+
+      for name <- ["alpha", "never_there"] do
+        assert McpSupervisor.restart_server(sup, {:operator, name}, opts) ==
+                 {:error, :not_desired}
+      end
+
+      assert McpSupervisor.restart_server(sup, {:plugin, "never_there"}, opts) ==
+               {:error, :not_desired}
+
+      assert server_child_pid(sup, "alpha") == nil
+    end
+
+    # The owner turns a server off while a check starts it: the reload waits
+    # for the start and then stops it. Side by side, the reload would find
+    # nothing to stop and the start would leave a turned-off server running.
+    test "a reload waits for a start under way, and stops it", %{
+      sup: sup,
+      server: server,
+      opts: opts
+    } do
+      Application.put_env(:fermix_core, :mcp_servers, [server])
+      held = Keyword.put(opts, :anubis_starter, HeldStarter)
+
+      start = Task.async(fn -> McpSupervisor.restart_server(sup, {:operator, "alpha"}, held) end)
+      assert_receive {:held, holder}, 10_000
+
+      Application.put_env(:fermix_core, :mcp_servers, [%{server | enabled?: false}])
+      reload = Task.async(fn -> McpSupervisor.reload(sup, opts) end)
+      assert Task.yield(reload, 300) == nil
+
+      send(holder, :go_on)
+      assert {:ok, _pid} = Task.await(start, 30_000)
+      assert {:ok, %{stopped: ["alpha"], started: []}} = Task.await(reload, 30_000)
       assert server_child_pid(sup, "alpha") == nil
     end
   end
@@ -1063,7 +1088,8 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
       old = server_child_pid(sup, :plugin, "acme")
 
       assert {:ok, new} =
-               McpSupervisor.restart_server(sup, {:plugin, "acme"}, spec,
+               McpSupervisor.restart_server(sup, {:plugin, "acme"},
+                 servers: [spec],
                  capability_registry: cap_registry,
                  mcp_registry: reg_name
                )

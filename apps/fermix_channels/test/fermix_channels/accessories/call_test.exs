@@ -844,11 +844,11 @@ defmodule FermixChannels.Accessories.CallTest do
       :ok =
         AccessoryEngine.emit(ctx.session, %{
           type: "error",
-          reason: "cost_limit",
-          kind: "cost_limit"
+          reason: "max_session_duration",
+          kind: "max_session_duration"
         })
 
-      assert %{reason: "cost_limit"} = AccessoryCase.await_received(ctx.sim, "call.end")
+      assert %{reason: "max_session_duration"} = AccessoryCase.await_received(ctx.sim, "call.end")
       session_gone(ctx.session, ctx.lease)
     end
   end

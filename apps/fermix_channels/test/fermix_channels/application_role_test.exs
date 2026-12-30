@@ -66,6 +66,14 @@ defmodule FermixChannels.ApplicationRoleTest do
   defp module({module, _arg}), do: module
   defp module(module) when is_atom(module), do: module
 
+  test "the Code outbox belongs only to the primary daemon, even when mobile transport is down" do
+    for role <- [:primary, :device, :candidate], daemon <- [true, false] do
+      %{children: children} = ChannelsApplication.boot_plan(@ready, "notice-epoch", role, daemon)
+      enabled = role == :primary and daemon
+      assert FermixChannels.Companion.CodeDispatcher in modules(children) == enabled
+    end
+  end
+
   test "the primary starts every enabled transport beside the kept children" do
     %{children: children} = ChannelsApplication.boot_plan(@ready, "primary-epoch", :primary, true)
 

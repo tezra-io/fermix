@@ -28,18 +28,22 @@ defmodule FermixCore.Management.Plugins do
   alias FermixCore.Auth.OAuthProviders
   alias FermixCore.Auth.Redaction
   alias FermixCore.Capabilities.MCP.RuntimeStatus
+  alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.ComputerUse.SidecarInstaller
   alias FermixCore.Management.Jobs
+  alias FermixCore.Management.Plugins.Connection
   alias FermixCore.Management.Plugins.Discovery
   alias FermixCore.Management.Plugins.Row
   alias FermixCore.Plugins.Auth, as: PluginAuth
   alias FermixCore.Plugins.Catalog
   alias FermixCore.Plugins.Config
   alias FermixCore.Plugins.Dist.Installer
+  alias FermixCore.Plugins.Dist.McpSource
   alias FermixCore.Plugins.Health
   alias FermixCore.Plugins.Plugin
   alias FermixCore.Plugins.Registry
   alias FermixCore.Plugins.RemoteSetup
+  alias FermixCore.Plugins.Runtime
   alias FermixCore.Plugins.Status
 
   require Logger
@@ -50,6 +54,10 @@ defmodule FermixCore.Management.Plugins do
   # for such a provider carries an empty `regions`, which is the daemon saying
   # there is nothing here to choose.
   @no_region_sentence "This provider signs in to one region, so there is no region to choose."
+
+  # A helper Fermix wants and holds nothing about was never started: its start
+  # was refused, or its spec could not be built, and the log says why.
+  @never_started %{status: :remote_unreachable, detail: :spawn_failed, stderr_tail: []}
 
   @type error ::
           {:invalid_params, String.t(), String.t()}
@@ -140,6 +148,31 @@ defmodule FermixCore.Management.Plugins do
   end
 
   @doc """
+  The same check, answered to its caller rather than as a job: the browser
+  page's. `{:error, sentence}` is the sentence the job's failure carries.
+  """
+  @spec check(String.t(), keyword()) :: :ok | {:error, String.t()}
+  def check(name, opts \\ []) when is_binary(name) and is_list(opts) do
+    case run_check(name, opts) do
+      {:ok, _result} -> :ok
+      {:error, {_code, sentence}} -> {:error, sentence}
+    end
+  end
+
+  @doc """
+  What the daemon's live table says of what it runs for `plugin`, whose own
+  status is `status`: the status and the sentence its row leads with. `nil`
+  where it runs nothing for the plugin.
+  """
+  @spec live(Plugin.t(), atom(), keyword()) :: %{status: atom(), sentence: String.t()} | nil
+  def live(%Plugin{} = plugin, status, opts \\ []) when is_atom(status) and is_list(opts) do
+    case live_entry(status, plugin, runtime_entries(opts), opts) do
+      nil -> nil
+      entry -> %{status: entry.status, sentence: Row.live_sentence(plugin, entry)}
+    end
+  end
+
+  @doc """
   Starts one workspace discovery for a remote plugin.
 
   What it finds is republished on the plugin's row rather than in the job: a
@@ -188,12 +221,14 @@ defmodule FermixCore.Management.Plugins do
   end
 
   defp context(plugin, enabled, runtime, discovered, opts) do
-    {status, runtime_refusal} = resolved_status(plugin, runtime, opts)
+    {local, runtime_refusal} = Status.explain(plugin, Keyword.take(opts, [:probe]))
+    live = live_entry(local, plugin, runtime, opts)
 
     %{
       enabled: enabled,
-      status: status,
+      status: if(live, do: live.status, else: local),
       runtime_refusal: runtime_refusal,
+      live: live,
       workspaces: Map.get(discovered, plugin.name, [])
     }
   end
@@ -201,19 +236,20 @@ defmodule FermixCore.Management.Plugins do
   # The local ladder answers whether the plugin can start; only once it says so
   # does the live table have anything to add, and what it adds is whether the
   # client is actually callable. Asking the table first would let a connection
-  # that is merely open outrank a missing credential.
-  defp resolved_status(plugin, runtime, opts) do
-    case Status.explain(plugin, Keyword.take(opts, [:probe])) do
-      {:ready, nil} -> {live_status(plugin.name, runtime), nil}
-      local -> local
-    end
+  # that is merely open outrank a missing credential. A helper the plugin's own
+  # setting switches off is not run, so what the table last held of it says
+  # nothing.
+  defp live_entry(:ready, plugin, runtime, opts) when is_map(runtime) do
+    if Status.runtime_setting_satisfied?(plugin),
+      do: Map.get(runtime, {:plugin, plugin.name}) || never_started(plugin, opts)
   end
 
-  defp live_status(name, runtime) do
-    case Map.get(runtime, {:plugin, name}) do
-      %{status: status} when is_atom(status) -> status
-      _no_live_client -> :ready
-    end
+  defp live_entry(_not_ready, _plugin, _runtime, _opts), do: nil
+
+  # Only an engine that runs servers can have failed to start this one.
+  defp never_started(%Plugin{runtime: runtime} = plugin, opts) do
+    serving? = Keyword.get(opts, :serving?, &McpSupervisor.serving?/0)
+    if is_map(runtime) and not McpSource.remote?(plugin) and serving?.(), do: @never_started
   end
 
   # A sign-in client is published only where a plugin needs one, which is the
@@ -230,6 +266,7 @@ defmodule FermixCore.Management.Plugins do
 
     %{
       "provider" => provider,
+      "label" => provider_label(provider),
       "client_id" => Keyword.get(config, :client_id),
       "secret_present" => present?(Keyword.get(config, :client_secret)),
       "configured" =>
@@ -239,6 +276,14 @@ defmodule FermixCore.Management.Plugins do
       "region" => region(Keyword.get(config, :region)),
       "regions" => published_regions(provider)
     }
+  end
+
+  # The name a client heads its row with. A provider no OAuth registry defines
+  # has only the id its manifest gave.
+  defp provider_label(provider) do
+    if provider in OAuthProviders.providers(),
+      do: OAuthProviders.display_name(provider),
+      else: provider
   end
 
   defp region(value) when is_binary(value), do: if(present?(value), do: value)
@@ -429,42 +474,68 @@ defmodule FermixCore.Management.Plugins do
 
     fn _job_id, report ->
       report.({:phase, "downloading"})
-      finish_install(name, install.(name, install_opts))
+      finish_install(name, install.(name, install_opts), opts)
     end
   end
 
-  defp finish_install(name, {:ok, _outcome}), do: {:ok, %{"name" => name, "installed" => true}}
+  defp finish_install(name, {:ok, _outcome}, opts) do
+    :ok = Keyword.get(opts, :installed, &Runtime.installed/1).(name)
+    {:ok, %{"name" => name, "installed" => true}}
+  end
 
-  defp finish_install(_name, {:error, reason}),
+  defp finish_install(_name, {:error, reason}, _opts),
     do: {:error, {:unavailable, install_sentence(reason)}}
 
   defp check_run(name, opts) do
-    check = Keyword.get(opts, :check, &Health.check/2)
-
     fn _job_id, report ->
       report.({:phase, "probing"})
-      finish_check(name, check.(name, full?: true))
+      run_check(name, opts)
     end
   end
 
-  defp finish_check(name, {:ok, result}) do
-    {:ok,
-     %{
-       "name" => name,
-       "status" => to_string(Map.get(result, :status)),
-       "live_probe" => Map.get(result, :live_probe?, false)
-     }}
+  defp run_check(name, opts) do
+    case Registry.find(name) do
+      {:ok, plugin} -> check_plugin(plugin, opts)
+      :error -> {:error, {:refused, "No installed plugin has that name."}}
+      {:error, reason} -> {:error, check_failure(name, reason)}
+    end
   end
 
-  defp finish_check(name, {:error, {:not_ready, status}}),
-    do: {:error, {:refused, Row.check_sentence(status, name)}}
+  # The plugin's own health check, then what the daemon runs for it.
+  defp check_plugin(%Plugin{name: name} = plugin, opts) do
+    check = Keyword.get(opts, :check, &Health.check/2)
+
+    with {:ok, result} <- check.(name, full?: true),
+         :ok <- Connection.settle(plugin, opts) do
+      {:ok,
+       %{
+         "name" => name,
+         "status" => Atom.to_string(result.status),
+         "live_probe" => Map.get(result, :live_probe?, false)
+       }}
+    else
+      {:error, {:ended, entry}} -> {:error, {:unavailable, Row.live_sentence(plugin, entry)}}
+      {:error, reason} -> {:error, check_failure(name, reason)}
+    end
+  end
+
+  defp check_failure(name, {:not_ready, status}),
+    do: {:refused, Row.check_sentence(status, name)}
+
+  defp check_failure(_name, :starting), do: {:unavailable, "It is still starting."}
+
+  defp check_failure(_name, :turned_off),
+    do: {:unavailable, "It was turned off during the check."}
+
+  defp check_failure(_name, :not_started),
+    do: {:unavailable, "Fermix could not start it. See the daemon log."}
 
   # A reason that gets this far is the probe's own internal term: it names files
   # on the operator's disk, so it goes to the daemon log and the sentence a
   # client renders stays fixed.
-  defp finish_check(_name, {:error, reason}) do
+  defp check_failure(_name, reason) do
     Logger.error("management plugins: the check did not finish: #{Redaction.format(reason)}")
-    {:error, {:unavailable, "The check did not finish. See the daemon log."}}
+    {:unavailable, "The check did not finish. See the daemon log."}
   end
 
   defp discover_run(plugin, opts) do
@@ -541,6 +612,18 @@ defmodule FermixCore.Management.Plugins do
 
   defp install_sentence({:host_runtime_failed, kind, path, _reason}),
     do: "It needs #{kind}, and the one at `#{path}` failed its version check."
+
+  defp install_sentence({:verification_failed, :cosign_not_installed}) do
+    "Fermix could not check the download's signature: it needs `cosign` for that, " <>
+      "and it is not on the daemon's PATH."
+  end
+
+  defp install_sentence({:verification_failed, {:cosign_timeout, _ms}}),
+    do: "Fermix could not check the download's signature in time. Try again."
+
+  # `cosign` itself could not be run: it never looked at the signature.
+  defp install_sentence({:verification_failed, {:cosign_failed, -1, reason}}),
+    do: remote_sentence("Fermix could not run `cosign` to check the download's signature", reason)
 
   defp install_sentence({:verification_failed, _reason}),
     do: "The download did not match the signature it was published with."
@@ -642,10 +725,11 @@ defmodule FermixCore.Management.Plugins do
   end
 
   # The live table lives in the daemon's own memory. A tree-less verb has no
-  # table, and its absence is "no live client", never "ready".
+  # table (`nil`), which says nothing of a helper; a daemon's table without an
+  # entry says that it did not start it.
   defp default_runtime_entries do
     case Process.whereis(RuntimeStatus) do
-      nil -> %{}
+      nil -> nil
       _pid -> RuntimeStatus.list(RuntimeStatus)
     end
   end

@@ -24,6 +24,7 @@ defmodule Fermix.CLI.PairCommandTest do
     assert status == 0
     assert stdout =~ "██"
     assert stdout =~ "expires in 120s"
+    assert stdout =~ "If the whole code does not show, make this window larger."
     assert stdout =~ "Manual pairing URI: #{@uri}"
     assert stdout =~ @verified
 
@@ -390,7 +391,9 @@ defmodule Fermix.CLI.PairCommandTest do
     {status, stdout, _stderr} = run_pair(script, "y\n")
 
     assert status == 0
-    refute stdout =~ "\e"
+    # The code above sets its own colours. What the phone sent is only below it.
+    [_code, said] = String.split(stdout, "Manual pairing URI: ", parts: 2)
+    refute said =~ "\e"
     refute stdout =~ "\u{009B}"
     refute stdout =~ "\r"
     refute stdout =~ "\t"

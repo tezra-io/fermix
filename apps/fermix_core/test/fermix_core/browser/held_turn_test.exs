@@ -7,6 +7,7 @@ defmodule FermixCore.Browser.HeldTurnTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Browser.HeldTurn
+  alias FermixTestSupport.WatchedProcess
 
   setup do
     n = System.unique_integer([:positive])
@@ -96,7 +97,7 @@ defmodule FermixCore.Browser.HeldTurnTest do
       end)
 
     assert_receive {:working, held}
-    ref = Process.monitor(held)
+    ref = WatchedProcess.monitor!(held)
     Process.exit(run, :shutdown)
 
     assert_receive {:DOWN, ^ref, :process, ^held, :shutdown}

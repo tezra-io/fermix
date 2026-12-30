@@ -117,6 +117,35 @@ defmodule FermixCore.Companion.TimelineSearchTest do
     assert last.next_before_seq == nil
   end
 
+  # Such a row's text is the command that carried the answer, its token in it.
+  test "search finds no row that keeps the approval it answered", %{repo: repo} do
+    append_all(repo, ["Shall I add the skill?"])
+
+    [answered, typed] =
+      for content <- ["/skills approve TOKEN234", "what does /skills do?"] do
+        {:ok, row} = Timeline.append("main", %{role: "user", content: content}, opts(repo))
+        row.server_seq
+      end
+
+    found = fn query ->
+      {:ok, %{hits: hits}} = Timeline.search("main", query, opts(repo))
+      Enum.map(hits, & &1.server_seq)
+    end
+
+    assert found.("skills") == [typed, answered]
+
+    answer = %{
+      "approval_id" => "skill-1",
+      "kind" => "skill",
+      "text" => "Add the skill tide_tables?",
+      "outcome" => "approved"
+    }
+
+    {:ok, _kept} = Timeline.record_answered_approval("main", answered, answer, opts(repo))
+    assert found.("skills") == [typed]
+    assert found.("TOKEN234") == []
+  end
+
   # PERF-8: the index hands matches over newest first, so a page stops at its
   # limit; ordering by the joined row's server_seq sorted every match first.
   test "search reads matches newest first instead of sorting every match", %{

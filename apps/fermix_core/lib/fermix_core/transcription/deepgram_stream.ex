@@ -19,9 +19,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
   `@max_malformed_frames` undecodable frames before the stream fails as
   `{:protocol_error, detail}`. Sends are casts, so without that window a vendor
   that stopped draining would queue every later chunk in the socket's mailbox
-  unbounded; a window still full after
+  unbounded; a full window nothing has left for
   `Timeouts.transcription_ws_send_stall/0` means the socket is wedged inside a
-  send, and it is killed so the reconnect can run. A failed reconnect is
+  send, and it is killed so the reconnect can run. That deadline and the
+  drain's are `FermixCore.Transcription.Deadlines`. A failed reconnect is
   terminal — the bounded reconnect IS the single recovery step, and there is no
   second mechanism behind it.
 
@@ -29,10 +30,16 @@ defmodule FermixCore.Transcription.DeepgramStream do
   the session carries an `offset_ms` base advanced by the audio it has actually
   sent. Audio buffered but not yet sent when a connection drops is not counted,
   which shifts post-reconnect timestamps by at most the buffer cap's worth of
-  audio. Audio in flight when a wedged socket is killed is the opposite error —
-  counted as sent but never delivered — and shifts them by at most the in-flight
-  cap's worth the other way. Both imprecisions are accepted in this phase and
-  bounded by their caps.
+  audio. Audio still in flight when a connection ends goes out again on the next
+  one and is counted there. Audio the socket had taken and not yet delivered was
+  counted and may be lost, which shifts them the other way by what a socket
+  holds. Both imprecisions are accepted.
+
+  With `live?: true` the connection asks for interim results too: each is a
+  guess at a stretch the coming final settles, and
+  `FermixCore.Transcription.LiveTail` says which words it replaces. A live
+  stream is someone's own speech on its way to a message box, so what Deepgram
+  said is in no log line, no trace and no crash report.
   """
 
   use GenServer
@@ -40,6 +47,8 @@ defmodule FermixCore.Transcription.DeepgramStream do
   require Logger
 
   alias FermixCore.Timeouts
+  alias FermixCore.Transcription.Deadlines
+  alias FermixCore.Transcription.LiveTail
   alias FermixCore.Transcription.Outbox
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.Support
@@ -73,15 +82,15 @@ defmodule FermixCore.Transcription.DeepgramStream do
   @doc """
   The streaming URL for `model`. `encoding`/`sample_rate`/`channels` pin the one
   PCM format a session speaks; `smart_format` matches the batch backend's
-  punctuated output; interim results are off in this phase.
+  punctuated output; `live?` asks for words before they are final.
   """
-  @spec url(String.t()) :: String.t()
-  def url(model) when is_binary(model) do
+  @spec url(String.t(), boolean()) :: String.t()
+  def url(model, live? \\ false) when is_binary(model) and is_boolean(live?) do
     @base_url <>
       "?model=" <>
       URI.encode_www_form(model) <>
       "&encoding=linear16&sample_rate=#{@sample_rate}&channels=1" <>
-      "&smart_format=true&interim_results=false"
+      "&smart_format=true&interim_results=#{live?}"
   end
 
   @doc "The upgrade headers: Deepgram's `Token` auth scheme, same as the batch endpoint."
@@ -113,6 +122,42 @@ defmodule FermixCore.Transcription.DeepgramStream do
       {:error, _reason} -> {:error, {:malformed, preview(payload)}}
     end
   end
+
+  @doc """
+  Decodes one text frame of a live stream: a `Results` frame is its words and
+  whether they are settled, and every other frame is `decode_frame/2`'s.
+  """
+  @spec decode_live_frame(binary(), non_neg_integer()) ::
+          {:live, :guess | :settle, Segment.t()} | :ignore | {:error, {:malformed, String.t()}}
+  def decode_live_frame(payload, offset_ms) when is_binary(payload) and is_integer(offset_ms) do
+    case Jason.decode(payload) do
+      {:ok, %{"type" => "Results"} = event} -> live_event(event, offset_ms, payload)
+      _other -> decode_frame(payload, offset_ms)
+    end
+  end
+
+  defp live_event(
+         %{
+           "is_final" => final?,
+           "start" => start,
+           "duration" => duration,
+           "channel" => %{"alternatives" => [%{"transcript" => transcript} | _rest]}
+         },
+         offset_ms,
+         _payload
+       )
+       when is_boolean(final?) and is_number(start) and is_number(duration) and
+              is_binary(transcript) do
+    segment = %Segment{
+      text: String.trim(transcript),
+      t0_ms: ms(offset_ms, start),
+      t1_ms: ms(offset_ms, start + duration)
+    }
+
+    {:live, if(final?, do: :settle, else: :guess), segment}
+  end
+
+  defp live_event(_event, _offset_ms, payload), do: {:error, {:malformed, preview(payload)}}
 
   defp decode_event(
          %{
@@ -190,8 +235,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
   @impl true
   def init({consumer, api_key, model, opts}) do
     socket_mod = Keyword.get(opts, :socket_mod, WsSocket)
+    live? = Keyword.get(opts, :live?, false)
+    if live?, do: Process.flag(:sensitive, true)
 
-    case socket_mod.start(url: url(model), headers: headers(api_key), parent: self()) do
+    case socket_mod.start(url: url(model, live?), headers: headers(api_key), parent: self()) do
       {:ok, socket} ->
         {:ok, initial_state(consumer, api_key, model, opts, socket_mod, socket)}
 
@@ -201,7 +248,12 @@ defmodule FermixCore.Transcription.DeepgramStream do
   end
 
   @impl true
-  def handle_cast({:push_pcm, pcm}, state), do: {:noreply, push(state, pcm)}
+  def handle_cast({:push_pcm, pcm}, %{live: nil} = state), do: {:noreply, push(state, pcm)}
+
+  def handle_cast({:push_pcm, pcm}, state) do
+    send(state.consumer, {:transcript_audio_taken, self(), byte_size(pcm)})
+    whole(push(state, pcm))
+  end
 
   def handle_cast(:finish, state), do: finish(state)
 
@@ -222,7 +274,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
       do: malformed(s, "unexpected binary frame")
 
   def handle_info({:transcription_ws, socket, {:sent, bytes}}, %{socket: socket} = state),
-    do: {:noreply, acked(state, bytes)}
+    do: {:noreply, state |> moved() |> acked(bytes)}
 
   def handle_info({:transcription_ws, socket, {:disconnect, status}}, %{socket: socket} = state),
     do: disconnected(state, status)
@@ -242,11 +294,11 @@ defmodule FermixCore.Transcription.DeepgramStream do
 
   def handle_info(:keepalive, state), do: keepalive(state)
 
-  def handle_info(:drain_timeout, state) do
+  def handle_info(over, state) when over in [:drain_timeout, :drain_total] do
+    {name, ms} = Deadlines.limit(over)
+
     {:error, reason} =
-      Timeouts.expired(:transcription_ws_close_drain, Timeouts.transcription_ws_close_drain(), %{
-        session_id: Keyword.get(state.opts, :session_id)
-      })
+      Timeouts.expired(name, ms, %{session_id: Keyword.get(state.opts, :session_id)})
 
     fail(state, reason)
   end
@@ -260,6 +312,11 @@ defmodule FermixCore.Transcription.DeepgramStream do
     close_socket(state)
     :ok
   end
+
+  # A live stream's crash report shows nothing that was said.
+  @impl true
+  def format_status(%{state: %{live: nil}} = status), do: status
+  def format_status(status), do: Support.private_status(status)
 
   defp initial_state(consumer, api_key, model, opts, socket_mod, socket) do
     %{
@@ -280,8 +337,8 @@ defmodule FermixCore.Transcription.DeepgramStream do
       started_at_ms: System.monotonic_time(:millisecond),
       segments: 0,
       preview: "",
-      drain_timer: nil,
-      stall_timer: nil,
+      live: if(Keyword.get(opts, :live?, false), do: %LiveTail{}),
+      deadlines: %Deadlines{},
       keepalive_timer: Process.send_after(self(), :keepalive, @keepalive_interval_ms)
     }
   end
@@ -291,10 +348,18 @@ defmodule FermixCore.Transcription.DeepgramStream do
 
     case Outbox.push(state.outbox, pcm, sendable?) do
       {:cast, pcm, outbox} -> deliver(%{state | outbox: outbox}, pcm)
-      {:held, outbox} -> stall_watch(%{state | outbox: outbox}, sendable?)
-      {:dropped, outbox} -> stall_watch(drop(state, outbox, sendable?), sendable?)
+      {:held, outbox} -> held(%{state | outbox: outbox}, sendable?)
+      {:dropped, outbox} -> held(drop(state, outbox, sendable?), sendable?)
     end
   end
+
+  # Only a socket that could take audio and does not is a stall.
+  defp held(state, true), do: stalled(state)
+  defp held(state, false), do: state
+
+  # A live stream that dropped audio would be missing words nobody was told of.
+  defp whole(%{outbox: %Outbox{dropped_bytes: 0}} = state), do: {:noreply, state}
+  defp whole(state), do: fail(state, {:audio_backlog, Outbox.buffer_max_bytes()})
 
   defp sendable?(%{socket: nil}), do: false
   defp sendable?(_state), do: true
@@ -331,45 +396,26 @@ defmodule FermixCore.Transcription.DeepgramStream do
   defp flush_buffer(state) do
     case Outbox.flush(state.outbox) do
       {:empty, _outbox} -> state
-      {:flush, pcm, outbox} -> deliver(%{state | outbox: outbox}, pcm)
+      {:flush, pcm, outbox} -> deliver_held(%{state | outbox: outbox}, pcm)
     end
   end
+
+  defp deliver_held(state, pcm), do: Enum.reduce(Outbox.pieces(pcm), state, &deliver(&2, &1))
 
   defp acked(state, bytes) do
     case Outbox.acked(state.outbox, bytes) do
       {:ok, outbox} -> %{state | outbox: outbox}
-      {:flush, pcm, outbox} -> deliver(cancel_stall_timer(%{state | outbox: outbox}), pcm)
+      {:flush, pcm, outbox} -> released(%{state | outbox: outbox}, pcm)
     end
   end
 
-  # One deadline per contiguous stall: armed when a live socket first makes the
-  # session hold audio, cancelled by the ack that reopens the window.
-  defp stall_watch(state, false), do: state
+  # The held audio goes, and after it the end of it when that was waiting.
+  defp released(state, pcm),
+    do: state |> flowing() |> deliver_held(pcm) |> send_close_if_draining()
 
-  defp stall_watch(%{stall_timer: nil} = state, true) do
-    stall_timer =
-      Process.send_after(self(), :send_stall, Timeouts.transcription_ws_send_stall())
-
-    %{state | stall_timer: stall_timer}
-  end
-
-  defp stall_watch(state, true), do: state
-
-  defp cancel_stall_timer(%{stall_timer: nil} = state), do: state
-
-  defp cancel_stall_timer(state) do
-    Process.cancel_timer(state.stall_timer)
-    # A deadline that fired while this ack was in flight has its message in the
-    # mailbox already; drop it, or a window that just reopened would be aborted
-    # by a stall that is over.
-    receive do
-      :send_stall -> :ok
-    after
-      0 -> :ok
-    end
-
-    %{state | stall_timer: nil}
-  end
+  defp stalled(state), do: %{state | deadlines: Deadlines.stalled(state.deadlines)}
+  defp flowing(state), do: %{state | deadlines: Deadlines.flowing(state.deadlines)}
+  defp moved(state), do: %{state | deadlines: Deadlines.moved(state.deadlines)}
 
   # The socket has not acknowledged a frame for a whole deadline, so it is stuck
   # inside a blocking send. `close/1` is a cast and would queue behind the very
@@ -385,33 +431,51 @@ defmodule FermixCore.Transcription.DeepgramStream do
     Process.exit(socket, :kill)
     # The window stays closed until that `:DOWN`: audio already queued behind
     # the kill has to be held for the reconnect, not cast at a pid that is gone.
-    %{state | stall_timer: nil}
+    flowing(state)
   end
 
   defp finish(%{phase: :draining} = state), do: {:noreply, state}
 
   defp finish(state) do
-    drain_timer =
-      Process.send_after(self(), :drain_timeout, Timeouts.transcription_ws_close_drain())
-
-    {:noreply, send_close(%{state | phase: :draining, drain_timer: drain_timer})}
+    deadlines = Deadlines.finishing(state.deadlines)
+    {:noreply, send_close(%{state | phase: :draining, deadlines: deadlines})}
   end
 
-  # The close frame waits for the socket when one is being re-established; the
-  # reconnect path sends it as soon as the new connection is up.
+  # The close frame is the end of the audio, so it waits for a socket that is
+  # being re-established and for all that is still held: Deepgram drops what
+  # comes after it. The reconnect (`resumed/2`) or the ack that lets the held
+  # audio go (`acked/2`) sends it, and the drain deadline bounds the wait.
   defp send_close(%{socket: nil} = state), do: state
 
-  defp send_close(state) do
+  defp send_close(%{outbox: %Outbox{buffer_bytes: 0}} = state) do
     :ok = state.socket_mod.send_text(state.socket, close_frame())
     state
   end
 
+  defp send_close(state), do: state
+
   defp text_frame(state, payload) do
-    case decode_frame(payload, state.offset_ms) do
-      {:segment, segment} -> {:noreply, emit(state, segment)}
+    case decode(state, payload) do
+      {:segment, segment} -> {:noreply, state |> moved() |> emit(segment)}
+      {:live, kind, segment} -> {:noreply, state |> moved() |> emit_live(kind, segment)}
       :ignore -> {:noreply, state}
       {:error, {:malformed, detail}} -> malformed(state, detail)
     end
+  end
+
+  defp decode(%{live: nil} = state, payload), do: decode_frame(payload, state.offset_ms)
+  defp decode(state, payload), do: decode_live_frame(payload, state.offset_ms)
+
+  defp emit_live(state, kind, %Segment{} = segment) do
+    {segment, live} = LiveTail.put(state.live, kind, segment)
+    sent(%{state | live: live}, segment)
+  end
+
+  defp sent(state, :none), do: state
+
+  defp sent(state, segment) do
+    send(state.consumer, {:transcript_segment, self(), segment})
+    %{state | segments: state.segments + 1}
   end
 
   defp emit(state, %Segment{} = segment) do
@@ -424,7 +488,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
     }
   end
 
-  defp malformed(state, detail) do
+  defp malformed(%{live: %LiveTail{}} = state, _detail), do: count_malformed(state, "withheld")
+  defp malformed(state, detail), do: count_malformed(state, detail)
+
+  defp count_malformed(state, detail) do
     Logger.warning("deepgram stream frame undecodable: #{detail}")
     state = %{state | malformed: state.malformed + 1}
 
@@ -434,8 +501,9 @@ defmodule FermixCore.Transcription.DeepgramStream do
     end
   end
 
+  # A clean close with audio that has not left heard none of that.
   defp disconnected(%{phase: :draining} = state, status) do
-    case drain_close?(status) do
+    case drain_close?(status) and not Outbox.unsent?(state.outbox) do
       true -> closed(state)
       false -> fail(state, {:drain_interrupted, status})
     end
@@ -449,16 +517,17 @@ defmodule FermixCore.Transcription.DeepgramStream do
   defp disconnected(state, _status) do
     Process.demonitor(state.socket_ref, [:flush])
     Process.send_after(self(), :reconnect, @reconnect_delay_ms)
-    state = cancel_stall_timer(state)
+    state = flowing(state)
 
     {:noreply,
      %{
        state
        | socket: nil,
          socket_ref: nil,
+         live: state.live && %LiveTail{},
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
-         offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),
+         offset_ms: state.offset_ms + samples_to_ms(left_samples(state)),
          sent_samples: 0
      }}
   end
@@ -479,7 +548,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
   defp connect(state) do
     opened =
       state.socket_mod.start(
-        url: url(state.model),
+        url: url(state.model, state.live != nil),
         headers: headers(state.api_key),
         parent: self()
       )
@@ -492,6 +561,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
 
   defp resumed(state, socket) do
     %{state | socket: socket, socket_ref: Process.monitor(socket)}
+    |> moved()
     |> flush_buffer()
     |> send_close_if_draining()
   end
@@ -511,13 +581,11 @@ defmodule FermixCore.Transcription.DeepgramStream do
   defp schedule_keepalive(state),
     do: %{state | keepalive_timer: Process.send_after(self(), :keepalive, @keepalive_interval_ms)}
 
-  # A native stream drops no segments: the byte-level drops a reconnect can
-  # cause are logged and ride the span, not the consumer's close summary.
+  # Audio the buffer had no room for, in a reconnect or on a line slower than
+  # speech, is speech missing from the transcript, and only this says so.
   defp closed(state) do
-    send(
-      state.consumer,
-      {:transcript_stream_closed, self(), %{segments: state.segments, dropped: 0}}
-    )
+    summary = %{segments: state.segments, dropped: Outbox.dropped_pieces(state.outbox)}
+    send(state.consumer, {:transcript_stream_closed, self(), summary})
 
     terminal(state, {:ok, state.preview})
     {:stop, :normal, state}
@@ -543,6 +611,9 @@ defmodule FermixCore.Transcription.DeepgramStream do
 
   defp close_socket(%{socket: nil}), do: :ok
   defp close_socket(state), do: state.socket_mod.close(state.socket)
+
+  # What was still in flight goes out again and is counted on the new connection.
+  defp left_samples(state), do: state.sent_samples - div(state.outbox.inflight_bytes, 2)
 
   defp samples_to_ms(samples), do: div(samples * 1000, @sample_rate)
 

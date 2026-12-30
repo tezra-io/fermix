@@ -20,7 +20,9 @@ from .fixture_server import (FIXTURE_URL_PLACEHOLDER, case_uses_fixture,
 from .rubric import numbered_requirements
 from .scoring import MATCH_METHODS, _parse_number
 
-_SCORE_KEYS = {"match", "expected", "tolerance", "single"}
+_SCORE_KEYS = {"match", "expected", "tolerance", "single", "whole"}
+# A `match: clock` answer: one time of day, HH:MM on the twenty-four-hour clock.
+_CLOCK_TIME_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _TOP_KEYS = {
     "suite", "title", "description", "risk", "confirm_cost", "defaults", "scenarios", "soft",
     "abort_on_tool_error", "requires",
@@ -30,6 +32,8 @@ _TOP_KEYS = {
 # EVALUATED, never as zeros. `cues`: seeded with `seed_capability_home.py --cues`
 # and seed_cues.exs; `computers`: with --computers; `coding_signed_out`: with
 # --coding-signed-out (a stub `claude` that fails every run as signed out);
+# `coding_projects`: with --coding-projects and seed_coding_projects.exs, which
+# marks them ready once the engine read them back.
 # `phone_calls`: with --phone-calls (phone calls on, reaching the runners'
 # simulated endpoint of the home's phone engine, evallib/phone_sim.py for GPT-Live
 # and evallib/grok_sim.py for Grok); `owner_inbox_cli`: with
@@ -45,10 +49,20 @@ _TOP_KEYS = {
 # (run_eval.py, `gmail_ready_problem`); `no_mail_plugin`: its opposite, no mail
 # plugin `email_draft` can name (Gmail, AgentMail) ready on the eval home, read the
 # same way (run_eval.py, `no_mail_plugin_problem`), which a fresh home is.
+# `voice_sees`: no seed alone makes it: the home's voice is GPT-Live 1.2
+# (`--voice --voice-engine openai_live --voice-model gpt-live-1.2`), and this
+# checkout, on a Mac, carries the fermix-webrtc helper its daemon runs, which no
+# release ships (run_eval.py, `voice_sees_problem`): the one home whose call's
+# voice sees what it shows (M117 Stage 3). `voice_blind`: its opposite, any home
+# whose voice does not, so one home runs either the cases a voice that sees
+# answers itself or the cases it would hand off.
 GMAIL_READY = "gmail_ready"
 NO_MAIL_PLUGIN = "no_mail_plugin"
-REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
-                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN)
+VOICE_SEES = "voice_sees"
+VOICE_BLIND = "voice_blind"
+REQUIREMENTS = ("cues", "computers", "coding_projects", "coding_signed_out", "phone_calls", "owner_inbox_cli",
+                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN,
+                VOICE_SEES, VOICE_BLIND)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for
 # every call of the attempt to end before its query (`after: call_end`).
@@ -95,6 +109,10 @@ EXPECT_SPEC: dict[str, tuple] = {
     "tool_evidence_match_none": (list,),
     "min_tool_calls": (int,),
     "max_tool_calls": (int,),
+    # Not a gate of its own: the tools `max_tool_calls` does not count on that turn,
+    # such as the follow-ups and reminders Fermix keeps unasked by design (Open
+    # Loops). No ban list, so a layer restates it whole instead of adding to it.
+    "max_tool_calls_ignores": (list,),
     "min_subagent_spawns": (int,),
     "reply_matches": (str,),
     "reply_not_matches": (str,),
@@ -127,7 +145,6 @@ EXPECT_SPEC: dict[str, tuple] = {
     "min_llm_calls": (int,),
     "max_llm_calls": (int,),
     "max_iterations": (int,),
-    "max_cost_usd": (int, float),
     "max_duration_ms": (int,),
     "max_tokens": (int,),
     # What the companion socket said about the case's message, or what the
@@ -333,6 +350,10 @@ def _validate_expect(expect, where: str, problems: list[str]) -> None:
                 except re.error as exc:
                     problems.append(
                         f"{where}: expect `{key}` contains an invalid regex {pattern!r}: {exc}")
+        if key == "max_tool_calls_ignores" and (
+                not val or not all(isinstance(t, str) and t for t in val)):
+            problems.append(f"{where}: expect `{key}` must be a non-empty list of tool "
+                            f"names, got {val!r}")
         if key == "fixture_state":
             problems.extend(clause_problems(val, f"{where}: expect `fixture_state`"))
         if key == "workspace_paths_absent" and (
@@ -360,6 +381,18 @@ _PROHIBITION_KEYS = ("tools_none", "tools_none_succeeded")
 # Every ban list accumulates across defaults, case and turn: the tool bans and
 # `tool_evidence_match_none`, a ban read from the tools' own record.
 _BAN_LIST_KEYS = (*_PROHIBITION_KEYS, "tool_evidence_match_none")
+
+
+def _uncapped_ignores(expects: list[dict], cloc: str) -> list[str]:
+    """An ignore list on an expect without a cap narrows nothing; its author meant a
+    cap that is not there, so it is refused rather than graded as absent. `expects`
+    is what the runner grades: each turn's, or the case's own for a drive whose
+    turns come later (voice, cue, app)."""
+    if any("max_tool_calls_ignores" in expect and "max_tool_calls" not in expect
+           for expect in expects):
+        return [f"{cloc}: `max_tool_calls_ignores` narrows the `max_tool_calls` cap, "
+                "and an expect it reaches has none"]
+    return []
 
 
 def _final_turn_conflicts(case_declared: dict, turn_declared: dict, cloc: str) -> list[str]:
@@ -486,18 +519,22 @@ def _validate_score(score, where: str, problems: list[str]) -> None:
         problems.append(f"{where}: `score.expected` is required")
     elif method == "numeric" and _parse_number(str(score["expected"])) is None:
         problems.append(f"{where}: `score.expected` must be a number for `match: numeric`, got {score['expected']!r}")
+    elif method == "clock" and not _valid_clock_expected(score["expected"]):
+        problems.append(f"{where}: `score.expected` for `match: clock` must be a non-empty "
+                        f"list of distinct HH:MM times, got {score['expected']!r}")
     if "tolerance" in score:
         tol = score["tolerance"]
         if method != "numeric":
             problems.append(f"{where}: `score.tolerance` is only valid for `match: numeric`")
         elif isinstance(tol, bool) or not isinstance(tol, (int, float)) or tol < 0:
             problems.append(f"{where}: `score.tolerance` must be a non-negative number")
-    if "single" in score:
-        single = score["single"]
-        if not isinstance(single, bool):
-            problems.append(f"{where}: `score.single` must be a boolean")
+    for flag in ("single", "whole"):
+        if flag not in score:
+            continue
+        if not isinstance(score[flag], bool):
+            problems.append(f"{where}: `score.{flag}` must be a boolean")
         elif method != "numeric":
-            problems.append(f"{where}: `score.single` is only valid for `match: numeric`")
+            problems.append(f"{where}: `score.{flag}` is only valid for `match: numeric`")
     if method == "regex" and isinstance(score.get("expected"), str):
         try:
             re.compile(score["expected"])
@@ -505,7 +542,15 @@ def _validate_score(score, where: str, problems: list[str]) -> None:
             problems.append(f"{where}: `score.expected` is not a valid regex: {exc}")
 
 
-_CHECKER_KEYS = {"script", "mode", "seed", "timeout_ms", "reset", "expect", "state"}
+def _valid_clock_expected(expected) -> bool:
+    """`expected` for `match: clock`: a non-empty list of distinct HH:MM times."""
+    return (isinstance(expected, list) and bool(expected)
+            and all(isinstance(t, str) and _CLOCK_TIME_RE.fullmatch(t) for t in expected)
+            and len(set(expected)) == len(expected))
+
+
+_CHECKER_KEYS = {"script", "mode", "seed", "timeout_ms", "reset", "expect", "state",
+                 "job_runs"}
 # Roots a `checker.reset` entry may name. Trial independence needs the daemon
 # state a checker task mutates restored, but a reset list is a recursive delete
 # inside the eval home: only the two subtrees a task legitimately owns are
@@ -563,7 +608,7 @@ def _validate_checker(chk, where: str, problems: list[str]) -> dict:
     """Validate a case-level `checker:` block (capability tier end-state scoring).
 
     A `checker:` runs a verification script over the sandbox after the turn:
-    `{script, mode: exit|json, seed?, timeout_ms?, reset?, expect?}`. `script` is
+    `{script, mode: exit|json, seed?, timeout_ms?, reset?, expect?, job_runs?}`. `script` is
     relative to the harness root and `seed` to the run's tasks root (the harness root,
     or the private holdout for a `--private` run); the runner seeds `seed/` into the
     trial's scoped workspace before the turn and runs `script` over it after
@@ -571,6 +616,9 @@ def _validate_checker(chk, where: str, problems: list[str]) -> dict:
     file outside the workspace, so the agent can never read it.
     `reset` names home-relative subtrees the runner safe-removes before EVERY
     trial, so a leftover artifact from the previous trial cannot pass this one.
+    `job_runs: true` hands the checker each completed run of a job the trial scheduled,
+    as the trial's own job tool answers reported it, with the tool spans of the run's own
+    trace (a `fermix ask` case only).
 
     Returns the spec with `reset` always present (empty when undeclared), so the
     runner has one shape to read."""
@@ -599,6 +647,8 @@ def _validate_checker(chk, where: str, problems: list[str]) -> dict:
     if "expect" in chk and (not isinstance(chk["expect"], dict) or not chk["expect"]):
         problems.append(f"{where}: `checker.expect` must be a non-empty map (the gold the "
                         "checker reads from the evidence file, never from the workspace)")
+    if "job_runs" in chk and not isinstance(chk["job_runs"], bool):
+        problems.append(f"{where}: `checker.job_runs` must be a boolean")
     return {**chk, "reset": _validate_reset_paths(chk.get("reset", []), where, problems)}
 
 
@@ -1168,6 +1218,7 @@ def _load_one(path: str, fixtures_dir: str, problems: list[str]) -> Suite | None
                                       awaits=waits[ti][0], after=waits[ti][1]))
                 if declared:
                     problems.extend(_final_turn_conflicts(case_declared, declared[-1][1], cloc))
+            problems.extend(_uncapped_ignores([t.expect for t in turns] or [case_expect], cloc))
 
             rubric = cs.get("rubric")
             if rubric is not None and not isinstance(rubric, str):
@@ -1186,6 +1237,11 @@ def _load_one(path: str, fixtures_dir: str, problems: list[str]) -> Suite | None
             checker_spec = cs.get("checker")
             if checker_spec is not None:
                 checker_spec = _validate_checker(checker_spec, f"{cloc}.checker", problems)
+            if checker_spec is not None and checker_spec.get("job_runs") is True \
+                    and drive != "ask":
+                problems.append(f"{cloc}: `checker.job_runs` hands over the runs a "
+                                "`fermix ask` trial's own answers reported; a "
+                                f"`drive: {drive}` case has none")
             # one scorer per case: score | checker | rubric are mutually exclusive
             present = [k for k in ("score", "checker", "rubric") if cs.get(k) is not None]
             if len(present) > 1:

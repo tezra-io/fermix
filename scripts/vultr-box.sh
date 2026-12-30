@@ -779,8 +779,8 @@ tier_failure() {
   [ "$tier" = capability ] || { printf 'runner failed'; return; }
   case "$rc" in
     5)   printf 'release gate red — the sweep was VALID and recorded; read the gate reason in benchmark/reports/capability/<run>/report.md before blaming the model' ;;
-    4)   printf 'measurement invalid — no leaderboard row; results.invalid.json and a banner-marked report were kept for diagnosis' ;;
-    3)   printf 'preconditions failed or no route served the sweep — no measurement exists' ;;
+    4)   printf 'measurement invalid (results.invalid.json and a banner-marked report kept for diagnosis) or no route served the sweep — no leaderboard row; run.json names why' ;;
+    3)   printf 'preconditions failed — no measurement exists' ;;
     2)   printf 'selection or argument refusal — nothing was driven' ;;
     *)   printf 'runner failed' ;;
   esac

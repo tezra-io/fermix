@@ -13,10 +13,12 @@ defmodule Fermix.CLI.Upgrade.InstallMethod do
   a fallback chain (M38 §9.3):
 
     1. **Distribution identity.** A `linux_package` engine was built as a
-       package by this project, and it refuses to self-update before it looks
-       at a path at all. That is the only guard that is right by construction
-       rather than by query, and it is the only one that works on a host where
-       the ownership tool is not installed.
+       package by this project, and it refuses to self-update whatever a query
+       answers. That is the only guard that is right by construction rather
+       than by query, and it is the only one that works on a host where the
+       ownership tool is not installed. A query picks its words alone: the
+       desktop app's package carries this engine too, no repository has it, and
+       the app updates both.
     2. **Host package-database ownership.** `dpkg -S`, `rpm -qf` and
        `pacman -Qo` answer whether *this host's* database owns the file, which
        is a different question with a different answer for a binary this
@@ -37,6 +39,8 @@ defmodule Fermix.CLI.Upgrade.InstallMethod do
   @linux_package_hint "sudo apt update && sudo apt upgrade fermix " <>
                         "(Fedora and RHEL: sudo dnf upgrade fermix; " <>
                         "openSUSE: sudo zypper update fermix)"
+  @app_package ~r/^fermix-desktop\b/m
+  @app_hint "Settings > Updates in the Fermix app"
   @dpkg_hint "sudo apt update && sudo apt upgrade fermix"
   @rpm_hint "sudo dnf upgrade fermix (openSUSE: sudo zypper update fermix)"
   @pacman_hint "update the AUR package fermix-bin with your AUR helper " <>
@@ -48,7 +52,7 @@ defmodule Fermix.CLI.Upgrade.InstallMethod do
     {:pacman, "pacman", ["-Qo"], @pacman_hint}
   ]
 
-  @type name :: :linux_package | :homebrew | :dpkg | :rpm | :pacman
+  @type name :: :linux_package | :linux_app | :homebrew | :dpkg | :rpm | :pacman
 
   @type method ::
           {:managed, name(), String.t()}
@@ -60,10 +64,25 @@ defmodule Fermix.CLI.Upgrade.InstallMethod do
     build_info = Keyword.get(opts, :build_info, BuildInfo)
 
     if build_info.linux_package?() do
-      {:managed, :linux_package, @linux_package_hint}
+      packaged(binary_path || resolve_self(opts).(), opts)
     else
       detect_by_ownership(binary_path, opts)
     end
+  end
+
+  defp packaged(path, opts) do
+    if is_binary(path) and from_app?(path, opts),
+      do: {:managed, :linux_app, @app_hint},
+      else: {:managed, :linux_package, @linux_package_hint}
+  end
+
+  defp from_app?(path, opts) do
+    Enum.any?([{"dpkg", "-S"}, {"rpm", "-qf"}], fn {tool, flag} ->
+      case run(tool, [flag, path], opts) do
+        {output, 0} -> output =~ @app_package
+        _absent_or_unowned -> false
+      end
+    end)
   end
 
   defp detect_by_ownership(binary_path, opts) do

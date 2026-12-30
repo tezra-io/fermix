@@ -16,6 +16,8 @@ defmodule FermixCore.Setup.Issue2PersonalizationSurvivalTest do
 
   alias FermixCore.Setup.{ConfigStore, Wizard}
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     prev_home = System.get_env("FERMIX_HOME")
     prev_providers = Application.get_env(:fermix_core, :providers, [])

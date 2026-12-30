@@ -17,9 +17,9 @@ defmodule FermixChannels.Application do
   alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixCore.Application, as: CoreApplication
+  alias FermixCore.EngineStop
   alias FermixCore.Home.DesktopLink
   alias FermixCore.Home.Role
-  alias FermixCore.PhoneCalls.Manager, as: PhoneCallsManager
   alias FermixCore.Readiness
   alias FermixCore.Setup.ConfigStore
 
@@ -31,11 +31,11 @@ defmodule FermixChannels.Application do
 
   # An orderly stop stops this application before the core it needs, and
   # with it the backend a phone call's turns run on, so the call in progress
-  # is drained here first (`FermixCore.PhoneCalls.Manager.drain_for_stop/0`,
-  # which answers at once when the web application drained it already).
+  # and the coding turns are ended here first (`FermixCore.EngineStop`, which
+  # finds nothing left when the web application ended them already).
   @impl true
   def prep_stop(state) do
-    _drained = PhoneCallsManager.drain_for_stop()
+    :ok = EngineStop.prepare()
     state
   end
 
@@ -238,6 +238,9 @@ defmodule FermixChannels.Application do
       else: nil
   end
 
+  defp code_dispatch(true), do: [Companion.CodeDispatcher]
+  defp code_dispatch(false), do: []
+
   defp children(readiness, request_boot_epoch, tunnel, daemon?) do
     [
       # The Queue and the Task.Supervisor its turns run under, :one_for_all.
@@ -274,7 +277,8 @@ defmodule FermixChannels.Application do
       ] ++
       album_buffers() ++
       accessories(daemon?) ++
-      transports(daemon?, readiness, request_boot_epoch) ++ call_row_sweep(daemon?)
+      transports(daemon?, readiness, request_boot_epoch) ++
+      code_dispatch(daemon?) ++ call_row_sweep(daemon?) ++ approval_backfill(daemon?)
   end
 
   # What carries the home to and from another computer, before the companion
@@ -334,6 +338,11 @@ defmodule FermixChannels.Application do
   # home's daemon runs it; a test tree runs the pass each test drives.
   defp call_row_sweep(true), do: [FermixChannels.Voice.CallRowSweep]
   defp call_row_sweep(false), do: []
+
+  # The card an answer given before rows kept one answered, on the home's
+  # timeline: the daemon's to write, as every other row there is.
+  defp approval_backfill(true), do: [Companion.ApprovalBackfill]
+  defp approval_backfill(false), do: []
 
   # One non-blocking album buffer per channel that delivers a multi-image album
   # as separate inbound messages (Telegram media groups across poll cycles;

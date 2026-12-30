@@ -118,16 +118,18 @@ defmodule FermixCore.TimeoutsTest do
   end
 
   describe "transcription streaming deadlines" do
-    test "the WS connect and close-drain budgets are named constants" do
+    test "the WS connect and drain budgets are named constants" do
       assert Timeouts.transcription_ws_connect() == 10_000
+      assert Timeouts.transcription_ws_upgrade() == 5_000
       assert Timeouts.transcription_ws_close_drain() == 10_000
+      assert Timeouts.transcription_ws_drain_total() == 120_000
     end
 
     test "the send-stall budget recovers a wedged socket inside the outbox buffer" do
-      # The deadline bounds a full in-flight window: audio cast to the socket
-      # process and never acknowledged. What arrives during the stall has to fit
-      # in the 30 s buffer alongside the window itself, or the recovery this
-      # deadline exists to trigger would drop audio on its way in.
+      # The deadline bounds a full in-flight window none of which is
+      # acknowledged. On a line that kept up until then, what arrives during the
+      # stall has to fit in the 30 s buffer alongside the window itself, or the
+      # recovery this deadline exists to trigger would drop audio on its way in.
       assert Timeouts.transcription_ws_send_stall() == 10_000
 
       stalled_bytes = div(Timeouts.transcription_ws_send_stall(), 1_000) * 32_000
@@ -162,7 +164,14 @@ defmodule FermixCore.TimeoutsTest do
     test "a Repo call waits as long as GenServer.call's own default" do
       # Every Repo caller already waited this long before the budget had a name;
       # changing it changes how long every caller waits, not only the opt-ins.
-      assert Timeouts.repo_call() == 5_000
+      assert Timeouts.shipped_repo_call() == 5_000
+    end
+
+    test "the suite waits out a machine that stands still, and only the suite" do
+      assert Timeouts.repo_call() == 30_000
+      root = Path.expand("../../../..", __DIR__)
+      shipped = Config.Reader.read!(Path.join(root, "config/config.exs"), env: :prod)
+      refute Keyword.has_key?(shipped[:fermix_core], :repo_call_ms)
     end
 
     test "a history step waits for the Repo's return twice as long as any child after it may take to stop" do

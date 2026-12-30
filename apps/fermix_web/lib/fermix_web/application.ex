@@ -5,8 +5,8 @@ defmodule FermixWeb.Application do
 
   use Application
 
+  alias FermixCore.EngineStop
   alias FermixCore.Home.Role
-  alias FermixCore.PhoneCalls.Manager, as: PhoneCallsManager
 
   @impl true
   def start(_type, _args) do
@@ -38,11 +38,11 @@ defmodule FermixWeb.Application do
   end
 
   # An orderly stop stops this application first, before the channels and the
-  # core it needs, so the phone call in progress is drained here, while every
-  # other tree still runs (`FermixCore.PhoneCalls.Manager.drain_for_stop/0`).
+  # core it needs, so the phone call in progress and the coding turns are
+  # ended here, while every other tree still runs (`FermixCore.EngineStop`).
   @impl true
   def prep_stop(state) do
-    _drained = PhoneCallsManager.drain_for_stop()
+    :ok = EngineStop.prepare()
     state
   end
 

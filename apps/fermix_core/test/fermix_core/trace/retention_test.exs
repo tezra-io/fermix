@@ -304,7 +304,15 @@ defmodule FermixCore.Trace.RetentionTest do
     setup %{base: base} do
       clock = start_supervised!({Agent, fn -> ~D[2026-10-01] end})
       name = :"trace_retention_#{System.unique_integer([:positive])}"
-      opts = [base_dir: base, name: name, today: fn -> Agent.get(clock, & &1) end]
+      # The owner's switch is pinned off, so the pass is the bounds whatever the
+      # application environment says (`FermixCore.Trace.KeepAllTest` has it on).
+      opts = [
+        base_dir: base,
+        name: name,
+        today: fn -> Agent.get(clock, & &1) end,
+        keep_all: fn -> false end
+      ]
+
       %{clock: clock, name: name, opts: opts}
     end
 

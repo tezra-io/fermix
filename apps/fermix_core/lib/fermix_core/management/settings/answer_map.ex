@@ -55,6 +55,7 @@ defmodule FermixCore.Management.Settings.AnswerMap do
           | :snapshots
           | :computer
           | :phone_calls
+          | :coding_machine
   @type answer :: {atom(), term()}
 
   @doc """
@@ -72,6 +73,7 @@ defmodule FermixCore.Management.Settings.AnswerMap do
   def writer("snapshots"), do: :snapshots
   def writer("computer"), do: :computer
   def writer("phone_calls"), do: :phone_calls
+  def writer("harness_machine"), do: :coding_machine
   def writer(section) when is_binary(section), do: :wizard
 
   @doc """

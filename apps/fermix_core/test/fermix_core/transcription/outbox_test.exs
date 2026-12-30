@@ -108,16 +108,48 @@ defmodule FermixCore.Transcription.OutboxTest do
     end
   end
 
+  describe "pieces/1" do
+    test "are the held audio in order, none of them more than a second of it" do
+      pcm = for second <- 1..3, into: <<>>, do: :binary.copy(<<second>>, 32_000)
+      pieces = Outbox.pieces(pcm <> <<4, 4>>)
+      assert Enum.map(pieces, &byte_size/1) == [32_000, 32_000, 32_000, 2]
+      assert IO.iodata_to_binary(pieces) == pcm <> <<4, 4>>
+    end
+
+    test "end with the audio, never with an empty one" do
+      assert Outbox.pieces(<<1, 2>>) == [<<1, 2>>]
+      assert [_only] = Outbox.pieces(:binary.copy(<<0>>, 32_000))
+    end
+  end
+
+  describe "dropped_pieces/1" do
+    test "counts what was dropped in seconds, a begun one whole" do
+      assert Outbox.dropped_pieces(Outbox.new()) == 0
+
+      for {bytes, pieces} <- [{2, 1}, {32_000, 1}, {32_002, 2}, {96_000, 3}],
+          do: assert(Outbox.dropped_pieces(%Outbox{dropped_bytes: bytes}) == pieces)
+    end
+  end
+
   describe "disconnected/1" do
-    test "forgets the window and keeps what the stream still owes" do
-      outbox = fill_window(Outbox.new())
-      {:held, outbox} = Outbox.push(outbox, <<9>>, true)
+    test "holds again what the socket never wrote, ahead of what was held" do
+      half = div(@inflight_cap, 2)
+      {:cast, _pcm, outbox} = Outbox.push(Outbox.new(), :binary.copy(<<1>>, half), true)
+      {:cast, _pcm, outbox} = Outbox.push(outbox, :binary.copy(<<2>>, half), true)
+      # The first frame is written, and a little of the second.
+      {:ok, outbox} = Outbox.acked(outbox, half + 100)
+      {:held, outbox} = Outbox.push(outbox, <<9, 9>>, false)
 
       reset = Outbox.disconnected(outbox)
-
-      # The socket that owed those acks is gone; the audio it never took is not.
       assert reset.inflight_bytes == 0
-      assert reset.buffer_bytes == 1
+      assert {:flush, again, _outbox} = Outbox.flush(reset)
+      assert again == :binary.copy(<<2>>, half - 100) <> <<9, 9>>
+    end
+
+    test "has nothing to send again of what was all written" do
+      {:cast, pcm, outbox} = Outbox.push(Outbox.new(), <<1, 2>>, true)
+      {:ok, outbox} = Outbox.acked(outbox, byte_size(pcm))
+      assert {:empty, _outbox} = outbox |> Outbox.disconnected() |> Outbox.flush()
     end
   end
 

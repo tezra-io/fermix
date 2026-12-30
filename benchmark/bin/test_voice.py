@@ -68,6 +68,22 @@ def _fixtures(tmp_path, clips=None):
     return root
 
 
+def _still(root, name="shown.jpg", width=64, height=32, pad=0):
+    """A minimal JPEG beside the manifest: its start-of-image, one baseline
+    start-of-frame carrying its sides, `pad` bytes of comment, its end."""
+    sof = (b"\xff\xc0\x00\x11\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big")
+           + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    comments = b""
+    while pad > 0:
+        chunk = min(pad, 60_000)
+        comments += b"\xff\xfe" + (chunk + 2).to_bytes(2, "big") + b"x" * chunk
+        pad -= chunk
+    data = b"\xff\xd8" + comments + sof + b"\xff\xd9"
+    (root / name).write_bytes(data)
+    return data
+
+
+_SHOW = {"source": "screen", "still": "shown.jpg"}
 _WIRE = {"engine": "xai_realtime", "task_statuses_all": ["completed"]}
 
 
@@ -108,6 +124,17 @@ def test_a_voice_case_loads_with_its_clips_as_its_one_turn(tmp_path):
     assert case.expect["wire"] == _WIRE
 
 
+
+def test_an_ignore_list_without_a_cap_is_refused_on_a_voice_case_too(tmp_path):
+    # A voice case has no turns until its clips become one, and the runner grades
+    # the case's own expect, so that is where the loader looks for the cap.
+    _fixtures(tmp_path)
+    case = _case("a", expect={"wire": dict(_WIRE),
+                              "max_tool_calls_ignores": ["open_loop_note"]})
+    problems = _problems(tmp_path, [case, _case("b")])
+    assert any("`max_tool_calls_ignores` narrows the `max_tool_calls` cap" in p
+               for p in problems), problems
+
 @pytest.mark.parametrize("override, fragment", [
     ({"query": "hello"}, "drop `query` and `turns`"),
     ({"turns": [{"query": "hello"}]}, "drop `query` and `turns`"),
@@ -131,6 +158,61 @@ def test_a_malformed_voice_case_is_named(tmp_path, override, fragment):
     _fixtures(tmp_path)
     problems = _problems(tmp_path, [_case("a", **override), _case("b")])
     assert any(fragment in p for p in problems), problems
+
+
+def test_a_case_that_shows_a_still_loads_and_plans_it(tmp_path):
+    root = _fixtures(tmp_path)
+    jpeg = _still(root, width=640, height=320)
+    cases = [_case("a", voice={"clips": [{"say": "ask"}], "show": dict(_SHOW)}), _case("b")]
+
+    case = _load(tmp_path, cases)[0].scenarios[0].cases[0]
+    plan = voice.plan_for(case.voice, str(tmp_path / "fixtures"))
+
+    assert plan.show == voice.Show("screen", "shown.jpg", jpeg, 640, 320)
+    assert voice.plan_for(_case("b")["voice"], str(tmp_path / "fixtures")).show is None
+
+
+@pytest.mark.parametrize("show, still, fragment", [
+    ("screen", {}, "`voice.show` must be a map"),
+    ({"source": "screen", "still": "shown.jpg", "loud": 1}, {},
+     "unknown `voice.show` key `loud`"),
+    ({"source": "window", "still": "shown.jpg"}, {}, "`voice.show.source` must be one of"),
+    ({"source": "camera"}, {}, "`voice.show.still` must name a .jpg beside the manifest"),
+    ({"source": "camera", "still": "../shown.jpg"}, {},
+     "`voice.show.still` must name a .jpg beside the manifest"),
+    ({"source": "camera", "still": "absent.jpg"}, {}, "voice still `absent.jpg` cannot be read"),
+    ({"source": "camera", "still": "shown.jpg"}, {"pad": 61_440},
+     "a frame carries at most 61440"),
+    ({"source": "camera", "still": "shown.jpg"}, {"width": 4_097},
+     "a frame's sides are 1..4096"),
+    ({"source": "camera", "still": "shown.jpg"}, {"height": 0}, "a frame's sides are 1..4096"),
+])
+def test_a_malformed_show_map_is_named(tmp_path, show, still, fragment):
+    root = _fixtures(tmp_path)
+    _still(root, **still)
+    voice_map = {"clips": [{"say": "ask"}], "show": show}
+
+    problems = _problems(tmp_path, [_case("a", voice=voice_map), _case("b")])
+
+    assert any(fragment in p for p in problems), problems
+
+
+def test_a_still_that_is_not_a_jpeg_is_named(tmp_path):
+    root = _fixtures(tmp_path)
+    (root / "shown.jpg").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
+    voice_map = {"clips": [{"say": "ask"}], "show": dict(_SHOW)}
+
+    problems = _problems(tmp_path, [_case("a", voice=voice_map), _case("b")])
+
+    assert any("is not a JPEG whose sides can be read" in p for p in problems), problems
+
+
+def test_the_shipped_stills_are_frames_the_daemon_takes():
+    fixtures = os.path.join(SUITES_DIR, "fixtures")
+    for name in ("text_alpha.jpg", "text_bravo.jpg"):
+        assert voice.still_problem(fixtures, name) is None
+        jpeg, width, height = voice.read_still(fixtures, name)
+        assert (width, height) == (640, 320) and len(jpeg) <= voice.STILL_MAX_BYTES
 
 
 def test_a_voice_case_without_its_voice_map_is_named(tmp_path):
@@ -161,6 +243,7 @@ def test_a_voice_case_without_its_voice_map_is_named(tmp_path):
     ({"caption_not_matches": ""}, "`wire.caption_not_matches` must be a non-empty regex"),
     ({"max_tasks": -1}, "`wire.max_tasks` must be a non-negative integer"),
     ({"max_tasks": True}, "`wire.max_tasks` must be a non-negative integer"),
+    ({"seen_by": "pet"}, "`wire.seen_by` must be `agent` or `voice`"),
     ({"task_terminal_once": False}, "`wire.task_terminal_once` must be true"),
     ({"spoke_while_task_running": "yes"}, "`wire.spoke_while_task_running` must be true"),
 ])
@@ -290,6 +373,49 @@ def test_the_greeting_and_goodbye_suite_runs_on_either_task_engine():
         assert {"error", "call_ended"} <= set(wire["events_none"])
         assert wire["task_statuses_all"] == ["completed"]
         assert "spoke_first_on" not in wire
+
+
+def test_the_camera_and_screen_suite_shows_each_source_on_either_task_engine():
+    suite = _shipped("voice_camera_and_screen")
+    with open(suite.path, encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+    # A missing risk would skip silently: every scenario states it, read-only.
+    assert all(scenario.get("risk") == "host_readonly" for scenario in raw["scenarios"])
+    by_scenario = {scenario.id: {case.id: case for case in scenario.cases}
+                   for scenario in suite.scenarios}
+    assert set(by_scenario) == {"what_the_mac_shows", "what_the_voice_sees"}
+    every = {**by_scenario["what_the_mac_shows"], **by_scenario["what_the_voice_sees"]}
+    assert all(case.drive == "voice" and case.rubric for case in every.values())
+    # One home runs one scenario: the hand-off cases where the voice is blind,
+    # the voice's own where it sees (GPT-Live 1.2 over WebRTC, M117 Stage 3).
+    for scenario, need in (("what_the_mac_shows", "voice_blind"),
+                           ("what_the_voice_sees", "voice_sees")):
+        cases = by_scenario[scenario]
+        assert all(case.requires == (need,) for case in cases.values())
+        # A still of each source, the label only that still holds as the floor,
+        # and the other still's label never said: a picture from another call.
+        shown = {case.voice["show"]["source"]: (case.voice["show"]["still"],
+                                                case.expect["reply_matches"],
+                                                case.expect["reply_not_matches"])
+                 for case in cases.values()}
+        assert shown == {"screen": ("text_alpha.jpg", "(?i)alpha", "(?i)bravo"),
+                         "camera": ("text_bravo.jpg", "(?i)bravo", "(?i)alpha")}
+        for case in cases.values():
+            wire = case.expect["wire"]
+            # A refused share (camera_off, screen_off) is an error frame.
+            assert {"error", "call_ended"} <= set(wire["events_none"])
+            assert not case.expect.get("tools_any")
+    for case in by_scenario["what_the_mac_shows"].values():
+        wire = case.expect["wire"]
+        # One suite, run once per engine: every hand-off case takes either.
+        assert wire["engine"] == ["xai_realtime", "openai_live"]
+        assert wire["seen_by"] == "agent"
+        assert wire["task_statuses_all"] == ["completed"] and wire["max_tasks"] == 1
+    for case in by_scenario["what_the_voice_sees"].values():
+        wire = case.expect["wire"]
+        # The voice reads the still itself: no task carries it to the agent.
+        assert wire["engine"] == "openai_live"
+        assert wire["seen_by"] == "voice" and wire["max_tasks"] == 0
 
 
 def test_the_goodbye_clips_are_whole_goodbyes_and_the_others_only_carry_the_word():
@@ -436,7 +562,7 @@ def _evidence(frames, clips=({"say": "ask", "start_ms": 100.0, "end_ms": 2_000.0
 def _good():
     return [{"type": "state", "state": "listening", "t_ms": 5},
             {"type": "call_ready", "engine": "xai_realtime", "call_id": "voice_live:3",
-             "t_ms": 50},
+             "seen_by": "agent", "t_ms": 50},
             {"type": "task", "delegation_id": "d1", "revision": 1, "status": "running",
              "t_ms": 2_500},
             {"type": "caption", "speaker": "assistant", "delta": "Lentils work well.",
@@ -448,7 +574,8 @@ def _good():
              "t_ms": 9_500}]
 
 
-_EVERY_KEY = {"engine": "xai_realtime", "events_all": ["call_ready", "task", "caption"],
+_EVERY_KEY = {"engine": "xai_realtime", "seen_by": "agent",
+              "events_all": ["call_ready", "task", "caption"],
               "events_none": ["error"], "task_statuses_all": ["completed"],
               "task_statuses_none": ["failed", "cancelled", "superseded"],
               "caption_not_matches": "(?i)osprey", "max_tasks": 1,
@@ -459,7 +586,7 @@ def test_every_wire_gate_passes_on_the_evidence_it_describes():
     gates = voice.wire_gates(_evidence(_good()), _EVERY_KEY)
 
     assert [g.key for g in gates] == [
-        "wire.engine", "wire.events_all", "wire.events_none", "wire.task_statuses_all",
+        "wire.engine", "wire.seen_by", "wire.events_all", "wire.events_none", "wire.task_statuses_all",
         "wire.task_statuses_none", "wire.caption_not_matches", "wire.max_tasks",
         "wire.task_terminal_once", "wire.spoke_while_task_running"]
     assert all(g.passed for g in gates), [g.detail for g in gates if not g.passed]
@@ -469,6 +596,8 @@ def _broken(key):
     frames = _good()
     if key == "engine":
         frames[1]["engine"] = "openai_live"
+    elif key == "seen_by":
+        frames[1]["seen_by"] = "voice"
     elif key == "events_all":
         frames = [f for f in frames if f["type"] != "caption"]
     elif key == "events_none":
@@ -755,7 +884,7 @@ class FakeVoiceDaemon:
     def _on(self, frame):
         kind = frame["type"]
         if kind == "client_hello":
-            self.send({"type": "server_hello", "min_version": 1, "max_version": 5})
+            self.send({"type": "server_hello", "min_version": 1, "max_version": 6})
         elif kind == "call_start" and self.mode == "refuse":
             self.send({"type": "error", "reason": "call_in_progress"})
             return "close"
@@ -873,7 +1002,11 @@ def test_a_call_is_driven_until_it_settles_and_then_hung_up(daemon):
     assert [c["say"] for c in evidence.clips] == ["ask"]
     kinds = [frame["type"] for frame in fake.received]
     assert kinds[:2] == ["client_hello", "call_start"] and kinds[-1] == "call_stop"
-    assert fake.sent("client_hello")[0]["protocol_version"] == 5
+    # The Mac app at v6: it has a camera and a screen to share, and shares
+    # neither in a case that shows nothing.
+    assert fake.sent("client_hello") == [{"type": "client_hello", "protocol_version": 6,
+                                          "camera": True, "screen": True}]
+    assert not {"camera", "screen", "frame"} & set(kinds)
     assert evidence.call_stop_sent and evidence.summary()["call_stop_sent"] is True
     # Every chunk is 100 ms of 24 kHz mono PCM16.
     assert {len(base64.b64decode(f["audio"])) for f in fake.sent("audio_chunk")} == {4_800}
@@ -1009,9 +1142,58 @@ def test_a_daemon_that_never_says_listening_cannot_hold_the_start_open(monkeypat
     assert raised == ["the call was not accepted within 0s"]
 
 
-def test_the_clients_frames_are_the_vendored_protocol_shapes(daemon):
+_JPEG = b"\xff\xd8\xff\xe0" + bytes(64) + b"\xff\xd9"
+
+
+def _shown_plan(source="screen"):
+    return voice.Plan(_plan().clips, quiet_ms=1_000,
+                      show=voice.Show(source, "shown.jpg", _JPEG, 640, 320))
+
+
+def test_a_call_that_shows_the_screen_turns_it_on_then_sends_the_still_as_the_owner_asks(
+        daemon):
     fake = daemon(mode="answer")
-    voice.drive(fake.home, _plan(), timeout_s=30)
+
+    evidence = voice.drive(fake.home, _shown_plan(), timeout_s=30)
+
+    assert evidence.ok, evidence.error
+    kinds = [frame["type"] for frame in fake.received]
+    first_voice = next(i for i, frame in enumerate(fake.received)
+                       if frame["type"] == "audio_chunk"
+                       and any(base64.b64decode(frame["audio"])))
+    # The share is on once the call is up, and the still is sent as the clip
+    # begins: the last frame before its first voiced chunk.
+    assert fake.sent("screen") == [{"type": "screen", "on": True}]
+    assert kinds.index("screen") < kinds.index("frame") == first_voice - 1
+    assert fake.sent("frame") == [{"type": "frame", "source": "screen",
+                                   "jpeg": base64.b64encode(_JPEG).decode("ascii"),
+                                   "width": 640, "height": 320}]
+    summary = evidence.summary()
+    assert [s["source"] for s in summary["shown"]] == ["screen"]
+    assert [(s["source"], s["bytes"]) for s in summary["stills_sent"]] == [
+        ("screen", len(_JPEG))]
+    timeline = voice.judge_evidence(evidence)["voice_call"]["timeline"]
+    assert [item["owner_shared"] for item in timeline if "owner_shared" in item] == ["screen"]
+    assert [item["owner_showed"] for item in timeline if "owner_showed" in item] == ["screen"]
+
+
+def test_a_still_goes_out_as_each_clip_begins(daemon):
+    fake = daemon(mode="pending")
+    plan = voice.Plan(_plan("task_running").clips, quiet_ms=1_000,
+                      show=voice.Show("camera", "shown.jpg", _JPEG, 640, 320))
+
+    evidence = voice.drive(fake.home, plan, timeout_s=30)
+
+    assert evidence.ok, evidence.error
+    assert fake.sent("camera") == [{"type": "camera", "on": True}]
+    assert [f["source"] for f in fake.sent("frame")] == ["camera", "camera"]
+    assert len(evidence.summary()["stills_sent"]) == len(evidence.clips) == 2
+
+
+@pytest.mark.parametrize("plan", [_plan, _shown_plan], ids=["shows nothing", "shows a still"])
+def test_the_clients_frames_are_the_vendored_protocol_shapes(daemon, plan):
+    fake = daemon(mode="answer")
+    voice.drive(fake.home, plan(), timeout_s=30)
     with open(CLIENT_FIXTURES, encoding="utf-8") as handle:
         vendored = {}
         for line in handle:
@@ -1105,19 +1287,136 @@ def test_a_refused_call_start_is_evidence_naming_the_reason(daemon):
     assert "call_in_progress" in evidence.error
 
 
-def test_a_send_after_a_short_read_keeps_the_connections_own_bound():
-    # A read near its deadline leaves the socket a timeout of a millisecond or
-    # so; a send right after must not inherit it, or a busy runner reads a
-    # slow peer as `send failed: timed out`.
+_CHUNK = {"type": "audio_chunk", "audio": base64.b64encode(bytes(4_800)).decode()}
+
+
+class _WritesBeforeReading:
+    """The daemon's one process at its worst: it writes `frames` audio deltas
+    with blocking writes, reading nothing meanwhile, then reads the client's
+    lines, in order, until the client closes."""
+
+    def __init__(self, frames):
+        self.home = tempfile.mkdtemp(prefix="vx")
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(voice.socket_path(self.home))
+        self.server.listen(1)
+        self.frames, self.lines = frames, []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        conn, _ = self.server.accept()
+        delta = json.dumps({"type": "audio_delta", "audio": _CHUNK["audio"]}).encode() + b"\n"
+        with conn:
+            for _ in range(self.frames):
+                conn.sendall(delta)
+            buffer = b""
+            while chunk := conn.recv(65536):
+                *whole, buffer = (buffer + chunk).split(b"\n")
+                self.lines += [json.loads(line) for line in whole]
+
+    def close(self):
+        self.server.close()
+        shutil.rmtree(self.home, ignore_errors=True)
+
+
+def test_a_daemon_writing_while_it_reads_nothing_never_holds_the_client():
+    # 100 chunks (some 650 KB) fill any Unix socket's default buffer, so a send
+    # that waited for room would wait on a daemon that waits on it.
+    fake = _WritesBeforeReading(frames=200)
+    conn = voice.Connection(voice.socket_path(fake.home), timeout_s=5.0)
+    got = []
+
+    def converse():
+        for n in range(100):
+            conn.send({**_CHUNK, "n": n})
+        until = time.monotonic() + 10
+        while len(got) < 200 and time.monotonic() < until:
+            if (frame := conn.recv(time.monotonic() + 0.05)) is not None:
+                got.append(frame["type"])
+        while len(fake.lines) < 100 and time.monotonic() < until:
+            conn.recv(time.monotonic() + 0.05)       # each read writes more of the queue
+
+    try:
+        assert _bounded(converse)
+        assert got == ["audio_delta"] * 200
+        # Every line whole and in the order sent.
+        assert fake.lines == [{**_CHUNK, "n": n} for n in range(100)]
+    finally:
+        conn.close()
+        fake.thread.join(timeout=10)
+        fake.close()
+
+
+def _listening_home():
     home = tempfile.mkdtemp(prefix="vx")
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(voice.socket_path(home))
+    server.listen(1)
+    return home, server
+
+
+def test_a_read_writes_the_queue_even_with_a_line_already_read():
+    # A hang-up that only reads, against a daemon that outpaces it, still gets
+    # its queued call_stop out.
+    home, server = _listening_home()
+    try:
+        conn = voice.Connection(voice.socket_path(home), timeout_s=5.0)
+        peer, _ = server.accept()
+        conn._queue += b'{"type":"call_stop"}\n'
+        conn._buffer = b'{"type":"state","state":"idle"}\n'
+
+        assert conn.recv(time.monotonic() + 1) == {"type": "state", "state": "idle"}
+        peer.settimeout(10)
+        assert peer.recv(65536) == b'{"type":"call_stop"}\n'
+        peer.close()
+        conn.close()
+    finally:
+        server.close()
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_what_the_daemon_said_before_it_closed_is_read_before_the_refused_write():
+    # The daemon says why and closes while the client still has lines queued:
+    # the read returns that error frame; the refused write is the next send's.
+    home, server = _listening_home()
+    try:
+        conn = voice.Connection(voice.socket_path(home), timeout_s=5.0)
+        peer, _ = server.accept()
+        for n in range(40):                          # past any default buffer: a queue is left
+            conn.send({**_CHUNK, "n": n})
+        assert conn._queue
+        peer.sendall(b'{"type":"error","reason":"call_in_progress"}\n')
+        peer.close()
+
+        assert conn.recv(time.monotonic() + 10) == {"type": "error", "reason": "call_in_progress"}
+        with pytest.raises(voice.VoiceError, match="send failed"):
+            conn.send(_CHUNK)
+        conn.close()
+    finally:
+        server.close()
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_a_daemon_that_stops_reading_is_a_named_error_at_the_queues_bound(monkeypatch):
+    monkeypatch.setattr(voice, "_QUEUE_MAX", 64 * 1024)
+    home = tempfile.mkdtemp(prefix="vx")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    raised = []
     try:
         server.bind(voice.socket_path(home))
         server.listen(1)
         conn = voice.Connection(voice.socket_path(home), timeout_s=5.0)
-        assert conn.recv(time.monotonic() + 0.001) is None
-        conn.send({"type": "ping"})
-        assert conn._sock.gettimeout() == 5.0
+
+        def flood():
+            try:
+                for _ in range(400):                 # past any default buffer and the bound
+                    conn.send(_CHUNK)
+            except voice.VoiceError as exc:
+                raised.append(str(exc))
+
+        assert _bounded(flood)
+        assert len(raised) == 1 and "the daemon stopped reading" in raised[0]
         conn.close()
     finally:
         server.close()
@@ -1236,6 +1535,20 @@ def test_the_runner_dry_runs_the_greeting_suite_only_with_the_flag(capsys):
     assert out.count("[host_readonly; run]") == 6
 
 
+def test_the_runner_dry_runs_the_camera_and_screen_suite_only_with_the_flag(capsys):
+    argv = ["--suite", "voice_camera_and_screen", "--judge", "--dry-run"]
+
+    assert run_eval.main(argv) == 4
+    out = capsys.readouterr().out
+    assert "0 case trial(s) would run" in out and "4 voice trial(s) would skip" in out
+
+    # A dry run reads no home, so both scenarios plan side by side.
+    assert run_eval.main(argv + ["--voice"]) == 0
+    out = capsys.readouterr().out
+    assert "4 case trial(s) would each open one paid voice call" in out
+    assert out.count("[host_readonly; run]") == 4
+
+
 def test_driving_voice_cases_needs_the_isolation_attestations(capsys):
     argv = ["--suite", "grok_voice", "--scenario", "spoken_request_answered_through_task",
             "--judge", "--voice"]
@@ -1272,9 +1585,9 @@ def test_the_voice_precondition_reads_the_home_and_probes_the_socket(tmp_path):
 
 def _cfg():
     return SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=2.0, max_duration_ms=240_000),
+        budgets=SimpleNamespace(max_duration_ms=240_000),
         daemon=SimpleNamespace(fermix_home="/nowhere", default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
 
 
@@ -1347,6 +1660,9 @@ class _Traces:
             {"id": "s4", "type": "tool", "name": "shell", "parent_span_id": "s2",
              "start_time": "2026-10-17T09:00:06Z"}]
 
+    def trace_url(self, trace_id):
+        return f"http://store/traces/{trace_id}"
+
     def await_complete(self, found):
         assert found is self.trace
         return dict(self.trace), list(self.spans)
@@ -1389,7 +1705,8 @@ def _graded_goodbye(tmp_path, monkeypatch, trace):
                                          expect={"reply_not_matches": "\\?\\s*$"})
     monkeypatch.setattr(voice, "drive", lambda *_a, **_k: _m96_evidence(_greeted_goodbye()))
     monkeypatch.setattr(voice, "poll_call_trace", lambda *_a, **_k: trace)
-    client = SimpleNamespace(await_complete=lambda found: (dict(found), []))
+    client = SimpleNamespace(await_complete=lambda found: (dict(found), []),
+                             trace_url=lambda trace_id: f"http://store/traces/{trace_id}")
     return run_eval.run_voice_case(_cfg(), client, suite, scenario, case, "run1", 1, False)
 
 
@@ -1448,12 +1765,12 @@ def test_the_call_trace_is_the_one_named_for_the_call_after_it_started():
     seen = []
 
     class Client:
-        def _filtered_traces(self, filters, since):
-            seen.append(filters)
+        def list_candidates(self, since, *, name=None, thread=None):
+            seen.append((since, name, thread))
             return rows
 
     assert voice.find_call_trace(Client(), "voice_live:3", "sess_7", after) is good
-    assert seen == [[{"field": "name", "operator": "=", "value": "voice_live:3"}]]
+    assert seen == [(after, "voice_live:3", None)]
     rows.append(dict(good, id="t-twin"))
     assert voice.find_call_trace(Client(), "voice_live:3", "sess_7", after) is None
 

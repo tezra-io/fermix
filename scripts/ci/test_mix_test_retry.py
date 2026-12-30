@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -221,6 +222,13 @@ while "first line" not in log.read_text():
 print("seen in the log")
 """
 
+CHILD_LEAVES_ONE_BEHIND = """\
+import subprocess, sys, time
+left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], start_new_session=True)
+print(left.pid, end="\\n...", flush=True)
+time.sleep(600)
+"""
+
 
 class RunTeedTest(unittest.TestCase):
     def test_each_line_reaches_the_log_and_stdout_as_it_is_printed(self):
@@ -266,6 +274,38 @@ class RunTeedTest(unittest.TestCase):
         ), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
             retry.run_teed([sys.executable, "-c", child], Path(tmp) / "run.log", hook)
         self.assertIsNotNone(started[0].poll(), "the command outlived the hook that failed")
+
+    def test_a_command_past_its_limit_is_killed_though_a_child_still_holds_its_output(self):
+        """The child has a session of its own, as every port the BEAM opens does, so it outlives the kill."""
+        started = []
+        real_popen = subprocess.Popen
+        now = [100.0]
+
+        def popen(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            started.append(proc)
+            return proc
+
+        def hook(line):
+            if line.strip().isdigit():
+                self.addCleanup(os.kill, int(line), signal.SIGKILL)
+                now[0] += 30
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            retry.subprocess, "Popen", popen
+        ), contextlib.redirect_stdout(io.StringIO()):
+            log = Path(tmp) / "run.log"
+            with self.assertRaises(retry.LimitReached):
+                retry.run_teed([sys.executable, "-c", CHILD_LEAVES_ONE_BEHIND], log, hook, 30, lambda: now[0])
+            self.assertEqual(log.read_text().splitlines()[1:], ["..."], "the unfinished line shows how far it came")
+        self.assertIsNotNone(started[0].poll(), "the command outlived its limit")
+
+    def test_the_last_line_needs_no_newline_and_bytes_that_are_not_text_are_replaced(self):
+        child = "import sys; sys.stdout.buffer.write(b'one\\nt\\xffwo')"
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            log = Path(tmp) / "run.log"
+            self.assertEqual(retry.run_teed([sys.executable, "-c", child], log, limit_s=600), 0)
+            self.assertEqual(log.read_text(encoding="utf-8"), "one\nt\ufffdwo")
 
 
 class MainTest(unittest.TestCase):

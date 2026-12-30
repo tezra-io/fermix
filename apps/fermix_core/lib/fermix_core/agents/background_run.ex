@@ -44,7 +44,7 @@ defmodule FermixCore.Agents.BackgroundRun do
     msg = work_scoped_message(prompt, work_id, source_trust)
 
     with {:ok, turn_state, _cache_status} <- checkout(main_agent, msg),
-         {:ok, response, _context_tokens} <- turn_runner.run(msg, turn_state, &deliver/1) do
+         {:ok, response, _ran} <- turn_runner.run(msg, turn_state, &deliver/1) do
       {:ok, response}
     end
   end

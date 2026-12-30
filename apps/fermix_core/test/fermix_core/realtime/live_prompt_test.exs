@@ -72,10 +72,67 @@ defmodule FermixCore.Realtime.LivePromptTest do
           @bare
         )
 
-      assert prompt =~ @title
+      assert String.starts_with?(prompt, String.trim(Defaults.live_md()))
       assert prompt =~ "\n\nBackend tools:\n"
       assert prompt =~ "- File & Code: read_file, write_file"
       assert prompt =~ "- Web: web_search"
+    end
+
+    # OpenAI's *Prompting GPT-Live*: the template's three policies by their
+    # headings, the backend's capabilities listed inside the delegation
+    # policy, and its two closing lines. The newer Live models are told in
+    # plain language when to hand work off.
+    test "a Live call's tools open its delegation policy, in plain words for the newer models" do
+      prompt =
+        LivePrompt.compose(@title, [capability("web_search", :web)], @bare, delegation: :plain)
+
+      assert String.ends_with?(
+               prompt,
+               "\n\nDelegation policy:\nBackend tools:\n- Web: web_search\n\n" <>
+                 "Delegate to the backend when:\n" <>
+                 "- The request needs a backend tool, current information, the owner's own " <>
+                 "files, messages, schedule or computer, or careful reasoning.\n" <>
+                 "- The owner asks you to do something, or changes, confirms or cancels work " <>
+                 "you already handed off.\n\n" <>
+                 "Do not delegate when:\n" <>
+                 "- You can answer from the conversation or a still-current result.\n" <>
+                 "- You need a brief clarification to understand the request.\n\n" <>
+                 "Delegate to the backend before giving an answer that depends on backend " <>
+                 "work.\nDo not guess the result while waiting."
+             )
+
+      refute prompt =~ "SpawnThinking"
+    end
+
+    # The same guide: GPT-Live 1 hands work off by generating its marker, so
+    # every label that says when names the marker, and none says "delegate".
+    test "GPT-Live 1's delegation policy names its marker in every label" do
+      prompt =
+        LivePrompt.compose(@title, [capability("web_search", :web)], @bare,
+          delegation: :spawn_thinking
+        )
+
+      assert prompt =~ "\n\nDelegation policy:\nBackend tools:\n- Web: web_search\n\n"
+      assert prompt =~ "\n\nGenerate <|SpawnThinking|> when:\n- The request needs"
+      assert prompt =~ "\n\nDo not generate <|SpawnThinking|> when:\n- You can answer"
+
+      assert prompt =~
+               "\n\nGenerate <|SpawnThinking|> before giving an answer that depends on " <>
+                 "backend work.\nDo not guess the result while waiting."
+
+      refute prompt =~ ~r/delegate/i
+    end
+
+    # LIVE.md is the owner's file once installed, so what depends on the call
+    # (its tools, its model's handoff words) is never written in it.
+    test "the shipped LIVE.md has the guide's other two policies and leaves delegation out" do
+      live_md = Defaults.live_md()
+
+      assert live_md =~ "\n\nBackchannel policy: "
+      assert live_md =~ "\n\nInterruption policy: "
+      refute live_md =~ ~r/delegat/i
+      refute live_md =~ "SpawnThinking"
+      refute live_md =~ "Backend tools"
     end
 
     test "carries no schemas, no realtime wire vocabulary, no screen share, and no JSON" do
@@ -507,7 +564,7 @@ defmodule FermixCore.Realtime.LivePromptTest do
     test "the no-picture line each voice eval carries is the one a hand-off is told" do
       told =
         one_spaced(LivePrompt.backend_addendum("chat")) <>
-          " " <> one_spaced(LivePrompt.no_picture_note())
+          " " <> one_spaced(LivePrompt.no_picture_note(:camera))
 
       for path <- [@voice_in_chat_suite, @grok_voice_suite] do
         assert String.contains?(one_spaced(File.read!(path)), told), Path.basename(path)
@@ -555,15 +612,50 @@ defmodule FermixCore.Realtime.LivePromptTest do
     end
   end
 
-  describe "camera_rule/0" do
-    # M87 Phase 2, after M41's rule for a screen: the voice sees nothing, so it
-    # never implies it does, and hands off anything about the picture.
-    test "tells the voice it cannot see and to hand off what the camera shows" do
-      rule = LivePrompt.camera_rule()
+  describe "sharing_rule/0 and no_picture_note/1" do
+    # M87 Phase 2 and M117, after M41's rule for a screen: the voice sees
+    # nothing, so it never implies it does, and hands off anything about the
+    # picture, whichever source shows it; it is told once, so it covers both.
+    test "tells the voice it cannot see and to hand off what a camera or screen shows" do
+      rule = LivePrompt.sharing_rule()
 
+      assert rule =~ "a camera or a shared screen"
+      refute rule =~ "phone"
       assert rule =~ "You cannot see"
       assert rule =~ "never say or imply that you can see"
-      assert rule =~ "Hand off anything about what the camera shows"
+      assert rule =~ "Hand off anything about what the camera or screen shows"
+    end
+
+    # M117 Stage 3: a voice that sees (GPT-Live 1.2 on WebRTC) is told, each
+    # time sharing changes, what OpenAI's video guide tells it, silently; and
+    # it speaks of the picture only when asked.
+    test "a voice that sees is told of sharing on and off in the guide's words" do
+      for {source, name} <- [camera: "camera", screen: "screen"] do
+        on = LivePrompt.sharing_on_note(source)
+        off = LivePrompt.sharing_off_note(source)
+
+        assert on =~ "The owner is sharing their #{name} with you now."
+        assert on =~ "Use new frames to describe the current view only when the owner asks"
+        assert on =~ "never mention it unprompted"
+        assert on =~ "If you can't make out what they ask about, ask to see it more clearly."
+        assert on =~ "Hand off anything to be done with what it shows"
+        refute on =~ "cannot see"
+
+        assert off =~ "The owner stopped sharing their #{name}."
+        assert off =~ "Treat earlier images as history."
+        assert off =~ "If asked what's visible now, say you have no live view."
+
+        for note <- [on, off], do: assert(String.ends_with?(note, "Don't announce this change."))
+      end
+    end
+
+    test "a task with no current picture is told which source is on" do
+      assert LivePrompt.no_picture_note(:camera) =~ "The owner's camera is on, but there is no"
+      assert LivePrompt.no_picture_note(:screen) =~ "The owner's screen share is on, but there is"
+
+      for source <- [:camera, :screen] do
+        assert LivePrompt.no_picture_note(source) =~ "do not guess what it shows"
+      end
     end
   end
 

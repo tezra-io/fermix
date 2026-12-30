@@ -11,6 +11,8 @@ defmodule FermixCore.Cues.WebhookTest do
   @github_secret "gh-signing-secret"
   @std_key "a 24-byte Standard key.."
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     writer = Application.get_env(:fermix_core, :secret_writer)
     store = Application.get_env(:fermix_core, :secret_store)

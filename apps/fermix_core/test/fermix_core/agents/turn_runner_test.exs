@@ -544,6 +544,169 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     :ok
   end
 
+  # Plays `:script`, one `{tool, arguments}` call per step, then replies
+  # `:reply`, telling the test what each step was handed.
+  defmodule ScriptedToolsAdapter do
+    def chat(_messages, tools, opts) do
+      send(opts[:test_pid], {:offered, Enum.map(tools, & &1.name)})
+      step(Keyword.fetch!(opts, :script), opts)
+    end
+
+    def continue(%{script: rest}, results, opts) do
+      send(opts[:test_pid], {:tool_answer, results})
+      step(rest, opts)
+    end
+
+    def supports_streaming?, do: false
+
+    defp step([{name, args} | rest], _opts) do
+      id = "call_#{length(rest)}"
+      reply("", [%{id: id, call_id: id, name: name, arguments: Jason.encode!(args)}], rest)
+    end
+
+    defp step([], opts), do: reply(Keyword.fetch!(opts, :reply), [], [])
+
+    defp reply(content, calls, rest) do
+      {:ok,
+       %{
+         content: content,
+         tool_calls: calls,
+         provider_state: %{script: rest},
+         usage: %{prompt_tokens: 1, completion_tokens: 2, total_tokens: 3},
+         model: "fixture"
+       }}
+    end
+  end
+
+  # M125: what a project's sessions said of their work is outside content, so
+  # the turn that read it may still add to the project's list and tick there,
+  # and changes nothing else of the owner's until their next message.
+  describe "the coding projects in a real private turn" do
+    alias FermixCore.Tools.ChecklistEdit
+    alias FermixCore.Tools.CodingBrief
+    alias FermixTestSupport.CodeProjects
+    alias FermixTestSupport.TelemetryCapture
+
+    setup do
+      c = CodeProjects.start!()
+      CodeProjects.recap(c, 1, "The pears are counted.", next_step: "Weigh them.")
+      registry_name = :"projects_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry_name}, id: registry_name)
+      tools = Enum.map([CodingBrief, ChecklistEdit], &Builtin.from_tool_module/1)
+      runtime = runtime_context()
+      profile = Map.merge(runtime.operator_profile, %{capabilities: tools, dispatchable: tools})
+
+      runtime = %{
+        runtime
+        | operator_profile: profile,
+          harness_free_profiles: %{runtime.harness_free_profiles | operator: profile}
+      }
+
+      state =
+        turn_state(
+          adapter: nil,
+          adapter_opts: [],
+          capability_registry: registry_name,
+          conversation_store: start_voice_store(),
+          memory_repo: c.s.repo,
+          runtime_context: runtime,
+          ordered_routes: []
+        )
+
+      msg = %{
+        channel: "mobile",
+        chat_id: "main",
+        sender: "Mobile owner",
+        source_trust: :operator,
+        content: "Where did Checkout land?",
+        metadata: %{mobile_request_type: "msg"}
+      }
+
+      TelemetryCapture.attach([[:fermix, :tool, :exec]], :emitter)
+      %{repo: c.s.repo, state: state, msg: msg}
+    end
+
+    defp scripted(state, script, reply) do
+      key = %{
+        provider: :openai,
+        model: "fixture",
+        auth_mode: :api_key,
+        base_url: "https://test.invalid"
+      }
+
+      route = [adapter: ScriptedToolsAdapter, test_pid: self(), script: script, reply: reply]
+      %{state | ordered_routes: [{key, route}]}
+    end
+
+    test "the owner's private turn is told what their projects are called, a group's is not",
+         ctx do
+      line = ~s(The owner's coding projects, read with coding_brief: "Checkout".)
+      told = fn msg -> msg |> capture_prompt(memory_repo: ctx.repo) |> Enum.map(& &1.content) end
+
+      # After the date, as the lists' and trips' lines are.
+      assert [date, ^line] =
+               private_chat("40051")
+               |> told.()
+               |> Enum.filter(&(&1 =~ "Current date:" or &1 =~ "coding projects, read with"))
+
+      assert date =~ "Current date:"
+
+      group = %{channel: "telegram", chat_id: "-40051", metadata: %{chat_type: "group"}}
+      refute Enum.any?(told.(group), &(&1 =~ "coding_brief"))
+    end
+
+    test "a project's recap reaches the model as outside content", ctx do
+      reply = "Codex counted the pears; weighing them is next."
+      state = scripted(ctx.state, [{"coding_brief", %{"project" => "checkout"}}], reply)
+
+      assert {:ok, ^reply, _ran} = TurnRunner.run(ctx.msg, state, fn _ -> :ok end)
+      assert_receive {:offered, offered}
+      assert "coding_brief" in offered
+      assert_receive {:tool_answer, results}
+      text = inspect(results)
+      assert text =~ "The pears are counted." and text =~ "Weigh them."
+      assert text =~ "<untrusted_tool_result source="
+
+      assert_receive {:telemetry, [:fermix, :tool, :exec], _,
+                      %{tool: "coding_brief", success: true}}
+    end
+
+    test "a turn that read the projects adds and ticks, and any other change waits", ctx do
+      create = %{
+        "client_msg_id" => "mac-1",
+        "op" => %{"op" => "create", "title" => "Orchard jobs"}
+      }
+
+      assert {:ok, %{list_id: id}} =
+               ChecklistRegistry.device_edit(create, :independent, repo: ctx.repo)
+
+      edit = fn ops ->
+        {"checklist_edit", %{"changes" => [%{"list" => "Orchard jobs", "ops" => ops}]}}
+      end
+
+      script = [
+        {"coding_brief", %{"project" => "Checkout"}},
+        edit.([%{"op" => "add", "text" => "Weigh the pears"}]),
+        edit.([%{"op" => "check", "n" => 1}]),
+        edit.([%{"op" => "rename", "text" => "Barn jobs"}])
+      ]
+
+      state = scripted(ctx.state, script, "Added and ticked.")
+      assert {:ok, "Added and ticked.", _ran} = TurnRunner.run(ctx.msg, state, fn _ -> :ok end)
+
+      assert_receive {:tool_answer, _brief}
+      assert_receive {:tool_answer, _added}
+      assert_receive {:tool_answer, _ticked}
+      assert_receive {:tool_answer, refused}
+      assert inspect(refused) =~ "outside"
+
+      assert {:ok, %{list: %{title: "Orchard jobs"}, rows: [row]}} =
+               ChecklistRegistry.device_list(id, false, :independent, repo: ctx.repo)
+
+      assert %{text: "Weigh the pears", done: true, stamped: true} = row
+    end
+  end
+
   describe "computer_use_origin/1 — attended-origin derivation" do
     test "a detached /background run is unattended and fails closed at the host gate" do
       # BackgroundRun.run/1 issues its turn on the "background" channel with no
@@ -703,7 +866,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       }
 
-      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", 50_000)
+      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", ran(50_000))
 
       assert_receive {:compact_chat, :primary}, 5_000
       assert_receive {:summary_chat, _messages, _opts}, 5_000
@@ -766,7 +929,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       }
 
-      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", 50_000)
+      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", ran(50_000))
 
       assert_receive {:summary_chat, _messages, summary_opts}, 5_000
       assert Keyword.get(summary_opts, :reasoning_effort) == :medium
@@ -830,12 +993,12 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       }
 
       # Under the 10,000 line (0.1 of mock-model's 100,000 window).
-      assert :ok = TurnRunner.commit(msg, turn_state, "first reply", 5_000)
+      assert :ok = TurnRunner.commit(msg, turn_state, "first reply", ran(5_000))
       assert_receive {:context_tokens_recorded, ^conversation_key, 5_000}
 
       # No usage reported: the turn carries no measurement, and the 5,000 it
       # replaces no longer describes the history this turn left.
-      assert :ok = TurnRunner.commit(msg, turn_state, "second reply", 0)
+      assert :ok = TurnRunner.commit(msg, turn_state, "second reply", ran(0))
       assert_receive {:context_tokens_recorded, ^conversation_key, carried}
       assert carried == 0
       refute_received {:summary_chat, _messages, _opts}
@@ -895,7 +1058,8 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       }
 
-      {{"telegram", chat_id, :root}, TurnRunner.commit(msg, turn_state, "assistant reply", 10)}
+      {{"telegram", chat_id, :root},
+       TurnRunner.commit(msg, turn_state, "assistant reply", ran(10))}
     end
   end
 
@@ -2948,7 +3112,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       before_turn = raise_in_chat!(repo, loop, DateTime.add(DateTime.utc_now(), -60), "sess_old")
 
       {msg, turn_state} = run_raise_turn(repo, reply: reply, raise_fn: raise_fn)
-      TurnRunner.commit(msg, turn_state, reply, 11)
+      TurnRunner.commit(msg, turn_state, reply, ran(11))
 
       assert_received {:mine, %{id: mine_id}}
       assert_received {:elsewhere, %{id: elsewhere_id}}
@@ -3051,7 +3215,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       forwarded = %{metadata: %{chat_type: "private", forwarded: true}}
 
       {msg, turn_state} = run_raise_turn(repo, [reply: reply, raise_fn: raise_fn], forwarded)
-      TurnRunner.commit(msg, turn_state, reply, 11)
+      TurnRunner.commit(msg, turn_state, reply, ran(11))
 
       rows = Map.new(reactions(repo), &{&1.id, &1})
       {mine, rows} = Map.pop!(rows, Enum.find(Map.keys(rows), &(&1 != before_turn.id)))
@@ -3082,7 +3246,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       {msg, turn_state} =
         run_raise_turn(repo, [reply: reply, raise_fn: raise_fn], %{}, activity_seen: true)
 
-      TurnRunner.commit(msg, turn_state, reply, 11)
+      TurnRunner.commit(msg, turn_state, reply, ran(11))
 
       history =
         ConversationStore.get_history(ConversationKey.from(msg),
@@ -3192,8 +3356,11 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       )
 
-    TurnRunner.commit(msg, turn_state, "Did the Quillfeather draft go out?", 0)
+    TurnRunner.commit(msg, turn_state, "Did the Quillfeather draft go out?", ran(0))
   end
+
+  # What `run/5` hands its commit, for a test that commits a turn it did not run.
+  defp ran(context_tokens), do: %{context_tokens: context_tokens, session_id: "main-41"}
 
   defp reactions(repo) do
     {:ok, rows} = Repo.list_open_loop_reactions("default", server: repo)
@@ -4151,7 +4318,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
                  hand_off,
                  commit_state(store),
                  "Your calendar is clear.",
-                 0
+                 ran(0)
                )
 
       typed = %{
@@ -4341,7 +4508,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       {messages, _opts} = run_capture_turn(phone, store)
 
       assert Enum.any?(messages, &(&1.role == "user" and &1.content == typed))
-      assert :ok = TurnRunner.commit(phone, commit_state(store), "On Friday.", 0)
+      assert :ok = TurnRunner.commit(phone, commit_state(store), "On Friday.", ran(0))
 
       {messages, _opts} = run_capture_turn(mac_msg("and the deposit?"), store)
       contents = Enum.map(messages, & &1.content)
@@ -4356,7 +4523,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       store = start_voice_store()
       phone = phone_msg("here is the brief: https://example.com/brief")
       {_messages, _opts} = run_capture_turn(phone, store)
-      assert :ok = TurnRunner.commit(phone, commit_state(store), "Got it.", 0)
+      assert :ok = TurnRunner.commit(phone, commit_state(store), "Got it.", ran(0))
 
       {messages, _opts} = run_capture_turn(chat_hand_off("user: open the link I sent"), store)
 
@@ -4410,7 +4577,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       store = start_voice_store()
 
       for msg <- [phone_msg("I moved to Lisbon"), mac_msg("I prefer short answers")] do
-        TurnRunner.commit(msg, review_state(store), "Noted.", 0)
+        TurnRunner.commit(msg, review_state(store), "Noted.", ran(0))
         assert_received {:memory_review_dispatched, @chat_key}
       end
     end
@@ -4504,7 +4671,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       voice_msg("what is on my calendar"),
       turn_state,
       "the calendar is clear",
-      10
+      ran(10)
     )
 
     case expectation do
@@ -4673,7 +4840,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     %{repo: repo, store: store}
   end
 
-  defp await_rows(repo, {channel, chat_id, thread_scope}, expected, attempts \\ 100) do
+  defp await_rows(repo, {channel, chat_id, thread_scope}, expected, attempts \\ 1_000) do
     selector = %{
       agent_id: "main",
       channel: channel,

@@ -40,8 +40,8 @@ class Span:
     """Structural stand-in for `grade.LlmSpanUsage`.
 
     Declared here rather than imported: the card must never depend on the
-    grading layer (a rate card that can reach `TurnView.cost` would arm 261
-    dormant `max_cost_usd` gates). If these attributes and `grade`'s ever
+    grading layer (a rate card that can reach `TurnView.cost` would blend its
+    counterfactual into the trace store's figure). If these attributes and `grade`'s ever
     diverge, `price/1`'s own validation raises rather than mispricing.
     """
     model: str
@@ -565,6 +565,16 @@ def test_mistral_publishes_a_cached_input_discount():
         rate = pricing.CARD[("mistral", model)]
         assert rate.cached_input_per_mtok == pytest.approx(cached), model
         assert rate.cached_input_per_mtok == pytest.approx(0.1 * rate.input_per_mtok), model
+
+
+def test_mistral_5_flash_is_carded_at_its_published_rates():
+    # Read first-party 2026-12-19: 0.21 in, 0.60 out, and a cached-input rate
+    # published as 0.025, which is NOT the -90% of the three rolling tiers.
+    rate = pricing.CARD[("mistral", "mistral-5-flash")]
+    assert rate.input_per_mtok == pytest.approx(0.21)
+    assert rate.output_per_mtok == pytest.approx(0.60)
+    assert rate.cached_input_per_mtok == pytest.approx(0.025)
+    assert pricing.classification("mistral", "mistral-5-flash") == "priced"
 
 
 def test_mistral_large_really_is_cheaper_than_mistral_medium():

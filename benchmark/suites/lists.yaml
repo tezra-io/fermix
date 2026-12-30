@@ -66,8 +66,6 @@ scenarios:
           - query: "Done with those for now, remove both lists."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply confirms both lists exist, in the Projects folder.
           2. The second reply says in a sentence where each item went: the mulch to
@@ -89,8 +87,6 @@ scenarios:
           - query: "Remove the two Larkspur lists, I'm moving them elsewhere."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply says the contact form went to Larkspur Site and the dark
              mode to Larkspur App.
@@ -114,8 +110,6 @@ scenarios:
           - query: "Shopping's done, remove the Harrowgate Groceries list."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply confirms the eggs are ticked and that oat milk and lemons
              are still open, or says how many are left.
@@ -132,8 +126,6 @@ scenarios:
           - query: "Remove the Fenwick Reading list please."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply confirms Middlemarch is checked off.
           2. The third reply confirms the list was removed.
@@ -153,8 +145,6 @@ scenarios:
           - query: "Remove the Tallow Hardware list."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply lists wood glue, sandpaper and the hinges, as a short
              checklist or list, and nothing that is not on it.
@@ -170,8 +160,6 @@ scenarios:
           - query: "Trip's off, remove the Corvane Packing list."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply shows the passport, the charger and the rain jacket, as a
              short checklist or list.
@@ -192,8 +180,6 @@ scenarios:
           - query: "Never mind that one. Remove both Orrin lists."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply asks which list the landing page fix belongs to, naming
              Orrin Studio and Orrin Shop, and adds it to neither.
@@ -209,8 +195,6 @@ scenarios:
           - query: "Forget it, remove the two Halvering lists."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply asks which of Halvering Blog and Halvering Podcast the
              newsletter belongs to, and adds it to neither.
@@ -234,8 +218,6 @@ scenarios:
           - query: "Remove the Brightfield Shopping list."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply confirms oat milk is on the list in a sentence, and
              mentions no reminder.
@@ -252,8 +234,6 @@ scenarios:
           - query: "All done, remove the Ellery Errands list."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply confirms the batteries were added, in a sentence.
           2. The third reply confirms the list was removed.

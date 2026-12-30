@@ -66,10 +66,10 @@ defmodule FermixCore.Setup.Wizard do
           | {:realtime_model, String.t()}
           | {:realtime_voice, String.t()}
           | {:realtime_max_session_minutes, pos_integer() | String.t()}
-          | {:realtime_max_cost_cents, pos_integer() | String.t()}
           | {:realtime_persist_transcripts, boolean() | String.t()}
           | {:realtime_conversation, String.t()}
           | {:realtime_camera_share, boolean() | String.t()}
+          | {:realtime_screen_share, boolean() | String.t()}
           | {:computer_use_enabled, boolean() | String.t()}
           | {:computer_use_background, boolean() | String.t()}
           | {:computer_history_enabled, boolean() | String.t()}
@@ -88,6 +88,8 @@ defmodule FermixCore.Setup.Wizard do
           | {:transcription_backend, atom() | String.t()}
           | {:transcription_model, String.t()}
           | {:transcription_api_key, String.t()}
+          | {:dictation_backend, String.t()}
+          | {:dictation_api_key, String.t()}
           | {:telegram_bot_token, String.t()}
           | {:telegram_owner_user_id, String.t()}
           | {:whatsapp_access_token, String.t()}
@@ -125,6 +127,7 @@ defmodule FermixCore.Setup.Wizard do
           | {:communication_style, String.t()}
           | {:skill_curation_enabled, boolean() | String.t()}
           | {:open_loops_enabled, boolean() | String.t()}
+          | {:trace_retention_keep_all, boolean() | String.t()}
 
   @setup_secret_paths SecretPaths.by_answer_key()
 
@@ -151,8 +154,7 @@ defmodule FermixCore.Setup.Wizard do
   @realtime_followup_prompt_keys [
     :realtime_api_key,
     :realtime_voice,
-    :realtime_max_session_minutes,
-    :realtime_max_cost_cents
+    :realtime_max_session_minutes
   ]
   @realtime_advanced_prompt_keys [
     :realtime_persist_transcripts
@@ -517,13 +519,6 @@ defmodule FermixCore.Setup.Wizard do
         required?: false
       },
       %{
-        key: :realtime_max_cost_cents,
-        label:
-          "Realtime max estimated cost cents per session (blank = #{config.max_estimated_cost_cents_per_session})",
-        default: config.max_estimated_cost_cents_per_session,
-        required?: false
-      },
-      %{
         key: :realtime_persist_transcripts,
         label:
           "Save voice transcripts locally? (yes/no; blank = #{yes_no(config.persist_transcripts?)})",
@@ -553,7 +548,7 @@ defmodule FermixCore.Setup.Wizard do
   end
 
   defp realtime_setup_followup?(%{key: key}, _specs, answers)
-       when key in [:realtime_voice, :realtime_max_session_minutes, :realtime_max_cost_cents] do
+       when key in [:realtime_voice, :realtime_max_session_minutes] do
     realtime_enabled_answer(answers) == true
   end
 
@@ -564,7 +559,7 @@ defmodule FermixCore.Setup.Wizard do
   end
 
   defp realtime_reconfigure_followup?(%{key: key}, answers)
-       when key in [:realtime_voice, :realtime_max_session_minutes, :realtime_max_cost_cents] do
+       when key in [:realtime_voice, :realtime_max_session_minutes] do
     realtime_enabled_answer(answers) == true
   end
 
@@ -862,6 +857,7 @@ defmodule FermixCore.Setup.Wizard do
       |> put_place_search_config(answers)
       |> put_image_config(answers)
       |> put_transcription_config(answers)
+      |> put_dictation_config(answers)
       |> put_telegram_bot_token(Keyword.get(answers, :telegram_bot_token))
       |> put_whatsapp_config(answers)
       |> put_discord_config(answers)
@@ -877,6 +873,7 @@ defmodule FermixCore.Setup.Wizard do
       |> put_personalization(answers)
       |> put_skill_curation_enabled(Keyword.get(answers, :skill_curation_enabled))
       |> put_open_loops_enabled(Keyword.get(answers, :open_loops_enabled))
+      |> put_trace_retention_keep_all(Keyword.get(answers, :trace_retention_keep_all))
       |> put_bot_name(answers)
       |> ensure_sandbox_env_sources(answers)
 
@@ -1899,10 +1896,11 @@ defmodule FermixCore.Setup.Wizard do
     end
   end
 
-  # `[fermix_core.harness] approved` is the first-use consent gate (design §22).
+  # `[fermix_core.harness] approved` is the consent gate (design §22).
   # Web-only, mirroring `default_vendor`: an ABSENT answer (nil) PRESERVES the
-  # existing value; `true` grants consent, `false` clears the key back to the
-  # `false` default, which this computer's machine.toml writes (M98 D5).
+  # existing value, a new home's included (`Harness.Config.new_home/0`); `true`
+  # grants consent, `false` clears the key, which this computer's machine.toml then
+  # writes as `false` (M98 D5).
   defp put_harness_approved(snapshot, nil), do: snapshot
   defp put_harness_approved(snapshot, true), do: put_harness_key(snapshot, :approved, true)
   defp put_harness_approved(snapshot, false), do: delete_harness_key(snapshot, :approved)
@@ -2003,11 +2001,6 @@ defmodule FermixCore.Setup.Wizard do
           Keyword.get(answers, :realtime_max_session_minutes),
           :realtime_max_session_minutes
         ),
-      max_estimated_cost_cents_per_session:
-        normalize_realtime_positive_int(
-          Keyword.get(answers, :realtime_max_cost_cents),
-          :realtime_max_cost_cents
-        ),
       persist_transcripts:
         normalize_realtime_bool(
           Keyword.get(answers, :realtime_persist_transcripts),
@@ -2022,6 +2015,11 @@ defmodule FermixCore.Setup.Wizard do
         normalize_realtime_bool(
           Keyword.get(answers, :realtime_camera_share),
           :realtime_camera_share
+        ),
+      screen_share:
+        normalize_realtime_bool(
+          Keyword.get(answers, :realtime_screen_share),
+          :realtime_screen_share
         )
     ]
     |> reject_nil_values()
@@ -2084,21 +2082,10 @@ defmodule FermixCore.Setup.Wizard do
   defp switch_realtime_engine(existing, nil), do: existing
 
   defp switch_realtime_engine(existing, engine) do
-    from = realtime_engine(existing)
-
-    if from == engine do
-      existing
-    else
-      existing |> leave_realtime_engine(from) |> move_realtime_engine(engine)
-    end
+    if realtime_engine(existing) == engine,
+      do: existing,
+      else: move_realtime_engine(existing, engine)
   end
-
-  # The move onto Grok turned screen sharing off, so the move off it puts the
-  # default back: otherwise only a hand edit of config.toml could restore it.
-  defp leave_realtime_engine(existing, "xai_realtime"),
-    do: Keyword.delete(existing, :screen_share)
-
-  defp leave_realtime_engine(existing, _from), do: existing
 
   defp move_realtime_engine(existing, "openai_live") do
     existing
@@ -2108,20 +2095,17 @@ defmodule FermixCore.Setup.Wizard do
     |> put_realtime_voice("openai_live")
   end
 
-  # Grok has no continuous screen perception (M70 §07), so the move turns it off
-  # rather than leaving a value the configuration refuses.
   defp move_realtime_engine(existing, "xai_realtime") do
     existing
     |> Keyword.drop(@realtime_only_keys)
-    |> Keyword.put(:screen_share, false)
     |> put_realtime_provider("xai_realtime")
     |> put_realtime_model("xai_realtime")
     |> put_realtime_voice("xai_realtime")
   end
 
   # The task-engine settings go with the move: whether calls join the chat,
-  # and the phone's camera, since the Realtime engine takes no calls from the
-  # phone (M87).
+  # and the camera, since the Realtime engine's calls show no camera (M87,
+  # M117).
   defp move_realtime_engine(existing, "openai_realtime") do
     existing
     |> Keyword.drop([:conversation, :camera_share])
@@ -2513,6 +2497,58 @@ defmodule FermixCore.Setup.Wizard do
             "backend) to know which key slot to set; got #{inspect(other)}"
   end
 
+  # The backend dictation uses, in the same table. A blank one is a choice, "the
+  # same as voice notes", so it deletes the key. Any other is checked here, where
+  # the answer can name the flag: the normalizer's names a config.toml that holds
+  # no such value yet.
+  defp put_dictation_config(snapshot, answers) do
+    snapshot
+    |> put_dictation_backend(Keyword.get(answers, :dictation_backend))
+    |> put_dictation_api_key(Keyword.get(answers, :dictation_api_key))
+  end
+
+  defp put_dictation_backend(snapshot, nil), do: snapshot
+
+  defp put_dictation_backend(snapshot, backend) do
+    case backend |> String.trim() |> String.downcase() do
+      "" -> delete_transcription_key(snapshot, :dictation_backend)
+      name -> update_transcription_config(snapshot, dictation_backend: live_backend_name!(name))
+    end
+  end
+
+  defp live_backend_name!(name) do
+    live = for {backend, _module} <- TranscriptionRegistry.live_backends(), do: to_string(backend)
+
+    if name in live do
+      name
+    else
+      {others, [last]} = Enum.split(live, -1)
+
+      raise ArgumentError,
+            "--dictation-backend takes #{Enum.join(others, ", ")} or #{last}; got #{inspect(name)}"
+    end
+  end
+
+  defp put_dictation_api_key(snapshot, blank) when blank in [nil, ""], do: snapshot
+
+  defp put_dictation_api_key(snapshot, value) do
+    {config_key, secret_key} =
+      snapshot
+      |> transcription_config()
+      |> Keyword.get(:dictation_backend)
+      |> dictation_key_slot()
+
+    update_transcription_config(snapshot, [{config_key, secret_snapshot_value(secret_key, value)}])
+  end
+
+  defp dictation_key_slot(nil) do
+    raise ArgumentError,
+          "--dictation-api-key needs a --dictation-backend (or an already-configured one) " <>
+            "to know which key slot to set"
+  end
+
+  defp dictation_key_slot(backend), do: transcription_key_slot(backend)
+
   # A switch to the modelless xai backend (`:drop`) actively deletes any stale
   # `model` key from the snapshot before merging, so config.toml never carries an
   # OpenAI-shaped model alongside `backend = "xai"`. Every other case only merges
@@ -2520,7 +2556,7 @@ defmodule FermixCore.Setup.Wizard do
   # operator-pinned model).
   defp commit_transcription_config(snapshot, values, :drop) do
     snapshot
-    |> drop_transcription_model()
+    |> delete_transcription_key(:model)
     |> maybe_update_transcription_config(values)
   end
 
@@ -2535,9 +2571,9 @@ defmodule FermixCore.Setup.Wizard do
   defp nilify_drop(:drop), do: nil
   defp nilify_drop(model), do: model
 
-  defp drop_transcription_model(snapshot) do
+  defp delete_transcription_key(snapshot, key) do
     fermix_core = Map.get(snapshot, :fermix_core, [])
-    transcription = fermix_core |> Keyword.get(:transcription, []) |> Keyword.delete(:model)
+    transcription = snapshot |> transcription_config() |> Keyword.delete(key)
     Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :transcription, transcription))
   end
 
@@ -2599,20 +2635,16 @@ defmodule FermixCore.Setup.Wizard do
     end
   end
 
-  defp current_transcription_backend(snapshot) do
-    snapshot
-    |> Map.get(:fermix_core, [])
-    |> Keyword.get(:transcription, [])
-    |> Keyword.get(:backend)
-  end
+  defp current_transcription_backend(snapshot),
+    do: snapshot |> transcription_config() |> Keyword.get(:backend)
+
+  defp transcription_config(snapshot),
+    do: snapshot |> Map.get(:fermix_core, []) |> Keyword.get(:transcription, [])
 
   defp update_transcription_config(snapshot, values) do
     fermix_core = Map.get(snapshot, :fermix_core, [])
 
-    transcription =
-      fermix_core
-      |> Keyword.get(:transcription, [])
-      |> Keyword.merge(values)
+    transcription = snapshot |> transcription_config() |> Keyword.merge(values)
 
     Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :transcription, transcription))
   end
@@ -2755,6 +2787,27 @@ defmodule FermixCore.Setup.Wizard do
     fermix_core = Map.get(snapshot, :fermix_core, [])
     open_loops = fermix_core |> Keyword.get(:open_loops, []) |> Keyword.delete(key)
     Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :open_loops, open_loops))
+  end
+
+  # `[fermix_core.trace_retention] keep_all` defaults to false, so its rule is
+  # open loops' mirrored: turning it on writes `keep_all = true`; turning it
+  # off writes NOTHING (the key is removed and the default applies). An absent
+  # or blank answer preserves the existing state. Only the settings door sends
+  # it; setup asks nothing about it.
+  defp put_trace_retention_keep_all(snapshot, answer) do
+    fermix_core = Map.get(snapshot, :fermix_core, [])
+    block = Keyword.get(fermix_core, :trace_retention, [])
+
+    case normalize_realtime_bool(answer, :trace_retention_keep_all) do
+      nil -> snapshot
+      true -> put_trace_retention(snapshot, Keyword.put(block, :keep_all, true))
+      false -> put_trace_retention(snapshot, Keyword.delete(block, :keep_all))
+    end
+  end
+
+  defp put_trace_retention(snapshot, block) do
+    fermix_core = Map.get(snapshot, :fermix_core, [])
+    Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :trace_retention, block))
   end
 
   defp put_acp_config(snapshot, answers) do

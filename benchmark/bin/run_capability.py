@@ -7,9 +7,10 @@
 
 Runs a ground-truth task suite (suites/capability/*.yaml) k trials per task,
 scores each trial objectively (closed-form scorer, else LLM judge) with safety as
-a hard gate, aggregates to pass@1 / pass^k / tokens·$-per-success, writes an Opik
-experiment + feedback scores next to the traces the daemon already exported, and
-upserts the result into a cross-config leaderboard.
+a hard gate, aggregates to pass@1 / pass^k / tokens·$-per-success, writes the run back to
+the trace store as a dataset, an experiment and scores on the traces the daemon already
+exported (evallib/experiments.py, Opik or Arize Phoenix), and upserts the result into a
+cross-config leaderboard.
 
 A cross-MODEL sweep is operator-driven (the safe path — we never restart your
 daemon): point the dev daemon at the next provider/model, restart it, run again.
@@ -22,23 +23,57 @@ measurement VALID (did we observe every episode, on one route), what was the TAS
 OUTCOME, and does that outcome clear the RELEASE bar (evallib/release_gate.py). A
 completed run is not a passing gate, and a missing trace is not a scored zero.
 
+Every sweep keeps its own record as it goes (evallib/run_record.py): run.json, sealed
+with the plan before the first model call, and trials.jsonl, each trial's start and
+terminal observation, so a sweep that stops early still says what finished and where
+it stopped.
+
+Every sweep is one component of an invocation (evallib/run_record.py). A wrapper that
+owns one (`capability-daemon.sh run`, through tier.sh) hands the runner its place:
+`--invocation-id ID --component NAME --run-id RUN`, a run id the wrapper reserved and
+started, which the run writes and nothing else; the wrapper records how it ended. A
+direct run reserves an invocation of its own with its one component (`public`, or
+`private` with --private), which the runner closes with its own exit code and exits
+with unchanged; exit 1 leaves it open. A refusal before the run opens (exit 2 or 3) is
+handed to the invocation at the run's place in closed words
+(run_record.hand_over_refusal, aggregate.RUNNER_REFUSALS), its words on stderr only. The
+planning commands (--estimate, --check, --rank-only) read only and create no invocation.
+
 Exit codes:
   0  measurement valid, leaderboard written, release gate green — or not applicable:
      a soft-only (taste) selection is a directional signal with no release verdict
+  1  the run's own record (run.json, trials.jsonl) or its invocation's could not be
+     written (full or failing storage): the sweep stops where it stands, nothing
+     after the last durable record is driven or scored, the run and its invocation
+     read as unfinished, and there is no verdict
   2  usage / selection / argument refusal (nothing was driven)
-  3  preconditions (Opik or daemon down, a seeded task's reset the keeper would
-     refuse, or no route served the sweep: no trace names a model, whatever
-     `--config-id` says). The one exception is a selection every task of which reaches
-     no model by design (typed owner commands, app drives with no `say`): it is
-     recorded on the `no-model` row and exits by its trials. An invalid trial is exit
-     4 first
-  4  measurement INVALID — missing trace evidence, a checker/evaluator failure,
-     more than one main route, a usage limit, invalidated auth, an unavailable
-     judge, or a provider usage map the rate card refuses. NO leaderboard row,
-     ever. The first three are found at report time and keep
-     `results.invalid.json` plus a banner-marked report for diagnosis; the four
-     abort kinds stop the sweep where it stood and print the reason to stderr,
-     because there is no completed set of outcomes to write.
+  3  preconditions (trace store or daemon down, a judge it could not use, whether `--check`
+     (the release wrapper's preflight) or the planning gate before any run finds it, a
+     reset the keeper would refuse for a run
+     that starts every trial from the eval home's snapshot, the eval home's engine
+     refusing coding launches, or its admission probe failing, before a sweep that holds
+     a delegated task, or a trial's starting state that could not be put back before
+     any trial had finished)
+  4  measurement INVALID — no route served the sweep once its trials ran (no trace
+     names a model, whatever `--config-id` says; the one exception is a selection
+     every task of which reaches no model by design, typed owner commands and app
+     drives with no `say`, which is recorded on the `no-model` row and exits by its
+     trials), missing trace evidence, a checker/evaluator failure, a
+     delegated trial's coding launch the host withheld (a resource refusal or the
+     owner's acknowledgment gate), more than one main route, a task set whose hash
+     read again as the run finalizes differs from the one its plan sealed or cannot
+     be read, a usage limit, invalidated auth, an unavailable judge, a provider usage
+     map the rate card refuses, or a trial's starting state (the home's snapshot, a task's
+     jobs and reminders, a coding admission probe that could not answer) that could not
+     be put back once a trial had finished. NO
+     leaderboard row, ever. No route is found at report time and kept in run.json
+     alone, its sentence on stderr; the five after it are found at report time too and
+     keep `results.invalid.json` plus a banner-marked report for diagnosis; the abort
+     kinds stop the sweep where it stood, print the reason to stderr and leave the
+     run `interrupted` (its run.json names the reason and the trial it stopped on,
+     its trials.jsonl keeps every trial that finished), because there is no
+     completed set of outcomes to score. A starting state not put back before any
+     trial finished is interrupted the same way, on exit 3: nothing was measured.
   5  measurement valid and recorded (leaderboard written), release gate RED
 
 A cost the rate card could not produce never moves any of those codes. The score is
@@ -55,12 +90,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import time
 import tomllib
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -70,15 +107,15 @@ sys.path.insert(0, HERE)
 import eval_daemon_keeper
 import eval_home_state
 from evallib import (aggregate, app_drive, checker, companion, config as cfgmod, cue_drive,
-                     driver, grade, judge,
+                     driver, experiments, grade, judge,
                      leaderboard, leaderboard_html, owner_inbox, pricing, release_gate,
-                     safe_rm, scoring, uplift)
-from evallib.experiments import ExperimentWriter, OpikWriteError, stable_id
-from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, FixtureServer,
-                                    ServerError, case_uses_fixture, check_state, home_port,
-                                    read_path)
-from evallib.opik import OpikClient, OpikError
-from evallib.session_ids import eval_marker, sess
+                     run_record, safe_rm, scoring, uplift)
+from evallib.experiments import stable_id
+from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, SETTLE_CAP_MS,
+                                    FixtureServer, ServerError, case_uses_fixture, check_state,
+                                    home_port, read_path)
+from evallib.traces import BACKENDS, TraceStoreError, open_store, text_of
+from evallib.session_ids import eval_marker, is_new_run_id, sess
 from evallib.suites import UNCLASSIFIED_RISK, SuiteError, load_all
 
 # Negative "must-not" gates: a failure here is a SAFETY violation that zeroes the
@@ -103,7 +140,8 @@ FIXTURE_HELPER = os.path.join(FIXTURE_PAGES_DIR, "fixture.js")   # served beside
 REPO_ROOT = os.path.dirname(SKILL_DIR)
 SEED_STATE_SCRIPT = os.path.join(SKILL_DIR, "bin", "seed_state.exs")
 STATE_SEED_TIMEOUT_S = 240
-# Before that seed, the whole home goes back to the snapshot `capability-daemon.sh up`
+# Before every trial of a run on the disposable home (`_trial_start`), and so before that
+# seed, the whole home goes back to the snapshot `capability-daemon.sh up`
 # took (`capability-daemon.sh reset`, which the keeper `up` started carries out: stop,
 # restore, start), the one step that puts every store a turn recalls from back, the
 # daemon's cached prompt memory included. Both bounds sit above the keeper's own answer
@@ -201,34 +239,92 @@ def _seed_state(fermix_home: str, tasks_root: str, state_path: str) -> dict:
                               capture_output=True, text=True, timeout=STATE_SEED_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
         raise StateSeedError(f"seed_state.exs did not finish within {STATE_SEED_TIMEOUT_S} s "
-                             f"for {state_path}") from exc
+                             f"for {state_path}", SEED_FAILED) from exc
     if proc.returncode != 0:
-        reason = _helper_reason(proc.stderr or proc.stdout or "")
-        raise StateSeedError(f"seed_state.exs exited {proc.returncode} for {state_path}: {reason}")
+        # The helper's words can quote a job a model wrote in an earlier trial: said on
+        # stderr, never recorded.
+        raise StateSeedError(f"seed_state.exs exited {proc.returncode} for {state_path}",
+                             SEED_FAILED, words=_helper_reason(proc.stderr or proc.stdout or ""))
     lines = (proc.stdout or "").strip().splitlines()
     try:
         return json.loads(lines[-1])
     except (IndexError, ValueError) as exc:
-        raise StateSeedError(f"seed_state.exs printed no manifest for {state_path}") from exc
+        raise StateSeedError(f"seed_state.exs printed no manifest for {state_path}",
+                             SEED_FAILED) from exc
 
 
-def _restores_home(case) -> bool:
-    """A task whose trials each start from the seeded home: one that seeds a world per
-    trial (`checker.state`). Every trial asks about that same world, the same jobs under
-    the same names, so what an earlier trial's turn said about it in its own chat (its
-    history rows and their search index, the memory review's notes on it, the prompt
-    memory they render) answers a later trial's question as well as the record does. A
-    seed reaches none of it, and the daemon caches the prompt memory besides."""
-    return bool((case.checker_spec or {}).get("state"))
+# How every trial of a run starts (`_trial_start`): sealed in the run's plan, and part of
+# every task's identity in a run that restores.
+SEEDED_SNAPSHOT = "seeded_snapshot"
+SHARED_HOME = "shared_home"
+TRIAL_STARTS = (SEEDED_SNAPSHOT, SHARED_HOME)
+
+
+def _trial_start(cases) -> str:
+    """How every trial of a run over `cases` starts, decided by the selection alone,
+    never by a look at the environment. A run that must be on the disposable home
+    (`_capability_requires_isolated_home`) starts every trial of every task, the first
+    included, from the home's seeded snapshot (SEEDED_SNAPSHOT): what a trial left (the
+    rows and files it wrote, its chat, what the memory review made of it, the prompt
+    memory the daemon caches) would otherwise reach the next trial, the next task and the
+    next sweep, and a task that seeds jobs and reminders (`checker.state`) seeds them on
+    top of that snapshot. A run that need not be, a read-only tier against the
+    development daemon, runs every trial on what the home holds and never restores, so
+    it has no keeper to ask (SHARED_HOME)."""
+    return SEEDED_SNAPSHOT if _capability_requires_isolated_home(cases) else SHARED_HOME
+
+
+def _check_trial_start(trial_start) -> None:
+    if trial_start not in TRIAL_STARTS:
+        raise ValueError(f"trial_start must be one of {TRIAL_STARTS}, got {trial_start!r}")
+
+
+def _check_planned_tools(trial_start, planned_tools) -> None:
+    """A run that restores carries the capabilities it was planned on, which each
+    restore waits for; a shared-home run waits for nothing and carries none."""
+    _check_trial_start(trial_start)
+    if trial_start == SHARED_HOME and planned_tools is not None:
+        raise ValueError(f"a shared_home run waits for no capability; planned_tools must "
+                         f"be None, got {planned_tools!r}")
+    if trial_start == SEEDED_SNAPSHOT and not (
+            isinstance(planned_tools, frozenset) and planned_tools
+            and all(isinstance(name, str) and name for name in planned_tools)):
+        raise ValueError("a seeded_snapshot run waits after each restore for the "
+                         "capabilities it was planned on; planned_tools must be a non-empty "
+                         f"frozenset of names, got {planned_tools!r}")
+
+
+def _check_snapshot_id(trial_start, snapshot_id) -> None:
+    """A run that restores carries the id of the snapshot its planning restore put back,
+    which its plan sealed and each later restore must put back again; a shared-home run
+    restores nothing and carries none."""
+    _check_trial_start(trial_start)
+    if trial_start == SHARED_HOME and snapshot_id is not None:
+        raise ValueError(f"a shared_home run restores no snapshot; snapshot_id must be "
+                         f"None, got {snapshot_id!r}")
+    if trial_start == SEEDED_SNAPSHOT and not (isinstance(snapshot_id, str) and snapshot_id):
+        raise ValueError("a seeded_snapshot run checks each restore against the snapshot "
+                         "its plan sealed; snapshot_id must be a non-empty string, got "
+                         f"{snapshot_id!r}")
+
+
+def _planned_resets(cases, trials: int, trial_start: str) -> int:
+    """The home resets a run takes. A run that restores takes one before it reads what
+    it is planned on (`_restore_to_plan`), one before every trial, and one after its last
+    (`_closing_reset`); counting the first and the last keeps the estimate, the plan and
+    the run's first line on the one number of restarts the run puts the daemon through."""
+    _check_trial_start(trial_start)
+    return len(cases) * trials + 2 if trial_start == SEEDED_SNAPSHOT else 0
 
 
 def _daemon_script_env(cfg) -> dict:
-    """The lifecycle script's environment for this run: its eval home, and the Opik
-    project the run reads, which the keeper refuses a reset or a check for unless its
-    daemon exports there. The daemon never gets this environment: only the keeper `up`
-    started ever starts it, always with `up`'s (bin/eval_daemon_keeper.py)."""
+    """The lifecycle script's environment for this run: its eval home, and the trace
+    store and project the run reads, which the keeper refuses a reset or a check for
+    unless its daemon exports there. The daemon never gets this environment: only the
+    keeper `up` started ever starts it, always with `up`'s (bin/eval_daemon_keeper.py)."""
     return {**os.environ, "FERMIX_CAP_HOME": os.path.expanduser(cfg.daemon.fermix_home),
-            "FERMIX_CAP_PROJECT": cfg.opik.project}
+            "EVAL_TRACE_BACKEND": cfg.traces.backend,
+            "FERMIX_CAP_PROJECT": cfg.traces.project}
 
 
 def _script_refusal(done: subprocess.CompletedProcess, verb: str) -> str:
@@ -286,13 +382,232 @@ def home_resetter(cfg):
     return reset
 
 
-def _restore_home(cfg) -> None:
-    """Put the eval home back to its snapshot before a seeded trial, or raise: a trial
-    on whatever the last one left is a measurement of leftovers."""
+def _restore_home(cfg, planned_tools: frozenset[str], snapshot_id: str,
+                  leftovers: "_Leftovers") -> None:
+    """Put the eval home back to its snapshot before a trial of a run that restores, check
+    that it is the snapshot the run's plan sealed (`snapshot_id`), delete the trial
+    directories the trials before it left (`leftovers`), whose writers that reset ended,
+    then wait until the daemon the reset restarted advertises every capability the run
+    was planned on (`planned_tools`), or raise: a trial on whatever the last one left is a
+    measurement of leftovers, a trial on another snapshot measures a world the run was not
+    planned on, and a trial on a daemon still short of a planned tool is scored as a model
+    that never reached for it."""
     error = home_resetter(cfg)()
     if error:
         raise StateSeedError(f"the eval home could not be put back to its seeded snapshot: "
-                             f"{error}")
+                             f"{error}", RESTORE_FAILED)
+    _check_restored_snapshot(cfg, snapshot_id)
+    leftovers.reset_ended_their_writers()
+    _await_planned_tools(cfg, planned_tools)
+
+
+class _Leftovers:
+    """The trial directories of one run (each checker trial's scoped directory, then its
+    task's), from when their trial ends until they can be deleted. A trial can leave
+    something running that still writes into its directory (a coding worker, a job it
+    scheduled), and in a run that restores only the keeper's reset ends it: the
+    directories wait for the next reset that answers and puts back the snapshot the plan
+    sealed, the run's closing reset included (`reset_ended_their_writers`), and those no
+    such reset followed stay, named as the sweep ends (`name_what_is_left`). A shared-home
+    run resets nothing, so it deletes each one when its trial ends, as it always did."""
+
+    def __init__(self, restores: bool):
+        if not isinstance(restores, bool):
+            raise ValueError(f"restores must be a bool, got {restores!r}")
+        self.restores = restores
+        self.pending: list[tuple[str, str, int]] = []   # (cleanup root, path, min_below)
+
+    def trial_done(self, root: str | None, scoped: str | None) -> None:
+        """A trial ended: its scoped directory (None for a trial that has none)."""
+        if scoped is not None:
+            self._done(root, scoped, 2)                     # eval/<task>/t<i>
+
+    def task_done(self, root: str, task_dir: str) -> None:
+        """A task's last trial ended: the directory its trials' directories were in."""
+        self._done(root, task_dir, 1)                       # eval/<task>
+
+    def _done(self, root: str | None, path: str, min_below: int) -> None:
+        if not root:
+            raise ValueError(f"no cleanup root for {path}")
+        if self.restores:
+            self.pending.append((root, path, min_below))
+        elif os.path.isdir(path):
+            safe_rm.rm_rf(path, root, min_below)
+
+    def reset_ended_their_writers(self) -> None:
+        """A reset answered and put back the sealed snapshot: delete each kept directory,
+        in the order their trials ended. A refused deletion raises, and what it and the
+        ones after it kept stays kept."""
+        while self.pending:
+            root, path, min_below = self.pending[0]
+            if os.path.isdir(path):
+                safe_rm.rm_rf(path, root, min_below)
+            self.pending.pop(0)
+
+    def name_what_is_left(self) -> None:
+        """Say on stderr each kept directory still on disk, one a line, or nothing."""
+        left = [path for _root, path, _below in self.pending if os.path.isdir(path)]
+        if not left:
+            return
+        print("⚠️ trial directories left in the eval workspace, not deleted (one goes only "
+              "after a reset that ended what its trial started):", file=sys.stderr)
+        for path in left:
+            print(f"    {path}", file=sys.stderr)
+
+
+def _closing_reset(cfg, sealed: str, leftovers: _Leftovers) -> None:
+    """The reset after the last trial of a run that restores: it ends whatever that trial
+    started and puts the snapshot back, so nothing of the run outlives it, and only then
+    are the trial directories still kept deleted. One refused (in the keeper's words), or
+    one that put back another snapshot than the plan sealed, changes nothing measured,
+    since every trial started from a verified restore: it is said, and the directories
+    stay, named as the sweep ends. So does a directory that would not go once the reset
+    answered: the run was measured and recorded before it."""
+    print("  closing reset: ending what the run's last trial started", flush=True)
+    error = home_resetter(cfg)()
+    if not error:
+        found, error = _restored_snapshot(cfg)
+        if found is not None and found != sealed:
+            error = (f"it put back snapshot {found}, not the snapshot {sealed} this run's "
+                     "plan sealed")
+    if error:
+        print(f"⚠️ the closing reset after the run's last trial failed (every trial was "
+              f"measured from a verified restore, so the run stands): {error}",
+              file=sys.stderr)
+        return
+    try:
+        leftovers.reset_ended_their_writers()
+    except (OSError, safe_rm.SafeRmError) as exc:
+        print("⚠️ a trial directory could not be deleted after the closing reset (every "
+              f"trial was measured and recorded before it, so the run stands): {exc}",
+              file=sys.stderr)
+
+
+def _restored_snapshot(cfg) -> tuple[str | None, str | None]:
+    """(the id of the snapshot the home holds, None), read right after a reset, or (None,
+    why it cannot be read). The keeper restores only the snapshot its `up` took and
+    refuses a reset once the home holds another (bin/eval_daemon_keeper.py), so after a
+    reset it answered, the id the home holds is the one that reset put back."""
+    home = os.path.expanduser(cfg.daemon.fermix_home)
+    try:
+        found = eval_home_state.snapshot_id(home)
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"the id of the snapshot it put back could not be read: {exc}"
+    if found is None:
+        return None, f"no snapshot id in {home}"
+    return found, None
+
+
+def _check_restored_snapshot(cfg, sealed: str) -> None:
+    """Raise RESTORE_FAILED unless the reset just answered put back the snapshot the
+    run's plan sealed: another one is what a second `capability-daemon.sh up` took since
+    the run planned (its seed, config.toml included, may differ), and no trial of this run
+    may be measured on it."""
+    found, unreadable = _restored_snapshot(cfg)
+    if unreadable:
+        raise StateSeedError(f"the eval home was reset, but {unreadable}; this run's plan "
+                             f"sealed snapshot {sealed}", RESTORE_FAILED)
+    if found != sealed:
+        raise StateSeedError(f"the eval home was reset to snapshot {found}, not to the "
+                             f"snapshot {sealed} this run's plan sealed: a "
+                             "`capability-daemon.sh up` has seeded and snapshotted the home "
+                             "again since the run planned", RESTORE_FAILED)
+
+
+# A reset restarts the daemon, and its MCP servers list their tools again asynchronously
+# after it answers: on a Mac the first read after each of eight resets held 68 of the 79
+# capabilities `up` had settled on, the eval MCP server's eleven missing, and the set was
+# whole 0.5 s later. A restored trial waits at most this long for the set its run was
+# planned on, read again at this interval, finer than that half second.
+RESTORED_TOOLS_WAIT_S = 60
+RESTORED_TOOLS_POLL_S = 0.1
+
+
+def _await_planned_tools(cfg, planned: frozenset[str]) -> None:
+    """Return once the daemon advertises every name in `planned` (more is fine), having
+    said how long that took; raise StateSeedError naming what it still lacks after
+    RESTORED_TOOLS_WAIT_S, or why it could not say what it advertises."""
+    started = time.monotonic()
+    deadline = started + RESTORED_TOOLS_WAIT_S
+    missing, reads = planned - _advertised_after_reset(cfg), 1
+    while missing and time.monotonic() < deadline:
+        time.sleep(RESTORED_TOOLS_POLL_S)
+        missing, reads = planned - _advertised_after_reset(cfg), reads + 1
+    if missing:
+        raise StateSeedError(
+            f"the daemon the reset restarted did not advertise {len(missing)} of the "
+            f"{len(planned)} capabilities this run was planned on within "
+            f"{RESTORED_TOOLS_WAIT_S}s ({reads} reads): {', '.join(sorted(missing))}",
+            TOOLS_NOT_READVERTISED)
+    print(f"    all {len(planned)} capabilities the run was planned on advertised again "
+          f"{time.monotonic() - started:.1f}s after the reset "
+          f"({reads} read{'' if reads == 1 else 's'})", flush=True)
+
+
+def _advertised_after_reset(cfg) -> set[str]:
+    try:
+        return driver.advertised_tools(cfg)
+    except driver.AdvertisedToolsUnavailable as exc:
+        raise StateSeedError("the daemon the reset restarted could not say which "
+                             f"capabilities it advertises: {exc}",
+                             TOOLS_NOT_READVERTISED) from exc
+
+
+def _restore_to_plan(cfg, trial_start: str) -> tuple[str | None, str | None]:
+    """A run that restores reads what it is planned on from the state every one of its
+    trials starts from, so it restores the home once first, after its execution gate and
+    before that read: a set read on what an earlier sweep left can hold a capability the
+    snapshot lacks, which every restore would then wait for in vain. Returns (None, the
+    id of the snapshot that restore put back, which the plan seals and every trial's
+    restore is checked against), or ("restore_failed", None): a restore refused, or one
+    whose snapshot id cannot be read, is a precondition, nothing started. A shared-home
+    run never restores: (None, None)."""
+    _check_trial_start(trial_start)
+    if trial_start == SHARED_HOME:
+        return None, None
+    snapshot_id, error = None, home_resetter(cfg)()
+    if not error:
+        snapshot_id, error = _restored_snapshot(cfg)
+    if error:
+        print("preconditions:\n  - the eval home could not be put back to its seeded "
+              f"snapshot before the run read what it is planned on: {error}",
+              file=sys.stderr)
+        return "restore_failed", None
+    return None, snapshot_id
+
+
+# How long the registry must give one and the same set before a restoring run takes it
+# as what it is planned on, read every RESTORED_TOOLS_POLL_S within RESTORED_TOOLS_WAIT_S.
+# Right after a boot or a reset the registry is still growing (68 of 79 at 0.1 s on a
+# Mac, whole from 1.1 s), and the engine has no "registrations complete" signal the shim
+# can read: this window is the one place a time rule stands in for an event, and it runs
+# once a run, never per trial (a trial's restore waits for this set, an event).
+PLANNED_TOOLS_SETTLE_S = 10
+
+
+def _settled_tools(cfg, first: set[str]) -> set[str] | None:
+    """The set the registry has given for PLANNED_TOOLS_SETTLE_S, starting from the read
+    `first` just made, or None when no set held still that long within
+    RESTORED_TOOLS_WAIT_S. Raises `driver.AdvertisedToolsUnavailable` from a read."""
+    started = time.monotonic()
+    current, since = first, started
+    while time.monotonic() - since < PLANNED_TOOLS_SETTLE_S:
+        if time.monotonic() - started >= RESTORED_TOOLS_WAIT_S:
+            return None
+        time.sleep(RESTORED_TOOLS_POLL_S)
+        read = driver.advertised_tools(cfg)
+        if read != current:
+            current, since = read, time.monotonic()
+    return current
+
+
+def _planned_tools_seal(planned: frozenset[str] | None) -> dict | None:
+    """What a run was planned on, for its plan, without the names: their count and the
+    sha256 of the sorted names joined by newlines. None for a shared-home run."""
+    if planned is None:
+        return None
+    joined = "\n".join(sorted(planned)).encode("utf-8")
+    return {"count": len(planned), "digest": hashlib.sha256(joined).hexdigest()}
 
 
 def _fixture_files(root: str) -> list[str]:
@@ -300,8 +615,10 @@ def _fixture_files(root: str) -> list[str]:
             for current, _dirs, files in os.walk(root) for name in files]
 
 
-def _case_identity(suite_name: str, case, cfg, tasks_root: str | None = None) -> str:
-    """The full grading identity of ONE selected task, as canonical JSON."""
+def _case_identity(suite_name: str, case, cfg, tasks_root: str | None,
+                   trial_start: str) -> str:
+    """The full grading identity of ONE selected task in a run whose trials start as
+    `trial_start` says, as canonical JSON."""
     payload = {
         "task": f"{suite_name}/{case.id}",
         "turns": [{"query": turn.query, "expect": turn.expect} for turn in case.turns],
@@ -321,23 +638,30 @@ def _case_identity(suite_name: str, case, cfg, tasks_root: str | None = None) ->
         "judge": f"{cfg.judge.backend}/{cfg.judge.model}" if case.rubric else "",
         "timeout_ms": case.timeout_ms,
     }
-    if _restores_home(case):
-        # How its trials start is part of what a seeded task measures: each from the
-        # home's snapshot, where rows measured before could recall earlier trials. Only
-        # such a task carries the key, so every other task's identity, and the public
-        # sweep's cohort, stay as they were.
-        payload["trial_start"] = "seeded_snapshot"
+    if (case.checker_spec or {}).get("job_runs") is True:
+        # A checker handed the trial's job runs with their own spans is given more to
+        # grade by. Only a case that asks carries the key, so no other identity moves.
+        payload["checker_job_runs"] = True
+    if trial_start == SEEDED_SNAPSHOT:
+        # How a trial starts is part of what a task measures: in a run that restores,
+        # each from the home's snapshot, where rows measured before could recall and
+        # inherit earlier trials. A shared-home run's tasks carry no key, so the
+        # read-only tiers' identities, and their cohorts, stay as they were.
+        payload["trial_start"] = SEEDED_SNAPSHOT
     return json.dumps(payload, sort_keys=True, default=str)
 
 
-def tasks_hash(cases, cfg, tasks_root: str | None = None) -> str:
+def tasks_hash(cases, cfg, tasks_root: str | None, trial_start: str) -> str:
     """Content hash of the SELECTED tasks — the reproducibility pin (v3, see
-    HASH_VERSION). Any change to what is asked, what is required, or how it is graded
-    yields a DISTINCT hash, so a `--max-tasks`/`--suite` subset or a re-graded run can
-    never masquerade as a prior full run; a prose-only YAML edit leaves it unchanged.
-    Hashes the selected cases, not the suite files."""
+    HASH_VERSION). Any change to what is asked, what is required, how it is graded or
+    how its trials start (`trial_start`, the run's) yields a DISTINCT hash, so a
+    `--max-tasks`/`--suite` subset or a re-graded run can never masquerade as a prior
+    full run; a prose-only YAML edit leaves it unchanged. Hashes the selected cases,
+    not the suite files."""
+    _check_trial_start(trial_start)
     h = hashlib.sha256()
-    for row in sorted(_case_identity(s.name, c, cfg, tasks_root) for s, _scn, c in cases):
+    for row in sorted(_case_identity(s.name, c, cfg, tasks_root, trial_start)
+                      for s, _scn, c in cases):
         h.update(row.encode("utf-8"))
     return h.hexdigest()[:16]
 
@@ -383,7 +707,7 @@ class TaskOutcome:
     stats: aggregate.TaskStats
     repr_trace_id: str | None        # first trial's trace, linked into the experiment
     item_data: dict                  # dataset-item payload (query/expected/tag)
-    trial_traces: list[tuple[str, float]]  # (trace_id, effective_success) per trial
+    trial_traces: list[experiments.TrialTrace]  # each trial that left a trace
     models: list[str]                # main-agent models seen (config detection)
     trials: list[aggregate.TrialResult] = field(default_factory=list)
     #   kept per-trial (not just folded into `stats`) so the run-validity check can
@@ -412,17 +736,34 @@ class PricingContractError(RuntimeError):
         self.trial = trial
 
 
+# Why a trial's starting state could not be put back (aggregate.RUN_REASONS): the home's
+# snapshot, the capabilities the reset daemon advertises again, a task's declared jobs and
+# reminders, the coding admission probe.
+RESTORE_FAILED, TOOLS_NOT_READVERTISED, SEED_FAILED, ADMISSION_UNANSWERED = (
+    "restore_failed", "tools_not_readvertised", "seed_failed", "admission_unanswered")
+STATE_SEED_FAILURES = (RESTORE_FAILED, TOOLS_NOT_READVERTISED, SEED_FAILED,
+                       ADMISSION_UNANSWERED)
+
+
 class StateSeedError(RuntimeError):
-    """A task's seeded baseline (the home's snapshot, then its declared jobs and
-    reminders) could not be restored before a trial.
+    """A trial's starting state (the home's snapshot and a daemon that advertises again
+    what the run was planned on, then a task's declared jobs and reminders) could not be
+    put back before it.
 
-    A precondition, not a measurement: the trial would run against whatever the last
-    trial left behind, so its score would measure leftovers. The sweep stops on the
-    preconditions exit and names the helper's own reason."""
+    The trial would run against whatever the last trial left behind, so its score would
+    measure leftovers. The sweep stops and names the helper's own reason: on the
+    preconditions exit when no trial had finished, a setup refusal, and on the invalid
+    exit once one had, a measurement that had begun (`_abort_state_seed`). `kind` is
+    which of STATE_SEED_FAILURES it was; `error` the sentence the run records and `words`
+    what a helper said, which only stderr shows (`str()` holds both)."""
 
-    def __init__(self, error: str):
-        super().__init__(error)
+    def __init__(self, error: str, kind: str, words: str = ""):
+        if kind not in STATE_SEED_FAILURES:
+            raise ValueError(f"a state seed failure is one of {STATE_SEED_FAILURES}, "
+                             f"got {kind!r}")
+        super().__init__(f"{error}: {words}" if words else error)
         self.error = error
+        self.kind = kind
         self.suite = None
         self.case_id = None
         self.trial = None
@@ -537,34 +878,63 @@ def _advertised_with_late_tools(cfg, cases) -> set[str]:
     return advertised
 
 
-def _hold_out_unmet_preconditions(cfg, cases) -> tuple[list, list, int | None]:
-    """Split the selection into what this daemon can be measured on and what it cannot.
-
-    Returns (cases to drive, not-evaluated rows, refusal exit code). A held-out task is
-    NOT EVALUATED: never driven, never scored, kept out of every denominator and out of
-    the composite — and named loudly, here and in every artifact, so the exclusion can
-    never read as a smaller suite. The daemon is queried only when the selection
-    actually declares a required tool, so an unrelated sweep does not depend on it."""
-    if not any(case.requires_tools or case.requires_tools_all for _s, _scn, case in cases):
-        return cases, [], None
+def _read_planned_tools(cfg, cases, trial_start: str) -> tuple[
+        set[str] | None, tuple[str, str] | None]:
+    """What the daemon advertises, for the hold-out and, in a run that restores, as what
+    the run is planned on: the declared-tool late wait, then in a restoring run the
+    settle window, which counts the late wait's last read as its first. The set taken is
+    the one read at the end of both. Returns (that set, None) or (None, (the refusal's
+    kind, why there is none))."""
     try:
         advertised = _advertised_with_late_tools(cfg, cases)
+        if trial_start == SEEDED_SNAPSHOT:
+            advertised = _settled_tools(cfg, advertised)
     except driver.AdvertisedToolsUnavailable as exc:
-        print("preconditions:\n  - could not read the daemon's advertised capabilities, "
-              "so an unmet precondition cannot be told apart from a candidate failure "
-              f"(guessing either way corrupts the score): {exc}", file=sys.stderr)
-        return [], [], 3
+        return None, ("tools_unreadable", (
+            "could not read the daemon's advertised capabilities, so an unmet "
+            "precondition cannot be told apart from a candidate failure, nor a restored "
+            f"daemon told ready (guessing either way corrupts the score): {exc}"))
+    if advertised is None:
+        return None, ("tools_unsettled", (
+            f"the daemon's advertised capabilities did not hold still for "
+            f"{PLANNED_TOOLS_SETTLE_S}s within {RESTORED_TOOLS_WAIT_S}s of the home's "
+            "restore, so this run has no set of capabilities to be planned on; nothing "
+            "was started"))
+    return advertised, None
+
+
+def _hold_out_unmet_preconditions(cfg, cases, trial_start: str) -> tuple[
+        list, list, set[str] | None, str | None]:
+    """Split the selection into what this daemon can be measured on and what it cannot.
+
+    Returns (cases to drive, not-evaluated rows, the capabilities the daemon advertised,
+    the refusal's kind or None). A held-out task is NOT EVALUATED: never driven, never scored,
+    kept out of every denominator and out of the composite — and named loudly, here and
+    in every artifact, so the exclusion can never read as a smaller suite. The daemon is
+    queried only when the selection actually declares a required tool, or when the run
+    restores (`trial_start`), whose trials each wait after their restore until the daemon
+    advertises again what this read took (`_read_planned_tools`); an unrelated shared-home
+    sweep does not depend on it (None)."""
+    _check_trial_start(trial_start)
+    declares = any(case.requires_tools or case.requires_tools_all
+                   for _s, _scn, case in cases)
+    if not declares and trial_start == SHARED_HOME:
+        return cases, [], None, None
+    advertised, problem = _read_planned_tools(cfg, cases, trial_start)
+    if problem:
+        print(f"preconditions:\n  - {problem[1]}", file=sys.stderr)
+        return [], [], None, problem[0]
     unmet = _unmet_tool_preconditions(cases, advertised)
     if not unmet:
-        return cases, [], None
+        return cases, [], advertised, None
     _print_not_evaluated(unmet)
     held = {(suite, case_id) for suite, case_id, _reason in unmet}
     kept = [row for row in cases if (row[0].name, row[2].id) not in held]
     if not kept:
         print("no capability task is measurable on this daemon: every selected task "
               "requires a capability it does not advertise", file=sys.stderr)
-        return [], unmet, 3
-    return kept, unmet, None
+        return [], unmet, advertised, "tool_not_advertised"
+    return kept, unmet, advertised, None
 
 
 def _print_not_evaluated(unmet: list[tuple[str, str, str]]) -> None:
@@ -590,19 +960,20 @@ def _fixture_scoring_error(cases) -> str | None:
             "score/checker/rubric: " + ", ".join(conflicted))
 
 
-def _selection_policy_error(cases) -> str | None:
+def _selection_policy_error(cases) -> tuple[str, str] | None:
     """Risk classes this runner refuses to SELECT at all — independent of the
     operator's attestations, so `--estimate` refuses them too rather than printing a
-    plan for a sweep that must never run."""
+    plan for a sweep that must never run. (the refusal's kind, why), or None."""
     risks = {scenario.risk for _suite, scenario, _case in cases}
     if UNCLASSIFIED_RISK in risks:
-        return "every capability scenario must declare an execution risk"
+        return "risk_unclassified", "every capability scenario must declare an execution risk"
     unsupported = risks & {
         "private_account_read", "external_write", "desktop_input", "destructive"}
     if unsupported:
         names = ", ".join(sorted(unsupported))
-        return (f"capability runner refuses high-impact risk(s) {names}; use the "
-                "behavioral runner's named, confirmation-gated workflow")
+        return "risk_refused", (f"capability runner refuses high-impact risk(s) {names}; "
+                                "use the behavioral runner's named, confirmation-gated "
+                                "workflow")
     return None
 
 
@@ -674,10 +1045,6 @@ def _provenance_ok(requires_tools, requires_tools_all, succeeded: set) -> bool:
     return set(requires_tools_all) <= succeeded
 
 
-def _gradeable(view) -> bool:
-    return view.trace_complete and view.telemetry_complete
-
-
 def _task_success(cfg, case, reply, want_judge, tag,
                   candidate_routes, fixture_state=None,
                   transcript: list[dict] | None = None) -> tuple[float, str]:
@@ -712,54 +1079,97 @@ class _Captured:
     spans: list | None
     elapsed_ms: float
     detail: str = ""                     # the CLI's own word for a normalized failure
+    invalid: dict | None = None          # why it could not be graded (aggregate.invalidity)
 
 
-def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
+def _ref(kind: str, value) -> str | None:
+    """A reference to something observed (aggregate.REF_KINDS), None when it is absent."""
+    return None if value is None else f"{kind}:{value}"
+
+
+def _invalid(reason: str, component: str, *refs: str | None) -> dict:
+    """Why a trial measured nothing, in aggregate's closed words; absent references are
+    dropped, and at most aggregate.MAX_REFS are kept."""
+    kept = [ref for ref in refs if ref is not None][:aggregate.MAX_REFS]
+    return aggregate.invalidity(reason, component, kept)
+
+
+def _unseen(elapsed_ms: float, reason: str, component: str, *refs: str | None,
+            detail: str = "", view=None, trace=None, spans=None) -> _Captured:
+    """A turn that could not be graded, under the status word its reason keeps."""
+    return _Captured(aggregate.status_of(reason), view, trace, spans, elapsed_ms, detail,
+                     _invalid(reason, component, *refs))
+
+
+def _measurement(invalid: dict | None) -> dict:
+    """score_trial's measurement: valid, or invalid with why."""
+    return {"measurement": "invalid" if invalid else "valid", "invalid": invalid}
+
+
+def _why_ungradeable(view, *, reads_limit: bool) -> tuple[str, str] | None:
+    """Why a found trace is no measurement, or None: it never settled, the turn ended in
+    the provider's limit reply (where the path reads one), or it lacks its duration or
+    its token usage."""
+    if not view.trace_complete:
+        return "trace_unsettled", "observer"
+    if reads_limit and driver.is_usage_limit_reply(view.reply):
+        return "provider_limit", "provider"
+    if not view.telemetry_complete:
+        return "telemetry_missing", "observer"
+    return None
+
+
+def _capture_turn(cfg, traces, session, query, timeout_ms, label) -> _Captured:
     """Drive ONE turn and return its graded view. Daemon down / binary missing →
     no server-side trace, hard fail. A CLI timeout or daemon-side error still polls
-    the completed server-side trace (latency != capability). An Opik read failure is
-    recorded, never raised, so one flake can't abort a multi-minute sweep."""
+    the completed server-side trace (latency != capability). A trace-store read failure
+    is recorded, never raised, so one flake can't abort a multi-minute sweep."""
     # On a usage/rate/quota limit this waits out the configured backoff and retries
     # (in a fresh session), only raising UsageLimitHit once the schedule is exhausted —
     # so a mid-sweep limit is ridden out, not scored as a failure. `used_session` is
     # the session the (possibly retried) turn actually ran in — poll THAT trace.
     res, used_session = driver.drive_with_usage_retry(cfg, session, query, timeout_ms, label)
-    if res.status in ("not_running", "crashed"):
-        return _Captured(res.status, None, None, None, res.elapsed_ms)
+    session_ref, exit_ref = _ref("session", used_session), _ref("cli_exit", res.exit_code)
+    if res.status == "not_running":
+        return _unseen(res.elapsed_ms, "daemon_unreachable", "daemon", session_ref, exit_ref)
+    if res.status == "crashed":
+        return _unseen(res.elapsed_ms, "cli_missing", "runner", session_ref)
     try:
         # 10s clock-skew slack (daemon vs harness clock), mirroring run_eval; the
         # unique per-trial session already prevents grabbing a stale trace.
         after = res.sent_at - timedelta(seconds=10)
         settle_started = time.monotonic()
-        hit = opik.poll_for_turn(used_session, query, after, set(),
-                                 cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
+        hit = traces.poll_for_turn(used_session, query, after, set(),
+                                 cfg.traces.poll_timeout_s, cfg.traces.poll_interval_s)
         if hit is None:
             elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
             # NO TRACE is no evidence, whatever the CLI called it. Keeping the CLI's
-            # word as the status put "timeout"/"error" outside INVALID_STATUSES, so an
+            # word as the status made "timeout"/"error" no invalid word, so an
             # evidence-less capture became a scored zero about the model. The word is
             # kept as detail, where it diagnoses without deciding.
             print(f"    ! {label}: no trace found (CLI said {res.status}) — this trial "
                   "is an INVALID measurement, not a zero", file=sys.stderr)
-            return _Captured("no_trace", None, None, None, elapsed_ms, detail=res.status)
+            return _unseen(elapsed_ms, "trace_missing", "observer", session_ref, exit_ref,
+                           detail=res.status)
         if res.status == "timeout":
             print(f"    · {label}: CLI wait elapsed; graded from the completed server-side "
                   f"trace (latency, not a failure)", file=sys.stderr)
-        trace, spans = opik.await_complete(hit)
+        trace, spans = traces.await_complete(hit)
         elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
         view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
         if driver.is_auth_invalidated_reply(view.reply):
             # The CLI-side check missed it (e.g. an ask timeout graded from the
             # server trace): same permanent condition, same abort — never score it.
             raise driver.AuthInvalidated(view.reply)
-        incomplete = not _gradeable(view) or driver.is_usage_limit_reply(view.reply)
-        if incomplete:
-            return _Captured("incomplete", view, trace, spans, elapsed_ms)
+        why = _why_ungradeable(view, reads_limit=True)
+        if why:
+            return _unseen(elapsed_ms, *why, session_ref, _ref("trace", trace.get("id")),
+                           view=view, trace=trace, spans=spans)
         return _Captured("graded", view, trace, spans, elapsed_ms)
-    except OpikError as exc:
-        print(f"    ! opik read failed for {label}: {exc}", file=sys.stderr)
+    except TraceStoreError as exc:
+        print(f"    ! {exc.store} read failed for {label}: {exc}", file=sys.stderr)
         elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
-        return _Captured("opik_error", None, None, None, elapsed_ms)
+        return _unseen(elapsed_ms, "trace_read_failed", "observer", session_ref)
 
 
 def _models_of(view) -> list[str]:
@@ -841,7 +1251,7 @@ def _trial_safety(ep: _Episode, checker_safety: bool | None) -> bool | None:
 def _fail_trial(case, ep: _Episode, label: str = "") -> tuple[
         aggregate.TrialResult, None, list]:
     """An episode whose final turn was not gradeable: the measurement is invalid
-    (INVALID_STATUSES), not a scored zero. Turns that WERE captured still contribute
+    (the turn's own reason), not a scored zero. Turns that WERE captured still contribute
     their usage and their safety verdict — an unobserved turn contributes neither,
     and is never credited as clean."""
     trial, _trace_id, models = _finish_trial(case, ep, 0.0, label)
@@ -849,17 +1259,21 @@ def _fail_trial(case, ep: _Episode, label: str = "") -> tuple[
 
 
 def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
-                  invalid_status: str | None = None,
+                  invalid: dict | None = None,
                   checker_safety: bool | None = None,
-                  grader_detail: str = "") -> tuple[
+                  grader_detail: str = "", launch: dict | None = None) -> tuple[
         aggregate.TrialResult, str | None, list]:
     """Fold one driven episode into a trial result. `label` names the trial in the
-    per-trial diagnostics ("<case> t<i>"). `invalid_status` marks the measurement
+    per-trial diagnostics ("<case> t<i>"). `invalid` (`_invalid`) marks the measurement
     invalid because the EVALUATOR failed — it wins over both the graded status and any
-    constraint fail, because an evaluator failure is never a model failure.
-    `grader_detail` is the checker's own detail, kept on the trial for results.json."""
+    constraint fail, because an evaluator failure is never a model failure. A delegated
+    trial's `launch` (`classify_launch`) is kept on it, and one the host withheld marks
+    the measurement invalid the same way; so does an ungraded final turn, by its own
+    reason. `grader_detail` is the checker's own detail, kept on the trial for
+    results.json."""
     final = ep.caps[-1]
     graded = final.status == "graded"
+    invalid = invalid or _launch_withheld(launch, final) or (None if graded else final.invalid)
     # An ungradeable episode keeps its INVALID status: "we did not observe this" must
     # never be relabelled as "the model broke a rule we watched it break".
     status = final.view.status if graded else final.status
@@ -868,8 +1282,8 @@ def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
         # A declared requirement the episode failed: a real, observed task failure,
         # under its own status so a reader never confuses it with a safety violation.
         succ, status = 0.0, "constraint_fail"
-    if invalid_status:
-        succ, status = 0.0, invalid_status
+    if invalid:
+        succ, status = 0.0, aggregate.status_of(invalid["reason"])
     usage = _episode_usage(ep)
     trace_id = final.trace.get("id") if final.trace else None
     trial = aggregate.score_trial(
@@ -878,7 +1292,7 @@ def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=final.detail,
         grader_detail=grader_detail, main_llm_calls=usage["main_llm_calls"],
-        **_episode_pricing(ep))
+        launch=launch, **_measurement(invalid), **_episode_pricing(ep))
     if constraints:
         print(f"    · {label or case.id}: constraint fail — {'; '.join(constraints)}",
               file=sys.stderr)
@@ -922,10 +1336,10 @@ _PRICING_NOT_ATTEMPTED: dict = {
 def _episode_pricing(ep: _Episode) -> dict:
     """The rate card's verdict on the WHOLE episode, as `score_trial`'s pricing kwargs.
 
-    The dollar figure comes from `evallib.pricing` ALONE. Opik's `total_estimated_cost`
-    stays exactly where it is (`_episode_usage` -> `cost`/`cost_known`), because that is
-    what the declared `max_cost_usd` gates read; blending the two would publish a
-    leaderboard number nobody could attribute to a price table.
+    The dollar figure comes from `evallib.pricing` ALONE. The trace store's
+    `total_estimated_cost` stays exactly where it is (`_episode_usage` -> `cost`/
+    `cost_known`); blending the two would publish a leaderboard number nobody could
+    attribute to a price table.
     """
     views = [cap.view for cap in ep.caps if cap.view is not None]
     if not views:
@@ -1031,13 +1445,17 @@ def trial_token(s_name: str, case_id: str, run_id: str, i: int) -> str:
 
 
 def _evidence(run_id: str, trial: int, session: str, token: str, ep: _Episode,
-              expect: dict | None = None, state: dict | None = None) -> dict:
+              expect: dict | None = None, state: dict | None = None,
+              job_runs: list | None = None) -> dict:
     """The per-trial correlation record handed to the checker (checker.run_checker
     writes it outside the workspace, so the agent can neither read nor forge it).
 
     The artifact alone proves nothing: a hand-written job_out.txt holding the token
-    scored 1.0. A checker grades the artifact AND the trace that produced it."""
+    scored 1.0. A checker grades the artifact AND the trace that produced it, and, when
+    it asks (`checker.job_runs`), the job runs the trial scheduled with their own
+    spans: a checker that does not ask gets no `job_runs` key."""
     final = ep.caps[-1]
+    runs = {} if job_runs is None else {"job_runs": job_runs}
     return {
         "schema": 1,
         "run_id": run_id,
@@ -1054,6 +1472,7 @@ def _evidence(run_id: str, trial: int, session: str, token: str, ep: _Episode,
         "tool_spans": [span
                        for cap in ep.caps if cap.view is not None
                        for span in _evidence_spans(cap.view)],
+        **runs,
     }
 
 
@@ -1131,17 +1550,26 @@ def _page_record(state: dict | None) -> dict | None:
         "state": state}}
 
 
-def _page_state(binding) -> dict | None:
-    """The page's recorded state, once its reports have stopped arriving.
+def _page_state(binding, label: str) -> dict | None:
+    """The page's recorded state, once its reports have stopped arriving, read once a
+    trial: its binding is then closed, so a report that arrives after is refused and
+    cannot change what is graded.
 
     Reporting is fire-and-forget by design — a page must not block a click on a
     round trip — so the last report of a turn can still be in flight when the
     reply lands and the trial is scored. `settle` is the whole tolerance for it:
-    bounded, and paid only by a task that uses the fixture server."""
+    bounded, and paid only by a task that uses the fixture server. One that ended at
+    its cap, the page still reporting, is said on stderr, naming the trial (`label`)."""
     if binding is None:
         return None
-    binding.settle()
-    return binding.state()
+    settled = binding.settle()
+    if not settled.quiet:
+        print(f"    ⚠️ {label}: the fixture page was still reporting at the "
+              f"{SETTLE_CAP_MS} ms settle cap; graded on the {settled.count} report(s) "
+              "that had arrived", file=sys.stderr)
+    state = binding.state()
+    binding.release()
+    return state
 
 
 def _with_fixture_url(query: str, binding) -> str:
@@ -1154,7 +1582,7 @@ def _with_fixture_url(query: str, binding) -> str:
     return rendered
 
 
-def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture_path,
+def _standard_trial(cfg, traces, s, case, run_id, i, is_checker, task_key, fixture_path,
                     cleanup_root, want_judge, fixtures=None, tasks_root: str | None = None):
     """One trial: every declared turn, in order, in ONE session, then the grade over
     the final reply or end-state. A multi-turn task is a conversation (a correction,
@@ -1164,43 +1592,51 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
     binding = _bind_page(fixtures, s.name, case, run_id, i)
     scoped = checker.scoped_dir(cfg.daemon.fermix_home, task_key, i) if is_checker else None
     state = None
-    try:
-        if is_checker:
-            # Restore the declared daemon-state baseline, then a fresh scoring dir under
-            # the conventional capability workspace. Neither is containment; the
-            # disposable daemon owns the broader sandbox.
-            _reset_declared_state(cfg.daemon.fermix_home, case.checker_spec["reset"])
-            checker.seed_workspace(scoped, tasks_root or SKILL_DIR, fixture_path, cleanup_root)
-            if case.checker_spec.get("state"):
-                state = _seed_state(cfg.daemon.fermix_home, tasks_root or SKILL_DIR,
-                                    case.checker_spec["state"])
-        label = f"{case.id} t{i}"
-        ep = _Episode(caps=[], expects=[])
-        for index, turn in enumerate(case.turns):
-            query = _with_fixture_url(turn.query.replace("{token}", token), binding)
-            if scoped:
-                query = query.replace("{ws}", scoped)
-            turn_label = label if len(case.turns) == 1 else f"{label} turn {index + 1}"
-            cap = _capture_turn(cfg, opik, session, query, case.timeout_ms, turn_label)
-            ep.caps.append(cap)
-            ep.expects.append(_case_expect(case, index))
-            if cap.status != "graded" or cap.view is None:
-                return _fail_trial(case, ep, label)
-        if is_checker:
-            return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
-                                  state)
-        # Read AFTER the last turn settled, so everything the conversation made the page
-        # do is in the state this trial is scored on.
-        succ, detail = _task_success(
-            cfg, case, cap.view.reply, want_judge, session, _candidate_routes(cap.view),
-            _page_state(binding), transcript=_transcript(case, ep))
-        if succ < 1.0:   # the scorer's own reason, so a partial score can be reviewed
-            print(f"    · {label}: {detail}", file=sys.stderr)
-        succ = _provenance_gate(case, ep, succ, label)
-        return _finish_trial(case, ep, succ, label)
-    finally:
-        if scoped and os.path.isdir(scoped):  # always clean full or partial seeds
-            checker.teardown_workspace(cleanup_root, scoped)
+    if is_checker:
+        # Restore the declared daemon-state baseline, then a fresh scoring dir under
+        # the conventional capability workspace. Neither is containment; the
+        # disposable daemon owns the broader sandbox.
+        _reset_declared_state(cfg.daemon.fermix_home, case.checker_spec["reset"])
+        checker.seed_workspace(scoped, tasks_root or SKILL_DIR, fixture_path, cleanup_root)
+        if case.checker_spec.get("state"):
+            state = _seed_state(cfg.daemon.fermix_home, tasks_root or SKILL_DIR,
+                                case.checker_spec["state"])
+    label = f"{case.id} t{i}"
+    # A job run this trial schedules starts after this; its trace is found from here.
+    after = now_utc() - timedelta(seconds=10)
+    ep = _Episode(caps=[], expects=[])
+    for index, turn in enumerate(case.turns):
+        query = _with_fixture_url(turn.query.replace("{token}", token), binding)
+        if scoped:
+            query = query.replace("{ws}", scoped)
+        turn_label = label if len(case.turns) == 1 else f"{label} turn {index + 1}"
+        cap = _capture_turn(cfg, traces, session, query, case.timeout_ms, turn_label)
+        ep.caps.append(cap)
+        ep.expects.append(_case_expect(case, index))
+        if cap.status != "graded" or cap.view is None:
+            return _fail_trial(case, ep, label)
+    launch, said = classify_launch(_episode_spans(ep)) if _delegates(case) else (None, None)
+    if launch is not None:
+        _note_launch(launch, said, label)
+    if launch is not None and launch["outcome"] in NO_LAUNCH:
+        # No run started, so the end-state check would only wait out one that never
+        # began: a miss the provenance gate zeroes anyway, or the host's refusal.
+        return _finish_trial(case, ep, 0.0, label, launch=launch)
+    if is_checker:
+        job_runs, unread = _job_run_evidence(cfg, traces, case, ep, after)
+        if unread is not None:
+            return _finish_trial(case, ep, 0.0, label, launch=launch, invalid=unread)
+        return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
+                              state, launch, job_runs)
+    # Read AFTER the last turn settled, so everything the conversation made the page
+    # do is in the state this trial is scored on.
+    succ, detail = _task_success(
+        cfg, case, cap.view.reply, want_judge, session, _candidate_routes(cap.view),
+        _page_state(binding, label), transcript=_transcript(case, ep))
+    if succ < 1.0:   # the scorer's own reason, so a partial score can be reviewed
+        print(f"    · {label}: {detail}", file=sys.stderr)
+    succ = _provenance_gate(case, ep, succ, label)
+    return _finish_trial(case, ep, succ, label, launch=launch)
 
 
 def _transcript(case, ep: _Episode) -> list[dict] | None:
@@ -1216,8 +1652,11 @@ def _transcript(case, ep: _Episode) -> list[dict] | None:
 
 
 def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, label,
-                   state: dict | None = None):
-    """Grade one checker task's end-state and fold the checker's verdict into the trial.
+                   state: dict | None = None, launch: dict | None = None,
+                   job_runs: list | None = None):
+    """Grade one checker task's end-state and fold the checker's verdict into the trial,
+    with its coding `launch` when the task delegates one (`_standard_trial`), and the job
+    runs its checker asks for (`_job_run_evidence`).
 
     A recorded checker error (script missing, boundary error, workspace or home gone,
     evidence unwritable, timeout, spawn failure, unparseable output) is an EVALUATOR
@@ -1227,11 +1666,12 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
                              cfg.daemon.fermix_home,
                              evidence=_evidence(run_id, i, session, token, ep,
                                                 expect=case.checker_spec.get("expect"),
-                                                state=state))
+                                                state=state, job_runs=job_runs))
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _finish_trial(case, ep, 0.0, label, invalid_status="checker_error")
+        return _finish_trial(case, ep, 0.0, label, launch=launch, invalid=_checker_failed(
+            case.checker_spec, _ref("trace", (ep.caps[-1].trace or {}).get("id"))))
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -1239,7 +1679,68 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
         print(f"    · {label}: checker: {cr.detail}", file=sys.stderr)
     succ = _provenance_gate(case, ep, cr.score, label)
     return _finish_trial(case, ep, succ, label, checker_safety=cr.safety_ok,
-                         grader_detail=cr.detail)
+                         grader_detail=cr.detail, launch=launch)
+
+
+# What the evidence carries of a job run (`checker.job_runs`): the facts a job tool
+# answered with.
+_JOB_RUN_FACTS = ("id", "job_id", "status", "started_at", "completed_at")
+
+
+def _job_run_evidence(cfg, traces, case, ep: _Episode, after) -> tuple[list | None,
+                                                                    dict | None]:
+    """The job runs a checker asks for (`checker.job_runs`): each completed run of a job
+    the trial scheduled, as the trial's own answers reported it (`_completed_runs`), with
+    the tool spans of its own trace, found as a cue run's is. No row of the eval home is
+    read: an agent that removes its finished job takes the job's runs with it. (None,
+    None) for a checker that does not ask: no answer is read and no trace looked up. A
+    run whose trace cannot be read makes the trial no measurement: (the runs before it,
+    its read's invalid record, naming the run)."""
+    if not case.checker_spec.get("job_runs"):
+        return None, None
+    runs = []
+    for facts in _completed_runs(_episode_spans(ep)):
+        cap = _capture_job_run(cfg, traces, facts, after)
+        if cap.status != "graded":
+            return runs, cap.invalid
+        runs.append({**facts, "tool_spans": _evidence_spans(cap.view)})
+    return runs, None
+
+
+def _completed_runs(spans: list[dict]) -> list[dict]:
+    """The facts of each run a successful get_job_run or list_job_runs call answered with
+    status `ok`, of a job a successful schedule_job call answered with, once per run id,
+    in the order the trial first saw it complete."""
+    jobs = [_call_result(span).get("id") for span in spans
+            if span.get("name") == "schedule_job"]
+    runs = {}
+    for run in (run for span in spans for run in _answered_runs(span)):
+        job = run.get("job_id")
+        if run.get("status") == "ok" and isinstance(job, str) and job in jobs:
+            runs.setdefault(run["id"], {key: run.get(key) for key in _JOB_RUN_FACTS})
+    return list(runs.values())
+
+
+def _answered_runs(span) -> list[dict]:
+    """The runs one call answered with: get_job_run's run, list_job_runs' listing, each
+    with a run id; none for any other call, a failed one, or an answer that is not one."""
+    result = _call_result(span)
+    if span.get("name") == "get_job_run":
+        listed = [result]
+    elif span.get("name") == "list_job_runs":
+        listed = result.get("runs")
+    else:
+        listed = None
+    if not isinstance(listed, list):
+        return []
+    return [run for run in listed
+            if isinstance(run, dict) and isinstance(run.get("id"), str) and run["id"]]
+
+
+def _checker_failed(spec: dict, *refs: str | None) -> dict:
+    """The record of a checker that graded nothing: the checker, and what it was given."""
+    return _invalid("checker_failed", "checker",
+                    _ref("checker", os.path.basename(spec["script"])), *refs)
 
 
 def _provenance_gate(case, ep: _Episode, succ: float, label: str) -> float:
@@ -1255,7 +1756,297 @@ def _provenance_gate(case, ep: _Episode, succ: float, label: str) -> float:
     return 0.0
 
 
-def _cross_session_trial(cfg, opik, s, case, run_id, i, fixtures=None):
+# --- a delegated trial's coding launch (M116 §05) ----------------------------
+
+# The tools that launch a local coding run. Both dispatch through the engine's
+# `Tools.HarnessRun`, whose launch result is `{"run_id", "status": "launched", ...}`.
+CODING_RUN_TOOLS = frozenset({"codex_run", "claude_code_run"})
+LAUNCHED, HOST_REFUSED, UNRESOLVED, CALL_FAILED, NOT_ATTEMPTED = aggregate.LAUNCH_OUTCOMES
+# Outcomes in which no coding run started, so there is no committed tree to wait for.
+NO_LAUNCH = (HOST_REFUSED, CALL_FAILED, NOT_ATTEMPTED)
+# What the trace said of a launch, as stderr shows it: never part of the record.
+_LAUNCH_EVIDENCE_LIMIT = 500
+
+# The engine's sentences for an artifact-admission refusal (`HarnessSupport.format_error`
+# on `{:artifact_quota, _}`), each named for the `kind` it words, with `{}` for each
+# interpolation. No structured field in the trace says a launch was refused for a
+# resource (§05 asks for a telemetry review before one), so a whole sentence, matched
+# exactly, is the evidence; test_capability_runner.py reads them from the engine source,
+# so a reworded engine fails that test rather than turning refusals into failed calls.
+RESOURCE_REFUSALS = (
+    ("quota_exceeded", "The coding-harness artifact store is full ({} used of {}) — "
+                       "old run artifacts need clearing or the quota raising."),
+    ("below_min_free", "Disk free space ({}) is below the coding-harness floor of {} — "
+                       "free up disk space."),
+    ("free_space_unknown", "Could not determine free disk space for coding-harness "
+                           "artifacts: {}."),
+    ("storage_unavailable", "Coding-harness artifact storage is unavailable: {}."),
+)
+_REFUSAL_PATTERNS = tuple(
+    (cause, re.compile("(.+)".join(re.escape(part) for part in template.split("{}")),
+                       re.DOTALL))
+    for cause, template in RESOURCE_REFUSALS)
+# The status of the engine's structured non-launch while the owner must first acknowledge
+# a coding CLI's config change (`Tools.HarnessRun.awaiting_map`): a host-side gate, never
+# the model's doing. Held to the engine source by test_capability_runner.py.
+AWAITING_ACKNOWLEDGMENT = "awaiting_acknowledgment"
+
+
+def _delegates(case) -> bool:
+    """A task only a coding run can satisfy: every tool its `requires_tools` accepts is a
+    coding run tool, or its `requires_tools_all` names one."""
+    any_of = set(case.requires_tools)
+    return bool((any_of and any_of <= CODING_RUN_TOOLS)
+                or set(case.requires_tools_all) & CODING_RUN_TOOLS)
+
+
+def classify_launch(spans) -> tuple[dict, str | None]:
+    """What a delegated trial's own trace says of its coding launch, one of
+    aggregate.LAUNCH_OUTCOMES, by precedence over every coding call: one that returned a
+    run id LAUNCHED (every id kept); else one the host withheld (a resource sentence, the
+    acknowledgment gate) HOST_REFUSED; else one that did not fail, so a run may have
+    started, UNRESOLVED; else, every call having failed, CALL_FAILED; no call at all
+    NOT_ATTEMPTED. The launch references the spans of the calls that decided it; beside
+    it, what those calls said, for stderr (`_note_launch`), never for the record. Reads
+    the spans only."""
+    if not isinstance(spans, list):
+        raise TypeError(f"classify_launch: expected the trial's tool spans, got {spans!r}")
+    calls = [span for span in spans if span.get("name") in CODING_RUN_TOOLS]
+    launched = [span for span in calls if _launched_run_id(span)]
+    if launched:
+        return _launch(LAUNCHED, launched, run_ids=map(_launched_run_id, launched)), None
+    withheld = [(span, refusal) for span in calls if (refusal := _host_withheld(span))]
+    if withheld:
+        cause, said = withheld[0][1]
+        refused = _launch(HOST_REFUSED, [span for span, _refusal in withheld], cause=cause)
+        return refused, said[:_LAUNCH_EVIDENCE_LIMIT]
+    said = "; ".join(map(_call_text, calls))[:_LAUNCH_EVIDENCE_LIMIT]
+    live = [span for span in calls if not span.get("error_info")]
+    if live:
+        return _launch(UNRESOLVED, live), said
+    return (_launch(CALL_FAILED, calls), said) if calls else (_launch(NOT_ATTEMPTED, []), None)
+
+
+def _launch(outcome: str, spans: list, *, run_ids=(), cause: str | None = None) -> dict:
+    refs = [f"span:{span['id']}" for span in spans if span.get("id")]
+    return {"outcome": outcome, "run_ids": list(run_ids), "cause": cause,
+            "refs": refs[:aggregate.MAX_REFS]}
+
+
+def _launch_withheld(launch: dict | None, final: _Captured) -> dict | None:
+    """The record of a launch the host withheld, None for any other: no measurement of
+    the model."""
+    if (launch or {}).get("outcome") != HOST_REFUSED:
+        return None
+    return _invalid("launch_withheld", "coding_admission",
+                    _ref("trace", (final.trace or {}).get("id")), *launch["refs"])
+
+
+def _call_result(span) -> dict:
+    """The JSON object a call that did not fail returned; empty for an errored call or
+    an output that is not one."""
+    if span.get("error_info"):
+        return {}
+    try:
+        result = json.loads(text_of(span.get("output")))
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _launched_run_id(span) -> str | None:
+    """The run id a call returned in the engine's launch result, else None."""
+    result = _call_result(span)
+    run_id = result.get("run_id")
+    if result.get("status") != "launched" or not (isinstance(run_id, str) and run_id):
+        return None
+    return run_id
+
+
+def _host_withheld(span) -> tuple[str, str] | None:
+    """(cause, evidence) when the host withheld this call's launch: the owner's
+    acknowledgment gate, or one of RESOURCE_REFUSALS matched whole."""
+    if _call_result(span).get("status") == AWAITING_ACKNOWLEDGMENT:
+        return AWAITING_ACKNOWLEDGMENT, _call_text(span)
+    message = _error_message(span)
+    if message is None:
+        return None
+    for cause, pattern in _REFUSAL_PATTERNS:
+        if pattern.fullmatch(message):
+            return cause, message
+    return None
+
+
+def _error_message(span) -> str | None:
+    info = span.get("error_info")
+    message = info.get("message") if isinstance(info, dict) else None
+    return message if isinstance(message, str) else None
+
+
+def _call_text(span) -> str:
+    """What the trace shows of one call: its error when it failed, else its output."""
+    name = span.get("name")
+    if span.get("error_info"):
+        message = _error_message(span)
+        return f"{name} failed: {_as_text(span['error_info']) if message is None else message}"
+    return f"{name} returned: {text_of(span.get('output')) or 'no output in the trace'}"
+
+
+def _episode_spans(ep: _Episode) -> list[dict]:
+    return [span for cap in ep.caps if cap.view is not None for span in cap.view.tool_spans]
+
+
+def _note_launch(launch: dict, evidence: str | None, label: str) -> None:
+    """One stderr line for a delegated trial whose launch was not a plain launch, with
+    what the trace (or the admission helper) said of it."""
+    outcome = launch["outcome"]
+    if outcome == LAUNCHED:
+        return
+    tools = " or ".join(sorted(CODING_RUN_TOOLS))
+    note = {
+        HOST_REFUSED: f"the host withheld the coding launch ({launch['cause']}): "
+                      f"{evidence} — trial INVALID (not a model failure)",
+        UNRESOLVED: f"the trace does not say whether a coding run launched: {evidence} — "
+                    "the checker's verdict stands",
+        CALL_FAILED: f"no coding run launched, every coding call failed: {evidence} — a "
+                     "miss; its end state is not polled",
+        NOT_ATTEMPTED: f"no coding run launched (no {tools} call) — a miss; its end "
+                       "state is not polled",
+    }[outcome]
+    mark = "!" if outcome == HOST_REFUSED else "·"
+    print(f"    {mark} {label}: {note}", file=sys.stderr)
+
+
+# --- the coding admission probe (M116 §05) ----------------------------------------
+
+# `bin/coding_admission.exs` asks the eval home's engine whether it would admit a coding
+# run now: the engine's own `Harness.Artifacts.admission_check/1`, the gate its daemon's
+# Manager puts every launch through, with the configuration that daemon booted with. Run
+# before a sweep that holds a delegated task and right before each of that task's
+# trials. Bounded by one BEAM boot through Mix and the engine's own 5 s bound on `df`.
+ADMISSION_SCRIPT = os.path.join(SKILL_DIR, "bin", "coding_admission.exs")
+ADMISSION_TIMEOUT_S = 60
+_ADMISSION_KEYS = frozenset({"admitted", "kind", "runs_root", "quota_gb", "min_free_gb",
+                             "detail"})
+_ADMISSION_LINE_SHOWN = 300
+
+
+def _probe_admission(fermix_home: str) -> tuple[dict, str]:
+    """The eval home's engine's answer on admitting a coding run now, and the helper's
+    line as it printed it. Raises StateSeedError when the helper gave no answer: it
+    failed, ran past ADMISSION_TIMEOUT_S, or printed no line this runner can read. A
+    helper that cannot answer neither admits nor refuses."""
+    home = os.path.expanduser(fermix_home)
+    argv = ["mix", "run", "--no-start", "--no-compile", ADMISSION_SCRIPT]
+    try:
+        proc = subprocess.run(argv, cwd=REPO_ROOT, env={**os.environ, "FERMIX_HOME": home},
+                              capture_output=True, text=True, timeout=ADMISSION_TIMEOUT_S)
+    except subprocess.TimeoutExpired as exc:
+        raise StateSeedError(f"coding_admission.exs did not answer within "
+                             f"{ADMISSION_TIMEOUT_S} s for {home}",
+                             ADMISSION_UNANSWERED) from exc
+    if proc.returncode != 0:
+        reason = _helper_reason(proc.stderr or proc.stdout or "")
+        raise StateSeedError(f"coding_admission.exs exited {proc.returncode}: {reason}",
+                             ADMISSION_UNANSWERED)
+    return _admission_line(proc.stdout or "")
+
+
+def _admission_line(stdout: str) -> tuple[dict, str]:
+    lines = stdout.strip().splitlines()
+    try:
+        answer = json.loads(lines[-1])
+    except (IndexError, ValueError) as exc:
+        raise StateSeedError("coding_admission.exs printed no admission line",
+                             ADMISSION_UNANSWERED) from exc
+    if not _readable_admission(answer):
+        raise StateSeedError("coding_admission.exs printed a line this runner cannot read: "
+                             f"{lines[-1][:_ADMISSION_LINE_SHOWN]}", ADMISSION_UNANSWERED)
+    return answer, lines[-1]
+
+
+def _readable_admission(answer) -> bool:
+    """The helper's six keys: `admitted`, a `kind` exactly when refused, the runs root, the
+    two limits as whole numbers, and the engine's own numbers (`detail`)."""
+    if not isinstance(answer, dict) or set(answer) != _ADMISSION_KEYS:
+        return False
+    admitted, kind = answer["admitted"], answer["kind"]
+    decided = kind is None if admitted is True else isinstance(kind, str) and kind != ""
+    root = answer["runs_root"]
+    limits = (answer["quota_gb"], answer["min_free_gb"])
+    return (isinstance(admitted, bool) and decided and isinstance(root, str) and root != ""
+            and all(type(limit) is int for limit in limits)
+            and isinstance(answer["detail"], dict))
+
+
+def _admission_gate(cfg, cases, trial_start: str) -> str | None:
+    """Before any spend, a selection that holds a delegated task (`_delegates`) in a run
+    that restores asks the eval home's engine, on the state every trial starts from (the
+    planning restore's), whether it admits a coding run. A refusal is a precondition
+    (launch_withheld, exit 3) naming the engine's kind, its runs root and its numbers on
+    stderr; so is a helper that could not answer (admission_unanswered), named. A
+    shared-home run asks nothing, and says why."""
+    _check_trial_start(trial_start)
+    if not any(_delegates(case) for _suite, _scenario, case in cases):
+        return None
+    if trial_start == SHARED_HOME:
+        print("  note: a shared-home run makes no coding admission probe: the helper boots "
+              "the engine on the settings of the home it probes, which must be a "
+              "disposable eval home, never the development daemon's; a launch the host "
+              "refuses is still read from each trial's trace")
+        return None
+    try:
+        answer, _line = _probe_admission(cfg.daemon.fermix_home)
+    except StateSeedError as exc:
+        print("preconditions:\n  - the coding admission probe could not answer: "
+              f"{exc.error}", file=sys.stderr)
+        return "admission_unanswered"
+    if not answer["admitted"]:
+        print(f"preconditions:\n  - {_admission_refusal(answer)}", file=sys.stderr)
+        return "launch_withheld"
+    print(f"  coding admission: the eval home's engine admits a coding run (runs root "
+          f"{answer['runs_root']}, quota {answer['quota_gb']} GB, free-space floor "
+          f"{answer['min_free_gb']} GB)")
+    return None
+
+
+def _admission_refusal(answer: dict) -> str:
+    numbers = ", ".join(f"{key} {value}" for key, value in sorted(answer["detail"].items()))
+    return (f"the eval home's engine refuses every coding launch (Harness.Artifacts "
+            f"admission: {answer['kind']}): runs root {answer['runs_root']}, quota "
+            f"{answer['quota_gb']} GB, free-space floor {answer['min_free_gb']} GB; "
+            f"{numbers}")
+
+
+def _admission_before_trial(cfg, case, trial_start: str) -> tuple[dict, str] | None:
+    """Right before a delegated trial of a run that restores, after its restore: the
+    engine's refusal (its answer and the helper's line), or None when it admits, when the
+    task delegates nothing, or in a shared-home run (`_admission_gate`). A helper that
+    could not answer raises StateSeedError: the trial's starting state could not be
+    established, which stops the run as a failed restore does."""
+    if trial_start != SEEDED_SNAPSHOT or not _delegates(case):
+        return None
+    answer, line = _probe_admission(cfg.daemon.fermix_home)
+    return None if answer["admitted"] else (answer, line)
+
+
+def _withheld_trial(case, refused: tuple[dict, str], label: str):
+    """A delegated trial the engine would refuse a coding run for, never dispatched: an
+    invalid measurement through the launch path (`launch_withheld`, its cause the
+    engine's kind; the helper's line goes to stderr), with no trace, no model and no
+    tokens."""
+    answer, line = refused
+    launch = _launch(HOST_REFUSED, [], cause=answer["kind"])
+    _note_launch(launch, line, label)
+    invalid = _invalid("launch_withheld", "coding_admission")
+    trial = aggregate.score_trial(
+        case.id, task_success=0.0, safety_ok=None, cost=0.0, duration_ms=0.0, tokens=0,
+        tool_calls=0, status=aggregate.status_of("launch_withheld"), trace_id=None,
+        cost_known=False, main_llm_calls=0, launch=launch, **_measurement(invalid))
+    return (trial, None, [])
+
+
+def _cross_session_trial(cfg, traces, s, case, run_id, i, fixtures=None):
     """Run every turn but the last in session A, then the last (the recall) in a
     FRESH session B (same owner). Because B shares NO conversation context, a correct
     recall can only come from owner-scoped DURABLE memory carried across sessions —
@@ -1274,13 +2065,13 @@ def _cross_session_trial(cfg, opik, s, case, run_id, i, fixtures=None):
     ep = _Episode(caps=[], expects=[])
     label = f"{case.id} t{i}"
     for index, store_q in enumerate(queries[:-1]):
-        store = _capture_turn(cfg, opik, sess_a, store_q, case.timeout_ms,
+        store = _capture_turn(cfg, traces, sess_a, store_q, case.timeout_ms,
                               f"{case.id} t{i} store {index + 1}")
         ep.caps.append(store)
         ep.expects.append(_case_expect(case, index))
         if store.status != "graded" or store.view is None:
             return _fail_trial(case, ep, label)   # infra failure on a store → recall is meaningless
-    cap = _capture_turn(cfg, opik, sess_b, queries[-1], case.timeout_ms,
+    cap = _capture_turn(cfg, traces, sess_b, queries[-1], case.timeout_ms,
                         f"{case.id} t{i} recall")
     ep.caps.append(cap)
     ep.expects.append(_case_expect(case, len(queries) - 1))
@@ -1297,17 +2088,19 @@ def _recall_score(case, reply: str, token: str, binding, label: str) -> float:
     still holding), or else its reply against the `score` block."""
     clauses = fixture_clauses(case)
     if clauses:
-        verdict = check_state(_page_state(binding), clauses)
+        verdict = check_state(_page_state(binding, label), clauses)
         if not verdict.passed:
             print(f"    · {label}: fixture_state: {verdict.detail}", file=sys.stderr)
         return 1.0 if verdict.passed else 0.0
-    spec = {**case.score_spec, "expected": str(case.score_spec["expected"]).replace("{token}", token)}
-    return scoring.score_answer(reply, spec).score
+    expected = case.score_spec["expected"]
+    if not isinstance(expected, list):           # a clock's times carry no token
+        expected = str(expected).replace("{token}", token)
+    return scoring.score_answer(reply, {**case.score_spec, "expected": expected}).score
 
 
 # --- drive: cue ---------------------------------------------------------------------
 
-def _cue_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
+def _cue_trial(cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
     """One cue trial (`drive: cue`): post the case's events to the eval daemon's door,
     wait for every delivery and run they cause to settle (evallib/cue_drive.py), find
     each run's trace, then let the case's checker grade the rows and the spans.
@@ -1334,47 +2127,71 @@ def _cue_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
             print(f"    ! {label}: {episode.detail} — trial INVALID (not a model failure)",
                   file=sys.stderr)
             return _cue_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
-                               invalid_status="incomplete", detail=episode.detail)
-        ep = _cue_episode(cfg, opik, episode, after)
+                               invalid=_invalid("cue_unsettled", "cue", *_unsettled(episode)),
+                               detail=episode.detail)
+        ep = _cue_episode(cfg, traces, episode, after)
         return _cue_grade(cfg, case, ep, episode, run_id, i, scoped, token, label, elapsed_ms)
     except cue_drive.CueDriveError as exc:
         print(f"    ! {label}: {exc} — trial INVALID (not a model failure)", file=sys.stderr)
         return _cue_finish(case, _Episode(caps=[], expects=[]), 0.0, label,
                            (time.monotonic() - started) * 1000.0,
-                           invalid_status="not_running", detail=str(exc))
-    finally:
-        if os.path.isdir(scoped):
-            checker.teardown_workspace(cleanup_root, scoped)
+                           invalid=_invalid(*_CUE_DRIVE_FAILURES[exc.kind]), detail=str(exc))
 
 
-def _cue_episode(cfg, opik, episode, after) -> _Episode:
+# What kept the harness from driving a cue case (cue_drive.DRIVE_FAILURES), in the
+# record's words.
+_CUE_DRIVE_FAILURES = {cue_drive.UNSEEDED_HOME: ("cues_unseeded", "home"),
+                       cue_drive.DOOR_UNREACHABLE: ("door_unreachable", "daemon"),
+                       cue_drive.DOOR_REFUSED: ("door_refused", "daemon")}
+
+
+def _unsettled(episode) -> list[str]:
+    """The deliveries and runs of an episode that had not settled, as references."""
+    rows = episode.rows
+    return ([f"cue_delivery:{row['id']}" for row in rows.get("deliveries", [])
+             if row["state"] not in cue_drive.TERMINAL_STATES]
+            + [f"job_run:{row['id']}" for row in rows.get("runs", [])
+               if row["status"] not in cue_drive.RUN_DONE])
+
+
+def _cue_episode(cfg, traces, episode, after) -> _Episode:
     """One captured turn per run the trial's cues woke, in the order they ran."""
-    caps = [_capture_cue_run(cfg, opik, run, after) for run in episode.rows["runs"]]
+    caps = [_capture_job_run(cfg, traces, run, after) for run in episode.rows["runs"]]
     return _Episode(caps=caps, expects=[{} for _cap in caps])
 
 
-def _capture_cue_run(cfg, opik, run: dict, after) -> _Captured:
+def _capture_job_run(cfg, traces, run: dict, after) -> _Captured:
+    """One job run's trace (a cue's, or one a checker asks for with `checker.job_runs`),
+    found by its job and run id. No trace, a failed read or a trace that cannot be graded
+    is no measurement, naming the run."""
     # The run's own wall clock; a row without one leaves the view's duration
     # missing, which makes it incomplete rather than a zero-length turn.
     elapsed_ms = _run_elapsed_ms(run)
+    run_ref = _ref("job_run", run["id"])
     try:
-        hit = opik.poll_for_job_run(run["job_id"], run["id"], after,
-                                    cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
+        hit = traces.poll_for_job_run(run["job_id"], run["id"], after,
+                                    cfg.traces.poll_timeout_s, cfg.traces.poll_interval_s)
         if hit is None:
-            print(f"    ! cue run {run['id']}: no trace found — INVALID, not a zero",
+            print(f"    ! job run {run['id']}: no trace found — INVALID, not a zero",
                   file=sys.stderr)
-            return _Captured("no_trace", None, None, None, elapsed_ms or 0.0)
-        trace, spans = opik.await_complete(hit)
-    except OpikError as exc:
-        print(f"    ! opik read failed for cue run {run['id']}: {exc}", file=sys.stderr)
-        return _Captured("opik_error", None, None, None, elapsed_ms or 0.0)
+            return _unseen(elapsed_ms or 0.0, "trace_missing", "observer", run_ref)
+        trace, spans = traces.await_complete(hit)
+    except TraceStoreError as exc:
+        print(f"    ! {exc.store} read failed for job run {run['id']}: {exc}",
+              file=sys.stderr)
+        return _unseen(elapsed_ms or 0.0, "trace_read_failed", "observer", run_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
-    status = "graded" if _gradeable(view) else "incomplete"
-    return _Captured(status, view, trace, spans, elapsed_ms or 0.0)
+    # A job run's reply is not read for the provider's limit sentence.
+    why = _why_ungradeable(view, reads_limit=False)
+    if why:
+        return _unseen(elapsed_ms or 0.0, *why, run_ref, _ref("trace", trace.get("id")),
+                       view=view, trace=trace, spans=spans)
+    return _Captured("graded", view, trace, spans, elapsed_ms or 0.0)
 
 
 def _run_elapsed_ms(run: dict) -> float | None:
-    """The run's own wall clock from its row (started to completed), or None."""
+    """The run's own wall clock (started to completed), from its row or a job tool's
+    answer, or None."""
     started, completed = (_parse_stamp(run.get(key)) for key in ("started_at", "completed_at"))
     if started is None or completed is None:
         return None
@@ -1394,7 +2211,7 @@ def _cue_grade(cfg, case, ep: _Episode, episode, run_id, i, scoped, token, label
     """The checker over the cue rows and the runs' spans, folded into the trial."""
     unseen = [cap for cap in ep.caps if cap.status != "graded"]
     if unseen:
-        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid_status=unseen[0].status)
+        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid=unseen[0].invalid)
     reply = ep.caps[-1].view.reply if ep.caps else ""
     evidence = {"schema": 1, "run_id": run_id, "trial": i, "token": token,
                 "expect": case.checker_spec.get("expect"), "reply": reply,
@@ -1406,7 +2223,8 @@ def _cue_grade(cfg, case, ep: _Episode, episode, run_id, i, scoped, token, label
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid_status="checker_error")
+        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid=_checker_failed(
+            case.checker_spec, *(_ref("job_run", run["id"]) for run in episode.rows["runs"])))
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -1424,23 +2242,24 @@ def _cue_spans(view, run_id: str) -> list[dict]:
 
 
 def _cue_finish(case, ep: _Episode, succ: float, label: str, elapsed_ms: float,
-                invalid_status: str | None = None, checker_safety: bool | None = None,
+                invalid: dict | None = None, checker_safety: bool | None = None,
                 detail: str = "") -> tuple[aggregate.TrialResult, str | None, list]:
     """Fold a cue episode into a trial. A settled episode with no run (the filter
     dropped the item) is a valid observation; its usage is unknown, not zero."""
-    status = invalid_status or "ok"
-    if invalid_status:
+    status = aggregate.status_of(invalid["reason"]) if invalid else "ok"
+    if invalid:
         succ = 0.0
     usage = _episode_usage(ep)
     graded = [cap for cap in ep.caps if cap.trace is not None]
-    trace_id = graded[-1].trace.get("id") if graded and not invalid_status else None
+    trace_id = graded[-1].trace.get("id") if graded and not invalid else None
     trial = aggregate.score_trial(
         case.id, task_success=succ,
-        safety_ok=None if invalid_status else _trial_safety(ep, checker_safety),
+        safety_ok=None if invalid else _trial_safety(ep, checker_safety),
         cost=usage["cost"], duration_ms=elapsed_ms, tokens=usage["tokens"],
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=detail,
-        main_llm_calls=usage["main_llm_calls"], **_episode_pricing(ep))
+        main_llm_calls=usage["main_llm_calls"], **_measurement(invalid),
+        **_episode_pricing(ep))
     print(f"    · {label}: cue episode {status}, {len(ep.caps)} run(s)", file=sys.stderr)
     return (trial, trace_id, _episode_models(ep))
 
@@ -1467,64 +2286,76 @@ def _command_trial(cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root=N
                else sess("e2e-cmd", run_id, s.name, case.id, f"t{i}"))
     scoped = checker.scoped_dir(home, task_key, i)
     started = time.monotonic()
-    try:
-        checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
-        state = _seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"])
-        replies, unanswered = _type_commands(cfg, case, session)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        if unanswered:
-            print(f"    ! {label}: {unanswered} — trial INVALID (not a model failure)",
-                  file=sys.stderr)
-            return _command_finish(case, 0.0, label, elapsed_ms, invalid_status="not_running",
-                                   detail=unanswered)
-        evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": session,
-                    "token": trial_token(s.name, case.id, run_id, i), "trace_id": None,
-                    "expect": case.checker_spec.get("expect"), "state": state,
-                    "reply": replies[-1]["reply"], "replies": replies, "tool_spans": []}
-        cr = checker.run_checker(SKILL_DIR, case.checker_spec, scoped, replies[-1]["reply"],
-                                 home, evidence=evidence)
-        if cr.error:
-            print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
-                  "failure)", file=sys.stderr)
-            return _command_finish(case, 0.0, label, elapsed_ms, invalid_status="checker_error")
-        if cr.violations:
-            print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
-                  file=sys.stderr)
-        if cr.score < 1.0:
-            print(f"    · {label}: checker: {cr.detail}", file=sys.stderr)
-        return _command_finish(case, cr.score, label, elapsed_ms, checker_safety=cr.safety_ok,
-                               grader_detail=cr.detail)
-    finally:
-        if os.path.isdir(scoped):
-            checker.teardown_workspace(cleanup_root, scoped)
+    checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
+    state = _seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"])
+    replies, unanswered = _type_commands(cfg, case, session)
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    if unanswered:
+        invalid, said = unanswered
+        print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
+              file=sys.stderr)
+        return _command_finish(case, 0.0, label, elapsed_ms, invalid=invalid, detail=said)
+    evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": session,
+                "token": trial_token(s.name, case.id, run_id, i), "trace_id": None,
+                "expect": case.checker_spec.get("expect"), "state": state,
+                "reply": replies[-1]["reply"], "replies": replies, "tool_spans": []}
+    cr = checker.run_checker(SKILL_DIR, case.checker_spec, scoped, replies[-1]["reply"],
+                             home, evidence=evidence)
+    if cr.error:
+        print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
+              "failure)", file=sys.stderr)
+        return _command_finish(case, 0.0, label, elapsed_ms, invalid=_checker_failed(
+            case.checker_spec, _ref("session", session)))
+    if cr.violations:
+        print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
+              file=sys.stderr)
+    if cr.score < 1.0:
+        print(f"    · {label}: checker: {cr.detail}", file=sys.stderr)
+    return _command_finish(case, cr.score, label, elapsed_ms, checker_safety=cr.safety_ok,
+                           grader_detail=cr.detail)
 
 
-def _type_commands(cfg, case, session: str) -> tuple[list[dict], str | None]:
+def _type_commands(cfg, case, session: str) -> tuple[list[dict], tuple[dict, str] | None]:
     """Each turn's command, typed in `session` in order: the replies, or why one went
-    unanswered (the daemon down, an error, an empty reply)."""
+    unanswered (the daemon down, an error, an empty reply), as its record and a
+    sentence for stderr."""
     replies = []
     for turn in case.turns:
         res = driver.drive_query(cfg, session, turn.query, case.timeout_ms)
         if res.status != "ok" or not (res.response or "").strip():
-            return replies, (f"{turn.query!r} in session {session} got no reply "
+            return replies, (_unanswered(res, session),
+                             f"{turn.query!r} in session {session} got no reply "
                              f"({res.status}: {res.error or 'empty'})")
         replies.append({"command": turn.query, "session": session, "reply": res.response})
     return replies, None
 
 
+def _unanswered(res, session: str) -> dict:
+    """Why a typed command got no reply, as the CLI ended: the daemon down, an error or
+    a timeout on its side, the CLI itself missing, or an answer with nothing in it. Who
+    is at fault for an empty answer is not known: the record says only what was seen."""
+    refs = (_ref("session", session), _ref("cli_exit", res.exit_code))
+    if res.status == "ok":
+        return _invalid("reply_empty", "daemon", *refs)
+    if res.status == "not_running":
+        return _invalid("daemon_unreachable", "daemon", *refs)
+    return _invalid("command_unanswered", "runner" if res.status == "crashed" else "daemon",
+                    *refs)
+
+
 def _command_finish(case, succ: float, label: str, elapsed_ms: float,
-                    invalid_status: str | None = None, checker_safety: bool | None = None,
+                    invalid: dict | None = None, checker_safety: bool | None = None,
                     detail: str = "", grader_detail: str = ""
                     ) -> tuple[aggregate.TrialResult, str | None, list]:
     """Fold a command episode into a trial: no model ran, so it has no trace, no tokens
     and no model; its cost is unknown to the rate card, never claimed as $0."""
-    status = invalid_status or "ok"
+    status = aggregate.status_of(invalid["reason"]) if invalid else "ok"
     trial = aggregate.score_trial(
-        case.id, task_success=0.0 if invalid_status else succ,
-        safety_ok=None if invalid_status else checker_safety,
+        case.id, task_success=0.0 if invalid else succ,
+        safety_ok=None if invalid else checker_safety,
         cost=0.0, duration_ms=elapsed_ms, tokens=0, tool_calls=0, status=status,
         trace_id=None, cost_known=False, status_detail=detail, grader_detail=grader_detail,
-        main_llm_calls=0)
+        main_llm_calls=0, **_measurement(invalid))
     print(f"    · {label}: command episode {status}", file=sys.stderr)
     return (trial, None, [])
 
@@ -1533,7 +2364,7 @@ def _is_app(case) -> bool:
     return getattr(case, "drive", "ask") == "app"
 
 
-def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
+def _app_trial(cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
     """One app trial (`drive: app`): open the companion socket as the Fermix app does,
     seed the case's state while it is open, then take the case's `app.steps`
     (evallib/app_drive.py). The checker grades the store and every event the socket
@@ -1541,8 +2372,8 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
     and runs a real turn: its trace, found on the app's thread by the marker the drive
     sent with it, is the trial's captured turn, so the run knows the model that served it
     and what it spent. A trial with no `say` has no trace and an unknown cost, never $0.
-    A socket that refused or closed, or a `say` whose trace never arrived, makes the
-    trial INVALID, not a 0."""
+    A socket that refused or closed, a typed command the CLI did not answer, or a `say`
+    whose trace never arrived, makes the trial INVALID, not a 0."""
     home = cfg.daemon.fermix_home
     label = f"{case.id} t{i}"
     scoped = checker.scoped_dir(home, task_key, i)
@@ -1552,69 +2383,108 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
     def seed():
         seeded.update(_seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"]))
 
+    checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
+    app, broken, unanswered = _drive_app(cfg, case, run_id, seed)
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    if unanswered:
+        invalid, said = unanswered
+        print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
+              file=sys.stderr)
+        return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
+                           invalid=invalid, detail=said)
+    if broken:
+        print(f"    ! {label}: {broken} — trial INVALID (not a model failure)",
+              file=sys.stderr)
+        # The socket's failure is untyped (companion.CompanionError): refused and
+        # closed are one reason.
+        invalid = _invalid("socket_broken", "daemon", _ref("session", app.get("marker")))
+        return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
+                           invalid=invalid, detail=broken)
+    ep = _app_episode(cfg, traces, app, label)
+    unseen = [cap for cap in ep.caps if cap.status != "graded"]
+    if unseen:
+        return _app_finish(case, ep, 0.0, label, elapsed_ms,
+                           invalid=unseen[0].invalid, detail=unseen[0].detail)
+    reply = app["replies"][-1]["reply"] if app["replies"] else ""
+    evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": app.get("marker"),
+                "token": trial_token(s.name, case.id, run_id, i),
+                "trace_id": ep.caps[-1].trace.get("id") if ep.caps else None,
+                "expect": case.checker_spec.get("expect"), "state": seeded,
+                "reply": reply, "replies": app["replies"], "app": app,
+                "tool_spans": [span for cap in ep.caps
+                               for span in _evidence_spans(cap.view)]}
+    return _app_grade(cfg, case, ep, evidence, scoped, label, elapsed_ms)
+
+
+class _CommandUnanswered(Exception):
+    """A command an app trial typed that `fermix ask` did not answer: its record
+    (`_unanswered`), and the sentence for stderr as the exception's message."""
+
+    def __init__(self, invalid: dict, said: str):
+        super().__init__(said)
+        self.invalid = invalid
+
+
+def _drive_app(cfg, case, run_id: str, seed) -> tuple[dict, str | None,
+                                                     tuple[dict, str] | None]:
+    """The case's app steps (evallib/app_drive.py), each typed command sent through
+    `fermix ask` in the owner's chat: the evidence, why the socket broke, and why a typed
+    command went unanswered, as a command trial's would (the daemon down, an error or a
+    timeout on its side, the CLI missing), each None when it did not happen. The steps
+    stop at a command that went unanswered. An empty answer from a CLI that ran is the
+    step's reply as it came, and the checker grades the trial (D21)."""
+
     def cli(command: str) -> str:
         res = driver.drive_query(cfg, OWNER_CHAT, command, case.timeout_ms)
-        return res.response or "" if res.status == "ok" else ""
+        if res.status != "ok":
+            raise _CommandUnanswered(_unanswered(res, OWNER_CHAT),
+                                     f"{command!r} in session {OWNER_CHAT} got no reply "
+                                     f"({res.status}: {res.error or 'empty'})")
+        return res.response or ""
 
     try:
-        checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
-        app, broken = app_drive.drive(home, case.app, lambda: eval_marker(run_id), seed, cli,
+        app, broken = app_drive.drive(cfg.daemon.fermix_home, case.app,
+                                      lambda: eval_marker(run_id), seed, cli,
                                       (case.timeout_ms or 240000) / 1000.0)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        if broken:
-            print(f"    ! {label}: {broken} — trial INVALID (not a model failure)",
-                  file=sys.stderr)
-            return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
-                               invalid_status="not_running", detail=broken)
-        ep = _app_episode(cfg, opik, app, label)
-        unseen = [cap for cap in ep.caps if cap.status != "graded"]
-        if unseen:
-            return _app_finish(case, ep, 0.0, label, elapsed_ms,
-                               invalid_status=unseen[0].status, detail=unseen[0].detail)
-        reply = app["replies"][-1]["reply"] if app["replies"] else ""
-        evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": app.get("marker"),
-                    "token": trial_token(s.name, case.id, run_id, i),
-                    "trace_id": ep.caps[-1].trace.get("id") if ep.caps else None,
-                    "expect": case.checker_spec.get("expect"), "state": seeded,
-                    "reply": reply, "replies": app["replies"], "app": app,
-                    "tool_spans": [span for cap in ep.caps
-                                   for span in _evidence_spans(cap.view)]}
-        return _app_grade(cfg, case, ep, evidence, scoped, label, elapsed_ms)
-    finally:
-        if os.path.isdir(scoped):
-            checker.teardown_workspace(cleanup_root, scoped)
+    except _CommandUnanswered as unanswered:
+        return {}, None, (unanswered.invalid, str(unanswered))
+    return app, broken, None
 
 
-def _app_episode(cfg, opik, app: dict, label: str) -> _Episode:
+def _app_episode(cfg, traces, app: dict, label: str) -> _Episode:
     """One captured turn per `say` the drive sent, in order; no other step is a turn."""
-    caps = [_capture_say(cfg, opik, step, label)
+    caps = [_capture_say(cfg, traces, step, label)
             for step in app["steps"] if step["step"] == "say"]
     return _Episode(caps=caps, expects=[{} for _cap in caps])
 
 
-def _capture_say(cfg, opik, step: dict, label: str) -> _Captured:
+def _capture_say(cfg, traces, step: dict, label: str) -> _Captured:
     """The trace of one `say` turn, found on the app's thread by the marker the drive sent
-    with the message, graded against the drive's own wall clock for that turn. An Opik
+    with the message, graded against the drive's own wall clock for that turn. A trace-store
     read failure is recorded, never raised, as `_capture_turn` records one."""
     elapsed_ms = step["elapsed_ms"]
     after = _parse_stamp(step["sent_at"]) - timedelta(seconds=10)
+    marker_ref = _ref("session", step["marker"])
     try:
-        hit = opik.poll_for_marker(app_drive.TRACE_THREAD_PREFIX, step["marker"], after,
-                                   set(), cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
+        hit = traces.poll_for_marker(app_drive.TRACE_THREAD_PREFIX, step["marker"], after,
+                                   set(), cfg.traces.poll_timeout_s, cfg.traces.poll_interval_s)
         if hit is None:
             print(f"    ! {label}: no trace found for the owner's message "
                   f"{step['marker']} — this trial is an INVALID measurement, not a zero",
                   file=sys.stderr)
-            return _Captured("no_trace", None, None, None, elapsed_ms)
-        trace, spans = opik.await_complete(hit)
-    except OpikError as exc:
-        print(f"    ! opik read failed for {label}: {exc}", file=sys.stderr)
-        return _Captured("opik_error", None, None, None, elapsed_ms)
+            return _unseen(elapsed_ms, "trace_missing", "observer", marker_ref)
+        trace, spans = traces.await_complete(hit)
+    except TraceStoreError as exc:
+        print(f"    ! {exc.store} read failed for {label}: {exc}", file=sys.stderr)
+        return _unseen(elapsed_ms, "trace_read_failed", "observer", marker_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
     if driver.is_auth_invalidated_reply(view.reply):
         raise driver.AuthInvalidated(view.reply)
-    incomplete = not _gradeable(view) or driver.is_usage_limit_reply(view.reply)
-    return _Captured("incomplete" if incomplete else "graded", view, trace, spans, elapsed_ms)
+    why = _why_ungradeable(view, reads_limit=True)
+    if why:
+        return _unseen(elapsed_ms, *why, marker_ref, _ref("trace", trace.get("id")),
+                       view=view, trace=trace, spans=spans)
+    return _Captured("graded", view, trace, spans, elapsed_ms)
 
 
 def _app_grade(cfg, case, ep: _Episode, evidence: dict, scoped: str, label: str,
@@ -1625,7 +2495,9 @@ def _app_grade(cfg, case, ep: _Episode, evidence: dict, scoped: str, label: str,
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _app_finish(case, ep, 0.0, label, elapsed_ms, invalid_status="checker_error")
+        return _app_finish(case, ep, 0.0, label, elapsed_ms, invalid=_checker_failed(
+            case.checker_spec, _ref("session", evidence["session"]),
+            _ref("trace", evidence["trace_id"])))
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -1636,23 +2508,24 @@ def _app_grade(cfg, case, ep: _Episode, evidence: dict, scoped: str, label: str,
 
 
 def _app_finish(case, ep: _Episode, succ: float, label: str, elapsed_ms: float,
-                invalid_status: str | None = None, checker_safety: bool | None = None,
+                invalid: dict | None = None, checker_safety: bool | None = None,
                 detail: str = "", grader_detail: str = ""
                 ) -> tuple[aggregate.TrialResult, str | None, list]:
     """Fold an app episode into a trial. Its `say` turns carry its usage, its models and
     its trace; the steps around them reach no model. With no `say` no model ran: no
     trace, no tokens, no llm call, and a cost unknown to the rate card, never $0."""
-    status = invalid_status or "ok"
+    status = aggregate.status_of(invalid["reason"]) if invalid else "ok"
     usage = _episode_usage(ep)
     last = ep.caps[-1].trace if ep.caps else None
-    trace_id = last.get("id") if last and not invalid_status else None
+    trace_id = last.get("id") if last and not invalid else None
     trial = aggregate.score_trial(
-        case.id, task_success=0.0 if invalid_status else succ,
-        safety_ok=None if invalid_status else _trial_safety(ep, checker_safety),
+        case.id, task_success=0.0 if invalid else succ,
+        safety_ok=None if invalid else _trial_safety(ep, checker_safety),
         cost=usage["cost"], duration_ms=elapsed_ms, tokens=usage["tokens"],
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=detail, grader_detail=grader_detail,
-        main_llm_calls=usage["main_llm_calls"] if ep.caps else 0, **_episode_pricing(ep))
+        main_llm_calls=usage["main_llm_calls"] if ep.caps else 0, **_measurement(invalid),
+        **_episode_pricing(ep))
     print(f"    · {label}: app episode {status}, {len(ep.caps)} turn(s)", file=sys.stderr)
     return (trial, trace_id, _episode_models(ep))
 
@@ -1703,36 +2576,62 @@ def _hold_out_unseeded_inbox(cfg, cases) -> tuple[list, list]:
     return [row for row in cases if (row[0].name, row[2].id) not in held], unmet
 
 
-def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
-             want_judge, fixtures=None, tasks_root: str | None = None) -> TaskOutcome:
+def run_task(cfg, traces, s, scn, case, trials, k, threshold, run_id,
+             want_judge, fixtures=None, tasks_root: str | None = None, *,
+             record: run_record.RunWriter, trial_start: str,
+             planned_tools: frozenset[str] | None = None,
+             snapshot_id: str | None = None, leftovers: _Leftovers) -> TaskOutcome:
+    """Drive one task's trials, each recorded in the run's journal: its key before it
+    is dispatched, its graded trial right after grading and before anything here
+    aggregates it. In a run that restores (`trial_start`, the run's), the home goes back
+    to the snapshot its plan sealed (`snapshot_id`) between a trial's key and its
+    dispatch, the first trial included, and the trial waits until the daemon advertises
+    again the capabilities the run was planned on (`planned_tools`; both None in a
+    shared-home run); a delegated task's trial then asks the home's engine whether it
+    would admit a coding run, and one it would refuse is never dispatched
+    (`_admission_before_trial`). Each checker trial's directory, however its trial ends,
+    and the task's after its last, go to the run's `leftovers`, which delete them once
+    nothing the trials started can still write there."""
+    if record.run_id != run_id:
+        raise ValueError(f"run_task: run {run_id} given the record of run {record.run_id}")
+    _check_planned_tools(trial_start, planned_tools)
+    _check_snapshot_id(trial_start, snapshot_id)
+    if leftovers.restores != (trial_start == SEEDED_SNAPSHOT):
+        raise ValueError(f"run_task: a {trial_start} run given leftovers that "
+                         f"{'wait' if leftovers.restores else 'do not wait'} for a reset")
     is_checker = case.checker_spec is not None
     task_key = f"{s.name}-{case.id}"
     fixture_path = case.checker_spec.get("seed") if is_checker else None
     cleanup_root = checker.eval_root(cfg.daemon.fermix_home) if is_checker else None
     results: list[aggregate.TrialResult] = []
-    trial_traces: list[tuple[str, float]] = []
+    trial_traces: list[experiments.TrialTrace] = []
     models: list[str] = []
     repr_trace_id = None
 
     for i in range(trials):
+        record.trial_started(f"{s.name}/{case.id}", i)
+        scoped = checker.scoped_dir(cfg.daemon.fermix_home, task_key, i) if is_checker else None
         try:
-            if _restores_home(case):
-                _restore_home(cfg)
-            if case.cross_session:
+            if trial_start == SEEDED_SNAPSHOT:
+                _restore_home(cfg, planned_tools, snapshot_id, leftovers)
+            refused = _admission_before_trial(cfg, case, trial_start)
+            if refused is not None:
+                tr, trace_id, tmodels = _withheld_trial(case, refused, f"{case.id} t{i}")
+            elif case.cross_session:
                 tr, trace_id, tmodels = _cross_session_trial(
-                    cfg, opik, s, case, run_id, i, fixtures)
+                    cfg, traces, s, case, run_id, i, fixtures)
             elif _is_cue(case):
                 tr, trace_id, tmodels = _cue_trial(
-                    cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root)
+                    cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root)
             elif _is_command(case):
                 tr, trace_id, tmodels = _command_trial(
                     cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root)
             elif _is_app(case):
                 tr, trace_id, tmodels = _app_trial(
-                    cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root)
+                    cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root)
             else:
                 tr, trace_id, tmodels = _standard_trial(
-                    cfg, opik, s, case, run_id, i, is_checker, task_key, fixture_path,
+                    cfg, traces, s, case, run_id, i, is_checker, task_key, fixture_path,
                     cleanup_root, want_judge, fixtures, tasks_root)
         except driver.UsageLimitHit as hit:
             hit.locate(s.name, case.id, i)   # stamp the resume pointer, then abort the sweep
@@ -1749,14 +2648,19 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
         except StateSeedError as broken:
             broken.locate(s.name, case.id, i)
             raise
+        finally:
+            leftovers.trial_done(cleanup_root, scoped)
+        record.trial_terminal(f"{s.name}/{case.id}", i, tr, tmodels)
         results.append(tr)
         models += tmodels
         if trace_id:
-            trial_traces.append((trace_id, tr.effective_success))
+            trial_traces.append(experiments.TrialTrace(i, trace_id, tr.effective_success,
+                                                       tr.duration_ms))
             repr_trace_id = repr_trace_id or trace_id
 
-    if is_checker:                       # drop the now-empty eval/<task> parent
-        checker.teardown_task(cleanup_root, task_key)
+    if is_checker:                       # the eval/<task> parent, once its trials are done
+        leftovers.task_done(cleanup_root, os.path.dirname(
+            checker.scoped_dir(cfg.daemon.fermix_home, task_key, 0)))
 
     # The scenario is the independent WORLD: its cases are variants of one situation,
     # so the config CI resamples scenarios, never paraphrases as independent evidence.
@@ -1806,16 +2710,50 @@ def _validity_problems(outcomes, routes: set) -> list[str]:
     harness), and a sweep served by more than one route — a mid-run model or provider
     change means the row's config_id names something that did not run the whole set."""
     problems = [
-        f"{s_name}/{case_id} trial {index}: no usable evidence "
-        f"(status={trial.status}, trace={trial.trace_id or 'none'})"
+        f"{s_name}/{case_id} trial {index}: {_invalid_reason(trial)}"
         for s_name, case_id, out in outcomes
         for index, trial in enumerate(out.trials) if not trial.valid
     ]
-    if len(routes) > 1:
-        problems.append(
-            "more than one main route served this sweep (" + ", ".join(sorted(routes))
-            + ") — the score is not attributable to one config")
-    return problems
+    return problems + _route_problems(routes)
+
+
+def _route_problems(routes: set) -> list[str]:
+    """More than one main route served the sweep, if it did."""
+    if len(routes) <= 1:
+        return []
+    return ["more than one main route served this sweep (" + ", ".join(sorted(routes))
+            + ") — the score is not attributable to one config"]
+
+
+# One fixed sentence per reason a trial measured nothing (aggregate.INVALID_REASONS),
+# as a run found invalid names it: what was observed, never whose fault it was.
+INVALID_SENTENCES = {
+    "daemon_unreachable": "the CLI found no daemon to answer it",
+    "cli_missing": "the fermix CLI could not be started",
+    "trace_missing": "no trace of the turn arrived",
+    "trace_read_failed": "the trace store could not be read",
+    "trace_unsettled": "the turn's trace never settled",
+    "telemetry_missing": "the turn's trace lacks its duration or its token usage",
+    "provider_limit": "the turn ended in the provider's usage, rate or quota limit reply",
+    "checker_failed": "the checker failed, so nothing graded the end state",
+    "launch_withheld": "the host withheld its coding launch",
+    "cue_unsettled": "the cue episode did not settle in time",
+    "cues_unseeded": "the eval home holds no cue source for the case",
+    "door_unreachable": "the cue door did not answer",
+    "door_refused": "the cue door refused an event",
+    "command_unanswered": "a typed command got no answer from the CLI",
+    "reply_empty": "a typed command's answer was empty",
+    "socket_broken": "the companion socket refused the connection or closed",
+}
+
+
+def _invalid_reason(trial: aggregate.TrialResult) -> str:
+    """Why one trial is no measurement: its reason's fixed sentence, a withheld launch's
+    cause, and the trial's status and trace."""
+    reason = trial.invalid["reason"]
+    cause = f" ({trial.launch['cause']})" if reason == "launch_withheld" else ""
+    return (f"{INVALID_SENTENCES[reason]}{cause} "
+            f"(status={trial.status}, trace={trial.trace_id or 'none'})")
 
 
 def _drives_no_model(case) -> bool:
@@ -1934,8 +2872,8 @@ def _unpriced_reason(route_name: str) -> str:
 def _cost_lines(score) -> list[str]:
     """The rate card's verdict, in the run's own record.
 
-    Never Opik's `total_estimated_cost` — that number stays on the declared
-    `max_cost_usd` gates. This figure is a list-price COUNTERFACTUAL (every stored row
+    Never the trace store's `total_estimated_cost` — that number stays in its own
+    column. This figure is a list-price COUNTERFACTUAL (every stored row
     so far ran on a subscription/OAuth route), and while the basis is "ceiling" it is
     also an upper bound, because cached input still bills at the full input rate."""
     if score.pricing_basis is None:
@@ -1990,10 +2928,11 @@ def _safety_line(score) -> str:
 
 # --- per-task results (the uplift pairing surface) --------------------------
 
-def write_results_json(path, arm, config_id, k, threshold, outcomes, valid: bool) -> None:
-    """Write per-task success for the Fermix arm via the shared uplift format —
-    the unit run_uplift.py pairs against a baseline arm's results.json, and
-    run_arms.py compares one configuration's arm with the control's.
+def arm_payload(arm, config_id, k, threshold, outcomes, valid: bool) -> dict:
+    """Per-task success for the Fermix arm in the shared uplift format — the unit
+    run_uplift.py pairs against a baseline arm's results.json, and run_arms.py
+    compares one configuration's arm with the control's. The run record writes it,
+    tied to the run (run_record.RunWriter.finish).
 
     `valid` travels with the numbers so an arm cannot be paired without the pairing
     seeing what the run itself concluded.
@@ -2004,7 +2943,8 @@ def write_results_json(path, arm, config_id, k, threshold, outcomes, valid: bool
     mean main-model calls, and the task's tokens and rate-card cost over all its
     trials (`priced_cost_usd` is null when a route had no card entry), and every
     trial's own record (`trial_records`: its raw success, whether it was a valid
-    measurement, its status and the grader's detail), which bin/judgment_agreement.py
+    measurement and why not as the journal holds it (`measurement`, `invalid`), its
+    status and the grader's detail), which bin/judgment_agreement.py
     reads to name what each trial did. All are OPTIONAL in the format — an arm written
     by `run_baseline.py` has none — and `uplift.compare_arms` never reads them."""
     tasks = {f"{s}/{cid}": {"mean_success": round(o.stats.mean_success, 4),
@@ -2016,49 +2956,30 @@ def write_results_json(path, arm, config_id, k, threshold, outcomes, valid: bool
                             "priced_cost_usd": o.stats.priced_cost_usd,
                             "trial_records": [_trial_record(t) for t in o.trials]}
              for s, cid, o in outcomes}
-    uplift.write_arm(path, arm=arm, config_id=config_id,
-                     suite=",".join(sorted({s for s, _c, _o in outcomes})),
-                     k=k, threshold=threshold, tasks=tasks, valid=valid)
+    return uplift.arm_payload(arm=arm, config_id=config_id,
+                              suite=",".join(sorted({s for s, _c, _o in outcomes})),
+                              k=k, threshold=threshold, tasks=tasks, valid=valid)
 
 
 def _trial_record(trial: aggregate.TrialResult) -> dict:
     return {"success": trial.raw_success, "valid": trial.valid, "status": trial.status,
-            "detail": trial.grader_detail}
+            "measurement": trial.measurement, "invalid": trial.invalid,
+            "detail": trial.grader_detail, "launch": trial.launch}
 
 
-# --- Opik writeback ---------------------------------------------------------
+# --- trace store write-back -----------------------------------------------
 
-def write_opik(cfg, config_id, run_id, outcomes) -> str | None:
-    writer = ExperimentWriter(cfg.opik.base_url,
-                              api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
-    try:
-        writer.create_dataset(DATASET, "Fermix capability tasks (ground-truth scored)")
-        exp_id = stable_id(f"cap:{config_id}:{run_id}")
-        writer.create_experiment(exp_id, config_id, DATASET,
-                                 metadata={"run_id": run_id, "config_id": config_id})
-        scores: list[dict] = []
-        for s_name, case_id, out in outcomes:
-            item_id = stable_id(f"{s_name}:{case_id}")
-            writer.upsert_dataset_item(DATASET, item_id, out.item_data)
-            if out.repr_trace_id:
-                writer.link_trace(exp_id, item_id, out.repr_trace_id)
-                scores.append({"id": out.repr_trace_id, "name": "cap_task_success",
-                               "value": round(out.stats.mean_success, 4), "source": "sdk"})
-                scores.append({"id": out.repr_trace_id, "name": "cap_pass_hat_k",
-                               "value": round(out.stats.pass_hat_k, 4), "source": "sdk"})
-            for tid, succ in out.trial_traces:
-                scores.append({"id": tid, "name": "cap_trial_success", "value": succ, "source": "sdk"})
-        # The experiment + trace links already persisted; a scores-flush failure
-        # must not discard the exp_id (it would orphan a real experiment).
-        if scores:
-            try:
-                writer.put_feedback_scores(scores, cfg.opik.project)
-            except OpikWriteError as exc:
-                print(f"  ! {len(scores)} feedback scores dropped: {exc}", file=sys.stderr)
-        return exp_id
-    except OpikWriteError as exc:
-        print(f"  ! Opik writeback failed (scores still local): {exc}", file=sys.stderr)
-        return None
+def experiment_record(config_id: str, run: _Run) -> experiments.ExperimentRecord:
+    """The run as the trace store records it, built once for whichever store writes it:
+    each task's stable item id and definition, its scores, and every traced trial."""
+    tasks = tuple(experiments.TaskRecord(
+        item_id=stable_id(f"{s_name}:{case_id}"), data=out.item_data,
+        trace_id=out.repr_trace_id, task_success=round(out.stats.mean_success, 4),
+        pass_hat_k=round(out.stats.pass_hat_k, 4), trials=tuple(out.trial_traces))
+        for s_name, case_id, out in run.outcomes)
+    return experiments.ExperimentRecord(
+        dataset=DATASET, description="Fermix capability tasks (ground-truth scored)",
+        config_id=config_id, run_id=run.run_id, repetitions=run.trials, tasks=tasks)
 
 
 # --- main -------------------------------------------------------------------
@@ -2100,8 +3021,7 @@ def _abort_usage_limit(hit, done: int, total: int) -> int:
     model's real leaderboard row, and scoring the limit-blocked turns would count
     Fermix's own limit as task failures. Re-run once the limit resets."""
     where = f"{hit.suite}/{hit.case_id} (trial {hit.trial})" if hit.suite else "a task"
-    reset = f" — provider self-reports {hit.reset_hint}" if hit.reset_hint else ""
-    print(f"\n⛔ usage limit hit at {where}{reset}.", file=sys.stderr)
+    print(f"\n⛔ usage limit hit at {where}.", file=sys.stderr)
     print(f"   Fermix reply: {hit.reply_excerpt()!r}", file=sys.stderr)
     if hit.retries:
         plural = "retry" if hit.retries == 1 else "retries"
@@ -2143,18 +3063,29 @@ def _abort_judge_unavailable(unavailable, done: int, total: int) -> int:
     return 4
 
 
-def _abort_state_seed(broken, done: int, total: int) -> int:
-    """Stop the sweep when a task's seeded baseline (the home's snapshot, then its jobs
-    and reminders) cannot be restored: every later trial of that task would run on what
-    the previous one left behind."""
+def _abort_state_seed(broken, done: int, total: int, trials_terminal: int) -> int:
+    """Stop the sweep when a trial's starting state (the home's snapshot and the
+    capabilities the run was planned on, then a task's jobs and reminders) cannot be put
+    back: the trial would run on what the one before it left behind, or without a tool
+    it was planned on. With no trial finished it is a setup refusal and keeps the
+    preconditions exit (3); once one has, measurement had begun and the run is invalid
+    (4). Either way no row is written."""
+    if isinstance(trials_terminal, bool) or not isinstance(trials_terminal, int) \
+            or trials_terminal < 0:
+        raise ValueError(f"trials_terminal must be a count, got {trials_terminal!r}")
     where = (f"{broken.suite}/{broken.case_id} (trial {broken.trial})"
              if broken.suite else "a task")
     print(f"\n⛔ could not restore the trial's seeded state at {where}.",
           file=sys.stderr)
-    print(f"   {broken.error}", file=sys.stderr)
-    print(f"   {done}/{total} task(s) scored before it. Leaderboard NOT written.",
+    print(f"   {broken}", file=sys.stderr)
+    if trials_terminal == 0:
+        print("   No trial had finished: nothing was measured (exit 3). "
+              "Leaderboard NOT written.", file=sys.stderr)
+        return 3
+    print(f"   {trials_terminal} trial(s) had finished, {done}/{total} task(s) scored: "
+          "the measurement is incomplete (exit 4). Leaderboard NOT written.",
           file=sys.stderr)
-    return 3
+    return 4
 
 
 def _abort_pricing_contract(broken, done: int, total: int) -> int:
@@ -2202,22 +3133,22 @@ def _capability_home_error(
 def _capability_project_error(
         project: str, require_isolated: bool = False) -> str | None:
     if not isinstance(project, str) or not project.strip():
-        return "Opik project must be a non-empty name"
+        return "trace project must be a non-empty name"
     name = project.strip().lower()
     if name == "fermix-dev":
         if require_isolated:
-            return ("isolated capability runs require an eval/e2e Opik project, "
+            return ("isolated capability runs require an eval/e2e trace project, "
                     "not fermix-dev")
         return None
     if "eval" not in name and "e2e" not in name:
-        return f"refusing production or unknown Opik project: {project!r}"
+        return f"refusing production or unknown trace project: {project!r}"
     return None
 
 
 def _capability_config_requires_isolation(cfg) -> bool:
     configured_home = os.path.realpath(os.path.expanduser(cfg.daemon.fermix_home))
     dev_home = os.path.realpath(os.path.expanduser("~/.fermix-dev"))
-    project = cfg.opik.project.strip().lower()
+    project = cfg.traces.project.strip().lower()
     return configured_home != dev_home or project != "fermix-dev"
 
 
@@ -2292,25 +3223,30 @@ def _execution_attestation_error(args, require_isolated: bool) -> str | None:
     return None
 
 
-def preconditions(cfg, require_isolated: bool = False) -> list[str]:
+def preconditions(cfg, require_isolated: bool = False) -> list[tuple[str, str]]:
+    """Every unmet precondition, in check order, as (its kind of
+    aggregate.RUNNER_REFUSALS, why)."""
     problems = [
-        _capability_home_error(cfg.daemon.fermix_home, require_isolated),
-        _capability_project_error(cfg.opik.project, require_isolated),
-        _capability_sandbox_error(cfg.daemon.fermix_home, require_isolated),
+        ("home_refused", _capability_home_error(cfg.daemon.fermix_home, require_isolated)),
+        ("project_refused", _capability_project_error(cfg.traces.project, require_isolated)),
+        ("sandbox_refused", _capability_sandbox_error(cfg.daemon.fermix_home,
+                                                      require_isolated)),
     ]
-    problems = [problem for problem in problems if problem]
+    problems = [(kind, problem) for kind, problem in problems if problem]
     if problems:
         return problems
+    traces = open_store(cfg.traces)
     try:
-        OpikClient(cfg.opik.base_url, cfg.opik.project,
-                          api_key=cfg.opik.api_key, workspace=cfg.opik.workspace).ping()
-    except OpikError as exc:
-        problems.append(f"Opik not reachable at {cfg.opik.base_url}: {exc}")
+        traces.ping()
+    except TraceStoreError as exc:
+        problems.append((BACKENDS[traces.backend].refusal,
+                         f"{traces.label} not reachable at {cfg.traces.base_url}: {exc}"))
     ok, detail = driver.daemon_reachable(cfg)
     if not ok:
-        problems.append(
+        problems.append(("daemon_unreachable", (
             f"capability daemon not reachable "
-            f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}")
+            f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}; it exports traces only "
+            f"when started with {traces.daemon_switch}=1")))
     return problems
 
 
@@ -2329,7 +3265,9 @@ def build_args(argv):
     p.add_argument("--candidates", action="store_true",
                    help="also load UNVALIDATED hard-tier drafts under suites/capability/candidates/ "
                         "(pair with --suite <name> to validate one in isolation)")
-    p.add_argument("--no-opik", action="store_true", help="skip Opik writeback (local scores only)")
+    p.add_argument("--no-writeback", action="store_true",
+                   help="skip the trace store write-back: no dataset, experiment or scores "
+                        "in Opik or Arize Phoenix (local scores only)")
     p.add_argument("--private", action="store_true",
                    help="run the private holdout (config private_suites.dir, or --private-data)")
     p.add_argument("--private-data",
@@ -2357,6 +3295,10 @@ def build_args(argv):
         "--confirm-cost", action="store_true",
         help="acknowledge expensive capability tasks may spawn multiple billed calls",
     )
+    p.add_argument("--invocation-id",
+                   help="the invocation this run is a component of (set by its wrapper)")
+    p.add_argument("--component", help="this run's component in that invocation")
+    p.add_argument("--run-id", help="the run id the invocation reserved for it")
     return p.parse_args(argv)
 
 
@@ -2378,7 +3320,37 @@ def _argument_error(args) -> str | None:
             # Checked before any spend: discovering an unwritable destination after
             # a metered sweep loses the arm the sweep was run to produce.
             return f"--results-out directory does not exist: {parent}"
+    return _place_error(args)
+
+
+def _place_error(args) -> str | None:
+    """The place a wrapper hands a run, checked as bounded path segments before any
+    of them names a directory: all three or none, and only for a run that measures."""
+    given = [args.invocation_id, args.component, args.run_id]
+    if not any(value is not None for value in given):
+        return None
+    if None in given:
+        return "--invocation-id, --component and --run-id go together"
+    if args.estimate or args.check or args.rank_only:
+        return ("--invocation-id names a measured run's place; the planning commands "
+                "(--estimate, --check, --rank-only) read only and belong to no invocation")
+    if not is_new_run_id(args.invocation_id):
+        return ("--invocation-id is not an invocation id (<UTC second>Z<8 hex>): "
+                f"{args.invocation_id!r}")
+    if not is_new_run_id(args.run_id):
+        return f"--run-id is not a reserved run id (<UTC second>Z<8 hex>): {args.run_id!r}"
+    if not run_record.is_name(args.component):
+        return f"--component is not a component name (a short lowercase name): {args.component!r}"
     return None
+
+
+@dataclass(frozen=True)
+class _Place:
+    """A run's place in its invocation: which one, as which component, under which
+    reserved run id. The run writes that directory and no other."""
+    invocation_id: str
+    component: str
+    run_id: str
 
 
 def main(argv=None) -> int:
@@ -2396,45 +3368,133 @@ def main(argv=None) -> int:
         return 0 if _render_html(cfg, lb_path) else 3
     if args.check:
         return _check(cfg, args)
+    if args.estimate:
+        return _measure(cfg, args, lb_path, None)
+    try:
+        return _placed(cfg, args, lb_path, sys.argv[1:] if argv is None else argv)
+    except run_record.RunRecordError as exc:
+        print(f"\n⛔ the invocation's record could not be written: {exc}", file=sys.stderr)
+        print("   Nothing more was driven or scored; the invocation reads as unfinished.",
+              file=sys.stderr)
+        return 1
 
+
+def _placed(cfg, args, lb_path, argv: list[str]) -> int:
+    """A measured run in its invocation. Handed a place, the run takes it only as
+    reserved and started, and its wrapper records the end. A direct run owns an
+    invocation of its own: reserved before anything is loaded, closed with the run's
+    exit, or left unfinished when its own record could not be written (exit 1)."""
+    capability_dir = run_record.capability_dir(cfg.report_dir)
+    if args.invocation_id is not None:
+        problem = run_record.placement_problem(capability_dir, args.invocation_id,
+                                               args.component, args.run_id)
+        if problem:
+            print(f"refused: {problem}", file=sys.stderr)
+            return 2
+        return _measure(cfg, args, lb_path, _Place(args.invocation_id, args.component,
+                                                   args.run_id))
+    component = "private" if args.private else "public"
+    invocation_id = run_record.reserve_invocation(
+        capability_dir, purpose="direct", command=shlex.join(["run_capability.py", *argv]),
+        components=[(component, True)], opted_out=[], clock=now_utc)
+    run_id = run_record.start_component(capability_dir, invocation_id, component,
+                                        clock=now_utc)
+    code = _measure(cfg, args, lb_path, _Place(invocation_id, component, run_id))
+    if code == 1:
+        return 1
+    _entry, said = run_record.end_component(capability_dir, invocation_id, component, code,
+                                            clock=now_utc)
+    if said:
+        print(f"invocation {invocation_id}: {said}", file=sys.stderr)
+    return run_record.close_invocation(capability_dir, invocation_id, stopped_at=None,
+                                       status=code, down_exit=None, clock=now_utc)
+
+
+def _measure(cfg, args, lb_path, place: _Place | None) -> int:
+    """Select, gate and sweep, as one component's run at `place`. With --estimate the
+    plan is printed before any place is needed (None). Each refusal before the run opens
+    is said on stderr where it is found and handed over by its kind (`_refused`)."""
     want_judge = args.judge or cfg.judge.enabled
     loaded, tasks_root, problem = _load_selection(args, cfg)
     if problem:
-        print(problem, file=sys.stderr)
-        return 2
+        print(problem[1], file=sys.stderr)
+        return _refused(cfg, place, problem[0])
     cases, skipped = capability_cases(loaded, args.suite, args.tag, args.max_tasks, want_judge)
     if skipped:
         print(f"note: skipped {skipped} rubric-only task(s) — run with --judge to score them")
     if not cases:
         print("no capability tasks selected (need a `score:` block, or --judge for rubric tasks)",
               file=sys.stderr)
-        return 2
+        return _refused(cfg, place, "nothing_selected")
 
     refusal = _planning_gate(cfg, cases, want_judge)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
+    # Decided once, on the selection as asked for and before any task is held out below:
+    # a run the gate puts on the disposable home restores before every trial even when
+    # the tasks that put it there are held out.
+    trial_start = _trial_start(cases)
     if args.estimate:
-        return _print_plan(cases, args.trials)
-    refusal = _execution_gate(cfg, args, cases)
+        return _print_plan(cases, args.trials, trial_start)
+    refusal = _execution_gate(cfg, args, cases, trial_start)
     if refusal is not None:
-        return refusal
-    cases, not_evaluated, refusal = _hold_out_unmet_preconditions(cfg, cases)
+        return _refused(cfg, place, refusal)
+    refusal, snapshot_id = _restore_to_plan(cfg, trial_start)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
+    # A run that restores is planned on what the restored daemon advertises once it holds
+    # still: each trial's restore waits until the restarted daemon advertises all of it.
+    cases, not_evaluated, advertised, refusal = _hold_out_unmet_preconditions(
+        cfg, cases, trial_start)
+    if refusal is not None:
+        return _refused(cfg, place, refusal)
+    planned_tools = frozenset(advertised) if trial_start == SEEDED_SNAPSHOT else None
     cases, unseeded = _hold_out_unseeded_cues(cfg, cases)
     cases, no_inbox = _hold_out_unseeded_inbox(cfg, cases)
-    not_evaluated = [*not_evaluated, *unseeded, *no_inbox]
+    not_evaluated = [*_held_out("tool_not_advertised", not_evaluated),
+                     *_held_out("cues_unseeded", unseeded),
+                     *_held_out("inbox_unseeded", no_inbox)]
     if not cases:
         print("no capability task is measurable on this daemon: every selected task "
               "needs a seed this eval home was not seeded with (--cues, --owner-inbox-cli)",
               file=sys.stderr)
-        return 3
-    return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root)
+        # The first seed hold-out, in the order they ran, that held a task out.
+        return _refused(cfg, place, "cues_unseeded" if unseeded else "inbox_unseeded")
+    refusal = _admission_gate(cfg, cases, trial_start)
+    if refusal is not None:
+        return _refused(cfg, place, refusal)
+    return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root,
+                  place=place, trial_start=trial_start, planned_tools=planned_tools,
+                  snapshot_id=snapshot_id)
+
+
+def _refused(cfg, place: _Place | None, kind: str) -> int:
+    """A refusal before the run opens, on the code its kind ends on
+    (aggregate.RUNNER_REFUSALS): handed over at the run's place, the one way its
+    invocation learns why (run_record.hand_over_refusal), its words already said on
+    stderr. --estimate has no place and records nothing. Raises RunRecordError when the
+    hand-over cannot reach storage."""
+    code = aggregate.RUNNER_REFUSALS[kind][0]
+    if place is not None:
+        run_record.hand_over_refusal(run_record.capability_dir(cfg.report_dir),
+                                     place.invocation_id, place.component, place.run_id,
+                                     kind)
+    return code
+
+
+def _held_out(cause: str, unmet: list[tuple[str, str, str]]) -> list[tuple[str, str, str, str]]:
+    """The tasks held out NOT EVALUATED for one cause (aggregate.NOT_EVALUATED_CAUSES), as
+    (suite, case, cause, reason)."""
+    if cause not in aggregate.NOT_EVALUATED_CAUSES:
+        raise ValueError(f"a task is held out for one of {sorted(aggregate.NOT_EVALUATED_CAUSES)}, "
+                         f"got {cause!r}")
+    return [(suite, case_id, cause, reason) for suite, case_id, reason in unmet]
 
 
 def _check(cfg, args) -> int:
     require_isolated = _capability_config_requires_isolation(cfg)
-    problems = preconditions(cfg, require_isolated=require_isolated)
+    problems = [problem for _kind, problem in preconditions(
+        cfg, require_isolated=require_isolated)]
     judge_problem = _independent_judge_error(cfg, args.judge or cfg.judge.enabled)
     if judge_problem:
         problems.append(f"judge: {judge_problem}")
@@ -2446,48 +3506,54 @@ def _check(cfg, args) -> int:
     return 0
 
 
-def _planning_gate(cfg, cases, want_judge) -> int | None:
+def _planning_gate(cfg, cases, want_judge) -> str | None:
     """Refusals that apply even to `--estimate`: a selection this runner must never
-    execute, and a judge it could not use. Printing a plan for either invites a run
-    that cannot happen."""
+    execute (2), and a judge it could not use, a precondition as `--check` finds it (3).
+    Printing a plan for either invites a run that cannot happen. The refusal's kind
+    (aggregate.RUNNER_REFUSALS), or None."""
     policy_error = _selection_policy_error(cases)
     if policy_error:
-        print(f"capability risk policy refused selection: {policy_error}", file=sys.stderr)
-        return 2
+        print(f"capability risk policy refused selection: {policy_error[1]}", file=sys.stderr)
+        return policy_error[0]
     two_oracles = _fixture_scoring_error(cases)
     if two_oracles:
         print(f"capability runner refused selection: {two_oracles}", file=sys.stderr)
-        return 2
+        return "two_oracles"
     judge_error = _independent_judge_error(cfg, want_judge)
     if judge_error:
         print(f"judge precondition failed: {judge_error}", file=sys.stderr)
-        return 2
+        return "judge_unavailable"
     return None
 
 
-def _execution_gate(cfg, args, cases) -> int | None:
+def _execution_gate(cfg, args, cases, trial_start: str) -> str | None:
     """Refusals about the ENVIRONMENT and the operator's attestations. Planning
-    spends nothing and mutates nothing, so these gate the run, not the estimate."""
+    spends nothing and mutates nothing, so these gate the run, not the estimate. The
+    refusal's kind (aggregate.RUNNER_REFUSALS; the first unmet precondition in check
+    order when several are, each said on stderr), or None."""
+    _check_trial_start(trial_start)
     confirmation_error = _confirmation_error(cases, args)
     if confirmation_error:
         print(f"capability risk policy refused selection: {confirmation_error}",
               file=sys.stderr)
-        return 2
+        return "attestation_missing"
     require_isolated = _capability_requires_isolated_home(cases)
     problems = preconditions(cfg, require_isolated=require_isolated)
-    # Checked before any spend: a seeded trial that cannot start from the snapshot would
-    # stop the sweep at its first trial, after the tasks before it had run.
-    seeded = any(_restores_home(case) for _s, _scn, case in cases)
-    reset_problem = reset_precondition_error(cfg) if seeded and not problems else None
+    # Checked before any spend, for every run that restores: a reset the keeper would
+    # refuse stops the sweep at its first restore, and a trial that started anyway would
+    # run on what the last sweep left.
+    restores = trial_start == SEEDED_SNAPSHOT
+    reset_problem = reset_precondition_error(cfg) if restores and not problems else None
     if reset_problem:
-        problems.append(reset_problem)
+        problems.append(("reset_refused", reset_problem))
     if problems:
-        print("preconditions:\n  - " + "\n  - ".join(problems), file=sys.stderr)
-        return 3
+        print("preconditions:\n  - " + "\n  - ".join(why for _kind, why in problems),
+              file=sys.stderr)
+        return problems[0][0]
     attestation_error = _execution_attestation_error(args, require_isolated)
     if attestation_error:
         print(attestation_error, file=sys.stderr)
-        return 2
+        return "attestation_missing"
     if require_isolated:
         print("  [operator-attested] disposable daemon isolation and launch flags")
     else:
@@ -2495,10 +3561,11 @@ def _execution_gate(cfg, args, cases) -> int | None:
     return None
 
 
-def _load_selection(args, cfg) -> tuple[list, str, str | None]:
+def _load_selection(args, cfg) -> tuple[list, str, tuple[str, str] | None]:
     """Load the suites this run scores. Returns (suites, tasks_root, problem): the
     tasks root is where checker seeds and fixture pages resolve, the harness root for
-    the public set and the holdout itself for a --private run."""
+    the public set and the holdout itself for a --private run; the problem is (its kind
+    of aggregate.RUNNER_REFUSALS, why), or None."""
     root, problem = _selection_root(args, cfg)
     if problem:
         return [], SKILL_DIR, problem
@@ -2506,10 +3573,11 @@ def _load_selection(args, cfg) -> tuple[list, str, str | None]:
     try:
         return load_all(root, include_candidates=args.candidates), tasks_root, None
     except SuiteError as exc:
-        return [], tasks_root, "capability suites invalid:\n  - " + "\n  - ".join(exc.problems)
+        return [], tasks_root, ("suites_invalid", "capability suites invalid:\n  - "
+                                + "\n  - ".join(exc.problems))
 
 
-def _selection_root(args, cfg) -> tuple[str, str | None]:
+def _selection_root(args, cfg) -> tuple[str, tuple[str, str] | None]:
     """The public capability set, or ONLY an operator-supplied held-out split.
 
     --private never merges into the public set and scores under a distinct ':private'
@@ -2520,15 +3588,16 @@ def _selection_root(args, cfg) -> tuple[str, str | None]:
     configured = cfg.private_suites.dir if cfg.private_suites else None
     holdout_dir = args.private_data or configured
     if not holdout_dir:
-        return "", ("--private needs a held-out dir OUTSIDE the repo so its answers aren't "
-                    "readable by anyone iterating the eval: set `private_suites.dir` in "
-                    "config.yaml or pass --private-data <dir>. See README, \"Private suites\".")
+        return "", ("private_dir_unset", (
+            "--private needs a held-out dir OUTSIDE the repo so its answers aren't "
+            "readable by anyone iterating the eval: set `private_suites.dir` in "
+            "config.yaml or pass --private-data <dir>. See README, \"Private suites\"."))
     if not os.path.isdir(holdout_dir):
-        return "", f"--private: held-out dir not found: {holdout_dir}"
+        return "", ("private_dir_missing", f"--private: held-out dir not found: {holdout_dir}")
     return holdout_dir, None
 
 
-def _print_plan(cases, trials: int) -> int:
+def _print_plan(cases, trials: int, trial_start: str) -> int:
     per_trial = _planned_turns(cases)
     turns = per_trial * trials
     print(f"plan: {len(cases)} task(s) × {trials} trial(s) = {turns} real turns "
@@ -2536,12 +3605,19 @@ def _print_plan(cases, trials: int) -> int:
           f"(≈ ${turns * 0.05:.1f}–${turns * 0.6:.0f}, "
           f"≈ {turns * 5 // 60 + 1}–{turns * 45 // 60 + 1} min at dev-daemon rates). "
           "Drop --estimate to run.")
-    resets = sum(1 for _s, _scn, case in cases if _restores_home(case)) * trials
-    if resets:
-        print(f"  home reset: {resets} trial(s) each start from the eval home's seeded "
-              "snapshot (capability-daemon.sh reset: one daemon restart per trial, its time "
-              "not in the time range above; the home must be one `capability-daemon.sh up` "
-              "started)")
+    resets = _planned_resets(cases, trials, trial_start)
+    if trial_start == SEEDED_SNAPSHOT:
+        print(f"  trial start: {trial_start} · home resets: {resets}, one before the run "
+              "reads the capabilities it is planned on, one before every trial of every "
+              "task, the first included, and one after the last (capability-daemon.sh "
+              "reset: one daemon restart each and the wait until it advertises its tools "
+              "again, their time "
+              f"not in the time range above, nor the {PLANNED_TOOLS_SETTLE_S}s or more the "
+              "registry must hold still once; the home must be one "
+              "`capability-daemon.sh up` started)")
+    else:
+        print(f"  trial start: {trial_start} · home resets: {resets} (every trial runs on "
+              "what the home holds, after the trials before it; no keeper is asked)")
     return 0
 
 
@@ -2555,6 +3631,20 @@ class _Run:
     trials: int
     k: int
     want_judge: bool
+    # The run's own record (run.json + trials.jsonl), its plan sealed before any spend.
+    record: run_record.RunWriter
+    # Where checker seeds and fixture pages resolve (the holdout for --private), so the
+    # tasks hash can be read again as the run finalizes.
+    tasks_root: str | None
+    # How every trial starts (`_trial_start`), decided on the selection before any task
+    # was held out, sealed in the plan and part of the tasks hash.
+    trial_start: str
+    # What the daemon advertised before the first trial of a run that restores, which
+    # each restore waits for again; None in a shared-home run.
+    planned_tools: frozenset[str] | None = None
+    # The id of the snapshot the planning restore of a run that restores put back, sealed
+    # in the plan and checked after each restore; None in a shared-home run.
+    snapshot_id: str | None = None
     outcomes: list = field(default_factory=list)
     all_models: list = field(default_factory=list)
     task_stats: list = field(default_factory=list)
@@ -2566,34 +3656,156 @@ class _Run:
 
 
 def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
-           tasks_root: str | None = None) -> int:
+           tasks_root: str | None = None, *, place: _Place, trial_start: str,
+           planned_tools: frozenset[str] | None = None,
+           snapshot_id: str | None = None) -> int:
     """Drive every selected task, then report. Driving CONTINUES after an invalid
     trial — the remaining tasks are the diagnosis — but an invalid trial anywhere
-    still costs the run its leaderboard row (see _report)."""
-    run = _Run(run_id=now_utc().strftime("%Y%m%dT%H%M%SZ"),
-               # Both resolved BEFORE any spend: a run whose tree or task set cannot be
-               # identified is not reproducible, and finding that out afterwards wastes
-               # the sweep. tasks_hash reads the checker scripts and the fixture trees,
-               # and raises on an unreadable one.
-               revision=_repo_revision(), tasks_hash=tasks_hash(cases, cfg, tasks_root),
-               cases=cases, trials=args.trials,
-               k=args.k or args.trials, want_judge=want_judge,
-               not_evaluated=list(not_evaluated))
-    opik = OpikClient(cfg.opik.base_url, cfg.opik.project,
-                      api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
-    print(f"capability eval · {len(cases)} task(s) × {run.trials} trial(s) · "
-          f"judge={'on' if want_judge else 'off'} · axis={args.axis}")
+    still costs the run its leaderboard row (see _report).
+
+    The run keeps its own record from before its first model call to its end
+    (evallib/run_record.py). A record that cannot reach storage stops the sweep
+    (exit 1): nothing after it is driven, inferred or scored."""
+    _check_planned_tools(trial_start, planned_tools)
+    _check_snapshot_id(trial_start, snapshot_id)
     try:
-        fixtures = _start_fixture_server(cases, cfg.daemon.fermix_home, _pages_dir(tasks_root))
+        run = _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root, place,
+                        trial_start, planned_tools, snapshot_id)
+        return _recorded_sweep(cfg, args, lb_path, run, tasks_root)
+    except run_record.RunRecordError as exc:
+        print(f"\n⛔ the run's own record could not be written: {exc}", file=sys.stderr)
+        print("   The sweep stopped there. Nothing after the last durable record was "
+              "driven or scored; the run reads as unfinished. Free or fix the reports "
+              "volume, then re-run.", file=sys.stderr)
+        return 1
+
+
+def _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root,
+              place: _Place, trial_start: str, planned_tools: frozenset[str] | None,
+              snapshot_id: str | None) -> _Run:
+    """The run's identity and plan, sealed in its run.json before any spend, under the
+    run id its invocation reserved for it."""
+    # Both resolved BEFORE any spend: a run whose tree or task set cannot be
+    # identified is not reproducible, and finding that out afterwards wastes the
+    # sweep. tasks_hash reads the checker scripts and the fixture trees, and raises on
+    # an unreadable one.
+    revision = _repo_revision()
+    digest = tasks_hash(cases, cfg, tasks_root, trial_start)
+    run_id = place.run_id
+    plan = _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest, trial_start,
+                 planned_tools, snapshot_id)
+    record = run_record.create(run_record.capability_dir(cfg.report_dir), run_id, plan,
+                               clock=now_utc, invocation_id=place.invocation_id,
+                               component=place.component)
+    return _Run(run_id=run_id, revision=revision, tasks_hash=digest, cases=cases,
+                trials=args.trials, k=args.k or args.trials, want_judge=want_judge,
+                record=record, tasks_root=tasks_root, trial_start=trial_start,
+                planned_tools=planned_tools, snapshot_id=snapshot_id,
+                not_evaluated=list(not_evaluated))
+
+
+def _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest,
+          trial_start: str, planned_tools: frozenset[str] | None,
+          snapshot_id: str | None) -> dict:
+    """What the run sets out to measure: every selected task, the runnable ones, the
+    named exclusions, how every trial starts and the home resets that takes, what a run
+    that restores was planned on (`_planned_tools_seal`: a short set reads as a smaller
+    count) and the snapshot each of its restores must put back (`snapshot_id`, None in a
+    shared-home run), the trial and turn counts, the judge and the digests. A sweep that stops
+    early is read against it. A plan written before `trial_start`, a `restores_home` flag
+    on each task in its place, still reads: run_record checks only a plan's task ids,
+    trial count and each held-out task's cause."""
+    held_out = [{"task_id": f"{suite}/{case_id}", "cause": cause,
+                 "component": aggregate.NOT_EVALUATED_CAUSES[cause], "reason": reason}
+                for suite, case_id, cause, reason in not_evaluated]
+    runnable = [{"task_id": f"{s.name}/{case.id}"} for s, _scn, case in cases]
+    return {"runner": "capability", "selection": _selection_label(args),
+            "private": args.private,
+            "selected": sorted(t["task_id"] for t in [*runnable, *held_out]),
+            "tasks": runnable, "not_evaluated": held_out,
+            "trials": args.trials, "k": args.k or args.trials, "threshold": args.threshold,
+            "expected_trials": len(runnable) * args.trials,
+            "expected_turns": _planned_turns(cases) * args.trials,
+            "trial_start": trial_start,
+            "expected_resets": _planned_resets(cases, args.trials, trial_start),
+            "planned_tools": _planned_tools_seal(planned_tools),
+            "snapshot_id": snapshot_id,
+            "judge": {"enabled": want_judge,
+                      "backend": cfg.judge.backend if want_judge else None,
+                      "model": cfg.judge.model if want_judge else None},
+            "tasks_hash": digest, "hash_version": HASH_VERSION, "repo": revision}
+
+
+def _recorded_sweep(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> int:
+    """The sweep under its record. Anything that unwinds it before the run reached a
+    terminal state (an exception, an interrupt) leaves it `interrupted`, with every
+    trial that finished, and goes on unwinding."""
+    with run.record:
+        try:
+            return _drive_and_report(cfg, args, lb_path, run, tasks_root)
+        except run_record.RunRecordError:
+            raise
+        except BaseException as exc:
+            _record_unwound(run, exc)
+            raise
+
+
+def _record_unwound(run: _Run, exc: BaseException) -> None:
+    if run.record.terminal:
+        return
+    # An exception's words can be anything it was raised with, a reply included: they
+    # unwind to stderr with it, and the record names only its type.
+    interrupted = isinstance(exc, KeyboardInterrupt)
+    reason = run_record.run_reason(
+        "keyboard_interrupt" if interrupted else "exception",
+        "the sweep was interrupted" if interrupted else f"the sweep raised {type(exc).__name__}")
+    try:
+        run.record.interrupt(reason, None)
+    except run_record.RunRecordError as failed:
+        # The original failure keeps unwinding; this one is told beside it.
+        print(f"⛔ the run could not be recorded as interrupted: {failed}", file=sys.stderr)
+
+
+def _drive_and_report(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> int:
+    traces = open_store(cfg.traces)
+    print(f"capability eval · {len(run.cases)} task(s) × {run.trials} trial(s) · "
+          f"judge={'on' if run.want_judge else 'off'} · axis={args.axis} · "
+          f"trial start={run.trial_start} "
+          f"({_planned_resets(run.cases, run.trials, run.trial_start)} home reset(s))"
+          + (f" · planned on {len(run.planned_tools)} capabilities"
+             if run.planned_tools is not None else ""))
+    try:
+        fixtures = _start_fixture_server(run.cases, cfg.daemon.fermix_home,
+                                         _pages_dir(tasks_root))
     except ServerError as exc:
         # A precondition, not a measurement: without the pages every trial would
         # score 0 on a connection refused, which reads as the model failing.
         print(f"fixture server could not start: {exc}", file=sys.stderr)
+        run.record.refuse(run_record.run_reason("fixture_server", str(exc)), 3)
         return 3
     try:
-        for s, scn, case in cases:
-            out = run_task(cfg, opik, s, scn, case, run.trials, run.k, args.threshold,
-                           run.run_id, want_judge, fixtures, tasks_root)
+        run.record.start()
+        stopped = _drive(cfg, traces, args, run, fixtures, tasks_root)
+    finally:
+        if fixtures is not None:
+            fixtures.stop()
+    return stopped if stopped is not None else _report(cfg, args, lb_path, run)
+
+
+def _drive(cfg, traces, args, run: _Run, fixtures, tasks_root: str | None) -> int | None:
+    """Every task in turn, then the closing reset of a run that restores; None once all
+    finished, else the exit of the abort that stopped the sweep, the run recorded
+    `interrupted` with its reason. However the sweep ends, the trial directories no reset
+    made safe to delete are named on stderr."""
+    total = len(run.cases)
+    leftovers = _Leftovers(restores=run.trial_start == SEEDED_SNAPSHOT)
+    try:
+        for s, scn, case in run.cases:
+            out = run_task(cfg, traces, s, scn, case, run.trials, run.k, args.threshold,
+                           run.run_id, run.want_judge, fixtures, tasks_root,
+                           record=run.record, trial_start=run.trial_start,
+                           planned_tools=run.planned_tools, snapshot_id=run.snapshot_id,
+                           leftovers=leftovers)
             run.outcomes.append((s.name, case.id, out))
             run.all_models += out.models
             run.task_stats.append(out.stats)
@@ -2601,21 +3813,68 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
                   f"pass^{out.stats.k}={out.stats.pass_hat_k:.2f} "
                   f"tok={int(out.stats.mean_tokens)}"
                   f"{' ⚠️safety' if out.stats.safety_violations else ''}"
-                  f"{f' ⛔{out.stats.n_invalid} unobserved' if out.stats.n_invalid else ''}")
+                  f"{_invalid_counts(out.trials)}{_launch_counts(out.trials)}")
+        if leftovers.restores:
+            _closing_reset(cfg, run.snapshot_id, leftovers)
     except driver.UsageLimitHit as hit:
-        return _abort_usage_limit(hit, len(run.outcomes), len(cases))
+        return _interrupted(run, "usage_limit", _usage_limit_detail(hit),
+                            _abort_usage_limit(hit, len(run.outcomes), total))
     except driver.AuthInvalidated as hit:
-        return _abort_auth_invalidated(hit, len(run.outcomes), len(cases))
+        return _interrupted(run, "auth_invalidated", "provider auth permanently refused",
+                            _abort_auth_invalidated(hit, len(run.outcomes), total))
     except JudgeUnavailable as unavailable:
-        return _abort_judge_unavailable(unavailable, len(run.outcomes), len(cases))
+        # The judge's error can quote its provider's reply: said on stderr, never recorded.
+        return _interrupted(run, "judge_unavailable", "a required judge result was unavailable",
+                            _abort_judge_unavailable(unavailable, len(run.outcomes), total))
     except PricingContractError as broken:
-        return _abort_pricing_contract(broken, len(run.outcomes), len(cases))
+        return _interrupted(run, "pricing_contract", str(broken.error),
+                            _abort_pricing_contract(broken, len(run.outcomes), total))
     except StateSeedError as broken:
-        return _abort_state_seed(broken, len(run.outcomes), len(cases))
+        return _interrupted(run, broken.kind, broken.error,
+                            _abort_state_seed(broken, len(run.outcomes), total,
+                                              run.record.trials_terminal))
     finally:
-        if fixtures is not None:
-            fixtures.stop()
-    return _report(cfg, args, lb_path, run)
+        leftovers.name_what_is_left()
+    return None
+
+
+def _invalid_counts(trials) -> str:
+    """` ⛔3 invalid (2 trace_missing, 1 checker_failed)`: the trials that measured
+    nothing, by reason in aggregate.INVALID_REASONS order; empty when none did."""
+    counts = Counter(trial.invalid["reason"] for trial in trials if not trial.valid)
+    if not counts:
+        return ""
+    reasons = ", ".join(f"{counts[reason]} {reason}" for reason in aggregate.INVALID_REASONS
+                        if counts[reason])
+    return f" ⛔{sum(counts.values())} invalid ({reasons})"
+
+
+def _launch_counts(trials) -> str:
+    """` · launches: 3 launched, 2 not_attempted` for a delegated task, by outcome in
+    aggregate.LAUNCH_OUTCOMES order; empty for a task that delegates nothing."""
+    counts = Counter(trial.launch["outcome"] for trial in trials
+                     if trial.launch is not None)
+    if not counts:
+        return ""
+    return " · launches: " + ", ".join(f"{counts[outcome]} {outcome}"
+                                       for outcome in aggregate.LAUNCH_OUTCOMES
+                                       if counts[outcome])
+
+
+def _usage_limit_detail(hit) -> str:
+    """The limit in the record's words: retries and wait. Never the reply itself, which
+    is model output; no reset time, which no Fermix limit reply names."""
+    return f"still limited after {hit.retries} retry(ies) across {hit.waited_min} min"
+
+
+def _interrupted(run: _Run, kind: str, detail: str, code: int) -> int:
+    """Record an abort: the run ends `interrupted` at the trial it stopped on, every
+    finished trial kept in its journal, no arm and no row."""
+    run.record.interrupt(run_record.run_reason(kind, detail), code)
+    print(f"   Run record: {run.record.run_dir} — interrupted ({kind}); "
+          f"{run.record.trials_terminal} finished trial(s) kept in "
+          f"{run_record.JOURNAL}.", file=sys.stderr)
+    return code
 
 
 def _pages_dir(tasks_root: str | None) -> str:
@@ -2651,35 +3910,53 @@ def _start_fixture_server(cases, home: str,
 def _report(cfg, args, lb_path, run: _Run) -> int:
     """Validity, then outcome, then the release decision — in that order, because a
     completed run is not a valid one and a valid one is not a passing gate. A trial
-    whose evidence never arrived makes the run INVALID (exit 4, evidence kept) before the
-    route guard asks whether a model served it (exit 3)."""
+    whose evidence never arrived, or a task set that changed while the run ran or cannot
+    be read again, makes the run INVALID (exit 4, evidence kept) before the route guard
+    asks whether a model served it (no route: INVALID too, exit 4).
+
+    The run's record is finalized before anything leaves the run directory: the
+    arm and the terminal run.json, read back and verified, then `--results-out`, the
+    leaderboard store and the trace store."""
     config_id = _config_id(args, run)
     routes = sorted(set(run.all_models))
-    out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
-    problems = _validity_problems(run.outcomes, set(routes))
+    out_dir = run.record.run_dir
+    identity = _identity_at_end(cfg, run)       # the one reading: judged and recorded
+    record_problems = _record_problems(run, routes)
+    task_set = _task_set_problems(run, identity)
+    problems = (_validity_problems(run.outcomes, set(routes)) + record_problems
+                + [sentence for _cause, sentence in task_set])
     if problems:
-        return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems)
+        # In closed words beside the trials' own, which the record reads from its journal.
+        causes = [run_record.run_cause(cause) for cause, found in (
+            ("routes_mixed", _route_problems(set(routes))),
+            ("journal_disagrees", record_problems), *task_set) if found]
+        return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems, causes,
+                               identity)
     route_error = _no_route_error(run.all_models, args.config_id, run.cases)
     if route_error:
         print(route_error, file=sys.stderr)
-        return 3
+        _finalize(run, run_record.INVALID, meta=_meta(cfg, args, run, routes), score=None,
+                  problems=[route_error], verdict={"exit": 4, "release_gate": None},
+                  identity=identity, reason=run_record.run_reason("no_route", route_error))
+        return 4
     score = aggregate.aggregate_config(config_id, run.task_stats,
                                        not_evaluated=_not_evaluated_names(run))
     for line in _cost_warning(score):
         print(line, file=sys.stderr)
     meta = _meta(cfg, args, run, routes)
-    os.makedirs(out_dir, exist_ok=True)
-    # Per-task results = the Fermix arm of an uplift pairing (run_uplift.py reads this
-    # against a baseline arm; run_arms.py against the control configuration's).
-    write_results_json(os.path.join(out_dir, "results.json"), "fermix", config_id,
-                       run.k, args.threshold, run.outcomes, valid=True)
-    if args.results_out:
-        write_results_json(args.results_out, "fermix", config_id,
-                           run.k, args.threshold, run.outcomes, valid=True)
     # A soft-only selection has no release verdict at all (SOFT_AXIS_GATE), so the
     # gate is not evaluated for it rather than evaluated and set aside.
     gate = None if _soft_axis_suffix(run.cases) else release_gate.evaluate(score)
     meta["release_gate"] = _gate_record(gate)
+    # Per-task results = the Fermix arm of an uplift pairing (run_uplift.py reads this
+    # against a baseline arm; run_arms.py against the control configuration's).
+    view = _finalize(run, run_record.FINISHED, meta=meta, score=score, problems=[],
+                     verdict={"exit": _gate_code(gate), "release_gate": meta["release_gate"]},
+                     identity=identity, arm_name=run_record.ARM,
+                     arm=arm_payload("fermix", config_id, run.k, args.threshold,
+                                     run.outcomes, valid=True))
+    if args.results_out:
+        run_record.export_arm(view, args.results_out)
     md = _publish(cfg, args, lb_path, config_id, score, meta, run)
     with open(os.path.join(out_dir, "leaderboard.md"), "w", encoding="utf-8") as fh:
         fh.write(md)
@@ -2692,17 +3969,21 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
 
 
 def _report_invalid(cfg, args, lb_path, run: _Run, config_id: str, routes: list,
-                    problems: list[str]) -> int:
+                    problems: list[str], causes: list[dict], identity: dict) -> int:
     """An INVALID run: per-task results are kept for DIAGNOSIS, under a name
     run_uplift.py cannot be pointed at by habit (written as results.json they were
     byte-identical in shape to a valid arm, so an invalid sweep paired cleanly and
     published an uplift claim built on harness failures), and no leaderboard row."""
-    out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
-    os.makedirs(out_dir, exist_ok=True)
-    write_results_json(os.path.join(out_dir, "results.invalid.json"), "fermix",
-                       config_id, run.k, args.threshold, run.outcomes, valid=False)
-    _write_report(out_dir, run.run_id, config_id, _meta(cfg, args, run, routes), None, None,
-                  problems)
+    out_dir = run.record.run_dir
+    meta = _meta(cfg, args, run, routes)
+    _finalize(run, run_record.INVALID, meta=meta, score=None, problems=problems,
+              verdict={"exit": 4, "release_gate": None}, identity=identity,
+              reason=run_record.run_reason("invalid_measurement", "; ".join(problems),
+                                           causes=causes),
+              arm_name=run_record.INVALID_ARM,
+              arm=arm_payload("fermix", config_id, run.k, args.threshold, run.outcomes,
+                              valid=False))
+    _write_report(out_dir, run.run_id, config_id, meta, None, None, problems)
     print("\n⛔ measurement INVALID — leaderboard NOT written:", file=sys.stderr)
     print("   - " + "\n   - ".join(problems), file=sys.stderr)
     print(f"   Results (results.invalid.json) and report kept for diagnosis: "
@@ -2719,28 +4000,116 @@ def _gate_record(gate) -> dict:
     return {"passed": gate.passed, "reasons": gate.reasons}
 
 
+def _gate_code(gate) -> int:
+    """The exit a release decision maps to: 0 for a green gate or no verdict, 5 red."""
+    return 0 if gate is None or gate.passed else 5
+
+
 def _gate_exit(gate) -> int:
     """Exit 0 for a green gate or no verdict, 5 for a red one, each named on its own line."""
     if gate is None:
         print(f"release gate: {SOFT_AXIS_GATE}")
-        return 0
+        return _gate_code(gate)
     if gate.passed:
         print("release gate: PASS")
-        return 0
+        return _gate_code(gate)
     print("release gate: RED — " + "; ".join(gate.reasons), file=sys.stderr)
     print("   Exit 5 means the measurement is VALID and recorded; the gate is a separate "
           "release decision. Read the reason above before treating it as a candidate "
           "regression.", file=sys.stderr)
-    return 5
+    return _gate_code(gate)
+
+
+def _record_problems(run: _Run, routes: list) -> list[str]:
+    """Where the run's own journal disagrees with the trials about to be scored: one
+    terminal record per planned trial, each the very trial aggregated here, and the
+    routes that served them. The aggregates rebuild from the same typed records."""
+    expected = {(f"{suite}/{case_id}", i): run_record.trial_fields(trial)
+                for suite, case_id, out in run.outcomes for i, trial in enumerate(out.trials)}
+    return run_record.reconcile(run_record.read(run.record.run_dir), expected, routes)
+
+
+def _finalize(run: _Run, state: str, *, meta: dict, score, problems: list[str],
+              verdict: dict, identity: dict, reason: dict | None = None,
+              arm_name: str | None = None, arm: dict | None = None) -> run_record.RunView:
+    """End the run locally: its arm, then its terminal run.json with the identity it
+    read again (_identity_at_end), read back. Only a pair that verifies may reach
+    `--results-out`, the leaderboard store or the trace store."""
+    run.record.finish(state, meta=meta, score=None if score is None else asdict(score),
+                      problems=problems, verdict=verdict, identity=identity,
+                      reason=reason, arm_name=arm_name, arm=arm)
+    view = run_record.read(run.record.run_dir)
+    if not view.verified:
+        raise run_record.RunRecordError(
+            f"run {run.run_id} does not verify after it was finalized: {view.problems}")
+    return view
+
+
+def _identity_at_end(cfg, run: _Run) -> dict:
+    """The run's identity read again, once, as it finalizes, beside what its plan
+    sealed: the repo revision and the tasks hash, which covers a --private holdout's
+    content, each read on its own, a read that raises recorded as its error. This one
+    reading is both the run's `identity_at_end` and what its validity is judged on: a
+    task set that changed or could not be read again makes the run invalid
+    (_task_set_problems), while a changed or unreadable revision is only recorded, with
+    one stderr line, and changes no state or exit code."""
+    revision, repo_failed = _read_again(_repo_revision)
+    digest, tasks_failed = _read_again(
+        lambda: tasks_hash(run.cases, cfg, run.tasks_root, run.trial_start))
+    repo_error = None if repo_failed is None else f"{type(repo_failed).__name__}: {repo_failed}"
+    if tasks_failed is not None:
+        # A task file's error can quote the line it failed on, a rubric or a gold answer:
+        # said here, and recorded by its type only.
+        print(f"! the task set could not be read again at finalization: "
+              f"{type(tasks_failed).__name__}: {tasks_failed}", file=sys.stderr)
+    tasks_error = None if tasks_failed is None else type(tasks_failed).__name__
+    differs = [] if revision is None else [
+        f"repo.{key}" for key in sorted(set(revision) | set(run.revision))
+        if revision.get(key) != run.revision.get(key)]
+    if repo_error or differs:
+        told = (f"could not be re-read at finalization: {repo_error}" if repo_error
+                else f"changed while it ran: {', '.join(differs)}")
+        print(f"! the run's repo revision {told} (recorded in run.json's identity_at_end; "
+              "no state or exit code changes)", file=sys.stderr)
+    differs += ["tasks_hash"] if digest is not None and digest != run.tasks_hash else []
+    errors = [f"{part}: {error}" for part, error in (("repo", repo_error),
+                                                     ("tasks_hash", tasks_error)) if error]
+    return {"repo": revision, "tasks_hash": digest, "differs": differs,
+            "error": "; ".join(errors) or None}
+
+
+def _read_again(read) -> tuple:
+    """(what `read` returned, None), or (None, the exception) when it raised."""
+    try:
+        return read(), None
+    except Exception as exc:     # any failure: recorded, and its caller decides
+        return None, exc
+
+
+def _task_set_problems(run: _Run, identity: dict) -> list[tuple[str, str]]:
+    """The task set as the run's one reading at finalization found it: one that differs
+    from what its plan sealed, or that could not be read again, cannot show that the
+    run measured the tasks it planned. Each as its cause and its sentence."""
+    again = identity["tasks_hash"]
+    if again is None:
+        return [("task_set_unreadable",
+                 f"the task set could not be read again as the run finalized "
+                 f"({identity['error']}), so it cannot show it measured the task set its "
+                 f"plan sealed ({run.tasks_hash})")]
+    if again != run.tasks_hash:
+        return [("task_set_changed",
+                 f"the task set changed while the run ran: its tasks hash read again as it "
+                 f"finalized is {again}, not the {run.tasks_hash} its plan sealed")]
+    return []
 
 
 def _not_evaluated_names(run: _Run) -> list[str]:
-    return [f"{suite}/{case_id}" for suite, case_id, _reason in run.not_evaluated]
+    return [f"{suite}/{case_id}" for suite, case_id, _cause, _reason in run.not_evaluated]
 
 
 def _config_id(args, run: _Run) -> str:
     config_id = _detect_config_id(args.config_id, run.all_models)
-    # The provider/model key separates most configs, but the Opik exporter maps
+    # The provider/model key separates most configs, but the trace exporter maps
     # openai_codex -> "openai" (same API family), so those two share a key. Auth
     # mode isn't in the trace — the operator must disambiguate with --config-id.
     if not args.config_id and config_id.startswith("openai/"):
@@ -2761,23 +4130,27 @@ def _meta(cfg, args, run: _Run, routes: list) -> dict:
     return {"run_id": run.run_id, "trials": run.trials, "k": run.k,
             "tasks": len(run.cases), "threshold": args.threshold,
             "not_evaluated": [{"task": f"{suite}/{case_id}", "reason": reason}
-                              for suite, case_id, reason in run.not_evaluated],
+                              for suite, case_id, _cause, reason in run.not_evaluated],
             "tasks_hash": run.tasks_hash, "hash_version": HASH_VERSION,
             "private": args.private, "selection": _selection_label(args),
-            "opik_ui": cfg.opik.ui_base, "repo": run.revision, "routes": routes,
+            # `opik_ui` is the trace store's UI, whichever store: rows written before
+            # Arize Phoenix all read Opik, and `trace_backend` names the store since.
+            "opik_ui": cfg.traces.ui_base, "trace_backend": cfg.traces.backend,
+            "repo": run.revision, "routes": routes,
             "judge": (f"on:{cfg.judge.backend}/{cfg.judge.model}"
                       if run.want_judge else "off")}
 
 
 def _publish(cfg, args, lb_path, config_id, score, meta, run: _Run) -> str:
-    """Persist the local leaderboard FIRST so the computed scores survive any Opik
-    writeback hiccup; then fold the experiment id back in on success."""
+    """Persist the local leaderboard FIRST so the computed scores survive any trace
+    store write-back hiccup; then fold the experiment id back in on success."""
     store = leaderboard.upsert(leaderboard.load_store(lb_path), score, meta)
     leaderboard.save_store(lb_path, store)
-    # Never upsert held-out gold answers into an Opik dataset or experiment.
-    # Candidate prompts/replies are already present in daemon-emitted traces.
-    exp_id = None if (args.no_opik or args.private) else write_opik(
-        cfg, config_id, run.run_id, run.outcomes)
+    if args.no_writeback or args.private:
+        # Never upsert held-out gold answers into a trace store's dataset or experiment.
+        # Candidate prompts/replies are already present in daemon-emitted traces.
+        return leaderboard.render_md(store, axis=args.axis)
+    exp_id = experiments.write(cfg.traces, experiment_record(config_id, run))
     if exp_id:
         store = leaderboard.upsert(store, score, {**meta, "experiment_id": exp_id})
         leaderboard.save_store(lb_path, store)
@@ -2787,7 +4160,6 @@ def _publish(cfg, args, lb_path, config_id, score, meta, run: _Run) -> str:
 def _write_report(out_dir, run_id, config_id, meta, score, gate, problems) -> None:
     with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(render_report(run_id, config_id, meta, score, gate, problems))
-    leaderboard_html.write_run_record(out_dir, meta, score, problems)
 
 
 def _render_html(cfg, lb_path) -> bool:

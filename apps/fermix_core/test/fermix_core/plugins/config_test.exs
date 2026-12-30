@@ -9,6 +9,7 @@ defmodule FermixCore.Plugins.ConfigTest do
   alias FermixCore.Plugins.Config
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
+  alias FermixCore.Setup.SecretWriter
 
   # Deletes fail, everything else behaves like the shared stub. It reports the
   # persisted config it saw at delete time so the test can pin that the
@@ -75,6 +76,8 @@ defmodule FermixCore.Plugins.ConfigTest do
     @impl true
     def command_source(key, opts \\ []), do: SecretWriterStub.command_source(key, opts)
   end
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("plugin-config")
@@ -221,6 +224,21 @@ defmodule FermixCore.Plugins.ConfigTest do
     Application.put_env(:fermix_core, :plugins, dev_local: checkout)
     assert {:ok, _snapshot} = Config.forget_plugin_secret("discord")
     assert Config.plugin_secret("discord") == nil
+  end
+
+  # At boot a reference whose secret the store did not give back stays in the app
+  # env as it was written. It names a secret; it is not one.
+  test "a reference the store could not resolve is no secret" do
+    for sentinel <- SecretWriter.sentinels() do
+      Application.put_env(:fermix_core, :plugin_secrets, %{"discord" => sentinel})
+
+      Application.put_env(:fermix_core, :oauth, %{
+        "github" => [client_id: "gh-id", client_secret: sentinel, redirect_port: 1455]
+      })
+
+      assert Config.plugin_secret("discord") == nil
+      assert Config.oauth_provider("github") == [client_id: "gh-id", redirect_port: 1455]
+    end
   end
 
   test "forget_plugin_secret deletes the keychain item, then drops the reference", %{home: home} do

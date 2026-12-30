@@ -13,6 +13,10 @@ defmodule FermixChannels.Desktop.InvokePlacesTest do
   alias FermixCore.Sandbox.Config
   alias FermixTestSupport.SafeRm
 
+  # An answer comes after the run is written to the journal, whose file work
+  # waits its turn on a busy runner.
+  @reply_ms 10_000
+
   defmodule Look do
     @moduledoc false
     @behaviour FermixCore.Computers.Capability
@@ -78,7 +82,7 @@ defmodule FermixChannels.Desktop.InvokePlacesTest do
     }
 
     Invoke.handle(ctx.admission, "invoke_open", header, ~s({"query":"Prado"}))
-    assert_receive {:sent, %{"t" => "invoke_result", "id" => ^id} = event, payload}
+    assert_receive {:sent, %{"t" => "invoke_result", "id" => ^id} = event, payload}, @reply_ms
     {event, payload}
   end
 

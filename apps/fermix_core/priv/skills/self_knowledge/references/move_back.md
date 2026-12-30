@@ -48,7 +48,7 @@ The move to a server, the roles and the epoch: skill_view(name:
   are written. It also names each other computer that joined the server:
   a home off a server holds no computer yet, so the move back disconnects
   them, and each can join again with a new code once Fermix is on a server.
-  Coding agents need nothing again: this Mac
+  Coding harnesses need nothing again: this Mac
   kept its own approval in its `machine.toml`, in force once it is back. **Cancel** is offered until Move now, and again only once the
   server undid the move or answers with no move at all, never while it
   moves: it stops receiving, closes the code on the server and forgets the

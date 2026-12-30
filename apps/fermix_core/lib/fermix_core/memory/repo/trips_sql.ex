@@ -16,8 +16,8 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   next edit of their trip, and trips by the sweep when the store opens
   (`{:purge_removed_trips, now}`). A device's edit is applied once by its
   `client_msg_id`, its receipt in the table the lists' edits use, by kind
-  (`KeptSql.once/4`). The transaction, the statement helpers and the 30-day
-  cutoff are what every kept kind shares (`Memory.Repo.KeptSql`).
+  (`KeptSql.once/4`). The transaction and the statement helpers (`StoreSql`)
+  and the 30-day cutoff (`KeptSql`) are what every kept kind shares.
 
   Rows are selected by column name and decoded by name (`decode_row/1`) into
   the map `Trips.Ops` names `row`.
@@ -68,6 +68,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
 
   alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.TemporalSql
+  alias FermixCore.StoreSql
   alias FermixCore.Trips.Ops
   alias FermixCore.Trips.Placing
   alias FermixCore.Trips.Towns
@@ -233,24 +234,24 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     do: trip_by_id(conn, owner_id, agent_id, trip_id, removed?)
 
   def handle(conn, {:edit, owner_id, agent_id, call, edit}),
-    do: KeptSql.in_transaction(conn, fn -> edit(conn, {owner_id, agent_id}, call, edit) end)
+    do: StoreSql.in_transaction(conn, fn -> edit(conn, {owner_id, agent_id}, call, edit) end)
 
   def handle(conn, {:device_edit, owner_id, agent_id, client_msg_id, call, edit}) do
-    KeptSql.in_transaction(conn, fn ->
+    StoreSql.in_transaction(conn, fn ->
       device_edit(conn, {owner_id, agent_id, client_msg_id}, call, edit)
     end)
   end
 
   def handle(conn, {:purge_removed_trips, %DateTime{} = now}),
-    do: KeptSql.in_transaction(conn, fn -> purge_removed_trips(conn, now) end)
+    do: StoreSql.in_transaction(conn, fn -> purge_removed_trips(conn, now) end)
 
   def handle(conn, {:take_waits, %DateTime{} = now, limit})
       when is_integer(limit) and limit > 0,
-      do: KeptSql.in_transaction(conn, fn -> take_waits(conn, now, limit) end)
+      do: StoreSql.in_transaction(conn, fn -> take_waits(conn, now, limit) end)
 
   def handle(conn, {:place_waiting, owner_id, agent_id, trip_id, results, edit})
       when is_binary(trip_id) and is_list(results) do
-    KeptSql.in_transaction(conn, fn ->
+    StoreSql.in_transaction(conn, fn ->
       place_waiting(conn, {owner_id, agent_id}, trip_id, results, edit)
     end)
   end
@@ -260,7 +261,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
 
   def handle(conn, {:settle_towns, owner_id, agent_id, trip_id, towns, %DateTime{} = now})
       when is_binary(trip_id) and is_map(towns) do
-    KeptSql.in_transaction(conn, fn ->
+    StoreSql.in_transaction(conn, fn ->
       settle_towns(conn, {owner_id, agent_id}, trip_id, towns, now)
     end)
   end
@@ -283,7 +284,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     ORDER BY t.position, t.id
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [owner_id, agent_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [owner_id, agent_id]) do
       {:ok, Enum.map(rows, &counted_trip/1)}
     end
   end
@@ -311,7 +312,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   defp trip_by_id(conn, owner_id, agent_id, trip_id, removed?) do
     sql = "SELECT #{@trip_select} FROM trips WHERE owner_id = ? AND agent_id = ? AND id = ?"
 
-    with {:ok, [values]} <- KeptSql.query_all(conn, sql, [owner_id, agent_id, trip_id]),
+    with {:ok, [values]} <- StoreSql.query_all(conn, sql, [owner_id, agent_id, trip_id]),
          trip = decode_trip(values),
          {:ok, rows} <- live_rows(conn, trip.id),
          {:ok, gone} <- if(removed?, do: removed_rows(conn, trip.id), else: {:ok, []}),
@@ -330,7 +331,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     ORDER BY position, id
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [owner_id, agent_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [owner_id, agent_id]) do
       {:ok, Enum.map(rows, &decode_trip/1)}
     end
   end
@@ -343,7 +344,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     WHERE owner_id = ? AND agent_id = ? AND id = ? AND removed_at IS NOT NULL
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [owner_id, agent_id, trip_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [owner_id, agent_id, trip_id]) do
       {:ok, Enum.map(rows, &decode_trip/1)}
     end
   end
@@ -355,7 +356,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     ORDER BY position, n
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [trip_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [trip_id]) do
       {:ok, Enum.map(rows, &decode_row/1)}
     end
   end
@@ -367,7 +368,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     ORDER BY removed_at DESC, n
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [trip_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [trip_id]) do
       {:ok, Enum.map(rows, &decode_row/1)}
     end
   end
@@ -465,7 +466,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     WHERE owner_id = ? AND agent_id = ? AND client_msg_id = ? AND kind != ?
     """
 
-    case KeptSql.query_all(conn, sql, [owner_id, agent_id, client_msg_id, kind]) do
+    case StoreSql.query_all(conn, sql, [owner_id, agent_id, client_msg_id, kind]) do
       {:ok, []} -> :ok
       {:ok, [_used | _rest]} -> {:error, {:device, :client_msg_id_used}}
       {:error, reason} -> {:error, reason}
@@ -487,7 +488,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   defp write_trip(conn, owner_id, agent_id, %{created?: true} = trip) do
     values = trip |> Map.merge(%{owner_id: owner_id, agent_id: agent_id}) |> trip_values()
     sql = "INSERT INTO trips (#{@trip_select}) VALUES (#{@trip_placeholders})"
-    KeptSql.execute(conn, sql, values)
+    StoreSql.execute(conn, sql, values)
   end
 
   # A trip a call brings back is the one row this update finds removed.
@@ -524,7 +525,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
 
   defp write_row(conn, %{dirty: :new} = row) do
     sql = "INSERT INTO trip_rows (#{@row_select}) VALUES (#{@row_placeholders})"
-    KeptSql.execute(conn, sql, row_values(row))
+    StoreSql.execute(conn, sql, row_values(row))
   end
 
   # A row coming back is the one this update finds removed; every other is
@@ -579,7 +580,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   defp end_waits(_conn, _trip_id, _ended, waiting) when map_size(waiting) == 0, do: :ok
 
   defp end_waits(conn, trip_id, :all, _waiting),
-    do: KeptSql.execute(conn, "DELETE FROM trip_waits WHERE trip_id = ?", [trip_id])
+    do: StoreSql.execute(conn, "DELETE FROM trip_waits WHERE trip_id = ?", [trip_id])
 
   defp end_waits(conn, _trip_id, ended, waiting),
     do: each(Enum.filter(ended, &Map.has_key?(waiting, &1)), &delete_wait(conn, &1))
@@ -593,15 +594,15 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     """
 
     params = [row_id, trip_id, words, Atom.to_string(reason), stamp(edit.now), bit(edit.outside?)]
-    KeptSql.execute(conn, sql, params)
+    StoreSql.execute(conn, sql, params)
   end
 
   defp delete_wait(conn, row_id),
-    do: KeptSql.execute(conn, "DELETE FROM trip_waits WHERE row_id = ?", [row_id])
+    do: StoreSql.execute(conn, "DELETE FROM trip_waits WHERE row_id = ?", [row_id])
 
   # A trip's waits by row id.
   defp waits_of(conn, trip_id) do
-    with {:ok, rows} <- KeptSql.query_all(conn, @wait_select <> "WHERE w.trip_id = ?", [trip_id]),
+    with {:ok, rows} <- StoreSql.query_all(conn, @wait_select <> "WHERE w.trip_id = ?", [trip_id]),
          do: {:ok, Map.new(rows, &{hd(&1), decode_wait(&1)})}
   end
 
@@ -620,9 +621,9 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     FROM trip_waits
     """
 
-    with {:ok, expired} <- KeptSql.query_all(conn, expire, [stamp(Waiting.cutoff(now))]),
-         {:ok, rows} <- KeptSql.query_all(conn, due, [stamp(now), limit]),
-         {:ok, [[total, due_count, next]]} <- KeptSql.query_all(conn, counts, [stamp(now)]) do
+    with {:ok, expired} <- StoreSql.query_all(conn, expire, [stamp(Waiting.cutoff(now))]),
+         {:ok, rows} <- StoreSql.query_all(conn, due, [stamp(now), limit]),
+         {:ok, [[total, due_count, next]]} <- StoreSql.query_all(conn, counts, [stamp(now)]) do
       {:ok,
        %{
          expired: length(expired),
@@ -699,7 +700,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
 
   defp settle_wait(conn, %{row_id: id, action: {:wait, reason, tries, due_at}}) do
     sql = "UPDATE trip_waits SET reason = ?, tries = ?, due_at = ? WHERE row_id = ?"
-    KeptSql.execute(conn, sql, [Atom.to_string(reason), tries, optional_stamp(due_at), id])
+    StoreSql.execute(conn, sql, [Atom.to_string(reason), tries, optional_stamp(due_at), id])
   end
 
   defp settle_wait(conn, %{row_id: id, action: {:stop, _why}}), do: delete_wait(conn, id)
@@ -765,7 +766,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     WHERE trip_id = ?
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [trip_id]),
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [trip_id]),
          do: decode_towns(rows, trip_id)
   end
 
@@ -814,7 +815,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     )
     """
 
-    KeptSql.execute(conn, sql, [trip_id])
+    StoreSql.execute(conn, sql, [trip_id])
   end
 
   # Each town kept once: a row another writer kept first stands. Answers how
@@ -837,7 +838,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     """
 
     case town_values(kept) do
-      {:ok, values} -> KeptSql.execute_changes(conn, sql, [trip_id, words | values])
+      {:ok, values} -> StoreSql.execute_changes(conn, sql, [trip_id, words | values])
       :error -> {:error, {:invalid_town, words}}
     end
   end
@@ -891,7 +892,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     LIMIT ?
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [limit]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [limit]) do
       {:ok,
        for(
          [trip_id, owner_id, agent_id, words] <- rows,
@@ -903,7 +904,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   # Rows of `trip_id` removed more than the retention ago, deleted with the
   # edit that touches their trip: no timer ever purges them.
   defp purge_rows(conn, trip_id, now) do
-    KeptSql.execute(
+    StoreSql.execute(
       conn,
       "DELETE FROM trip_rows WHERE trip_id = ? AND removed_at IS NOT NULL AND removed_at < ?",
       [trip_id, KeptSql.cutoff(now)]
@@ -916,12 +917,12 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   defp purge_removed_trips(conn, now) do
     sql = "DELETE FROM trips WHERE removed_at IS NOT NULL AND removed_at < ? RETURNING 1"
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [KeptSql.cutoff(now)]),
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [KeptSql.cutoff(now)]),
          do: {:ok, length(rows)}
   end
 
   defp expect_one(conn, sql, params, gone) do
-    case KeptSql.execute_changes(conn, sql, params) do
+    case StoreSql.execute_changes(conn, sql, params) do
       {:ok, 1} -> :ok
       {:ok, _other} -> {:error, gone}
       {:error, reason} -> {:error, reason}

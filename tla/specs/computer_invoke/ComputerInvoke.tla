@@ -48,6 +48,10 @@
 (*    as the codec delivers it, and a request that waits for a slot or    *)
 (*    its upload is one step, Queue (invoke_test.exs,                     *)
 (*    invoke_family_test.exs, two_engines_invoke_test.exs);               *)
+(*  - Code has a distinct non-turn origin. Its start commits a receipt   *)
+(*    and returns. Cancellation here ends the outstanding link call. The  *)
+(*    accepted provider turn and later owner decisions have a separate   *)
+(*    execution lifetime beyond this model.                               *)
 (*  - a capability's own refusals and failures (its switch, its origin    *)
 (*    rules, the sandbox): each is an answer like any other; its own      *)
 (*    rules (admit/3) run first in the run's process, after the started   *)
@@ -101,6 +105,10 @@
 (*    admission.ex:263-269: HistoryUplink.answer/4, ReminderUplink        *)
 (*    .answer/4, each a send) and changes nothing of its own, so no       *)
 (*    variable here moves (README, Re-read);                              *)
+(*  - the packing of a Code request's arguments and of its answer         *)
+(*    (Coding.Deflate): it changes their bytes, never whether or when one *)
+(*    is sent, run or recorded. Arguments that cannot be unpacked are     *)
+(*    refused as any that cannot be read are, before the run is admitted; *)
 (*  - the switch going back on, a second computer, and a restart of the   *)
 (*    server's Calls (its waiters time out);                              *)
 (*  - a run admitted before the computer learned of a newer copy of the   *)
@@ -112,15 +120,15 @@
 (* acts, or one thing the world does (a drop, a stop, a switch).          *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/computers/invocation.ex @ c39d6a5e0d9a
+\* SOURCE: apps/fermix_core/lib/fermix_core/computers/invocation.ex @ 2da7216d4268
 \* SOURCE: apps/fermix_core/lib/fermix_core/computers/calls.ex @ 86e5a3bd8884
 \* SOURCE: apps/fermix_core/lib/fermix_core/computers/journal.ex#append_started,append_finished,lookup,interrupted,close_all,closed_entry,append,write_line,entries,entry @ a6fec2dd5ee7
 \* SOURCE: apps/fermix_core/lib/fermix_core/computers.ex#call @ 1db7ef7e8b31
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/invoke.ex @ a5e7a51256cc
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/invoke/admission.ex @ cf07f1983988
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/invoke.ex @ c052c74edf07
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/invoke/admission.ex @ d6da7889bfa4
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/invoke_family.ex#init,handle_event,reconcile @ aafda1185bd7
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/device_supervisor.ex#children,invoke_spec @ 62d59181f365
-\* SOURCE: apps/fermix_core/lib/fermix_core/computers/switches.ex#write,forget,notify @ bc1e22104814
+\* SOURCE: apps/fermix_core/lib/fermix_core/computers/switches.ex#write,forget,notify @ 748bfd0f1df3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/relay.ex#hello_ack,connected,known,keep_epoch,invocation @ 8e756ac63656
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/lanes.ex @ 2c6c6a6d807e
 \* SOURCE: apps/fermix_core/lib/fermix_core/computers/capabilities/browser.ex#run @ bcd156a3a978

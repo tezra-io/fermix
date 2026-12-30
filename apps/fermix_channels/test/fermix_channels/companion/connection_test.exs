@@ -191,7 +191,12 @@ defmodule FermixChannels.Companion.ConnectionTest do
   # A command Fermix confines gets no answer here (`SocketPeer.admit/2`; the
   # real kernel check runs in `SocketReachTest`): no history, no turn, no card.
   test "a peer the socket does not answer is closed before any connection starts", ctx do
-    path = Path.join(System.tmp_dir!(), "fermix-companion-gated-#{System.unique_integer()}.sock")
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "fermix-companion-gated-#{System.unique_integer([:positive])}.sock"
+      )
+
     on_exit(fn -> FermixTestSupport.SafeRm.rm(path) end)
     name = :"companion_gated_endpoint_#{System.unique_integer([:positive])}"
 
@@ -231,7 +236,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
     assert recv(client) == %{
              "type" => "server_hello",
              "min_version" => 7,
-             "max_version" => 8,
+             "max_version" => 10,
              "primary_epoch" => 2,
              "role" => "primary",
              "commands" => CommandRegistry.catalog()
@@ -503,7 +508,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
              "direction" => "client_too_old",
              "client_version" => 6,
              "min_version" => 7,
-             "max_version" => 8
+             "max_version" => 10
            }
 
     assert closed?(client)
@@ -632,15 +637,15 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
   test "a client outside the window learns which side must update", %{socket_path: path} do
     client = connect(path)
-    send_line(client, %{"type" => "client_hello", "protocol_version" => 9})
+    send_line(client, %{"type" => "client_hello", "protocol_version" => 11})
 
     assert recv(client) == %{
              "type" => "error",
              "reason" => "unsupported_protocol_version",
              "direction" => "client_too_new",
-             "client_version" => 9,
+             "client_version" => 11,
              "min_version" => 7,
-             "max_version" => 8
+             "max_version" => 10
            }
 
     assert closed?(client)
@@ -656,11 +661,12 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
     send_line(served, %{
       "type" => "client_hello",
-      "protocol_version" => 10,
-      "min_protocol_version" => 8
+      "protocol_version" => 11,
+      "min_protocol_version" => 10
     })
 
-    assert %{"type" => "server_hello", "protocol_version" => 8, "max_version" => 8} = recv(served)
+    assert %{"type" => "server_hello", "protocol_version" => 10, "max_version" => 10} =
+             recv(served)
 
     own = connect(path)
 
@@ -676,16 +682,16 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
   test "a newer client that does not still speak the daemon's newest is refused as before",
        %{socket_path: path} do
-    for min <- [9, nil] do
+    for min <- [11, nil] do
       refused = connect(path)
-      line = %{"type" => "client_hello", "protocol_version" => 10}
+      line = %{"type" => "client_hello", "protocol_version" => 11}
       send_line(refused, if(min, do: Map.put(line, "min_protocol_version", min), else: line))
 
       assert %{
                "type" => "error",
                "reason" => "unsupported_protocol_version",
                "direction" => "client_too_new",
-               "client_version" => 10
+               "client_version" => 11
              } = recv(refused)
 
       assert closed?(refused)
@@ -1645,13 +1651,13 @@ defmodule FermixChannels.Companion.ConnectionTest do
         assert recv(client) == %{
                  "type" => "server_hello",
                  "min_version" => 7,
-                 "max_version" => 8,
+                 "max_version" => 10,
                  "primary_epoch" => 2,
                  "role" => "primary",
                  "commands" => CommandRegistry.catalog()
                }
 
-        :ok = :gen_tcp.close(client)
+        leave(ctx, client)
       end
     end
 
@@ -1686,13 +1692,13 @@ defmodule FermixChannels.Companion.ConnectionTest do
         assert recv(client) == %{
                  "type" => "server_hello",
                  "min_version" => 7,
-                 "max_version" => 8,
+                 "max_version" => 10,
                  "primary_epoch" => 2,
                  "role" => "device",
                  "commands" => CommandRegistry.catalog()
                }
 
-        :ok = :gen_tcp.close(client)
+        leave(ctx, client)
       end
     end
 
@@ -1705,7 +1711,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
       assert recv(client) == %{
                "type" => "server_hello",
                "min_version" => 7,
-               "max_version" => 8,
+               "max_version" => 10,
                "role" => "primary",
                "commands" => CommandRegistry.catalog()
              }
@@ -1781,6 +1787,20 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
     assert %{"type" => "server_hello"} = recv(client)
     client
+  end
+
+  # The only client leaves, and the next finds its place free: the endpoint
+  # counts a connection until that has read the close. The connection lists this
+  # test among its watchers first: a monitor still on its way when the close
+  # ends the connection answers `:noproc`.
+  defp leave(ctx, client) do
+    supervisor = Keyword.fetch!(ctx.endpoint_opts, :connection_supervisor)
+    [{_id, connection, _type, _modules}] = DynamicSupervisor.which_children(supervisor)
+    ref = Process.monitor(connection)
+    assert {:monitored_by, watchers} = Process.info(connection, :monitored_by)
+    assert self() in watchers
+    :ok = :gen_tcp.close(client)
+    assert_receive {:DOWN, ^ref, :process, ^connection, :normal}, @arrival_ms
   end
 
   # The endpoint again, taking `clients` connections at once.

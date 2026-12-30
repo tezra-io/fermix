@@ -280,6 +280,10 @@ defmodule Fermix.CLI.Doctor.Checks do
     |> package_origin_result()
   end
 
+  defp package_origin_result({:managed, :linux_app, hint}) do
+    ok("package origin", "the Fermix app's package owns this binary; update it in #{hint}")
+  end
+
   defp package_origin_result({:managed, name, hint}) do
     ok("package origin", "#{package_owner(name)} owns this binary; update it with #{hint}")
   end
@@ -371,50 +375,66 @@ defmodule Fermix.CLI.Doctor.Checks do
 
   defp version(installed), do: Map.get(installed, "product_version")
 
-  # Opik readiness is answered BY THE DAEMON over the control socket — the env
-  # var, loaded exporter, and attached reporter are the daemon's process state,
-  # not this CLI's. `:client` is injectable so each state is unit-testable.
+  # Trace export readiness is answered BY THE DAEMON over the control socket —
+  # the env switches, loaded exporter, and attached reporter are the daemon's
+  # process state, not this CLI's. `:client` is injectable so each state is
+  # unit-testable. The check keeps its `opik_readiness` id, which the management
+  # doctor catalog publishes; it covers every trace destination.
   @spec opik_readiness(keyword()) :: result()
   def opik_readiness(opts \\ []) do
     client = Keyword.get(opts, :client, &Client.request/1)
 
     case client.("observability") do
       {:ok, %{"status" => "ok", "observability" => obs}} ->
-        render_opik(obs)
+        render_trace_export(obs)
 
       {:error, :not_running} ->
-        warn("opik export", "daemon not running (start with `fermix start`)")
+        warn("trace export", "daemon not running (start with `fermix start`)")
 
       {:error, reason} ->
-        fail("opik export", inspect(reason))
+        fail("trace export", inspect(reason))
 
       {:ok, other} ->
-        warn("opik export", "unexpected reply: #{inspect(other)}")
+        warn("trace export", "unexpected reply: #{inspect(other)}")
     end
   end
 
-  defp render_opik(%{"status" => "disabled"}),
-    do: ok("opik export", "off — set FERMIX_OPIK_ENABLED in the daemon env to enable")
+  defp render_trace_export(%{"status" => "disabled"}),
+    do:
+      ok(
+        "trace export",
+        "off — set FERMIX_OPIK_ENABLED or FERMIX_ARIZE_PHOENIX_ENABLED in the daemon env to enable"
+      )
 
-  defp render_opik(%{"status" => "enabled_ready"} = obs),
-    do: ok("opik export", "on -> #{obs["base_url"]} (project #{obs["project"]})")
+  defp render_trace_export(%{
+         "status" => "enabled_ready",
+         "destinations" => [_ | _] = destinations
+       }),
+       do:
+         ok(
+           "trace export",
+           "on -> " <> Enum.map_join(destinations, "; ", &describe_destination/1)
+         )
 
-  defp render_opik(%{"status" => "enabled_missing_app"}),
+  defp render_trace_export(%{"status" => "enabled_missing_app"}),
     do:
       fail(
-        "opik export",
-        "FERMIX_OPIK_ENABLED set but fermix_opik is not loaded — unexpected in a dev/prod build (it is bundled in-umbrella); likely a stripped or non-standard build"
+        "trace export",
+        "a trace export switch is set but fermix_opik is not loaded — unexpected in a dev/prod build (it is bundled in-umbrella); likely a stripped or non-standard build"
       )
 
-  defp render_opik(%{"status" => "enabled_not_attached"}),
+  defp render_trace_export(%{"status" => "enabled_not_attached"}),
     do:
       warn(
-        "opik export",
-        "FERMIX_OPIK_ENABLED set and app loaded, but the reporter is not attached — check daemon logs"
+        "trace export",
+        "a trace export switch is set and the app loaded, but the reporter is not attached — check daemon logs"
       )
 
-  defp render_opik(other),
-    do: warn("opik export", "unexpected observability report: #{inspect(other)}")
+  defp render_trace_export(other),
+    do: warn("trace export", "unexpected observability report: #{inspect(other)}")
+
+  defp describe_destination(%{"name" => name, "base_url" => base_url, "project" => project}),
+    do: "#{name} #{base_url} (project #{project})"
 
   # Predicates are injectable for the same reason `daemon_socket/1` injects its
   # client: the real ones answer from THIS host, so neither branch below is
@@ -530,7 +550,7 @@ defmodule Fermix.CLI.Doctor.Checks do
         "service unit",
         "#{scope}-scope unit is stale — it no longer matches what this version of fermix " <>
           "writes, so the daemon may be running with outdated settings (e.g. an older PATH, " <>
-          "which is how coding-agent CLIs go undetected). Run `fermix setup` to rewrite and " <>
+          "which is how coding-harness CLIs go undetected). Run `fermix setup` to rewrite and " <>
           "reload it."
       )
     else
@@ -3273,28 +3293,39 @@ defmodule Fermix.CLI.Doctor.Checks do
 
   # An enabled name with no loadable manifest is statusable too: `Status` reads
   # the store and distinguishes `:not_installed` from `:incompatible`. Only a
-  # `%Plugin{}` can declare the remote runtime.
+  # `%Plugin{}` can declare a runtime.
   defp plugin_entry(name, index, root_opts) do
     status_opts = [probe: [supervised: false]] ++ root_opts
 
     case Map.fetch(index, name) do
       {:ok, plugin} ->
-        %{
-          name: name,
-          status: PluginStatus.status(plugin, status_opts),
-          remote?: McpSource.remote?(plugin)
-        }
+        status = PluginStatus.status(plugin, status_opts)
+        %{name: name, status: status, live: live_rail(plugin, status)}
 
       :error ->
-        %{name: name, status: PluginStatus.status(name, status_opts), remote?: false}
+        %{name: name, status: PluginStatus.status(name, status_opts), live: nil}
     end
   end
 
-  # Only a remote source registers an owner in the daemon's status table, so a
-  # host with no remote plugin never pays for the socket round trip — and an
-  # empty table is the truthful answer there, since no entry will consult it.
+  # What the daemon keeps a live status for: a remote plugin's connection, and
+  # the helper program of a local one it has been asked to run. A helper the
+  # static ladder or the plugin's own setting holds back is not run.
+  defp live_rail(plugin, status) do
+    cond do
+      McpSource.remote?(plugin) -> "remote"
+      status == :ready and helper_wanted?(plugin) -> "helper"
+      true -> nil
+    end
+  end
+
+  defp helper_wanted?(plugin),
+    do: is_map(plugin.runtime) and PluginStatus.runtime_setting_satisfied?(plugin)
+
+  # Only those two register an owner in the daemon's status table, so a host
+  # with neither never pays for the socket round trip — and an empty table is
+  # the truthful answer there, since no entry will consult it.
   defp plugin_runtime_statuses(entries, opts) do
-    if Enum.any?(entries, & &1.remote?) do
+    if Enum.any?(entries, & &1.live) do
       fetch_runtime_statuses(Keyword.get(opts, :client, &Client.request/1))
     else
       {:ok, %{}}
@@ -3358,43 +3389,47 @@ defmodule Fermix.CLI.Doctor.Checks do
     }
   end
 
-  defp plugin_detail(%{remote?: false} = entry, _runtime) do
+  defp plugin_detail(%{live: nil} = entry, _runtime) do
     %{status: static_plugin_status(entry.status), text: "#{entry.name}: #{entry.status}"}
   end
 
-  defp plugin_detail(%{remote?: true} = entry, {:ok, live}) do
+  defp plugin_detail(entry, {:ok, live}) do
     case Map.fetch(live, "plugin:#{entry.name}") do
-      {:ok, triple} -> remote_live_detail(entry, triple)
-      :error -> remote_absent_detail(entry)
+      {:ok, triple} -> live_detail(entry, triple)
+      :error -> absent_detail(entry)
     end
   end
 
   # The design's exact wording (§7.8). The static ladder alone drives severity
   # here: a down daemon is the `daemon socket` check's finding, not this one's,
-  # and repeating it once per remote plugin would bury the plugin's own state.
-  defp plugin_detail(%{remote?: true} = entry, :daemon_down) do
+  # and repeating it once per live plugin would bury the plugin's own state.
+  defp plugin_detail(entry, :daemon_down) do
     %{
       status: static_plugin_status(entry.status),
       text:
-        "#{entry.name}: #{entry.status} (remote; runtime status unavailable — daemon not running)"
+        "#{entry.name}: #{entry.status} " <>
+          "(#{entry.live}; runtime status unavailable — daemon not running)"
     }
   end
 
   # A reachable daemon that cannot answer is a real fault (version skew, or a
-  # build without the op) — never silently treated as "no remote plugins".
-  defp plugin_detail(%{remote?: true} = entry, {:error, message}) do
+  # build without the op) — never silently treated as "no live plugins".
+  defp plugin_detail(entry, {:error, message}) do
     %{
       status: :fail,
-      text: "#{entry.name}: #{entry.status} (remote; runtime status query failed: #{message})"
+      text:
+        "#{entry.name}: #{entry.status} (#{entry.live}; runtime status query failed: #{message})"
     }
   end
 
   # Rendered by the shared resolver, so this row, the daemon's log line, and the
   # setup UI cannot describe the same refusal three different ways.
-  defp remote_live_detail(entry, {status, _detail, _subject} = triple) do
+  defp live_detail(entry, {status, _detail, _subject} = triple) do
     %{
       status: worst_plugin_status([static_plugin_status(entry.status), runtime_status(status)]),
-      text: "#{entry.name}: #{entry.status} (remote; runtime #{RuntimeStatus.describe(triple)})"
+      text:
+        "#{entry.name}: #{entry.status} " <>
+          "(#{entry.live}; runtime #{RuntimeStatus.describe(triple)})"
     }
   end
 
@@ -3402,10 +3437,10 @@ defmodule Fermix.CLI.Doctor.Checks do
   # startable the static ladder already says why; when it IS startable this is
   # the "enabled and credentialed but never connected" state — one reload or
   # restart away — which nothing else on the report would surface.
-  defp remote_absent_detail(entry) do
+  defp absent_detail(entry) do
     %{
       status: worst_plugin_status([static_plugin_status(entry.status), :warn]),
-      text: "#{entry.name}: #{entry.status} (remote; no live client registered)"
+      text: "#{entry.name}: #{entry.status} (#{entry.live}; no live client registered)"
     }
   end
 
@@ -3749,7 +3784,9 @@ defmodule Fermix.CLI.Doctor.Checks do
 
   defp secret_store_result(snapshot, opts) do
     store = Keyword.get(opts, :store) || SecretWriter.store()
-    verdict = Keyword.get(opts, :verdict) || SecretWriter.probe(store: store)
+    # The command starts no supervision tree, so its question runs unsupervised.
+    asked = [store: store, supervised: false] ++ Keyword.take(opts, [:impl])
+    verdict = Keyword.get(opts, :verdict) || SecretWriter.probe(asked)
     counts = sentinel_counts(snapshot)
     waiting = Map.get(counts, verdict.store, 0)
     where = secret_store_summary(store, counts)

@@ -108,10 +108,9 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   # The Fermix app's chat, whose inbox read fails: while a phone is paired,
   # every heal run that resolves the owner's inbox ends there, before its
   # send. One raises and one exits as a call past its bound does, each once
-  # the test tells it to: a run that ended before the Scheduler monitored it
-  # is a DOWN that names no reason, so the test ends a run only after the
-  # tick that started it has returned. One never answers, so the test can
-  # kill the run that waits on it.
+  # the test tells it to, which is once the Scheduler monitors the run
+  # (`await_watched!/2`). One never answers, so the test can kill the run
+  # that waits on it.
   defmodule RaisingAppChannel do
     @moduledoc false
     def send_message(_destination, _text, _opts), do: :ok
@@ -698,10 +697,9 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   defp ended_attempt!(ctx, scheduler, heal, at, ending) do
     {counted, _log} =
       with_log(fn ->
-        # The tick claims the heal, starts its run and monitors it before it
-        # answers, so the run is ended under the Scheduler's monitor.
         assert :ok = Scheduler.tick(scheduler, now: at)
         assert_receive {:heal_run, :started, ^heal, pid}
+        await_watched!(pid, scheduler)
         end_before_send(pid, ending)
 
         assert_receive {:telemetry, _event, _m, %{phase: "delivery_failed"} = counted},
@@ -732,6 +730,27 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
     {repo, start_scheduler(ctx, [repo: repo] ++ opts)}
   end
 
+  # The Scheduler monitors a heal run before its tick answers, but ERTS may
+  # hold that monitor while the answer goes at once, so a run ended on the
+  # answer can be a DOWN that names no reason (`:noproc`). It is ended only
+  # once it lists the Scheduler among its monitors.
+  defp await_watched!(pid, scheduler, attempts \\ 10_000) do
+    {:monitored_by, watchers} = Process.info(pid, :monitored_by)
+
+    cond do
+      GenServer.whereis(scheduler) in watchers ->
+        :ok
+
+      attempts == 0 ->
+        flunk("the Scheduler never monitored its heal run")
+
+      true ->
+        # sleep: polls the run's monitors, which announce nothing
+        Process.sleep(1)
+        await_watched!(pid, scheduler, attempts - 1)
+    end
+  end
+
   # Ends a heal run the Scheduler monitors and returns once the Scheduler's
   # pass at its DOWN has run. That pass ends with its read of the heals
   # awaiting a rerun's ask, answered here as the store would answer it (none
@@ -739,6 +758,7 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   defp end_heal_run!(repo, scheduler, pid, reason, now) do
     awaiting? = &match?({:job_heals, :unasked_reruns}, &1)
     :ok = RepoFault.arm(repo, awaiting?, {:ok, []}, self())
+    await_watched!(pid, scheduler)
     Process.exit(pid, reason)
     assert_receive {:repo_fault, :used, {:job_heals, :unasked_reruns}}, 10_000
     Scheduler.tick(scheduler, now: now)

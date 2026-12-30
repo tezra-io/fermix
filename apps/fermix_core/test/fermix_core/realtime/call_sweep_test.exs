@@ -6,6 +6,7 @@ defmodule FermixCore.Realtime.CallSweepTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Realtime.CallRecord
   alias FermixCore.Realtime.CallSweep
+  alias FermixTestSupport.OneShot
 
   @interrupted "3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b"
   @silent "6f1c2a4e-9b3d-4c5e-8a7f-0123456789ab"
@@ -95,13 +96,5 @@ defmodule FermixCore.Realtime.CallSweepTest do
   end
 
   # A boot step, not a service: the pass runs once and the process stops normally.
-  # Its end is read from the link start_link makes as it spawns, never from a
-  # monitor taken after: with nothing to sweep the pass can finish before a
-  # monitor lands, which then answers :noproc and says nothing of the reason.
-  defp run_sweep(repo) do
-    trapping = Process.flag(:trap_exit, true)
-    {:ok, sweep} = CallSweep.start_link(record_repo: repo)
-    assert_receive {:EXIT, ^sweep, :normal}, 5_000
-    Process.flag(:trap_exit, trapping)
-  end
+  defp run_sweep(repo), do: OneShot.run!(fn -> CallSweep.start_link(record_repo: repo) end)
 end

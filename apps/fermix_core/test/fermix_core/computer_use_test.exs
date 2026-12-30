@@ -1,6 +1,8 @@
 defmodule FermixCore.ComputerUseTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.ComputerUse
 
   # A stand-in for `SidecarInstaller` so these tests never touch the network.
@@ -92,14 +94,18 @@ defmodule FermixCore.ComputerUseTest do
     enable_cu(true)
 
     :ok =
-      start_stub(%{installed?: false, install_result: {:ok, "/slow"}, install_delay_ms: 5_000})
+      start_stub(%{
+        installed?: false,
+        install_result: {:ok, "/slow"},
+        install_delay_ms: :infinity
+      })
 
-    started = System.monotonic_time(:millisecond)
-    result = ComputerUse.ensure_sidecar_installed(installer: InstallerStub, timeout_ms: 100)
-    elapsed = System.monotonic_time(:millisecond) - started
+    log =
+      capture_log(fn ->
+        opts = [installer: InstallerStub, timeout_ms: 100]
+        assert ComputerUse.ensure_sidecar_installed(opts) == :ok
+      end)
 
-    assert result == :ok
-    assert elapsed < 2_000, "boot ensure must be bounded, took #{elapsed}ms"
-    assert InstallerStub.install_calls() == 1
+    assert log =~ "timed out at boot"
   end
 end

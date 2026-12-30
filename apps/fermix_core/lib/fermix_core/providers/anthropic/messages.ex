@@ -688,12 +688,18 @@ defmodule FermixCore.Providers.Anthropic.Messages do
     build_turn(body, turn_state)
   end
 
-  defp handle_response({:ok, %Req.Response{status: status, body: body}}, _turn_state) do
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`).
+  defp handle_response({:ok, %Req.Response{status: status, body: body}}, turn_state) do
     if context_length_error?(status, body) do
       {:error, :context_length_exceeded}
     else
-      Logger.error("Anthropic Messages API error: #{status} - #{inspect(body)}")
-      {:error, ProviderError.api(:anthropic, :messages, status, body)}
+      {:provider_error, %{kind: kind}} =
+        error = ProviderError.api(:anthropic, :messages, status, body)
+
+      shown = ProviderTelemetry.log_body(body, turn_state.agent, kind)
+      Logger.error("Anthropic Messages API error: #{status} - #{shown}")
+      {:error, error}
     end
   end
 
@@ -702,8 +708,9 @@ defmodule FermixCore.Providers.Anthropic.Messages do
     {:error, ProviderError.transport(:anthropic, :messages, reason)}
   end
 
-  defp handle_response({:error, reason}, _turn_state) do
-    Logger.error("Anthropic Messages request failed: #{inspect(reason)}")
+  defp handle_response({:error, reason}, turn_state) do
+    shown = ProviderTelemetry.log_body(reason, turn_state.agent, :request_failed)
+    Logger.error("Anthropic Messages request failed: #{shown}")
     {:error, reason}
   end
 

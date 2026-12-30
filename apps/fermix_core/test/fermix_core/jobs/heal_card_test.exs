@@ -141,7 +141,8 @@ defmodule FermixCore.Jobs.HealCardTest do
 
       listed = output |> Jason.decode!() |> Map.fetch!("jobs") |> Enum.find(&(&1["id"] == job.id))
       assert %{"outcome" => "skipped", "answer" => "leave"} = listed["last_proposal"]
-      refute output =~ "40017"
+      # The jobs have random ids, which can hold the same digits.
+      refute output =~ ~r/\b40017\b/
     end
   end
 

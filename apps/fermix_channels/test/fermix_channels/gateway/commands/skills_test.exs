@@ -42,6 +42,8 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     suffix = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-skills-cmd-#{suffix}.db")

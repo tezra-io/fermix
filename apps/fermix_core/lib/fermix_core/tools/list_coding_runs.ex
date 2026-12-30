@@ -19,7 +19,10 @@ defmodule FermixCore.Tools.ListCodingRuns do
 
   @impl true
   @spec description() :: String.t()
-  def description, do: "List coding-harness runs, their status, and delivery state."
+  def description do
+    "List the coding runs Fermix itself started, from a chat or a job, with their status and " <>
+      "delivery state. The owner's own coding sessions are not among them: coding_brief has those."
+  end
 
   @impl true
   @spec parameters() :: map()

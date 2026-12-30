@@ -226,7 +226,7 @@ defmodule FermixChannels.Desktop.RelayIrohEndToEndTest do
   # -- the primary's rail ------------------------------------------------------------
 
   defp start_listener(ctx, root, names, registry, desktop, families, port) do
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
     desktop_public = desktop.public
     peer_supervisor = names.peer_supervisor
 
@@ -306,7 +306,7 @@ defmodule FermixChannels.Desktop.RelayIrohEndToEndTest do
   # -- the desktop's dial-only helper --------------------------------------------------
 
   defp start_dialer(ctx, root) do
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
 
     dialer =
       start_supervised!(

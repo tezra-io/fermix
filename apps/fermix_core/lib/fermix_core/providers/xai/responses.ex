@@ -340,12 +340,16 @@ defmodule FermixCore.Providers.XAI.Responses do
      }}
   end
 
-  defp handle_response({:ok, %Req.Response{status: status, body: body}}, _turn_state) do
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`).
+  defp handle_response({:ok, %Req.Response{status: status, body: body}}, turn_state) do
     if ResponsesShared.context_length_error?(body) do
       {:error, :context_length_exceeded}
     else
-      Logger.error("xAI Responses API error: #{status} - #{inspect(body)}")
-      {:error, ProviderError.api(:xai, :responses, status, body)}
+      {:provider_error, %{kind: kind}} = error = ProviderError.api(:xai, :responses, status, body)
+      shown = ProviderTelemetry.log_body(body, turn_state.agent, kind)
+      Logger.error("xAI Responses API error: #{status} - #{shown}")
+      {:error, error}
     end
   end
 
@@ -354,8 +358,9 @@ defmodule FermixCore.Providers.XAI.Responses do
     {:error, ProviderError.transport(:xai, :responses, reason)}
   end
 
-  defp handle_response({:error, reason}, _turn_state) do
-    Logger.error("xAI Responses request failed: #{inspect(reason)}")
+  defp handle_response({:error, reason}, turn_state) do
+    shown = ProviderTelemetry.log_body(reason, turn_state.agent, :request_failed)
+    Logger.error("xAI Responses request failed: #{shown}")
     {:error, reason}
   end
 

@@ -1393,9 +1393,13 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
                Repo.spend_open_loop_budget(loop_id(9), claimed_at, @day_start, at, server: repo)
     end
 
-    test "the spend refuses a day another of the owner's loops already spent", %{repo: repo} do
+    test "the spend admits two of the owner's loops a day, three hours apart", %{repo: repo} do
+      create!(repo, 3)
+      {:ok, %{due: [_third]}} = Repo.scan_due_open_loops(@now_due, 50, server: repo)
+
       first = claim!(repo, 1)
       second = claim!(repo, 2)
+      third = claim!(repo, 3)
       at = ~U[2031-06-07 16:31:00Z]
 
       assert {:ok, _spent} =
@@ -1403,22 +1407,48 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
                  server: repo
                )
 
-      # Another loop, its own claim held, the same local day: refused, and the
-      # row exactly as it was. The scheduler's one-run-per-owner rule is the
-      # layer above; the single writer holds the day's invariant itself.
+      # Another loop, its own claim held, a second short of three hours on:
+      # refused, and the row exactly as it was. The scheduler's one-run-per-owner
+      # rule is the layer above; the single writer holds the owner's budget itself.
       assert {:error, :budget_spent} =
-               Repo.spend_open_loop_budget(loop_id(2), second.claimed_at, @day_start, at,
+               Repo.spend_open_loop_budget(
+                 loop_id(2),
+                 second.claimed_at,
+                 @day_start,
+                 ~U[2031-06-07 19:30:59Z],
                  server: repo
                )
 
       assert {:ok, ^second} = Repo.get_open_loop(loop_id(2), server: repo)
 
-      # The next local day is unspent.
+      # Three hours on it is the day's second.
+      second_at = ~U[2031-06-07 19:31:00Z]
+
+      assert {:ok, %{last_rung2_at: stamped}} =
+               Repo.spend_open_loop_budget(loop_id(2), second.claimed_at, @day_start, second_at,
+                 server: repo
+               )
+
+      assert stamped == utc(second_at)
+
+      # A third loop the same local day is refused however long after: 23:31 EDT.
+      assert {:error, :budget_spent} =
+               Repo.spend_open_loop_budget(
+                 loop_id(3),
+                 third.claimed_at,
+                 @day_start,
+                 ~U[2031-06-08 03:31:00Z],
+                 server: repo
+               )
+
+      assert {:ok, ^third} = Repo.get_open_loop(loop_id(3), server: repo)
+
+      # The next local day has room again.
       next_day = ~U[2031-06-08 04:00:00Z]
       next_at = ~U[2031-06-08 16:31:00Z]
 
       assert {:ok, %{last_rung2_at: stamped}} =
-               Repo.spend_open_loop_budget(loop_id(2), second.claimed_at, next_day, next_at,
+               Repo.spend_open_loop_budget(loop_id(3), third.claimed_at, next_day, next_at,
                  server: repo
                )
 
@@ -1426,17 +1456,57 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
 
       # A claim that no longer stands is the first word, whatever the budget says.
       done = %{state: "closed", close_reason: "done", closed_at: @now, next_touch_at: nil}
-      {:ok, _closed} = Repo.settle_open_loop(loop_id(2), done, server: repo, now: @now)
+      {:ok, _closed} = Repo.settle_open_loop(loop_id(3), done, server: repo, now: @now)
 
       assert {:error, :closed_meanwhile} =
-               Repo.spend_open_loop_budget(loop_id(2), second.claimed_at, next_day, next_at,
+               Repo.spend_open_loop_budget(loop_id(3), third.claimed_at, next_day, next_at,
                  server: repo
                )
     end
 
-    test "the budget is the owner's latest spend, whatever became of the loop", %{repo: repo} do
+    test "the spend refuses a loop that already had the day's check-in", %{repo: repo} do
+      claimed = claim!(repo, 1)
+      at = ~U[2031-06-07 13:31:00Z]
+
+      assert {:ok, spent} =
+               Repo.spend_open_loop_budget(loop_id(1), claimed.claimed_at, @day_start, at,
+                 server: repo
+               )
+
+      # Hours on, with one of the day's two still unused: refused, since the
+      # day's other check-in is another loop's. The stamp stays the first spend's.
+      assert {:error, :budget_spent} =
+               Repo.spend_open_loop_budget(
+                 loop_id(1),
+                 claimed.claimed_at,
+                 @day_start,
+                 ~U[2031-06-07 20:00:00Z],
+                 server: repo
+               )
+
+      assert {:ok, ^spent} = Repo.get_open_loop(loop_id(1), server: repo)
+
+      # The next local day is its own.
+      next_at = ~U[2031-06-08 16:31:00Z]
+
+      assert {:ok, %{last_rung2_at: stamped}} =
+               Repo.spend_open_loop_budget(
+                 loop_id(1),
+                 claimed.claimed_at,
+                 ~U[2031-06-08 04:00:00Z],
+                 next_at,
+                 server: repo
+               )
+
+      assert stamped == utc(next_at)
+    end
+
+    test "the budget counts the owner's spends since the day began and keeps the latest, " <>
+           "whatever became of the loop",
+         %{repo: repo} do
       day_start = ~U[2031-06-07 04:00:00Z]
-      assert {:ok, false} = Repo.open_loop_budget_spent_since("default", day_start, server: repo)
+      unspent = %{spent: 0, latest: nil}
+      assert {:ok, ^unspent} = Repo.open_loop_budget("default", day_start, server: repo)
 
       # A touch recorded at rung 2 is not the budget; only the spend before a send is.
       touched = %{
@@ -1448,7 +1518,7 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
       }
 
       {:ok, _} = Repo.settle_open_loop(loop_id(2), touched, server: repo, now: @now)
-      assert {:ok, false} = Repo.open_loop_budget_spent_since("default", day_start, server: repo)
+      assert {:ok, ^unspent} = Repo.open_loop_budget("default", day_start, server: repo)
 
       %{claimed_at: claimed_at} = claim!(repo, 1)
       sent_at = ~U[2031-06-07 16:31:00Z]
@@ -1456,7 +1526,8 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
       {:ok, _} =
         Repo.spend_open_loop_budget(loop_id(1), claimed_at, day_start, sent_at, server: repo)
 
-      assert {:ok, true} = Repo.open_loop_budget_spent_since("default", day_start, server: repo)
+      one = %{spent: 1, latest: utc(sent_at)}
+      assert {:ok, ^one} = Repo.open_loop_budget("default", day_start, server: repo)
 
       spoke = %{
         touched
@@ -1469,18 +1540,19 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
       # A rung 1 raise later the same day rewrites the touch columns, never the spend.
       raised = %{touches: 2, last_touch_at: ~U[2031-06-07 20:30:00Z], last_touch_rung: 1}
       {:ok, _} = Repo.settle_open_loop(loop_id(1), raised, server: repo, now: @now)
-      assert {:ok, true} = Repo.open_loop_budget_spent_since("default", day_start, server: repo)
+      assert {:ok, ^one} = Repo.open_loop_budget("default", day_start, server: repo)
 
-      # Closing the loop does not refund the day's budget.
+      # Closing the loop does not refund the spend.
       done = %{state: "closed", close_reason: "done", closed_at: @now, next_touch_at: nil}
       {:ok, _} = Repo.settle_open_loop(loop_id(1), done, server: repo, now: @now)
-      assert {:ok, true} = Repo.open_loop_budget_spent_since("default", day_start, server: repo)
+      assert {:ok, ^one} = Repo.open_loop_budget("default", day_start, server: repo)
 
+      # The next local day has none of its own, and the latest is still the 7th's.
       next_day = ~U[2031-06-08 04:00:00Z]
-      assert {:ok, false} = Repo.open_loop_budget_spent_since("default", next_day, server: repo)
+      carried = %{spent: 0, latest: utc(sent_at)}
+      assert {:ok, ^carried} = Repo.open_loop_budget("default", next_day, server: repo)
 
-      assert {:ok, false} =
-               Repo.open_loop_budget_spent_since("another_owner", day_start, server: repo)
+      assert {:ok, ^unspent} = Repo.open_loop_budget("another_owner", day_start, server: repo)
     end
 
     test "a settle can clear the budget but never stamp it", %{repo: repo} do
@@ -1512,10 +1584,8 @@ defmodule FermixCore.Memory.RepoOpenLoopsTest do
       assert {:ok, %{last_rung2_at: nil}} =
                Repo.settle_open_loop(loop_id(1), reset, server: repo, now: @now)
 
-      assert {:ok, false} =
-               Repo.open_loop_budget_spent_since("default", ~U[2031-06-07 04:00:00Z],
-                 server: repo
-               )
+      assert {:ok, %{spent: 0, latest: nil}} =
+               Repo.open_loop_budget("default", ~U[2031-06-07 04:00:00Z], server: repo)
     end
 
     test "the budget read from the touch columns is gone" do

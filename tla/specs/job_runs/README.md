@@ -90,10 +90,12 @@ what is left out and every step folded into another.
   ends in `{:tool_start_unrecorded, _}`, a failure no retry takes. `FALSE`:
   the store always records it. Checks 61, 62, 63 and 72 set it `TRUE`.
 - `DueCanGoStale`: a due scan may find the job's due time older than the
-  freshness window (`stale?`, `scheduler.ex:742-755`: the daemon was down
-  across it). The Scheduler then skips the run: it moves `next_run_at` to
-  the next future occurrence and claims nothing that tick (`skip_stale_job`,
-  `:766-778`). The scan's read and the skip's write are two steps (`Scan`,
+  freshness window at the moment the Scheduler's unbroken watch began
+  (`stale?`, `scheduler.ex:765-776`, on the instant `note_pass/2` keeps: the
+  daemon was down across it). A due time that passed under that watch, held
+  back by the run ceiling, is never stale: it is claimed late. The Scheduler
+  skips a stale run: it moves `next_run_at` to the next future occurrence and
+  claims nothing that tick (`skip_stale_job`, `:788-800`). The scan's read and the skip's write are two steps (`Scan`,
   `StaleSkip`). `FALSE` (checks 01 to 76): every due time is fresh.
 
 **Configuration** (set per check):
@@ -1658,7 +1660,8 @@ shortest and can change between runs.
   - The window is one Repo round trip, between the Scheduler's read of the
     job and its write, longer when the Repo is busy. The stale skip runs
     only for a due time older than the freshness window (an hour by
-    default), as after a daemon that was down across it; the expiry and the
+    default) when the Scheduler began its watch, as after a daemon that was
+    down across it; the expiry and the
     disable only at a job's end.
   - In the stale skip's window an owner's pause is undone: the job comes
     back enabled and scheduled, and runs again, although the owner was told
@@ -2676,6 +2679,14 @@ the new child is after both, so a crash of it reaches neither. No step,
 variable or check changed. The spec's `application.ex` citations were not
 moved: the change is below every line they name, and they already name an
 earlier layout of the file.
+
+## Re-read for a test suite that waits longer for the Repo (2026-12-25)
+
+`Timeouts.repo_call/0` answers `@repo_call_here_ms`: the 5 s of
+`@repo_call_ms` unless `config/test.exs` says otherwise, which gives the test
+suite 30 s, so a runner that stands still fails no test. It is set at compile
+time, and `timeouts_test.exs` holds that no shipped configuration sets it.
+No step, variable or check changed: what ships waits 5 s, as before.
 
 ## Assumptions
 

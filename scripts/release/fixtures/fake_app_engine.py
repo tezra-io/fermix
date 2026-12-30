@@ -128,8 +128,9 @@ def validate_environment(home):
         raise RuntimeError("smoke realtime config is missing")
     if os.environ.get("OPENAI_API_KEY") != "fermix-release-smoke-not-a-real-key":
         raise RuntimeError("smoke OpenAI credential is not isolated")
-    if "FERMIX_OPIK_ENABLED" in os.environ:
-        raise RuntimeError("FERMIX_OPIK_ENABLED leaked into the smoke engine")
+    for switch in ("FERMIX_OPIK_ENABLED", "FERMIX_ARIZE_PHOENIX_ENABLED"):
+        if switch in os.environ:
+            raise RuntimeError(f"{switch} leaked into the smoke engine")
 
 
 def unix_listener(path):
@@ -189,8 +190,9 @@ def run_runtime(home, port, manifest):
 
 
 def start():
-    if "FERMIX_OPIK_ENABLED" in os.environ:
-        raise RuntimeError("FERMIX_OPIK_ENABLED leaked into the smoke engine")
+    for switch in ("FERMIX_OPIK_ENABLED", "FERMIX_ARIZE_PHOENIX_ENABLED"):
+        if switch in os.environ:
+            raise RuntimeError(f"{switch} leaked into the smoke engine")
     if controlled("no-ready"):
         wait_without_runtime()
         return

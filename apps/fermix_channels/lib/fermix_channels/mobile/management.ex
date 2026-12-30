@@ -32,7 +32,6 @@ defmodule FermixChannels.Mobile.Management do
   require Logger
 
   alias Fermix.CLI.TerminalQR
-  alias FermixChannels.Companion.Turns
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Discovery
@@ -865,9 +864,9 @@ defmodule FermixChannels.Mobile.Management do
   end
 
   # The device is already gone from the file; what it asked for stops by the
-  # registry's own revocation (`Companion.Turns.revoke_device/2`).
+  # registry's own revocation (`DeviceRegistry.revoke_requests/1`).
   defp revoke_requests(device_id, opts) do
-    revoke = Keyword.get(opts, :revoke_requests, &Turns.revoke_device(Turns, &1))
+    revoke = Keyword.get(opts, :revoke_requests, &DeviceRegistry.revoke_requests/1)
     :ok = revoke.(device_id)
   end
 

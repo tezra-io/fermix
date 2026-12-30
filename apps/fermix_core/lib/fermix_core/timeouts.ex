@@ -149,30 +149,44 @@ defmodule FermixCore.Timeouts do
   def acp_bridge_hello, do: @acp_bridge_hello_ms
 
   # --- Transcription streaming (M21 Phase 2) --------------------------------
-  # WS connect covers TCP+TLS+upgrade for a native STT stream; close-drain bounds
-  # the window between CloseStream/audio.done and the vendor's final results +
-  # server close. KeepAlive is a periodic timer and deliberately NOT here.
+  # WS connect is a native STT stream's limit for TCP and again for TLS, since
+  # Erlang's ssl gives each the whole of it, and ws-upgrade the limit for the
+  # answer to the upgrade after them: 25 s in all. A stream that was told to
+  # finish waits for the vendor's final results + server close: close-drain is
+  # how long nothing may move meanwhile, drain-total how long it may take in
+  # all. KeepAlive is a periodic timer and deliberately NOT here.
   #
-  # send-stall bounds a FULL in-flight window — audio cast to the socket process
-  # and never acknowledged, which means it is blocked inside a send. 10 s is long
+  # send-stall bounds a FULL in-flight window none of whose audio, cast to the
+  # socket process, is acknowledged: it is blocked inside a send. 10 s is long
   # enough that an ordinary uplink hiccup (a retransmit, a slow TLS write)
   # recovers without costing the connection, and short enough that the audio
-  # arriving meanwhile still fits in the outbox buffer (30 s) alongside the 5 s
-  # window itself — so the kill-and-reconnect this deadline triggers never loses
-  # audio to the drop path.
+  # arriving meanwhile still fits in an empty outbox buffer (30 s) alongside the
+  # 5 s window itself. A line that moves, slower than speech, never meets this
+  # deadline and fills that buffer: a live stream ends there, any other drops
+  # what has no room and says so when it closes.
   @transcription_ws_connect_ms 10_000
+  @transcription_ws_upgrade_ms 5_000
   @transcription_ws_close_drain_ms 10_000
+  @transcription_ws_drain_total_ms 120_000
   @transcription_ws_send_stall_ms 10_000
 
-  @doc "WS handshake budget for a native transcription stream (Deepgram/xAI)."
+  @doc "Budget of a native transcription stream's TCP connect, and again of its TLS."
   @spec transcription_ws_connect() :: pos_integer()
   def transcription_ws_connect, do: @transcription_ws_connect_ms
 
-  @doc "Budget from CloseStream/audio.done to the vendor's final results + close."
+  @doc "Budget for the vendor's answer to the WebSocket upgrade, once connected."
+  @spec transcription_ws_upgrade() :: pos_integer()
+  def transcription_ws_upgrade, do: @transcription_ws_upgrade_ms
+
+  @doc "How long a stream told to finish may go without audio leaving or words arriving."
   @spec transcription_ws_close_drain() :: pos_integer()
   def transcription_ws_close_drain, do: @transcription_ws_close_drain_ms
 
-  @doc "Budget for a full in-flight window before the socket counts as wedged."
+  @doc "Budget from the finish to the vendor's final results + close, whatever moves."
+  @spec transcription_ws_drain_total() :: pos_integer()
+  def transcription_ws_drain_total, do: @transcription_ws_drain_total_ms
+
+  @doc "How long a full in-flight window may go unacknowledged before the socket counts as wedged."
   @spec transcription_ws_send_stall() :: pos_integer()
   def transcription_ws_send_stall, do: @transcription_ws_send_stall_ms
 
@@ -224,9 +238,18 @@ defmodule FermixCore.Timeouts do
   # retries later; every other caller exits.
   @repo_call_ms 5_000
 
+  # A machine that runs the tests can stand still for longer than that, and then
+  # every test that reads a store in that moment fails: `config/test.exs` has
+  # the suite wait longer. Set at compile time, so no setting reaches it.
+  @repo_call_here_ms Application.compile_env(:fermix_core, :repo_call_ms, @repo_call_ms)
+
   @doc "How long a caller waits for `Memory.Repo` to answer one request."
   @spec repo_call() :: pos_integer()
-  def repo_call, do: @repo_call_ms
+  def repo_call, do: @repo_call_here_ms
+
+  @doc "`repo_call/0` as it ships, which the test suite's own is not."
+  @spec shipped_repo_call() :: pos_integer()
+  def shipped_repo_call, do: @repo_call_ms
 
   # How long a step of the conversation history (`Memory.HistoryWriter`: a
   # write the store took, or a load) waits for a `Memory.Repo` that is not

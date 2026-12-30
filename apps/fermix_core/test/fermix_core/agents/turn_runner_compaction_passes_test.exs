@@ -5,11 +5,13 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
   checkpoint the pass before it committed, and the turn repeats it while a
   committed pass says more remains, up to `Compactor.max_passes/0`. A pass
   refused as stale, or whose summary call fails, ends the repeating; what the
-  passes before it committed stays, and the next request continues.
+  passes before it committed stays, and a later request continues.
 
   The route is `mock-model`, whose window is 100,000 tokens: a compaction
-  aims at 50,000, keeps the newest turns within 25,000, and one summary call
-  takes a prompt of up to 75,000, here nine of the 7,500-token notes below.
+  runs on a history over 50,000, keeps the newest exchanges within
+  `Compactor.keep_tokens/0` (here the newest note and the reply to it), and
+  one summary call takes a prompt of up to 75,000, here four exchanges: eight
+  of the 7,500-token notes below.
   """
 
   # Sets the global `:compaction` app env, so no other test may run beside it.
@@ -24,7 +26,10 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
+  alias FermixCore.Trace
+  alias FermixCore.Trace.TelemetryHandler
   alias FermixTestSupport.ConversationDrain
+  alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
 
   defmodule NoopReviewer do
@@ -58,7 +63,8 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
   # fail; with `clear_on:` that call clears the conversation first, as `/new`
   # does at ingress beside the turn; with `window:` any call whose prompt is
   # over it is refused as too long, as a provider refuses it. Any other call
-  # is the turn's own.
+  # is the turn's own: it tells the test the session the loop handed it, and
+  # reports `prompt_tokens:` (20 unless given) as its prompt's size.
   defmodule PassesAdapter do
     @behaviour FermixCore.Providers.Adapter
 
@@ -80,7 +86,8 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
 
         true ->
           send(test_pid, {:main_call, text})
-          turn("assistant after preflight")
+          send(test_pid, {:main_call_session, Keyword.get(opts, :session_id)})
+          turn("assistant after preflight", Keyword.get(opts, :prompt_tokens, 20))
       end
     end
 
@@ -104,13 +111,17 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
 
     defp clear_on(_n, _clear), do: :ok
 
-    defp turn(content) do
+    defp turn(content, prompt_tokens \\ 20) do
       {:ok,
        %{
          content: content,
          tool_calls: [],
          provider_state: %{},
-         usage: %{prompt_tokens: 20, completion_tokens: 1, total_tokens: 21},
+         usage: %{
+           prompt_tokens: prompt_tokens,
+           completion_tokens: 1,
+           total_tokens: prompt_tokens + 1
+         },
          model: "mock-model"
        }}
     end
@@ -187,16 +198,16 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
   end
 
   test "a backlog four times what one summary call takes is compacted in four passes", ctx do
-    add_notes(ctx, 1..39)
+    add_notes(ctx, 1..33)
 
     assert :compacted = commit(ctx, "assistant reply")
 
     calls = summary_calls(4)
-    assert Enum.map(calls, &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
+    assert Enum.map(calls, &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
     assert_each_on_the_one_before(calls)
     refute_received {:summary_call, 5, _text}
 
-    expected = ["Summary 4"] ++ note_contents(37..39) ++ ["assistant reply"]
+    expected = ["Summary 4"] ++ note_contents(33..33) ++ ["assistant reply"]
     assert summaries_last(history(ctx)) == expected
     ConversationDrain.await(ctx.store, ctx.key)
     assert summaries_last(durable_contents(ctx)) == expected
@@ -207,16 +218,16 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
 
   test "at its bound a request stops with the history smaller and saved, and the next continues",
        ctx do
-    add_notes(ctx, 1..48)
+    add_notes(ctx, 1..41)
 
     log = capture_log(fn -> assert :compacted = commit(ctx, "assistant reply") end)
 
     first = summary_calls(4)
-    assert Enum.map(first, &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
+    assert Enum.map(first, &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
     assert passes_said() == [{1, true}, {2, true}, {3, true}, {4, true}]
-    assert log =~ "stopped after #{Compactor.max_passes()} passes with more to compact"
+    assert log =~ "stopped after #{Compactor.max_passes()} passes with turns left unsummarized"
 
-    left = ["Summary 4"] ++ note_contents(37..48) ++ ["assistant reply"]
+    left = ["Summary 4"] ++ note_contents(33..41) ++ ["assistant reply"]
     ConversationDrain.await(ctx.store, ctx.key)
     assert summaries_last(durable_contents(ctx)) == left
     assert latest_checkpoint(ctx) == "Summary 4"
@@ -224,29 +235,53 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
     assert :compacted = commit(ctx, "second reply")
 
     [fifth] = summary_calls(1, 5)
-    assert notes_in(fifth) == 37..45
+    assert notes_in(fifth) == 33..40
     assert fifth =~ "Prior checkpoint summary:\nSummary 4"
     assert passes_said() == [{1, false}]
 
     assert summaries_last(history(ctx)) ==
-             ["Summary 5"] ++ note_contents(46..48) ++ ["assistant reply", "second reply"]
+             ["Summary 5"] ++ note_contents(41..41) ++ ["assistant reply", "second reply"]
   end
 
-  # The fourth pass leaves one older note with the newest three and the
-  # reply, which fit the budget together: the request ends with nothing more
-  # to compact, and does not say it stopped short.
-  test "a fourth pass that leaves what fits the budget ends the request with no more to do",
+  # The fourth pass leaves one older exchange with the newest note and the
+  # reply, which fit the budget together. The request says turns were left;
+  # the next one finds a history within its budget and leaves it as it is,
+  # until the conversation is over the budget again.
+  test "turns a request's last pass leaves within the budget stay until it is over it again",
        ctx do
-    add_notes(ctx, 1..40)
+    add_notes(ctx, 1..35)
 
     log = capture_log(fn -> assert :compacted = commit(ctx, "assistant reply") end)
 
-    assert Enum.map(summary_calls(4), &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
-    assert passes_said() == [{1, true}, {2, true}, {3, true}, {4, false}]
-    refute log =~ "with more to compact"
+    assert Enum.map(summary_calls(4), &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
+    assert passes_said() == [{1, true}, {2, true}, {3, true}, {4, true}]
+    assert log =~ "with turns left unsummarized"
+
+    left = ["Summary 4"] ++ note_contents(33..35) ++ ["assistant reply"]
+    assert summaries_last(history(ctx)) == left
+
+    assert :ok = commit(ctx, "second reply")
+
+    refute_received {:summary_call, 5, _text}
+    assert passes_said() == []
+    assert summaries_last(history(ctx)) == left ++ ["second reply"]
+  end
+
+  # A pass after the first is forced: what the first left for it is within
+  # the budget here, and it is summarized all the same, so one request ends
+  # with the summary and the newest exchange.
+  test "a second pass summarizes what the first left, though it fits the budget", ctx do
+    add_notes(ctx, 1..13)
+
+    assert :compacted = commit(ctx, "assistant reply")
+
+    calls = summary_calls(2)
+    assert Enum.map(calls, &notes_in/1) == [1..8, 9..12]
+    assert_each_on_the_one_before(calls)
+    assert passes_said() == [{1, true}, {2, false}]
 
     assert summaries_last(history(ctx)) ==
-             ["Summary 4"] ++ note_contents(37..40) ++ ["assistant reply"]
+             ["Summary 2"] ++ note_contents(13..13) ++ ["assistant reply"]
   end
 
   test "a /new between two passes ends the request, and the conversation stays cleared", ctx do
@@ -279,7 +314,7 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
     capture_log(fn -> assert :compacted = commit(ctx, "assistant reply", fail_from: 3) end)
 
     assert [first, second, third] = summary_calls(3)
-    assert Enum.map([first, second, third], &notes_in/1) == [1..9, 10..18, 19..27]
+    assert Enum.map([first, second, third], &notes_in/1) == [1..8, 9..16, 17..24]
     assert passes_said() == [{1, true}, {2, true}]
 
     assert_receive {:telemetry, [:fermix, :compaction, :auto_skipped], _,
@@ -287,7 +322,7 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
 
     assert_receive {:compaction_failure_recorded, key} when key == ctx.key
 
-    kept = ["Summary 2"] ++ note_contents(19..39) ++ ["assistant reply"]
+    kept = ["Summary 2"] ++ note_contents(17..39) ++ ["assistant reply"]
     assert summaries_last(history(ctx)) == kept
     ConversationDrain.await(ctx.store, ctx.key)
     assert summaries_last(durable_contents(ctx)) == kept
@@ -322,6 +357,90 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
     refute_received {:delivered, "Trimmed older conversation history" <> _again}
   end
 
+  # A turn's compaction is told under the turn's own session, the one the
+  # loop hands its provider calls: the commit after the reply has it from
+  # what the run answered, so it neither mints another nor reads it back.
+  test "a pass after the reply carries the session of the turn's provider calls", ctx do
+    add_notes(ctx, 1..9)
+    state = turn_state(ctx, start_registry(), prompt_tokens: 50_000)
+    msg = message(ctx.chat_id, "Which pier for the 07:40?")
+
+    assert {:ok, reply, ran} = TurnRunner.run(msg, state, fn _part -> :ok end)
+    assert_receive {:main_call_session, "main-" <> _ = session_id}
+    assert [{:auto_skipped, preflight}] = compaction_events()
+    assert preflight.reason == :no_prior_measurement
+    assert preflight.session_id == session_id
+    assert preflight.phase == :preflight
+
+    assert :compacted = TurnRunner.commit(msg, state, reply, ran)
+
+    assert [_ | _] = after_reply = compaction_events()
+
+    assert Enum.all?(
+             after_reply,
+             &match?({:auto, %{session_id: ^session_id, phase: :post_delivery}}, &1)
+           )
+
+    refute Enum.any?(after_reply, fn {_kind, metadata} ->
+             Map.has_key?(metadata, :parent_session)
+           end)
+  end
+
+  test "a pass before the main call carries the session of the turn's provider calls", ctx do
+    add_notes(ctx, 1..9)
+    state = ctx |> turn_state(start_registry(), []) |> Map.put(:last_context_tokens, 50_000)
+
+    assert {:ok, _reply, _ran} =
+             TurnRunner.run(message(ctx.chat_id, "Which pier?"), state, fn _part -> :ok end)
+
+    assert_receive {:main_call_session, "main-" <> _ = session_id}
+    assert [_ | _] = before_reply = compaction_events()
+
+    assert Enum.all?(
+             before_reply,
+             &match?({:auto, %{session_id: ^session_id, phase: :preflight}}, &1)
+           )
+  end
+
+  test "the trace stream has a row for each, under the turn's session", ctx do
+    {dir, server} = start_trace()
+    add_notes(ctx, 1..9)
+    state = turn_state(ctx, start_registry(), prompt_tokens: 50_000)
+    msg = message(ctx.chat_id, "Which pier for the 07:40?")
+
+    assert {:ok, reply, ran} = TurnRunner.run(msg, state, fn _part -> :ok end)
+    assert :compacted = TurnRunner.commit(msg, state, reply, ran)
+    assert_receive {:main_call_session, session_id}
+    :sys.get_state(server)
+
+    assert [skip | [_ | _] = passes] = compaction_rows(dir, ctx.key)
+    assert skip["event"] == "conversation_compaction_skipped"
+    assert skip["agent"] == "main"
+    assert skip["session_id"] == session_id
+    assert skip["reason"] == "no_prior_measurement"
+    assert skip["phase"] == "preflight"
+
+    for row <- passes do
+      assert row["event"] == "conversation_compaction"
+      assert row["agent"] == "main"
+      assert row["session_id"] == session_id
+      assert row["trigger"] == "auto"
+      assert row["phase"] == "post_delivery"
+      assert row["provider"] == "mock"
+      assert row["model"] == "mock-model"
+      assert row["max_passes"] == Compactor.max_passes()
+      assert is_boolean(row["more?"])
+      assert row["before_tokens"] > row["after_tokens"]
+      assert is_integer(row["duration_us"])
+    end
+
+    for row <- [skip | passes] do
+      assert {row["channel"], row["chat_id"]} == {"telegram", ctx.chat_id}
+    end
+
+    assert Enum.map(passes, & &1["pass"]) == Enum.to_list(1..length(passes))
+  end
+
   # Notes of 30,000 bytes, about 7,500 tokens each, added the way turns add
   # them.
   defp add_notes(ctx, range) do
@@ -339,9 +458,12 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
       message(ctx.chat_id, "latest question"),
       commit_state(ctx, adapter_opts),
       reply,
-      50_000
+      ran(50_000)
     )
   end
+
+  # What `run/5` hands its commit, for a test that commits a turn it did not run.
+  defp ran(context_tokens), do: %{context_tokens: context_tokens, session_id: "main-41"}
 
   # The summary calls numbered `from` onward, `count` of them, in order.
   defp summary_calls(count, from \\ 1) do
@@ -432,6 +554,61 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
       content: content,
       source_trust: :operator
     }
+  end
+
+  # The compaction events the test has been sent so far, in order. Every one
+  # is emitted in the test process before the call that made it returns.
+  defp compaction_events, do: receive_compaction_events([])
+
+  defp receive_compaction_events(events) do
+    receive do
+      {:telemetry, [:fermix, :compaction, kind], _measurements, metadata} ->
+        receive_compaction_events([{kind, metadata} | events])
+    after
+      0 -> Enum.reverse(events)
+    end
+  end
+
+  defp start_registry do
+    registry = :"compaction_passes_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({CapabilityRegistry, name: registry}, id: registry)
+    registry
+  end
+
+  # A turn that runs and then commits: what both read, the turn's state
+  # having no prior measure unless the test gives one.
+  defp turn_state(ctx, registry, adapter_opts) do
+    ctx
+    |> run_state(registry)
+    |> Map.merge(commit_state(ctx, adapter_opts))
+    |> Map.put(:last_context_tokens, 0)
+  end
+
+  # The real trace handler, writing to a trace directory of the test's own.
+  defp start_trace do
+    dir = SafeRm.make_tmp_dir!("compaction_trace")
+    server = :"compaction_trace_#{System.unique_integer([:positive])}"
+    prefix = "compaction-trace-#{System.unique_integer([:positive])}"
+    start_supervised!({Trace, base_dir: dir, name: server})
+    TelemetryHandler.attach(trace_server: server, handler_prefix: prefix)
+
+    on_exit(fn ->
+      TelemetryHandler.detach(prefix)
+      SafeRm.rm_rf!(dir)
+    end)
+
+    {dir, server}
+  end
+
+  # The compaction rows of this conversation, in the order they were written.
+  defp compaction_rows(dir, key) do
+    [dir, "*", "agent_event.jsonl"]
+    |> Path.join()
+    |> Path.wildcard()
+    |> Enum.flat_map(&(&1 |> File.read!() |> String.split("\n", trim: true)))
+    |> Enum.map(&Jason.decode!/1)
+    |> Enum.filter(&(&1["conversation_key"] == inspect(key)))
+    |> Enum.filter(&String.starts_with?(&1["event"], "conversation_compaction"))
   end
 
   defp adapter_opts(ctx, adapter_opts) do

@@ -847,54 +847,58 @@ defmodule FermixCore.Memory.Repo.OpenLoopsSql do
   @doc """
   The spend before a check-in's one send (§06 caps): stamps `last_rung2_at`
   and `updated_at`, a compare-and-set on `(id, state = 'due', claimed_at)`,
-  inside one transaction with the day's check: `:budget_spent` when any row
-  of the owner's already carries a stamp since `since`, the owner's local day
-  start, so two runs can never both spend one day whatever the scheduler
-  above let through. A claim that no longer stands is the first word: the
-  owner settled the loop meanwhile, or the claim was swept,
-  `:closed_meanwhile`, and the run must not send. The spend records no answer
-  and no outcome, so `revision` and the claim stay.
+  inside one transaction with the budget's check: `:budget_spent` unless
+  `Lifecycle.budget_opens/4` gives the loop room now, read from the owner's
+  rows as `budget/3` counts them since `since`, the owner's local day start,
+  so two runs can never spend past the budget whatever the scheduler above
+  let through. A claim that no longer stands is the first word: the owner
+  settled the loop meanwhile, or the claim was swept, `:closed_meanwhile`,
+  and the run must not send. The spend records no answer and no outcome, so
+  `revision` and the claim stay.
   """
-  @spec spend_budget(term(), String.t(), String.t(), String.t(), String.t()) ::
+  @spec spend_budget(term(), String.t(), String.t(), DateTime.t(), DateTime.t()) ::
           {:ok, map()} | {:error, :closed_meanwhile | :budget_spent | term()}
-  def spend_budget(conn, id, claimed_at, since, now) do
+  def spend_budget(conn, id, claimed_at, %DateTime{} = since, %DateTime{} = now) do
+    stamp = stamp!(now)
+
     in_transaction(conn, fn ->
-      with {:ok, owner_id} <- claimed_owner(conn, id, claimed_at),
-           :ok <- budget_unspent(conn, owner_id, since) do
+      with {:ok, loop} <- claimed_loop(conn, id, claimed_at),
+           :ok <- budget_open(conn, loop, since, now) do
         conn
         |> execute_changes(
           """
           UPDATE open_loops SET last_rung2_at = ?, updated_at = ?
           WHERE id = ? AND state = 'due' AND claimed_at = ?
           """,
-          [now, now, id, claimed_at]
+          [stamp, stamp, id, claimed_at]
         )
         |> written(conn, id, :closed_meanwhile)
       end
     end)
   end
 
-  # The owner of a due row this claim still holds; read inside the spend's own
+  # The due row this claim still holds; read inside the spend's own
   # transaction, so the write below sees the same row.
-  defp claimed_owner(conn, id, claimed_at) do
+  defp claimed_loop(conn, id, claimed_at) do
     with {:ok, rows} <-
-           query_all(
+           select_rows(
              conn,
-             "SELECT owner_id FROM open_loops WHERE id = ? AND state = 'due' AND claimed_at = ?",
+             "SELECT #{@select} FROM open_loops WHERE id = ? AND state = 'due' AND claimed_at = ?",
              [id, claimed_at]
            ) do
       case rows do
-        [[owner_id]] -> {:ok, owner_id}
+        [loop] -> {:ok, loop}
         [] -> {:error, :closed_meanwhile}
       end
     end
   end
 
-  defp budget_unspent(conn, owner_id, since) do
-    case budget_spent_since(conn, owner_id, since) do
-      {:ok, false} -> :ok
-      {:ok, true} -> {:error, :budget_spent}
-      {:error, reason} -> {:error, reason}
+  defp budget_open(conn, loop, since, now) do
+    with {:ok, budget} <- budget(conn, loop.owner_id, stamp!(since)) do
+      case Lifecycle.budget_opens(loop, budget, since, now) do
+        :now -> :ok
+        _later -> {:error, :budget_spent}
+      end
     end
   end
 
@@ -1193,23 +1197,26 @@ defmodule FermixCore.Memory.Repo.OpenLoopsSql do
   end
 
   @doc """
-  Whether the owner's daily rung 2 budget was spent since `since`: the latest
-  `last_rung2_at` over every one of the owner's rows, closed and expired ones
-  included, since a spent budget is spent whatever became of the loop.
+  The owner's unprompted check-ins as the budget counts them
+  (`Lifecycle.budget/0`): how many of the owner's rows carry a `last_rung2_at`
+  since `since`, the local day's start, and the latest stamp of any day.
+  Closed and expired rows count, since a spend is spent whatever became of
+  the loop. A row is stamped at most once a day (`spend_budget/5`), so the
+  rows counted are the day's spends.
   """
-  @spec budget_spent_since(term(), String.t(), String.t()) ::
-          {:ok, boolean()} | {:error, term()}
-  def budget_spent_since(conn, owner_id, since) do
-    with {:ok, [[spent]]} <-
+  @spec budget(term(), String.t(), String.t()) ::
+          {:ok, Lifecycle.budget()} | {:error, term()}
+  def budget(conn, owner_id, since) do
+    with {:ok, [[spent, latest]]} <-
            query_all(
              conn,
              """
-             SELECT COALESCE(MAX(last_rung2_at) >= ?, 0) FROM open_loops
+             SELECT COALESCE(SUM(last_rung2_at >= ?), 0), MAX(last_rung2_at) FROM open_loops
              WHERE owner_id = ?
              """,
              [since, owner_id]
            ) do
-      {:ok, spent == 1}
+      {:ok, %{spent: spent, latest: parse_optional_timestamp(latest)}}
     end
   end
 

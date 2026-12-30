@@ -13,7 +13,7 @@ Answer a Linux app user with the app's labels for anything it has a control for 
 
 ## Pages
 
-**Chat**, **Pet** (**Begin voice call**), **Home**, **Doctor** and **Logs** in the sidebar, with **Settings** at its foot. The header carries **Restart Fermix…** and, while setup is incomplete, **Continue Setup…**.
+**Chat**, **Code** (the `code_sessions` reference), **Pet** (**Begin voice call**), **Home**, **Doctor** and **Logs** in the sidebar, with **Settings** at its foot. The header carries **Restart Fermix…** and, while setup is incomplete, **Continue Setup…**.
 
 - **Home**: Fermix's status and details; what needs attention, each with the button that fixes it (the pane that owns it, a provider's sign-in, **Restart Fermix…**, or **Open setup page** for what no pane holds); and the Background switches: **Run in the background** (turns linger on, then enables and starts `fermix.service`; off unregisters and stops it) and **Open at login** (the app keeps its own login entry, which the desktop reads when the owner logs in, and opens in the tray). When the daemon is not running it offers **Start Fermix**.
 - **Doctor** runs the daemon's checks (**Run checks**); **Logs** follows the daemon log.
@@ -21,7 +21,7 @@ Answer a Linux app user with the app's labels for anything it has a control for 
 
 ## Settings
 
-Its panes, in this order: Providers, Personality, Memory, Channels, Integrations, Cues, Voice, Meetings, Computer, Coding agents, Search, Images, Secrets, Sandbox, Permissions, Updates (grouped Assistant, Connections, Capabilities and System). Cues shows only where this Fermix serves cues; Updates is the app's own and shows even while Fermix is down. The rows in every other pane are the daemon's, so they match the browser setup page and the Mac app's panes for the same section. In Providers each provider row offers its ways in, most direct first (**Sign in**, **Import from** a sign-in already on the machine, **Paste a setup token…** for Anthropic, **Use an API key…**), and its menu holds **Make primary**, **Replace key…**, **Remove key** and **Sign out**. A setting this copy of the app has no control for says so and asks for an app update. Channels holds the **Phone** row: **Pair a phone…** turns the channel on where it is off, shows the code to scan, then the six digits to compare with **Approve** and **Deny**; once a phone is paired the row opens **Change…**, which lists the phones with **Forget…** and carries Reach from anywhere and the advanced rows.
+Its panes, in this order: Providers, Personality, Memory, Channels, Integrations, Cues, Voice, Phone calls, Meetings, Computer, Code, Search, Images, Browser, Always On, This computer, Secrets, Sandbox, Permissions, Updates (grouped Assistant, Connections, Capabilities and System). Cues shows only where this Fermix serves cues, and Phone calls and This computer only where it publishes them; Updates is the app's own and shows even while Fermix is down. The rows in every other pane are the daemon's, so they match the browser setup page and the Mac app's panes for the same section. In Providers each provider row offers its ways in, most direct first (**Sign in**, **Import from** a sign-in already on the machine, **Paste a setup token…** for Anthropic, **Use an API key…**), and its menu holds **Make primary**, **Replace key…**, **Remove key** and **Sign out**. A setting this copy of the app has no control for says so and asks for an app update. Channels holds the **Phone** row: **Pair a phone…** turns the channel on where it is off, shows the code to scan, then the six digits to compare with **Approve** and **Deny**; once a phone is paired the row opens **Change…**, which lists the phones with **Forget…** and carries Reach from anywhere and the advanced rows.
 
 ## Reminders on this computer
 
@@ -29,11 +29,11 @@ Nothing in the app: a reminder or timer that rings on this computer is a desktop
 
 ## Updates
 
-The app's package carries the engine and replaces the engine-only package, so the app updates both; the engine-only package's installer is not how this host updates. **Check for Updates…**, in the main menu and the tray, or **Check Now** in Settings > Updates (the app's own pane) looks for a newer release in Fermix's signed update feed, and **Check for updates automatically** there checks when Fermix starts, then once a day. An update installs only when the owner asks: the system's package installer (PackageKit) asks for the password, and may call the package untrusted because it does not come from the system's software sources (Fermix has already checked it is the package Fermix released); then it restarts what the update changed (the window, and Fermix too when the engine changed), or the tray offers **Restart to Finish Updating…** while that restart is owed. A development build does not update itself.
+The app's package carries the engine and replaces the engine-only package, so the app updates both; the engine-only package's installer is not how this host updates. **Check for Updates…**, in the main menu and the tray, or **Check Now** in Settings > Updates (the app's own pane) looks for a newer release in Fermix's signed update feed, and **Check for updates automatically** there checks when Fermix starts, then every hour. An update installs only when the owner asks: the system's package installer (PackageKit) asks for the password, and may call the package untrusted because it does not come from the system's software sources (Fermix has already checked it is the package Fermix released); then it restarts what the update changed (the window, and Fermix too when the engine changed), or the tray offers **Restart to Finish Updating…** while that restart is owed. A development build does not update itself.
 
 ## What it does not have
 
-- No computer history (a macOS feature), so that section is hidden.
+- No app picker for computer history: Settings > Computer has its switch and its **Apps** list, where the owner types each app's name as the accessibility bus gives it (`Firefox`, `Text Editor`), matched exactly.
 
 ## The earlier Flatpak
 

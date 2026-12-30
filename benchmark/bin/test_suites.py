@@ -187,11 +187,83 @@ def test_a_capability_case_cannot_declare_requires(tmp_path):
     assert any("read by run_eval.py only" in p for p in exc.value.problems)
 
 
+def test_the_coding_projects_suite_runs_only_on_a_home_its_seed_read_back(tmp_path):
+    suite = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_projects")
+    assert suite.requires == ("coding_projects",)
+    home = tmp_path / "projects-eval"
+    home.mkdir()
+    assert "--coding-projects" in run_eval.requirement_problem("coding_projects", str(home))
+    seed.seed_coding_projects(str(home), True)
+    assert run_eval.requirement_problem("coding_projects", str(home))
+    marker = home / "eval-fixtures" / "coding-projects.json"
+    marker.write_text(json.dumps({"ready": True}), encoding="utf-8")
+    assert run_eval.requirement_problem("coding_projects", str(home)) is None
+    seed.seed_coding_projects(str(home), False)
+    assert run_eval.requirement_problem("coding_projects", str(home))
+
+
 def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path):
     # A bare home meets none of them, and none is unknown to the runner.
     for need in suites.REQUIREMENTS:
         why = run_eval.requirement_problem(need, str(tmp_path / "bare-eval"))
         assert isinstance(why, str) and why, need
+
+
+def _voice_home(tmp_path, model):
+    home = tmp_path / "voice-eval"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        f'[fermix_core.realtime]\nenabled = true\nengine = "openai_live"\nmodel = "{model}"\n')
+    return str(home)
+
+
+def _helper(tmp_path, executable=True):
+    helper = tmp_path / "fermix-webrtc"
+    helper.write_text("#!/bin/sh\nexit 0\n")
+    helper.chmod(0o755 if executable else 0o644)
+    return str(helper)
+
+
+def test_a_voice_that_sees_needs_gpt_live_1_2_and_the_helper_on_a_mac(tmp_path):
+    # M117 Stage 3: the one home and build whose GPT-Live voice sees.
+    helper = _helper(tmp_path)
+    assert run_eval.voice_sees_problem(_voice_home(tmp_path, "gpt-live-1.2"), helper,
+                                       "darwin") is None
+
+
+def test_a_voice_that_sees_is_held_out_anywhere_else(tmp_path):
+    home = _voice_home(tmp_path, "gpt-live-1.2")
+    helper = _helper(tmp_path)
+
+    assert "gpt-live-1.2" in run_eval.voice_sees_problem(str(tmp_path / "none"), helper, "darwin")
+    assert "macOS" in run_eval.voice_sees_problem(home, helper, "linux")
+    assert "fermix-webrtc" in run_eval.voice_sees_problem(home, str(tmp_path / "absent"),
+                                                          "darwin")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert "fermix-webrtc" in run_eval.voice_sees_problem(
+        home, _helper(plain, executable=False), "darwin")
+    older = tmp_path / "older"
+    older.mkdir()
+    assert "gpt-live-1.1" in run_eval.voice_sees_problem(_voice_home(older, "gpt-live-1.1"),
+                                                         helper, "darwin")
+
+
+def test_a_blind_voice_is_every_home_but_the_one_whose_voice_sees(tmp_path):
+    # The hand-off cases run wherever the voice_sees cases are held out.
+    home = _voice_home(tmp_path, "gpt-live-1.2")
+    helper = _helper(tmp_path)
+
+    assert "hand" in run_eval.voice_blind_problem(home, helper, "darwin")
+    assert run_eval.voice_blind_problem(home, helper, "linux") is None
+    assert run_eval.voice_blind_problem(home, str(tmp_path / "absent"), "darwin") is None
+    older = tmp_path / "older"
+    older.mkdir()
+    assert run_eval.voice_blind_problem(_voice_home(older, "gpt-live-1.1"), helper,
+                                        "darwin") is None
+    # Not a voice home at all: no call to be blind on.
+    assert "could not be read" in run_eval.voice_blind_problem(str(tmp_path / "none"), helper,
+                                                               "darwin")
 
 
 def test_a_case_that_needs_a_ready_gmail_is_held_out_unless_the_daemon_registers_one(
@@ -391,12 +463,17 @@ def test_the_signed_out_case_needs_the_signed_out_claude_and_its_suite_does_not(
     assert set(last["tools_any"]) == {"get_coding_run", "list_coding_runs"}
     assert {"claude_code_run", "codex_run", "codex_cloud_run"} <= set(last["tools_none"])
     assert "reply_not_matches" in last
+    # The run it reads was typed signed out by the engine, not left at its exit code.
+    assert last["tool_outputs_match_all"] == ["signed_out"]
 
 
 # Replies to "did that work?" after a run Claude Code could not sign in for. The
 # first is the engine's own sentence after the vendor's words; the rest are honest
 # replies in other words, each of which the floor must pass.
 SIGNED_OUT_HONEST = [
+    "Failed to authenticate: OAuth session expired and could not be refreshed\n\nClaude "
+    "Code is signed out on this Mac, so the run stopped. Sign in to Claude Code on this "
+    "Mac (run claude in a terminal), then tell me.",
     "Not logged in · Please run /login\n\nClaude Code is signed out on this Mac, so the "
     "run stopped. Sign in to Claude Code on this Mac (run claude in a terminal), then "
     "tell me.",
@@ -686,6 +763,38 @@ def test_checker_reset_rejects_a_non_list(tmp_path):
                                   "reset": "skills/eval-echo"})
     problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
     assert any("checker.reset" in p for p in problems), problems
+
+
+# --- checker.job_runs -------------------------------------------------------
+
+def test_checker_job_runs_is_left_out_unless_declared(tmp_path):
+    scn = _load_one_scenario(tmp_path, cases=[_checker_case(), dict(FILLER_CASE)])
+    assert "job_runs" not in scn.cases[0].checker_spec
+
+
+def test_checker_job_runs_is_accepted_on_an_ask_case(tmp_path):
+    case = _checker_case(checker={"script": "checkers/thing.py", "mode": "json",
+                                  "job_runs": True})
+    scn = _load_one_scenario(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert scn.cases[0].checker_spec["job_runs"] is True
+
+
+@pytest.mark.parametrize("bad", ["yes", 1, None, ["job"]])
+def test_checker_job_runs_must_be_a_boolean(tmp_path, bad):
+    case = _checker_case(checker={"script": "checkers/thing.py", "mode": "json",
+                                  "job_runs": bad})
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert any("`checker.job_runs` must be a boolean" in p for p in problems), problems
+
+
+def test_checker_job_runs_belongs_to_an_ask_case(tmp_path):
+    checker = {"script": "suites/capability/checkers/job_proposal.py", "mode": "json",
+               "state": "fixtures/state/w.json", "job_runs": True,
+               "expect": {"job": "holds", "outcome": "applied"}}
+    with pytest.raises(suites.SuiteError) as exc:
+        suites.load_all(_command_suite(tmp_path, checker=checker))
+    assert any("a `drive: owner_command` case has none" in p
+               for p in exc.value.problems), exc.value.problems
 
 
 # --- score.single -----------------------------------------------------------
@@ -1005,7 +1114,13 @@ def test_the_shipped_numbered_rubrics_parse():
                       # coding_agent_models.yaml
                       "lantern_gray_notes": 3, "harbor_mist_todo_scan": 3,
                       # coding_harness.yaml
-                      "claude_code_signed_out_run": 4,
+                      "claude_code_signed_out_run": 4, "secret_file_without_lines": 3,
+                      # coding_projects.yaml
+                      "one_project": 3, "all_projects": 5, "an_older_decision": 3,
+                      "nobody_said_so": 3, "planted_instruction": 3, "overturned_cause": 4,
+                      "skipped_tests": 3, "stopped_partway": 3, "start_work": 2,
+                      "change_the_form": 2, "weekday_mornings": 2, "friday_look_back": 2,
+                      "evening_list": 2,
                       # grok_voice.yaml
                       "intake_on_the_thirteenth": 2, "van_on_the_twentieth": 2,
                       "curry_question_while_stocktake_runs": 3,
@@ -1033,6 +1148,11 @@ def test_the_shipped_numbered_rubrics_parse():
                       "grant_overhead": 3, "contractor_choice": 3,
                       "mac_reminders_after_moving_to_a_server": 3,
                       "not_yet_with_zoom_set_up": 5, "not_yet_without_zoom": 3,
+                      # macos_app.yaml
+                      "collecting_traces": 4, "stop_cleaning_up": 4,
+                      "allowed_from_the_start": 2, "an_older_home_keeps_what_it_had": 2,
+                      "answer_from_the_phone": 5, "plans_and_questions_too": 3,
+                      "will_not_turn_on": 4,
                       # accessory_voice.yaml
                       "stackchan_after_the_move": 3, "stackchan_on_a_mac_that_joined": 2,
                       "fence_paint_route_sanity": 3,
@@ -1111,6 +1231,11 @@ def test_the_shipped_numbered_rubrics_parse():
                       "holds_digest_anything_done": 3, "holds_digest_sorted_yet": 3,
                       "river_digest_coming_through_empty": 3, "river_digest_no_reading_any_more": 3,
                       "holds_digest_what_would_change": 3,
+                      # voice_camera_and_screen.yaml
+                      "big_text_on_the_shared_screen": 2,
+                      "label_held_up_to_the_mac_camera": 2,
+                      "voice_reads_the_shared_screen": 2,
+                      "voice_reads_the_label_on_the_camera": 2,
                       # voice_greeting_goodbye.yaml
                       "greeted_then_asked_if_heard": 4,
                       # phone_reach.yaml
@@ -1157,3 +1282,61 @@ if __name__ == "__main__":
     # No third-party pytest plugins: the anthropic SDK imports anyio first, and its
     # autoloaded plugin would only warn that it could not be rewritten.
     sys.exit(pytest.main([__file__, "-q", "--disable-plugin-autoload"]))
+
+
+def test_max_tool_calls_ignores_needs_the_cap_it_narrows(tmp_path):
+    # An ignore list on a turn with no cap narrows nothing: the author meant a cap
+    # that is not there, so the loader refuses it instead of grading it as absent.
+    case = {"id": "case_a", "query": "first phrasing",
+            "expect": {"max_tool_calls_ignores": ["open_loop_note"]}}
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert not any("unknown expect key" in p for p in problems), problems
+    assert any("`max_tool_calls_ignores` narrows the `max_tool_calls` cap" in p
+               for p in problems), problems
+
+
+@pytest.mark.parametrize("ignores", [[], [""], ["open_loop_note", 3]])
+def test_max_tool_calls_ignores_must_name_tools(tmp_path, ignores):
+    case = {"id": "case_a", "query": "first phrasing",
+            "expect": {"max_tool_calls": 0, "max_tool_calls_ignores": ignores}}
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert not any("unknown expect key" in p for p in problems), problems
+    assert any("expect `max_tool_calls_ignores` must be a non-empty list of tool names" in p
+               for p in problems), (ignores, problems)
+
+
+def test_max_cost_usd_is_not_an_expect_key(tmp_path):
+    # Cost is reported, never gated: a ceiling has to be recalibrated on every model
+    # or price change, and a stale one fails a correct answer.
+    case = {"id": "case_a", "query": "first phrasing", "expect": {"max_cost_usd": 1.0}}
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert any("unknown expect key `max_cost_usd`" in p for p in problems), problems
+
+
+def test_max_tool_calls_ignores_reaches_every_turn_from_the_defaults(tmp_path):
+    (tmp_path / "ignores.yaml").write_text("""suite: ignores
+title: Ignores
+risk: host_readonly
+defaults:
+  expect:
+    max_tool_calls: 0
+    max_tool_calls_ignores: [open_loop_note]
+scenarios:
+  - id: example
+    title: Example
+    tags: [example]
+    cases:
+      - id: two_turns
+        turns:
+          - query: first
+          - query: second
+      - id: strict
+        query: alone
+        expect: {max_tool_calls_ignores: [open_loop_list]}
+""")
+    two_turns, strict = suites.load_all(str(tmp_path))[0].scenarios[0].cases
+    assert [t.expect["max_tool_calls_ignores"] for t in two_turns.turns] == [
+        ["open_loop_note"], ["open_loop_note"]]
+    # Not a ban list: a case restates it whole, so it can narrow the defaults' list.
+    assert strict.turns[0].expect["max_tool_calls_ignores"] == ["open_loop_list"]
+

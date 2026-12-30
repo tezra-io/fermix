@@ -23,6 +23,7 @@ defmodule FermixCore.Trace.TelemetryHandler do
   alias FermixCore.Jobs.Telemetry, as: JobTelemetry
   alias FermixCore.Management.Telemetry, as: ManagementTelemetry
   alias FermixCore.Meetings.Telemetry, as: MeetingTelemetry
+  alias FermixCore.Memory.CompactionTelemetry
   alias FermixCore.OpenLoops.Telemetry, as: OpenLoopTelemetry
   alias FermixCore.PhoneCalls.Telemetry, as: PhoneCallTelemetry
   alias FermixCore.Plugins.Auth.Telemetry, as: PluginAuthTelemetry
@@ -62,6 +63,36 @@ defmodule FermixCore.Trace.TelemetryHandler do
       trace_type: :agent_event,
       agent_field: :channel,
       trace_event: "channel_pair"
+    },
+    %{
+      event: [:fermix, :code, :notice],
+      trace_type: :agent_event,
+      agent_field: :agent,
+      trace_event: "code_notice"
+    },
+    %{
+      event: [:fermix, :code, :message],
+      trace_type: :agent_event,
+      agent_field: :agent,
+      trace_event: "code_message"
+    },
+    %{
+      event: [:fermix, :code, :recap],
+      trace_type: :agent_event,
+      agent_field: :agent,
+      trace_event: "code_recap"
+    },
+    %{
+      event: [:fermix, :code, :terminal_switch],
+      trace_type: :agent_event,
+      agent_field: :agent,
+      trace_event: "code_terminal_switch"
+    },
+    %{
+      event: [:fermix, :code, :terminal_request],
+      trace_type: :agent_event,
+      agent_field: :agent,
+      trace_event: "code_terminal_request"
     },
     %{
       event: [:fermix, :channel, :push],
@@ -283,6 +314,7 @@ defmodule FermixCore.Trace.TelemetryHandler do
     @core_events ++
       @realtime_events ++
       LifecycleTelemetry.trace_event_definitions() ++
+      CompactionTelemetry.trace_event_definitions() ++
       JobTelemetry.trace_event_definitions() ++
       MeetingTelemetry.trace_event_definitions() ++
       HarnessTelemetry.trace_event_definitions() ++

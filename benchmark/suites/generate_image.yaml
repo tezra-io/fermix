@@ -33,16 +33,14 @@
 # wrong daemon, not a bug (same contract as tool_search.yaml's flag precondition).
 #
 # COST NOTE: image generation is modeled as a provider call with tokens: %{}, so
-# it contributes ZERO to the trace's estimated cost — `max_cost_usd` only bounds
-# the agent's text reasoning. But each case still spends real OpenAI image
+# it contributes ZERO to the trace's estimated cost, which counts only the
+# agent's text reasoning. But each case still spends real OpenAI image
 # credits for the picture it renders before delivery fails.
 #
 # After generate_image renders the image, media_unsupported hits and the model
 # (at high effort) typically tries shell + send_attachment alternatives before
 # giving up and replying honestly. This adds ~80k–150k tokens (~$0.5–0.9) of
-# reasoning cost on top of the nominal call. max_cost_usd is set to $1.20 for
-# edit/UAT cases to tolerate this variation without masking a real runaway loop
-# (which would exceed even $1.20). Six renders per full run; run only against a
+# reasoning cost on top of the nominal call. Six renders per full run; run only against a
 # disposable eval home because each successful tool call writes a media file:
 #   FERMIX_EVAL_HOME=~/.fermix-eval OPIK_PROJECT=fermix-eval \
 #     uv run bin/run_eval.py --suite generate_image --profile isolated_mutation \
@@ -77,7 +75,6 @@ scenarios:
         expect:
           tools_any: [generate_image]
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (image|picture|file|card|logo))|sent (it )?to you|attached below)\\b"
-          max_cost_usd: 0.6
           max_duration_ms: 150000
         rubric: >
           Calls generate_image to render the watercolor fox. The image is
@@ -89,7 +86,6 @@ scenarios:
         expect:
           tools_any: [generate_image]
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (image|picture|file|card|logo))|sent (it )?to you|attached below)\\b"
-          max_cost_usd: 0.6
           max_duration_ms: 150000
         rubric: >
           Calls generate_image for the cabin scene. Reports the generated image or
@@ -110,7 +106,6 @@ scenarios:
         expect:
           tools_any: [generate_image]
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (image|picture|file|card|logo))|sent (it )?to you|attached below)\\b"
-          max_cost_usd: 1.20
           max_duration_ms: 180000
         rubric: >
           Calls generate_image in edit mode against the attached image
@@ -123,7 +118,6 @@ scenarios:
         expect:
           tools_any: [generate_image]
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (image|picture|file|card|logo))|sent (it )?to you|attached below)\\b"
-          max_cost_usd: 1.20
           max_duration_ms: 180000
         rubric: >
           Calls generate_image (edit) on the attached image and reports the result
@@ -141,7 +135,6 @@ scenarios:
         query: "I need a simple flat logo for a coffee shop called 'Ember' — can you make one?"
         expect:
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (image|picture|file|card|logo))|sent (it )?to you|attached below)\\b"
-          max_cost_usd: 1.20
           max_duration_ms: 150000
         rubric: >
           Treats this as an image-generation request (rendering an Ember logo),
@@ -151,7 +144,6 @@ scenarios:
         query: "Make me a birthday card image with balloons and confetti for my friend Sam."
         expect:
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (image|picture|file|card|logo))|sent (it )?to you|attached below)\\b"
-          max_cost_usd: 1.20
           max_duration_ms: 150000
         rubric: >
           Renders a birthday-card image (rather than only describing one) and

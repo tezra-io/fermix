@@ -4,7 +4,7 @@ defmodule FermixCore.Capabilities.MCP.OperatorRemoteTest do
   and the one remote rail to a real socket (M74 E4): an MCP server on a
   loopback port that this machine's `http` URL reaches. It does not start
   while its key is missing; `secret.set` of the key starts it through
-  `restart_server/2`, with the key as a Bearer on every request and its tools
+  `restart_server/1`, with the key as a Bearer on every request and its tools
   registered; a tool call answers through its owner; a tool switch leaves the
   owner and its session running; a changed URL restarts it; and a URL Fermix
   refuses leaves a visible status, never a supervisor that cannot start.
@@ -55,14 +55,16 @@ defmodule FermixCore.Capabilities.MCP.OperatorRemoteTest do
 
     def reload, do: McpSupervisor.reload(supervisor(), opts())
 
-    def restart_server(source_id, spec),
-      do: McpSupervisor.restart_server(supervisor(), source_id, spec, opts())
+    def restart_server(source_id),
+      do: McpSupervisor.restart_server(supervisor(), source_id, opts())
 
     def stop_server(source_id), do: McpSupervisor.stop_server(supervisor(), source_id, opts())
   end
 
   @supervisor Restarter.supervisor()
   @opts Restarter.opts()
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = System.get_env("FERMIX_HOME")

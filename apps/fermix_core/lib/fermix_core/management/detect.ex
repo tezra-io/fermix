@@ -29,6 +29,10 @@ defmodule FermixCore.Management.Detect do
   require Logger
 
   alias FermixCore.Auth.AnthropicLogin
+  alias FermixCore.Coding.Executor.Capacity
+  alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors
   alias FermixCore.Home.Role
@@ -40,8 +44,8 @@ defmodule FermixCore.Management.Detect do
 
   @targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot)
   @no_cli "No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix " <>
-            "to enable coding agents."
-  @not_cleared "Fermix could not read the coding agents' sign-in marks here, so none was " <>
+            "to enable coding harnesses."
+  @not_cleared "Fermix could not read the coding harnesses' sign-in marks here, so none was " <>
                  "cleared."
 
   @doc "Every detection target this daemon answers, ordered."
@@ -84,6 +88,76 @@ defmodule FermixCore.Management.Detect do
         {:error, {:unavailable, "coding_agents", @not_cleared}}
     end
   end
+
+  @doc "An owner check for one named execution computer. Only verified logins clear a sign-out mark."
+  @spec check_code([String.t()], String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def check_code(vendors, executor, opts)
+      when is_list(vendors) and is_binary(executor) and is_list(opts) do
+    coding = Keyword.get(opts, :coding, [])
+
+    case executor_id(coding) do
+      {:ok, ^executor} -> checked_vendors(vendors, executor, coding, opts)
+      _ -> {:error, {:unavailable, "coding_agents", "Check the selected computer and try again."}}
+    end
+  end
+
+  defp executor_id(opts) do
+    case Keyword.fetch(opts, :executor_id) do
+      {:ok, id} ->
+        {:ok, id}
+
+      :error ->
+        MachineStore.operation(:executor_id, server: Keyword.get(opts, :store, MachineStore))
+    end
+  end
+
+  defp checked_vendors(vendors, executor, coding, opts) do
+    check = Keyword.get(coding, :check, &Host.check/2)
+    results = Enum.map(vendors, &check.(&1, coding))
+    ready = for %{vendor: vendor, ready: true} <- results, do: vendor
+
+    case SignIn.clear(ready, sign_in_opts(opts)) do
+      :ok ->
+        status = coding_status(executor, results, coding)
+        {:ok, Map.put(run(["harness_vendors"], opts), "coding", status)}
+
+      {:error, reason} ->
+        Logger.warning("Coding sign-in evidence unavailable: #{inspect(reason)}")
+        {:error, {:unavailable, "coding_agents", @not_cleared}}
+    end
+  end
+
+  defp coding_status(executor, agents, opts) do
+    attrs =
+      ~w(vendor ready state recovery checked_at billing expires_at version account_label)a
+
+    public =
+      Enum.map(agents, fn row ->
+        row |> Challenge.surface(opts) |> Map.take(attrs) |> public_fields()
+      end)
+
+    opts
+    |> Keyword.get_lazy(:total_memory_bytes, &Capacity.total/0)
+    |> Capacity.facts()
+    |> public_fields()
+    |> Map.merge(%{
+      "coding_v" => 1,
+      "executor_id" => executor,
+      "agents" => public,
+      "installation" => "host"
+    })
+  end
+
+  defp public_fields(fields) do
+    Map.new(fields, fn {key, value} -> {Atom.to_string(key), public_value(value)} end)
+  end
+
+  defp public_value(nil), do: nil
+
+  defp public_value(value) when is_atom(value) and not is_boolean(value),
+    do: Atom.to_string(value)
+
+  defp public_value(value), do: value
 
   # This machine's agents (M98): each with its sign-in mark beside its
   # published `auth` (a closed set released apps decode), and the sentences
@@ -246,8 +320,8 @@ defmodule FermixCore.Management.Detect do
   end
 
   defp on_a_computer(machine) do
-    "These are #{machine}'s coding agents. While your home is on your server, Fermix runs " <>
-      "coding agents there, approved and signed in there."
+    "These are #{machine}'s coding harnesses. While your home is on your server, Fermix runs " <>
+      "coding harnesses there, approved and signed in there."
   end
 
   @doc "Every sentence `setup.detect` and `coding_agents.check` can say, for `Management.CopyTest`."

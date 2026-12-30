@@ -16,17 +16,13 @@ defmodule FermixCore.Management.SettingsMeetingsTest do
   test "on an Always On server the switch says Google Meet is unavailable there" do
     footer = enabled_footer(always_on_server: true)
 
-    assert footer ==
-             "Enable meeting notes for Google Meet and Zoom. " <>
-               Meetings.meet_unavailable_sentence()
-
+    assert footer == Meetings.meet_unavailable_sentence()
     assert Copy.violations(footer, :prose) == []
   end
 
-  test "anywhere else the switch says what each lane needs, as before" do
+  test "anywhere else the switch says what each lane needs" do
     assert enabled_footer(always_on_server: false) ==
-             "Enable meeting notes for Google Meet and Zoom. Google Meet needs the notetaker " <>
-               "and browser installed; Zoom uses its RTMS credentials."
+             "Google Meet needs the notetaker and a browser, Zoom the IDs below."
   end
 
   defp enabled_footer(opts) do

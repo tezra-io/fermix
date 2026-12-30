@@ -19,6 +19,7 @@ defmodule FermixCore.Cues.Source.StreamTest do
   alias FermixTestSupport.FakeCueTransport
   alias FermixTestSupport.FakeLiveFilters
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
 
   @now ~U[2026-10-12 14:00:00Z]
   @url "wss://quotes.example.net/live"
@@ -349,7 +350,7 @@ defmodule FermixCore.Cues.Source.StreamTest do
       {pid, first} = start_stream(ctx, %{}, repo: stalled, repo_timeout_ms: @wait_ms)
       {_url, socket, _opts} = connect(pid, first)
       frame(pid, socket, [tick("t-6101")])
-      ref = Process.monitor(pid)
+      ref = WatchedProcess.monitor!(pid)
 
       ExUnit.CaptureLog.capture_log(fn -> :ok = stop_supervised(Stream) end)
       assert_receive {:DOWN, ^ref, :process, ^pid, :shutdown}

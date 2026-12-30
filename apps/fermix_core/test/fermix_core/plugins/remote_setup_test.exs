@@ -62,14 +62,18 @@ defmodule FermixCore.Plugins.RemoteSetupTest do
     @moduledoc false
 
     alias FermixCore.Capabilities.MCP.RuntimeStatus
+    alias FermixCore.Plugins.Dist.McpSource
 
     def stop_server(source_id) do
       send(self(), {:stopped, source_id})
       :ok
     end
 
-    def restart_server(source_id, spec) do
-      send(self(), {:restarted, source_id, spec})
+    # The real one builds the spec it starts from the configuration, so what it
+    # would start from is read here, at the same moment.
+    def restart_server(source_id) do
+      {:ok, specs} = McpSource.server_specs()
+      send(self(), {:restarted, source_id, Enum.find(specs, &(&1.source_id == source_id))})
       owner = spawn(fn -> Process.sleep(:infinity) end)
       {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, source_id, owner)
       :ok = RuntimeStatus.put(RuntimeStatus, source_id, generation, :ready, nil)
@@ -89,7 +93,7 @@ defmodule FermixCore.Plugins.RemoteSetupTest do
       :ok
     end
 
-    def restart_server(source_id, _spec) do
+    def restart_server(source_id) do
       send(self(), {:restarted, source_id})
       owner = spawn(fn -> Process.sleep(:infinity) end)
       {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, source_id, owner)
@@ -113,8 +117,10 @@ defmodule FermixCore.Plugins.RemoteSetupTest do
       :ok
     end
 
-    def restart_server(_source_id, _spec), do: {:error, :not_started_in_this_test}
+    def restart_server(_source_id), do: {:error, :not_started_in_this_test}
   end
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("remote-setup-home")
@@ -301,6 +307,7 @@ defmodule FermixCore.Plugins.RemoteSetupTest do
         )
 
       :ok = DistVerifierStub.allow("workspacedemo", "1.0.0")
+      Application.put_env(:fermix_core, :plugins, enabled: ["workspacedemo"])
       :ok
     end
 

@@ -68,9 +68,9 @@ defmodule FermixCore.Setup.RestartState do
     {:network, "Network settings changed since Fermix started."},
     {:realtime, "Voice settings changed since Fermix started."},
     {:channels, "Channel settings changed since Fermix started."},
-    {:acp, "The coding agent connection changed since Fermix started."},
+    {:acp, "The editor connection changed since Fermix started."},
     {:sandbox, "Sandbox settings changed since Fermix started."},
-    {:harness, "Coding agent settings changed since Fermix started."},
+    {:harness, "Coding harness settings changed since Fermix started."},
     {:skill_curation, "Skill curation settings changed since Fermix started."},
     {:open_loops, "Open loop settings changed since Fermix started."},
     {:meetings, "Meeting settings changed since Fermix started."},
@@ -91,12 +91,18 @@ defmodule FermixCore.Setup.RestartState do
   # cue tree starts at boot (its switch and the door's port), but its sources
   # are reconciled when the settings are applied, the screen is read at every
   # accept and filter call and its decision model at every filter call, and its
-  # mandates and their switch are read at every mandate call.
+  # mandates and their switch are read at every mandate call. Terminal
+  # requests (`harness.claude_terminal_requests`) are stored by the process that
+  # has just turned them on or off (`Coding.Executor.ClaudeTerminalSwitch`), in
+  # `machine.toml` alone, so `restart/1` never sees them change: they stand here
+  # for `boot_bound?/1`, which their row asks. The rest of the coding section is
+  # read at boot.
   @live_parts [
     sandbox: [[:env]],
     channels: [[:mobile, :enabled], [:mobile, :iroh], [:accessories, :enabled]],
     routing: [[:filter_provider], [:filter_model], [:filter_reasoning_effort]],
-    cues: [[:screen], [:decision_provider], [:mandates_enabled], [:sources], [:mandates]]
+    cues: [[:screen], [:decision_provider], [:mandates_enabled], [:sources], [:mandates]],
+    harness: [[:claude_terminal_requests]]
   ]
   @wrong_shape_sentence "The settings file could not be read: a value in it is not the shape Fermix expects."
   @external_change_section "settings_file"

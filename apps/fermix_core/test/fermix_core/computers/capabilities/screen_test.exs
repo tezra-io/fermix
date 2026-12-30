@@ -220,6 +220,28 @@ defmodule FermixCore.Computers.Capabilities.ScreenTest do
                Screen.run("screen.look", request("screenshot"), nil, context)
     end
 
+    # M119 P13: a server older than this computer (`Versions`' `:ahead`) sends
+    # protocol 12's `select_target`, which names no mode; this computer's
+    # helper (protocol 13) refuses that unnamed, so it is named visual, the one
+    # binding protocol 12 had. A selection that names its mode goes as sent.
+    test "an older server's select_target is named visual; one that names its mode is not", %{
+      context: context
+    } do
+      {:ok, _result, _png} =
+        Screen.run("screen.look", request("select_target", %{"window_id" => 31}), nil, context)
+
+      assert_received {:screen_helper, "select_target", older}
+      assert older == %{"action" => "select_target", "window_id" => 31, "mode" => "visual"}
+
+      named = request("select_target", %{"window_id" => 31, "mode" => "semantic"})
+      {:ok, _result, _png} = Screen.run("screen.look", named, nil, context)
+      assert_received {:screen_helper, "select_target", %{"mode" => "semantic"}}
+
+      {:ok, _result, _png} = Screen.run("screen.look", request("windows"), nil, context)
+      assert_received {:screen_helper, "windows", listing}
+      refute Map.has_key?(listing, "mode")
+    end
+
     test "a second server session is refused while one holds the screen", %{context: context} do
       {:ok, _result, _png} = Screen.run("screen.look", request("screenshot"), nil, context)
       other = %{"seat" => "cua_other", "request" => %{"action" => "screenshot"}}
@@ -273,6 +295,22 @@ defmodule FermixCore.Computers.Capabilities.ScreenTest do
                )
 
       assert_received {:screen_helper_control, :pause}
+    end
+
+    test "a control answers with the action the helper says is under way, read from its one shape",
+         %{context: context, knobs: knobs} do
+      control = %{"seat" => "cua_a", "control" => "pause"}
+      {:ok, _result, _png} = Screen.run("screen.look", request("screenshot"), nil, context)
+      ScreenHelperDouble.set(knobs, :ack, %{in_flight_request_id: "req-7"})
+
+      assert {:ok, %{"ack" => %{"in_flight_request_id" => "req-7"}}, nil} =
+               Screen.run("screen.control", control, nil, context)
+
+      ScreenHelperDouble.set(knobs, :ack, %{"in_flight_request_id" => "req-7"})
+
+      assert_raise FunctionClauseError, fn ->
+        Screen.run("screen.control", control, nil, context)
+      end
     end
   end
 

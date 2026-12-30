@@ -1,8 +1,14 @@
-"""Bounded daemon session ids shared by every runner.
+"""Run ids and bounded daemon session ids shared by every runner.
 
 One id per (case, trial) is what correlates a driven turn with its Opik trace, so
 two different pieces of work must never produce the same id and a retry must never
 land in the conversation it exists to independently confirm.
+
+A run id names one run of any runner: the UTC second it started, then 8 lowercase hex
+digits drawn at random, so two runs started in the same second never share one
+(`20261211T160000Z13af21c9`). It has no `-`: a session id joins its parts with `-`,
+and a run's sessions are found by its id standing whole among those parts. Runs from
+before the suffix carry the timestamp alone; both shapes are read.
 """
 
 from __future__ import annotations
@@ -10,9 +16,41 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 
 _SESS_RE = re.compile(r"[^A-Za-z0-9_-]")
 SESS_LIMIT = 90
+_RUN_ID = re.compile(r"(\d{8}T\d{6}Z)([0-9a-f]{8})?")
+_RUN_ID_SUFFIX = re.compile(r"[0-9a-f]{8}")
+
+
+def new_run_id(now: datetime, suffix: str) -> str:
+    """The id of a run started at `now` (aware, UTC), with the random `suffix` the
+    caller draws (`secrets.token_hex(4)`)."""
+    if not isinstance(now, datetime) or now.utcoffset() != timedelta(0):
+        raise ValueError(f"new_run_id: expected an aware UTC datetime, got {now!r}")
+    if not isinstance(suffix, str) or not _RUN_ID_SUFFIX.fullmatch(suffix):
+        raise ValueError(f"new_run_id: suffix must be 8 lowercase hex digits, got {suffix!r}")
+    return now.strftime("%Y%m%dT%H%M%SZ") + suffix
+
+
+def is_run_id(value) -> bool:
+    """A run id of either shape: timestamp and suffix, or the timestamp alone."""
+    return isinstance(value, str) and _RUN_ID.fullmatch(value) is not None
+
+
+def is_new_run_id(value) -> bool:
+    """A run id of the shape every new run is given: timestamp and suffix."""
+    found = _RUN_ID.fullmatch(value) if isinstance(value, str) else None
+    return found is not None and found[2] is not None
+
+
+def run_started(run_id: str) -> datetime:
+    """The UTC second a run started, read from its id."""
+    found = _RUN_ID.fullmatch(run_id) if isinstance(run_id, str) else None
+    if not found:
+        raise ValueError(f"not a run id: {run_id!r}")
+    return datetime.strptime(found[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
 
 
 def sess(*parts: str, limit: int = SESS_LIMIT) -> str:

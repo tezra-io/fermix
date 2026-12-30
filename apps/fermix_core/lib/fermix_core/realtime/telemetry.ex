@@ -19,7 +19,8 @@ defmodule FermixCore.Realtime.Telemetry do
   The call's correlation fields. `endpoint` (`desktop`, `<kind>:<device_id>`)
   is who the call runs for; only `call_start` carries it. `kept_lines` and
   `kept_lines_reason` ride only `session_updated`, and only when the owner's
-  lists and trips could not be read for that `session.update`.
+  lists, trips and projects, or the projects alone, could not be read for that
+  `session.update`.
   """
   @type meta :: %{
           optional(:endpoint) => String.t(),
@@ -40,11 +41,11 @@ defmodule FermixCore.Realtime.Telemetry do
   def session_created(meta) when is_map(meta), do: emit(:session_created, %{}, base(meta))
 
   @doc """
-  OpenAI took the call's instructions. When the owner's lists and trips
-  could not be read for them (`SessionServer`'s one budget for those reads),
-  `kept_lines` says whether their lines were `left_out` or kept from the
-  `previous` update, and `kept_lines_reason` why, so a trace shows the call
-  ran without them.
+  OpenAI took the call's instructions. When the owner's lists, trips and
+  projects, or the projects alone, could not be read for them in time,
+  `kept_lines` says whether those lines were `left_out` or kept from the
+  `previous` update, and `kept_lines_reason` which they were and why, so a
+  trace shows the call ran without them.
   """
   @spec session_updated(meta()) :: :ok
   def session_updated(meta) when is_map(meta),
@@ -63,11 +64,10 @@ defmodule FermixCore.Realtime.Telemetry do
   @doc """
   The call ended, with WHY it ended.
 
-  Every terminal exit carries a reason — `:call_stop`, `:cost_limit`,
-  `:max_session_duration`, `:provider_disconnected` — because a teardown that
-  emitted nothing was exactly what made a live freeze invisible: the cost ceiling
-  tore a call down with no log, no telemetry, and a companion frame the pet has no
-  handler for. The reason rides as metadata; measurements stay numeric per
+  Every terminal exit carries a reason — `:call_stop`, `:max_session_duration`,
+  `:provider_disconnected` — because a teardown that emitted nothing was exactly
+  what made a live freeze invisible: a limit tore a call down with no log, no
+  telemetry, and a companion frame the pet has no handler for. The reason rides as metadata; measurements stay numeric per
   `docs/TELEMETRY_CONTRACT.md`.
   """
   @spec call_stop(meta(), map(), atom()) :: :ok

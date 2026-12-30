@@ -245,7 +245,8 @@ listed as it came.
   pane, on that computer: **Fermix on your server may use this computer**
   (the master: "Off stops everything Fermix on your server does here, from
   its next request."), **Files and commands**, **The browser**, **Your
-  screen**, and on a Mac **Messages** and **Apple Maps**. While a review waits, the master's
+  screen**, on a Mac **Messages** and **Apple Maps**, and **Coding harnesses**
+  (Code on that computer, off until turned on there). While a review waits, the master's
   footer says so, and changing any switch is the review. It shows only on a
   computer linked to its server: a computer that never moved has none, and
   the server has none. On a Linux computer without
@@ -372,10 +373,12 @@ computer."
 
 - After a move every Fermix app shows one set of settings, the server's:
   Settings, every pane, changes Fermix on the server, its own sandbox
-  (**Sandbox on <server>**), its coding agents (**Allow coding agents to run
-  on this server**, under the server's name) and its browser included. A
-  new server's sandbox starts `open`. Installing a coding agent there and
-  signing it in still take a terminal on the server.
+  (**Sandbox on <server>**), its coding harnesses (**Allow coding from chat and
+  jobs**, in older apps **Allow coding harnesses to run on this server**, under
+  the server's name) and its browser included. A
+  new server's sandbox starts `open`. Installing a coding harness there and
+  signing Claude Code in still take a terminal on the server; Codex can be
+  signed in from the app.
 - What belongs to one computer alone sits in one place on it, **This Mac**
   (**This computer** on Linux): what Fermix on the server may use there,
   then its own sandbox, browser (with its Install), screen and history
@@ -407,7 +410,7 @@ computer."
   `fermix settings show sandbox` there reads the server's, `fermix settings
   show computer.sandbox` its own.
 - While the server runs an older Fermix, a computer shows the server's
-  sandbox and coding settings nowhere, and its coding agents' check, the
+  sandbox and coding settings nowhere, and its coding harnesses' check, the
   notetaker's and on-device speech's installers and the Providers pane's
   detection say the server does them only on itself, until the server
   updates on its own; its browser settings are the home's there, shown and
@@ -422,7 +425,7 @@ Meet meetings while meetings are on (the notetaker needs a Google sign-in
 on a computer with a screen; the server joins only Zoom's where the home's
 Zoom app is set up, and no meeting until it is); installing
 and signing in Codex or Claude Code on the server, a terminal there, while
-coding agents are approved; WhatsApp while it is on (it needs a public
+coding harnesses are approved; WhatsApp while it is on (it needs a public
 address, the Tailscale Funnel command the linked computer's screen shows);
 Slack on without Socket Mode; StackChan while it is on, on a Mac (it works
 only while Fermix runs on this Mac); a dev plugin folder

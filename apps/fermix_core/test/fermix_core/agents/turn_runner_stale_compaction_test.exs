@@ -201,7 +201,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
           message(ctx.chat_id, "latest question"),
           commit_state(ctx, main_agent, interleave(ctx)),
           "assistant reply",
-          50_000
+          ran(50_000)
         )
       end)
 
@@ -230,7 +230,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
                message(ctx.chat_id, "and the return trip?"),
                commit_state(ctx, main_agent, nil),
                "second reply",
-               50_000
+               ran(50_000)
              )
 
     assert_receive {:summary_call, _second_text}
@@ -253,7 +253,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
                message(ctx.chat_id, "latest question"),
                commit_state(ctx, main_agent, nil),
                "assistant reply",
-               50_000
+               ran(50_000)
              )
 
     ConversationDrain.await(ctx.store, ctx.key)
@@ -285,7 +285,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
                message(ctx.chat_id, "latest question"),
                commit_state(ctx, main_agent, nil),
                "first reply",
-               50_000
+               ran(50_000)
              )
 
     assert_receive {:summary_call, first}
@@ -297,7 +297,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
                message(ctx.chat_id, "and the return trip?"),
                commit_state(ctx, main_agent, nil),
                "second reply",
-               50_000
+               ran(50_000)
              )
 
     assert_receive {:summary_call, second}
@@ -360,6 +360,9 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
       source_trust: :operator
     }
   end
+
+  # What `run/5` hands its commit, for a test that commits a turn it did not run.
+  defp ran(context_tokens), do: %{context_tokens: context_tokens, session_id: "main-41"}
 
   defp adapter_opts(interleave) do
     [model: "mock-model", test_pid: self(), interleave: interleave]

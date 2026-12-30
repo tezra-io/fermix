@@ -52,18 +52,17 @@ defmodule FermixCore.Setup.ConfigStoreMcpTest do
   exposed = false
   """
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("config-store-mcp")
     previous_home = System.get_env("FERMIX_HOME")
-    apps = [:fermix_core, :fermix_channels, :fermix_web]
-    previous_env = Enum.map(apps, &{&1, Application.get_all_env(&1)})
 
     SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
     System.put_env("FERMIX_HOME", home)
 
     on_exit(fn ->
-      Enum.each(previous_env, fn {app, env} -> restore_app_env(app, env) end)
       SecretWriterStub.reset()
       restore_home(previous_home)
       FermixTestSupport.SafeRm.rm_rf!(home)
@@ -184,14 +183,6 @@ defmodule FermixCore.Setup.ConfigStoreMcpTest do
 
     assert String.ends_with?(saved, "\n\n" <> @mcp),
            "the [mcp.*] blocks did not survive the save byte for byte:\n\n" <> saved
-  end
-
-  defp restore_app_env(app, previous) do
-    for {key, _value} <- Application.get_all_env(app), not Keyword.has_key?(previous, key) do
-      Application.delete_env(app, key)
-    end
-
-    Enum.each(previous, fn {key, value} -> Application.put_env(app, key, value) end)
   end
 
   defp restore_home(nil), do: System.delete_env("FERMIX_HOME")

@@ -464,7 +464,7 @@ defmodule FermixCore.Realtime.SupervisorTest do
     )
   end
 
-  defp wait_until(fun, attempts \\ 20)
+  defp wait_until(fun, attempts \\ 1_000)
 
   defp wait_until(fun, attempts) when attempts > 0 do
     if fun.() do

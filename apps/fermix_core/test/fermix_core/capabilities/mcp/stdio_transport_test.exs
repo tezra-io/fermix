@@ -1,7 +1,7 @@
 defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   @moduledoc """
-  The Fermix stdio transport of an operator MCP server (M74 E3), driven by the
-  real Anubis client against the real stdio fixture
+  The Fermix stdio transport of a local MCP server, an operator's or a plugin's
+  helper (M74 E3), driven by the real Anubis client against the real stdio fixture
   (`test/fixtures/mcp_stdio_server.exs`): what the program's environment holds,
   that no secret value prints, that its stderr reaches its exit status, that it
   runs in its folder, its status from start to exit, and that an operator
@@ -27,6 +27,7 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   alias FermixCore.Capabilities.MCP.Server, as: McpServer
   alias FermixCore.Capabilities.MCP.StdioTransport
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Harness.Env
   alias FermixCore.ProcessGroup
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixTestSupport.SafeRm
@@ -39,12 +40,17 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   # CI leg under load (the bound `AnubisStdioTest` uses).
   @bound_ms 20_000
 
+  # `MCP.Server`'s `max_discovery_attempts`, for a server with no window.
+  @tries_by_count 5
+
   @secret "fixture-secret-7f3a9c41"
 
   # What starts the fixture sets for itself: the shell the transport starts the
   # program with (`PWD`, `SHLVL`), the `elixir` launcher script, and macOS for
   # every process. None is the daemon's.
   @launcher_env ~w(BINDIR EMU PROGNAME ROOTDIR PWD SHLVL __CF_USER_TEXT_ENCODING)
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     core =
@@ -113,13 +119,81 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
       }
 
       base = Map.take(System.get_env(), ~w(HOME LOGNAME SHELL TERM USER))
-      expected = Map.merge(base, declared)
+      expected = base |> Map.merge(declared) |> Map.merge(Env.mark())
 
       assert Map.take(env, Map.keys(expected)) == expected
       assert String.ends_with?(env["PATH"], ctx.login_path_value)
       assert Map.keys(env) -- (Map.keys(expected) ++ ["PATH" | @launcher_env]) == []
       refute Map.has_key?(env, "FERMIX_STDIO_LEAK")
       refute Map.has_key?(env, "MIX_ENV")
+    end
+
+    # A plugin's helper is handed its own settings and what its manifest asks
+    # for by name. It used to get the daemon's whole environment with them.
+    test "of a plugin's helper holds nothing of the daemon's it did not ask for", ctx do
+      name = "helper#{ctx.suffix}"
+      System.put_env("FERMIX_STDIO_PASSED", "passed-value")
+      System.put_env("FERMIX_STDIO_LEAK", "the-daemon-keeps-this")
+      sandbox = SandboxConfig.normalize(env: [allow: ["FERMIX_STDIO_PASSED"]])
+      Application.put_env(:fermix_core, :sandbox, sandbox)
+
+      spec =
+        spec(ctx, name, "probe", %{
+          source_id: {:plugin, name},
+          env: %{"HELPER_FOLDER" => "/tmp/helper"},
+          pass_env: ["FERMIX_STDIO_PASSED"]
+        })
+
+      %{client: client} = start_server(ctx, spec)
+      env = ctx |> call_tool(client, "environment") |> JSON.decode!()
+
+      assert env["HELPER_FOLDER"] == "/tmp/helper"
+      assert env["FERMIX_STDIO_PASSED"] == "passed-value"
+      refute Map.has_key?(env, "FERMIX_STDIO_LEAK")
+      refute Map.has_key?(env, "MIX_ENV")
+    end
+
+    test "names the sandbox refuses keep the program from starting", ctx do
+      Application.put_env(:fermix_core, :sandbox, SandboxConfig.normalize(env: [allow: []]))
+
+      for kind <- [:operator, :plugin] do
+        name = "refused#{ctx.suffix}"
+        source = {kind, name}
+        extra = %{source_id: source, pass_env: ["FERMIX_STDIO_PASSED"]}
+
+        log =
+          capture_log(fn ->
+            %{subtree: subtree} = start_server(ctx, spec(ctx, name, "serve", extra), await: false)
+            ref = Process.monitor(subtree)
+            assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, @bound_ms
+          end)
+
+        assert log =~ "FERMIX_STDIO_PASSED"
+
+        assert {:ok, %{status: :invalid_remote_config, detail: :env_unavailable}} =
+                 fetch(ctx, source)
+      end
+    end
+
+    # The program may be a coding CLI (`claude mcp serve`, `codex mcp-server`).
+    test "says Fermix started it, whatever the server declares under that name", ctx do
+      mark = Env.mark_name()
+      System.put_env(mark, "passed")
+      on_exit(fn -> System.delete_env(mark) end)
+      sandbox = SandboxConfig.normalize(env: [allow: [mark]])
+      Application.put_env(:fermix_core, :sandbox, sandbox)
+      stored = "stored#{ctx.suffix}"
+      :ok = McpSecrets.put(stored, {:env, mark}, "stored")
+
+      for {name, extra} <- [
+            {"literal#{ctx.suffix}", %{env: %{mark => "literal"}}},
+            {"passed#{ctx.suffix}", %{pass_env: [mark]}},
+            {stored, %{env_secrets: [mark]}}
+          ] do
+        %{client: client} = start_server(ctx, spec(ctx, name, "probe", extra))
+        env = ctx |> call_tool(client, "environment") |> JSON.decode!()
+        assert Map.take(env, [mark]) == Env.mark()
+      end
     end
 
     test "runs in the server's folder", ctx do
@@ -182,6 +256,24 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
       assert {:ok, entry} = RuntimeStatus.fetch(ctx.status, {:operator, name})
       assert {entry.status, entry.detail} == {:remote_unreachable, :exited}
       assert entry.stderr_tail == Enum.map(11..30, &"fixture stderr line #{&1}")
+    end
+
+    # An Obsidian helper whose vault folder is gone writes one line and exits.
+    test "a plugin's helper that exits at its start leaves its words under the plugin", ctx do
+      name = "helper#{ctx.suffix}"
+      source = {:plugin, name}
+
+      capture_log(fn ->
+        spec = spec(ctx, name, "crash", %{source_id: source})
+        %{client: client} = start_server(ctx, spec, await: false)
+        ref = Process.monitor(Module.concat(client, "Transport"))
+        assert_receive {:DOWN, ^ref, :process, _pid, {:mcp_server_exited, 3}}, @bound_ms
+      end)
+
+      assert {:ok, entry} = fetch(ctx, source)
+      assert {entry.status, entry.detail} == {:remote_unreachable, :exited}
+      assert entry.plugin == name
+      assert List.last(entry.stderr_tail) == "fixture stderr line 30"
     end
 
     test "only the end of a long stderr is read, and invalid UTF-8 is replaced" do
@@ -319,16 +411,26 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
   describe "the handshake" do
     # A first `uvx` or `npx -y` start downloads its package before the program
-    # reads anything, here for most of the window. The client's own timeout
-    # for its `initialize` must not end the handshake before the window does;
-    # the case shrinks both, keeping the daemon's ratio (`start_server/3`).
+    # reads anything. This one serves when the test says so: after more tries
+    # than a server that is counted by them gets, in a window of the daemon's
+    # own length. That the client's `initialize` lasts as long as the window is
+    # `AnubisStarterTest`'s.
     test "a program that serves late in its first-connection window is ready", ctx do
-      name = "slow#{ctx.suffix}"
+      name = "held#{ctx.suffix}"
       source = {:operator, name}
-      spec = spec(ctx, name, "slow", %{args: [@fixture, "2025-11-25", "slow", "2400"]})
+      dir = SafeRm.make_tmp_dir!("stdio_transport_held")
+      on_exit(fn -> SafeRm.rm_rf!(dir) end)
+      serve = Path.join(dir, "serve")
+      spec = spec(ctx, name, "held", %{args: [@fixture, "2025-11-25", "held", serve]})
+
+      pin = [source_id: "operator:" <> name, phase: :discover, attempt: @tries_by_count + 1]
+      TelemetryCapture.attach([[:fermix, :mcp_client, :lifecycle]], pin)
 
       %{client: client} =
-        start_server(ctx, spec, await: false, discovery: true, first_connection_ms: 4_000)
+        start_server(ctx, spec, await: false, discovery: true, retry_base_ms: 20)
+
+      assert_receive {:telemetry, _event, _measurements, %{result: :error}}, @bound_ms
+      File.touch!(serve)
 
       assert :ok = Anubis.Client.await_ready(client, timeout: @bound_ms)
       assert eventually(fn -> match?({:ok, %{status: :ready}}, fetch(ctx, source)) end)
@@ -384,18 +486,8 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
     name = "dup#{ctx.suffix}"
     %{client: operator} = start_server(ctx, spec(ctx, name, "serve"))
 
-    plugin_spec = %{
-      name: name,
-      source_id: {:plugin, name},
-      command: ctx.elixir,
-      args: [@fixture]
-    }
-
-    %{children: [plugin_child], client_name: plugin} =
-      AnubisStarter.Default.child_specs_for(plugin_spec, %{})
-
-    start_supervised!(plugin_child)
-    assert :ok = Anubis.Client.await_ready(plugin, timeout: @bound_ms)
+    plugin_spec = spec(ctx, name, "serve", %{source_id: {:plugin, name}})
+    %{client: plugin} = start_server(ctx, plugin_spec)
 
     refute operator == plugin
     assert {:ok, %{result: %{"tools" => [_ | _]}}} = Anubis.Client.list_tools(operator)
@@ -431,12 +523,11 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
     transport_opts = Keyword.get(opts, :transport, [])
     children = Enum.map(children, &with_transport_opts(&1, transport_opts))
-    children = Enum.map(children, &with_window(&1, opts))
     children = children ++ discovery(ctx, spec, client, opts)
 
     subtree =
       start_supervised!(%{
-        id: {:stdio_subtree, spec.name},
+        id: {:stdio_subtree, spec.source_id},
         start:
           {Supervisor, :start_link,
            [
@@ -460,22 +551,6 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
 
   defp with_transport_opts(child, _extra), do: child
 
-  # A case that shrinks the first-connection window shrinks the client's own
-  # request timeout by the same factor, so the two keep the daemon's ratio.
-  defp with_window(%{id: {:anubis_client, _source}} = child, opts) do
-    case Keyword.fetch(opts, :first_connection_ms) do
-      {:ok, window_ms} -> update_in(child.start, &scale_timeout(&1, window_ms))
-      :error -> child
-    end
-  end
-
-  defp with_window(child, _opts), do: child
-
-  defp scale_timeout({GenServer, :start_link, [module, options, gen_opts]}, window_ms) do
-    timeout = div(options.timeout * window_ms, McpServer.first_connection_ms())
-    {GenServer, :start_link, [module, %{options | timeout: timeout}, gen_opts]}
-  end
-
   defp discovery(ctx, spec, client, opts) do
     if Keyword.get(opts, :discovery, false) do
       on_exit(fn -> Enum.each(~w(echo refuse), &Naming.unregister("mcp_#{spec.name}_#{&1}")) end)
@@ -489,7 +564,7 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
           runtime_status: ctx.status,
           main_agent: nil,
           realtime_supervisor: nil,
-          retry_base_ms: 200
+          retry_base_ms: Keyword.get(opts, :retry_base_ms, 200)
         ] ++ Keyword.take(opts, [:first_connection_ms])
 
       [

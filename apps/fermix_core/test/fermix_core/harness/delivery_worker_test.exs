@@ -37,7 +37,13 @@ defmodule FermixCore.Harness.DeliveryWorkerTest do
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-worker-#{unique}.db")
     repo = :"harness_worker_repo_#{unique}"
 
-    start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+    start_supervised!(
+      {Repo,
+       name: repo,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: db_path}
+    )
 
     on_exit(fn ->
       case prev_harness do

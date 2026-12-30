@@ -15,6 +15,7 @@ defmodule FermixCore.Cues.LiveFiltersTest do
   alias FermixCore.Memory.Repo.CuesWatchersSql
   alias FermixCore.Providers.Error, as: ProviderError
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
 
   @t0 ~U[2026-10-12 14:00:00.000000Z]
   @lifecycle [:fermix, :cue, :lifecycle]
@@ -560,7 +561,7 @@ defmodule FermixCore.Cues.LiveFiltersTest do
       live = start_live(ctx, repo: stalled)
       LiveFilters.watchers(live, ctx.ref, [w])
       offer(live, ctx, [item("x-1")], [w])
-      ref = Process.monitor(live)
+      ref = WatchedProcess.monitor!(live)
 
       ExUnit.CaptureLog.capture_log(fn -> :ok = stop_supervised(LiveFilters) end)
       assert_receive {:DOWN, ^ref, :process, ^live, :shutdown}

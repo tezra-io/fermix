@@ -9,6 +9,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
   alias FermixCore.Transcription.DeepgramStream
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.StreamSession
+  alias FermixTestSupport.WatchedProcess
 
   @moduletag :capture_log
 
@@ -270,7 +271,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
 
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
@@ -325,8 +326,20 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert log =~ "buffer full while reconnecting"
 
       assert_receive {:ws_started, socket2, _url, _headers, ^session}
-      assert_receive {:ws_binary, ^socket2, flushed}
-      assert byte_size(flushed) == @buffer_cap_bytes
+      flushed = for _second <- 1..30, do: assert_receive({:ws_binary, ^socket2, _pcm})
+      assert flushed |> Enum.map(&byte_size(elem(&1, 2))) |> Enum.sum() == @buffer_cap_bytes
+    end
+
+    test "a connection made again after the finish starts the deadline over" do
+      {session, socket} = open_session()
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      StreamSession.finish(session)
+      finished = :sys.get_state(session).deadlines.drain
+
+      assert_receive {:ws_started, _socket2, _url, _headers, ^session}
+      connected = :sys.get_state(session).deadlines.drain
+      refute Process.read_timer(finished)
+      assert Process.read_timer(connected)
     end
 
     test "a reconnect that cannot open a socket is terminal" do
@@ -403,6 +416,41 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert_receive {:ws_binary, ^socket2, ^held}
     end
 
+    test "audio the socket never wrote goes out again, and is timed on the new connection" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      [written, waiting] = for byte <- [1, 2], do: :binary.copy(<<byte>>, @second_bytes)
+      StreamSession.push_pcm(session, written)
+      StreamSession.push_pcm(session, waiting)
+      send(session, {:transcription_ws, socket, {:sent, @second_bytes}})
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+
+      assert_receive {:ws_started, socket2, _url, _headers, ^session}
+      assert_receive {:ws_binary, ^socket2, ^waiting}
+
+      # That connection breaks before it has written it, too.
+      send(session, {:transcription_ws, socket2, {:disconnect, :closed}})
+      assert_receive {:ws_started, socket3, _url, _headers, ^session}
+      assert_receive {:ws_binary, ^socket3, ^waiting}
+      assert inflight_bytes(session) == @second_bytes
+      assert buffered_bytes(session) == 0
+
+      # A connection's clock starts at nought, and this audio at the second second.
+      inject(
+        session,
+        socket3,
+        Jason.encode!(%{
+          type: "Results",
+          start: 0.0,
+          duration: 1.0,
+          is_final: true,
+          channel: %{alternatives: [%{transcript: "again"}]}
+        })
+      )
+
+      assert_receive {:transcript_segment, ^session, %{text: "again", t0_ms: 1_000, t1_ms: 2_000}}
+      refute_received {:ws_binary, ^socket3, _twice}
+    end
+
     test "an ack from a socket the session has replaced is ignored" do
       {session, socket} = open_session(socket_mod: WedgedWsSocket)
       chunk = second_of_audio()
@@ -422,6 +470,75 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert inflight_bytes(session) == inflight
     end
 
+    test "the end waits for the audio that is held, and is said once, after it" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      window = :binary.copy(<<0>>, @inflight_cap_bytes)
+      held = second_of_audio()
+
+      StreamSession.push_pcm(session, window)
+      assert_receive {:ws_binary, ^socket, ^window}
+      StreamSession.push_pcm(session, held)
+      StreamSession.finish(session)
+      _state = :sys.get_state(session)
+      refute_received {:ws_text, ^socket, _end}
+
+      for bytes <- [@inflight_cap_bytes, @second_bytes],
+          do: send(session, {:transcription_ws, socket, {:sent, bytes}})
+
+      _state = :sys.get_state(session)
+      {:messages, sent} = Process.info(self(), :messages)
+      finish = DeepgramStream.close_frame()
+      assert [{:ws_binary, ^socket, ^held}, {:ws_text, ^socket, ^finish}] = sent
+    end
+
+    test "a close while audio is held or on its way out is a cut drain, and never a clean end" do
+      for held <- [second_of_audio(), ""] do
+        {session, socket} = open_session(socket_mod: WedgedWsSocket)
+        StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+        StreamSession.push_pcm(session, held)
+        StreamSession.finish(session)
+
+        send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+        assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :closed}}
+      end
+    end
+
+    # A line slower than speech keeps moving, so no deadline ends it: what it
+    # could not carry is missing, and the consumer is told so.
+    test "a stream that dropped audio says how much of it when it closes" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @buffer_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.push_pcm(session, <<0, 0>>)
+      StreamSession.finish(session)
+
+      for bytes <- [@inflight_cap_bytes, @buffer_cap_bytes],
+          do: send(session, {:transcription_ws, socket, {:sent, bytes}})
+
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 0, dropped: 2}}
+    end
+
+    test "both deadlines count from the last audio that left, and the last words" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, 2 * @inflight_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      finished = :sys.get_state(session).deadlines
+
+      # The window is still full: some of what is in it has left.
+      send(session, {:transcription_ws, socket, {:sent, @second_bytes}})
+      left = :sys.get_state(session).deadlines
+      for timer <- [finished.stall, finished.drain], do: refute(Process.read_timer(timer))
+      for timer <- [left.stall, left.drain], do: assert(Process.read_timer(timer))
+
+      inject(session, socket, fixture("results_final"))
+      heard = :sys.get_state(session).deadlines
+      refute Process.read_timer(left.drain)
+      assert Process.read_timer(heard.drain)
+    end
+
     test "finish/1 during a stall still ends the stream on the drain deadline" do
       {session, socket} = open_session(socket_mod: WedgedWsSocket)
 
@@ -434,6 +551,16 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
 
       assert_receive {:transcript_stream_error, ^session,
                       {:timeout, :transcription_ws_close_drain, 10_000}}
+    end
+
+    test "a drain that still moves after two minutes ends on that limit's name" do
+      {session, _socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      send(session, :drain_total)
+
+      assert_receive {:transcript_stream_error, ^session,
+                      {:timeout, :transcription_ws_drain_total, 120_000}}
     end
   end
 
@@ -512,12 +639,19 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       )
 
       on_exit(fn -> :telemetry.detach(handler_id) end)
-      :ok
+
+      # The handler hears every provider call in the VM, and a session still
+      # open when its test ends emits `consumer_down` once that test process
+      # exits, which can be after the next test attached. So each test opens its
+      # stream under its own session id and receives only the span carrying it.
+      {:ok, session_id: "deepgram-stream-#{System.unique_integer([:positive])}"}
     end
 
-    test "one span per stream lifetime, previewing the transcript on a clean close" do
+    test "one span per stream lifetime, previewing the transcript on a clean close", %{
+      session_id: session_id
+    } do
       Application.put_env(:fermix_core, :telemetry, capture_content: true)
-      {session, socket} = open_session(session_id: "sess-stream")
+      {session, socket} = open_session(session_id: session_id)
 
       inject(session, socket, fixture("results_final"))
       assert_receive {:transcript_segment, ^session, _segment}
@@ -526,7 +660,9 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       send(session, {:transcription_ws, socket, {:disconnect, :closed}})
       assert_receive {:transcript_stream_closed, ^session, _summary}
 
-      assert_receive {:provider_call, %{duration_ms: duration_ms}, metadata}
+      assert_receive {:provider_call, %{duration_ms: duration_ms},
+                      %{session_id: ^session_id} = metadata}
+
       assert is_integer(duration_ms) and duration_ms >= 0
       assert metadata.provider == :deepgram
       assert metadata.adapter == :deepgram
@@ -534,19 +670,20 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert metadata.status == :ok
       assert metadata.purpose == :transcription
       assert metadata.tokens == %{}
-      assert metadata.session_id == "sess-stream"
       assert metadata.output == "the quarterly numbers look good."
-      refute_received {:provider_call, _measurements, _metadata}
+      refute_received {:provider_call, _measurements, %{session_id: ^session_id}}
     end
 
-    test "a drain cut short reports an error span rather than a transcript preview" do
-      {session, socket} = open_session()
+    test "a drain cut short reports an error span rather than a transcript preview", %{
+      session_id: session_id
+    } do
+      {session, socket} = open_session(session_id: session_id)
 
       StreamSession.finish(session)
       send(session, {:transcription_ws, socket, {:disconnect, %{reason: {:error, :closed}}}})
       assert_receive {:transcript_stream_error, ^session, _reason}
 
-      assert_receive {:provider_call, _measurements, metadata}
+      assert_receive {:provider_call, _measurements, %{session_id: ^session_id} = metadata}
       assert metadata.status == :error
       assert metadata.error_summary =~ "drain_interrupted"
     end
@@ -554,29 +691,34 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
     # A consumer crash is the one terminal where post-mortem tracing matters
     # most: nobody is left to report the stream, so only the span says what it
     # cost and why it ended.
-    test "a consumer death still reports the stream's terminal span" do
+    test "a consumer death still reports the stream's terminal span", %{session_id: session_id} do
       consumer = spawn(fn -> Process.sleep(:infinity) end)
 
       {:ok, session} =
-        DeepgramStream.open(consumer, "dg-key", "nova-3", socket_mod: FakeWsSocket)
+        DeepgramStream.open(consumer, "dg-key", "nova-3",
+          socket_mod: FakeWsSocket,
+          session_id: session_id
+        )
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
 
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
 
-      assert_receive {:provider_call, _measurements, metadata}
+      assert_receive {:provider_call, _measurements, %{session_id: ^session_id} = metadata}
       assert metadata.status == :error
       assert metadata.error_summary =~ "consumer_down"
     end
 
-    test "an aborted stream reports the abort rather than a silent success" do
-      {session, _socket} = open_session()
+    test "an aborted stream reports the abort rather than a silent success", %{
+      session_id: session_id
+    } do
+      {session, _socket} = open_session(session_id: session_id)
 
       assert :ok = StreamSession.stop(session)
 
-      assert_receive {:provider_call, _measurements, metadata}
+      assert_receive {:provider_call, _measurements, %{session_id: ^session_id} = metadata}
       assert metadata.status == :error
       assert metadata.error_summary =~ "aborted"
     end
@@ -617,7 +759,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
     end
 
     test "declares streaming so the dispatcher never wraps it in the chunked adapter" do
-      assert Deepgram.capabilities() == %{streaming?: true, local?: false}
+      assert Deepgram.capabilities() == %{streaming?: true, local?: false, live?: true}
     end
   end
 

@@ -40,6 +40,10 @@ One daemon gate decides every call to a marked tool, on every path that runs too
 - **Scheduled jobs** run one only when the job's `allowed_tools` names it; creating, changing, resuming or running-now such a job needs a clean, direct request.
 - Every held or refused call is still one tool call in traces, with `access_gate` naming the outcome.
 
+## Local helper programs
+
+An mcp plugin with a program of its own (Obsidian, Tesla) runs it on this computer as a separate process, with a basic environment, the login shell's PATH, the settings saved for that plugin and the variables its manifest names. A helper that exits leaves the plugin `remote_unreachable/exited`: Settings and browser setup give the last line it wrote (a vault folder that is gone, say), `fermix doctor` names the status, and what it wrote lately (at most 1 MB) is in `~/.fermix/logs/mcp/plugin-<name>.stderr`. `fermix plugins doctor` checks only the plugin's setup, not whether its helper runs. **Check again** starts it again and says how that went; correcting the setting it complains about, updating the plugin or installing it again starts it again too.
+
 ## Remote (hosted) MCP plugins
 
 The signed manifest is an enforcement boundary: the endpoint, the exact tool names and each tool's descriptor hash are checked at connect. An upstream tool the manifest does not declare is dropped; one missing or changed descriptor registers none of that profile's tools (fix: a reviewed, re-signed plugin version). A remote plugin may keep upstream tool names; a name collision fails the whole registration. The credential never reaches a process. A server that announces tool-list changes is re-discovered in place, with no restart.

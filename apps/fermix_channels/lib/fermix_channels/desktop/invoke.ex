@@ -53,6 +53,7 @@ defmodule FermixChannels.Desktop.Invoke do
 
   @capabilities %{
     "system" => FermixCore.Computers.Capabilities.System,
+    "coding" => FermixCore.Computers.Capabilities.Coding,
     "files" => FermixCore.Computers.Capabilities.Files,
     "shell" => FermixCore.Computers.Capabilities.Shell,
     "imessage" => FermixChannels.Channels.IMessage.Capability,

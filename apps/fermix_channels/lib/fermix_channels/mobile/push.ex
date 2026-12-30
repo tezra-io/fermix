@@ -77,7 +77,9 @@ defmodule FermixChannels.Mobile.Push do
   alias FermixChannels.Mobile.Push.PigeonDispatcher
   alias FermixChannels.Mobile.Push.RelayLeg
   alias FermixChannels.Mobile.PushRelay
+  alias FermixChannels.Mobile.WebPush.Payload
   alias FermixChannels.Telemetry
+  alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Timeline
   alias Pigeon.APNS.Notification
 
@@ -145,7 +147,7 @@ defmodule FermixChannels.Mobile.Push do
           Device.t(),
           binary(),
           String.t(),
-          String.t() | {:approval, String.t()},
+          String.t() | {:approval, String.t()} | {:code, String.t(), pos_integer()},
           String.t(),
           keyword()
         ) ::
@@ -246,6 +248,85 @@ defmodule FermixChannels.Mobile.Push do
       two_steps(%{fields: fields, ttl_s: ttl_s}, opts)
     end
   end
+
+  @doc "Opaque pairing identity, independent of relay registration and key rotation for push."
+  @spec pairing(Device.t()) :: String.t()
+  def pairing(%Device{
+        device_id: id,
+        noise_pk: <<_::256>> = key,
+        created_at: %DateTime{} = created
+      }) do
+    CodingProtocol.digest(%{
+      device: id,
+      noise: key,
+      enrolled: DateTime.to_unix(created, :microsecond)
+    })
+  end
+
+  @doc "One exact Code delivery. No chat cursor, other device or implicit transport retry."
+  @spec notify_code(map(), keyword()) ::
+          :accepted | :disabled | :revoked | :rejected | {:retry, non_neg_integer()}
+  def notify_code(delivery, opts \\ [])
+
+  def notify_code(%{device: device, pairing: stamp, notice_id: id, revision: rev}, opts)
+      when is_binary(device) and is_binary(stamp) and is_list(opts) do
+    list = Keyword.get(opts, :list_devices, &DeviceStore.list/0)
+
+    with {:ok, _} <- Payload.code(id, rev),
+         {:ok, devices} when is_list(devices) <- call_dependency(:list_devices, list, []),
+         [%Device{kind: :phone, code_notices: 1} = phone] <-
+           Enum.filter(devices, &(&1.device_id == device)),
+         true <- pairing(phone) == stamp do
+      deliver_code(phone, id, rev, opts)
+    else
+      {:error, :invalid_reference} -> :rejected
+      {:error, _store} -> {:retry, 0}
+      _ -> :revoked
+    end
+  end
+
+  defp deliver_code(phone, id, rev, opts) do
+    apns = apns_config(opts)
+    devices = if registered?(phone), do: [phone], else: []
+
+    case routes(devices, apns) do
+      %{relay: [target]} ->
+        deps = opts |> Keyword.put_new(:relay_send, &PushRelay.send_once/4) |> relay_deps()
+        RelayLeg.code(target, id, rev, @row_ttl_s, deps)
+
+      %{apns: [target]} ->
+        code_apns(apns, target, id, rev, opts)
+
+      _ ->
+        :disabled
+    end
+  end
+
+  defp code_apns({:ok, config}, phone, id, rev, opts) do
+    case send_apns([phone], config, "main", {:code, id, rev}, opts) do
+      {:ok, %{sent: 1}} ->
+        :accepted
+
+      {:error, {:push_failed, [%{reason: reason}]}}
+      when reason in [
+             :service_unavailable,
+             :too_many_requests,
+             :internal_server_error,
+             :shutdown,
+             :timeout,
+             :missing_response
+           ] ->
+        {:retry, 0}
+
+      {:error, {:push_dispatch_failed, _}} ->
+        {:retry, 0}
+
+      {:error, _reason} ->
+        :rejected
+    end
+  end
+
+  defp code_apns({:error, _}, _, _, _, _), do: :disabled
 
   # The first step at once, and the second after the one wait, only when a
   # phone was held (moduledoc).
@@ -674,6 +755,11 @@ defmodule FermixChannels.Mobile.Push do
     {:error, reason}
   end
 
+  defp choose_payload(_profile, {:code, id, rev}) do
+    with {:ok, inner} <- Payload.code(id, rev),
+         do: {:ok, inner, %{"title" => "Fermix", "body" => "Code update"}}
+  end
+
   defp choose_payload(profile_id, {:approval, approval_id}) do
     {:ok, %{"approval_id" => approval_id, "profile_id" => profile_id, "preview_text" => nil},
      %{"title" => "Fermix", "body" => "Approval needed"}}
@@ -946,6 +1032,10 @@ defmodule FermixChannels.Mobile.Push do
 
   defp validate_profile(value), do: nonempty_text(:profile_id, value, 255)
   defp validate_topic(value), do: nonempty_text(:topic, value, 255)
+
+  defp validate_preview({:code, id, rev}) do
+    with {:ok, _} <- Payload.code(id, rev), do: :ok
+  end
 
   defp validate_preview({:approval, approval_id}),
     do: nonempty_text(:approval_id, approval_id, 255)

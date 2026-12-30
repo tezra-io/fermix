@@ -594,6 +594,147 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletionsTest do
       assert body["providerOptions"] == %{"gateway" => %{"caching" => "auto"}}
     end
 
+    # OpenRouter caches a prompt on Anthropic's models only when asked. Measured
+    # on a Claude tool loop: no later step read the cache without the marker and
+    # every one did with it; a model that caches by itself read as before.
+    test "sends a request-root cache_control only for :openrouter" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "choices" => [%{"message" => %{"content" => "ok"}}],
+          "usage" => %{"prompt_tokens" => 1, "completion_tokens" => 1, "total_tokens" => 2}
+        })
+      end)
+
+      base_opts = [
+        model: "anthropic/claude-sonnet-4.6",
+        api_key: "sk-or-test",
+        base_url: "https://openrouter.test/api/v1",
+        req_options: [plug: {Req.Test, __MODULE__}]
+      ]
+
+      {:ok, _turn} =
+        ChatCompletions.chat(
+          [%{role: "user", content: "hi"}],
+          [],
+          Keyword.put(base_opts, :provider, :openrouter)
+        )
+
+      assert_receive {:body, openrouter_body}
+      assert openrouter_body["cache_control"] == %{"type" => "ephemeral"}
+      assert openrouter_body["temperature"] == 0.7
+
+      for provider <- [:openai, :mistral, :venice, :vercel, :ollama] do
+        {:ok, _turn} =
+          ChatCompletions.chat(
+            [%{role: "user", content: "hi"}],
+            [],
+            Keyword.put(base_opts, :provider, provider)
+          )
+
+        assert_receive {:body, other_body}
+        refute Map.has_key?(other_body, "cache_control"), "#{provider} sent cache_control"
+      end
+    end
+
+    # Both routers serve one model from several hosts, and a request reads only
+    # the cache of the host it lands on. Each takes a name for the conversation
+    # and keeps its requests together: OpenRouter as `session_id`, Venice as
+    # `prompt_cache_key`. The continuation builds its own request, so it names
+    # the conversation too.
+    test "the conversation the caller names rides under each router's own name for it" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "choices" => [%{"message" => %{"content" => "ok"}}],
+          "usage" => %{"prompt_tokens" => 1, "completion_tokens" => 1, "total_tokens" => 2}
+        })
+      end)
+
+      state = %{
+        messages: [%{role: "user", content: "hi"}],
+        assistant: %{role: "assistant", content: ""},
+        capabilities: []
+      }
+
+      opts = fn provider ->
+        [
+          model: "invented-model",
+          api_key: "test-key",
+          provider: provider,
+          base_url: "https://router.test/v1",
+          conversation_ref: "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+          req_options: [plug: {Req.Test, __MODULE__}]
+        ]
+      end
+
+      for {provider, field, absent} <- [
+            {:openrouter, "session_id", "prompt_cache_key"},
+            {:venice, "prompt_cache_key", "session_id"}
+          ] do
+        {:ok, _turn} =
+          ChatCompletions.chat([%{role: "user", content: "hi"}], [], opts.(provider))
+
+        assert_receive {:body, first}
+        assert first[field] == "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f"
+        refute Map.has_key?(first, absent)
+
+        {:ok, _turn} =
+          ChatCompletions.continue(state, [%{call_id: "call-1", output: "42"}], opts.(provider))
+
+        assert_receive {:body, later}
+        assert later[field] == "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f"
+      end
+
+      for provider <- [:openai, :mistral, :vercel, :ollama] do
+        {:ok, _turn} =
+          ChatCompletions.chat([%{role: "user", content: "hi"}], [], opts.(provider))
+
+        assert_receive {:body, other}
+        refute Map.has_key?(other, "session_id"), "#{provider} sent session_id"
+        refute Map.has_key?(other, "prompt_cache_key"), "#{provider} sent prompt_cache_key"
+      end
+    end
+
+    test "a call that names no conversation sends no name for one" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "choices" => [%{"message" => %{"content" => "ok"}}],
+          "usage" => %{"prompt_tokens" => 1, "completion_tokens" => 1, "total_tokens" => 2}
+        })
+      end)
+
+      for provider <- [:openrouter, :venice] do
+        {:ok, _turn} =
+          ChatCompletions.chat(
+            [%{role: "user", content: "hi"}],
+            [],
+            model: "invented-model",
+            api_key: "test-key",
+            provider: provider,
+            base_url: "https://router.test/v1",
+            req_options: [plug: {Req.Test, __MODULE__}]
+          )
+
+        assert_receive {:body, body}
+        refute Map.has_key?(body, "session_id")
+        refute Map.has_key?(body, "prompt_cache_key")
+      end
+    end
+
     # M12 §2.3-5: the adapter serves several providers; attribution must
     # come from the resolver, never default to :openai.
     test "raises when the :provider opt is missing" do
@@ -714,6 +855,115 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletionsTest do
   # IN_LOOP_CONTEXT_OVERFLOW.md §3.3: OpenRouter, Ollama, Venice and Hugging
   # Face routes ride this adapter, so it has to name an overflow the way the
   # Responses surfaces do for the loop's recovery to fire on every route.
+  describe "chat/3 — no sampling setting" do
+    defp captured_chat(opts) do
+      parent = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(parent, {:captured_body, Jason.decode!(body)})
+        Req.Test.json(conn, text_response_body())
+      end)
+
+      {:ok, turn} =
+        ChatCompletions.chat(
+          [%{role: "user", content: "Hi"}],
+          [],
+          Keyword.merge(
+            [
+              api_key: "sk-test",
+              provider: :openrouter,
+              model: "qwen/qwen4-35b-a3b",
+              base_url: "https://openrouter.ai/api/v1",
+              req_options: [plug: {Req.Test, __MODULE__}]
+            ],
+            opts
+          )
+        )
+
+      assert_receive {:captured_body, body}
+      {body, turn}
+    end
+
+    test "temperature: nil sends no temperature; without the opt the default stays" do
+      {none, _turn} = captured_chat(temperature: nil)
+      refute Map.has_key?(none, "temperature")
+
+      {default, _turn} = captured_chat([])
+      assert default["temperature"] == 0.7
+    end
+  end
+
+  describe "chat/3 — an answer with no usage" do
+    test "is the unexpected-response error, logged with its body, and nothing raises" do
+      body = Map.delete(text_response_body(), "usage")
+      Req.Test.stub(__MODULE__, &Req.Test.json(&1, body))
+
+      {result, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          ChatCompletions.chat([%{role: "user", content: "Hi"}], [],
+            api_key: "sk-test",
+            provider: :openrouter,
+            model: "qwen/qwen4-35b-a3b",
+            base_url: "https://openrouter.ai/api/v1",
+            agent: "main",
+            req_options: [plug: {Req.Test, __MODULE__}]
+          )
+        end)
+
+      assert result == {:error, "Unexpected response format"}
+      assert log =~ "Unexpected openrouter Chat Completions response: 200 -"
+      assert log =~ "Hi there"
+    end
+  end
+
+  describe "chat/3 — content sent as a list of parts" do
+    defp parts_chat(content) do
+      body =
+        put_in(text_response_body(), ["choices", Access.at(0), "message", "content"], content)
+
+      Req.Test.stub(__MODULE__, &Req.Test.json(&1, body))
+
+      ChatCompletions.chat([%{role: "user", content: "Hi"}], [],
+        api_key: "sk-test",
+        provider: :mistral,
+        model: "mistral-5-flash",
+        base_url: "https://api.mistral.ai/v1",
+        agent: "main",
+        req_options: [plug: {Req.Test, __MODULE__}]
+      )
+    end
+
+    test "the answer is the text parts, joined; reasoning and citation markers are no part of it" do
+      content = [
+        %{
+          "type" => "thinking",
+          "thinking" => [%{"type" => "text", "text" => "The owner greets me back."}]
+        },
+        %{"type" => "text", "text" => "Hi "},
+        %{"type" => "reference", "reference_ids" => [0]},
+        %{"type" => "text", "text" => "there"}
+      ]
+
+      assert {:ok, turn} = parts_chat(content)
+      assert turn.content == "Hi there"
+      assert {:ok, %{content: ""}} = parts_chat([])
+    end
+
+    test "a part of any other kind is the unexpected-response error, logged, and nothing raises" do
+      for content <- [
+            [%{"type" => "text", "text" => "Hi"}, %{"type" => "image_url", "image_url" => %{}}],
+            [%{"type" => "text", "text" => 42}],
+            42
+          ] do
+        {result, log} = ExUnit.CaptureLog.with_log(fn -> parts_chat(content) end)
+
+        assert result == {:error, "Unexpected response format"}, inspect(content)
+        assert log =~ "Unexpected mistral Chat Completions response: 200 -"
+      end
+    end
+  end
+
   describe "chat/3 — context overflow" do
     defp overflow_chat(respond) do
       Req.Test.stub(__MODULE__, respond)

@@ -267,14 +267,24 @@ defmodule FermixCore.Sandbox.PathPolicy do
   # `OsSandbox` already confines by `config.home`): never fewer paths.
   @spec protected_paths(Config.t()) :: [String.t()]
   def protected_paths(config) do
-    os_home = config.os_home
+    named = protected_names(config)
 
-    (@os_roots ++
-       [@fermix_run_dir | credentials(os_home)] ++
-       pane_website_data(os_home) ++
-       Enum.flat_map(fermix_homes(config), &home_entries/1))
-    |> Enum.map(&link_resolved_path/1)
+    named
+    |> resolve_each()
+    |> Enum.zip_with(named, &resolved_or_expanded/2)
     |> Enum.uniq()
+  end
+
+  @doc """
+  The paths of `protected_paths/1` as they are named, for a caller that refuses
+  where one of them cannot be resolved (`resolve_all/1`).
+  """
+  @spec protected_names(Config.t()) :: [String.t()]
+  def protected_names(%Config{os_home: os_home} = config) do
+    @os_roots ++
+      [@fermix_run_dir | credentials(os_home)] ++
+      pane_website_data(os_home) ++
+      Enum.flat_map(fermix_homes(config), &home_entries/1)
   end
 
   defp fermix_homes(%{home: home}) when is_binary(home) and home != "",
@@ -346,15 +356,51 @@ defmodule FermixCore.Sandbox.PathPolicy do
     path |> expand_path("/") |> resolve_components(64, &keep_case/2)
   end
 
+  @doc """
+  Every one of `paths` as `resolve_links/1` gives it, or the reason of the first
+  that could not be resolved. A folder on the way to several of them is looked
+  at once.
+  """
+  @spec resolve_all([String.t()]) :: {:ok, [String.t()]} | {:error, term()}
+  def resolve_all(paths) when is_list(paths) do
+    resolved = resolve_each(paths)
+
+    case Enum.find(resolved, &match?({:error, _reason}, &1)) do
+      nil -> {:ok, Enum.map(resolved, &elem(&1, 1))}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp resolve_each(paths) do
+    {resolved, _seen} =
+      paths
+      |> Enum.map(&expand_path(&1, "/"))
+      |> Enum.map_reduce(%{"/" => {:ok, "/"}}, &resolve_under/2)
+
+    resolved
+  end
+
+  # A path resolves to what its folder resolves to and its own name there, up
+  # to "/", which `seen` starts with.
+  defp resolve_under(path, seen) when is_map_key(seen, path), do: {seen[path], seen}
+
+  defp resolve_under(path, seen) do
+    {folder, seen} = resolve_under(Path.dirname(path), seen)
+
+    resolved =
+      with {:ok, dir} <- folder,
+           do: resolve_parts(dir, [Path.basename(path)], 64, &keep_case/2)
+
+    {resolved, Map.put(seen, path, resolved)}
+  end
+
   # A protected root needs its symlinks resolved but not its on-disk casing:
   # `protected?/2` compares on the case fold, and `real_case/2` lists every
   # directory on the way, for every root, on every sandbox decision.
-  defp link_resolved_path(path) do
-    case resolve_links(path) do
-      {:ok, resolved} -> resolved
-      {:error, _reason} -> Path.expand(path)
-    end
-  end
+  defp link_resolved_path(path), do: resolved_or_expanded(resolve_links(path), path)
+
+  defp resolved_or_expanded({:ok, resolved}, _path), do: resolved
+  defp resolved_or_expanded({:error, _reason}, path), do: Path.expand(path)
 
   defp resolve(path, base) do
     path

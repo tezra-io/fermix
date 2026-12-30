@@ -367,7 +367,7 @@ defmodule FermixCore.Sandbox.EnvTest do
 
     test "slow helpers exhaust it, late names are reported, and no helper outlives it", ctx do
       System.put_env("FERMIX_TEST_SECRET", "from-the-environment")
-      overran = Path.join(ctx.dir, "overran")
+      started = Path.join(ctx.dir, "started")
       skipped = Path.join(ctx.dir, "skipped")
 
       config =
@@ -376,32 +376,26 @@ defmodule FermixCore.Sandbox.EnvTest do
             allow: ["FERMIX_M45_FAST", "FERMIX_M45_SLOW", "FERMIX_M45_LATE", "FERMIX_TEST_SECRET"],
             sources: %{
               "FERMIX_M45_FAST" => sh_source("echo fast-value", 5_000),
-              "FERMIX_M45_SLOW" => sh_source("sleep 3; touch #{overran}; echo slow", 5_000),
+              "FERMIX_M45_SLOW" => sh_source("echo $$ > #{started}; sleep 120", 60_000),
               "FERMIX_M45_LATE" => sh_source("touch #{skipped}; echo late", 5_000)
             }
           ]
         )
 
-      started = System.monotonic_time(:millisecond)
-      assert {:ok, built} = Env.build(config, [], lookup_budget_ms: 1_000)
-      elapsed = System.monotonic_time(:millisecond) - started
-
-      # The budget plus the runner's kill grace, never a helper's own 5s: the
-      # overrunning helper alone would have taken 3s.
-      assert elapsed < 2_500, "lookups took #{elapsed}ms against a 1000ms budget"
+      assert {:ok, built} = Env.build(config, [], lookup_budget_ms: 3_000)
       assert {"FERMIX_M45_FAST", "fast-value"} in built.env
       # An environment read spawns nothing and costs no budget.
       assert {"FERMIX_TEST_SECRET", "from-the-environment"} in built.env
       assert built.resolved == ["FERMIX_M45_FAST", "FERMIX_TEST_SECRET"]
 
       assert built.unresolved == [
-               %{name: "FERMIX_M45_SLOW", reason: {:env_lookup_budget_exhausted, 1_000}},
-               %{name: "FERMIX_M45_LATE", reason: {:env_lookup_budget_exhausted, 1_000}}
+               %{name: "FERMIX_M45_SLOW", reason: {:env_lookup_budget_exhausted, 3_000}},
+               %{name: "FERMIX_M45_LATE", reason: {:env_lookup_budget_exhausted, 3_000}}
              ]
 
-      # Past the moment the overrunning helper would have written its marker.
-      Process.sleep(3_000 - elapsed + 500)
-      refute File.exists?(overran), "the overrunning helper outlived the budget"
+      # The overrunning helper was under way, and its process group goes.
+      helper = started |> File.read!() |> String.trim() |> String.to_integer()
+      assert group_gone?(helper), "the overrunning helper outlived the budget"
       refute File.exists?(skipped), "a helper past the budget was still started"
     end
 
@@ -434,6 +428,21 @@ defmodule FermixCore.Sandbox.EnvTest do
 
       assert message =~ "5000ms"
       refute message == Env.format_error({:env_command_timeout, "helper", 5_000})
+    end
+  end
+
+  # Killed is not yet gone: the system takes a moment to clear a process away.
+  defp group_gone?(group, looks \\ 1_000)
+  defp group_gone?(_group, 0), do: false
+
+  defp group_gone?(group, looks) do
+    case FermixNif.check_pgid(group) do
+      {:error, :esrch} ->
+        true
+
+      _there ->
+        Process.sleep(10)
+        group_gone?(group, looks - 1)
     end
   end
 

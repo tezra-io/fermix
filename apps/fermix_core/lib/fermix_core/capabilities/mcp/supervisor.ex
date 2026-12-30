@@ -24,11 +24,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   that engine's (`FermixCore.Application` passes whether the boot is the
   daemon's; a supervisor started without it does not serve), and the
   registry the tree starts keeps the answer (`MCP.Registry.serves?/1`),
-  which `reload/2` and `restart_server/4` ask of the tree they are given,
+  which `reload/2` and `restart_server/3` ask of the tree they are given,
   never of the registry their options name. A tree that does not serve
   starts no server: none at its start, none on a `reload/2`, whose desired
   list is then empty and is never read from the configuration, and none
-  when asked for one (`restart_server/4` answers `{:error, :not_serving}`).
+  when asked for one (`restart_server/3` answers `{:error, :not_serving}`).
   Its registry and its remote-call budget are still there, so a lookup, a
   stop and a tool list are answered as for a server that is not running.
 
@@ -44,8 +44,9 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   The TOML servers are the ones `runs?/1` answers for: startable by their
   configuration (`MCP.Config.startable?/1`: a disabled server stays in the
   file and is not started), with every value they need in the secret store
-  (`MCP.Secrets.complete?/1`: all they declare but a client secret). An operator stdio server's environment is built
-  by its own `StdioTransport`, never resolved into its spec here. An operator
+  (`MCP.Secrets.complete?/1`: all they declare but a client secret). A stdio
+  server's environment, an operator's or a plugin helper's, is built by its
+  own `StdioTransport`, never resolved into its spec here. An operator
   `http` server runs on the remote rail, under its own `Remote.Owner`, with no
   signed contract: its tools register as a stdio server's do, and calls go to
   the owner through `Caller.OperatorRemote` (M74 E4).
@@ -57,8 +58,15 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
 
   `reload/2` is a best-effort fan-out whose child identity hashes the
   *non-secret* spec, so it cannot observe a credential change. Credential
-  rotation, disable, and forget use `stop_server/2` and `restart_server/4`
+  rotation, disable, and forget use `stop_server/3` and `restart_server/3`
   instead: they are synchronous, source-qualified, and prove process death.
+
+  `reload/2`, `stop_server/3` and `restart_server/3` run in the callers'
+  processes, one at a time per tree (`in_turn/2`), and a start reads its spec
+  inside its turn, never from its caller. A settings write followed by a
+  reload therefore has the last word: a check, a sign-in or a stored secret
+  that starts a server beside it starts what is configured by then, or
+  nothing.
   """
 
   use Supervisor
@@ -78,14 +86,18 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.Capabilities.MCP.Server, as: McpServer
   alias FermixCore.Plugins.Dist.McpSource
-  alias FermixCore.Sandbox.Config, as: SandboxConfig
-  alias FermixCore.Sandbox.Env, as: SandboxEnv
 
   # A stop first asks the owner for an orderly protocol teardown, then uses the
   # supervisor's termination path, then requires proof of death. The three
   # budgets sum to the 15-second total deadline (§7.5).
   @teardown_ms 10_000
   @kill_grace_ms 5_000
+
+  # How long a caller waits for its turn, and how often it asks. A turn is
+  # stops and starts: at most 15 seconds for each program that does not end
+  # when asked, and ten for a slow login shell.
+  @turn_wait_ms 60_000
+  @turn_poll_ms 50
 
   @type source_id :: {atom(), String.t()}
 
@@ -148,9 +160,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @spec reload(Supervisor.supervisor(), keyword()) ::
           {:ok, reload_summary()} | {:error, term()}
   def reload(supervisor, opts) when is_list(opts) do
-    with {:ok, servers} <- desired_servers(opts, serves?(supervisor)) do
-      {:ok, apply_server_diff(supervisor, servers, collaborators(opts))}
-    end
+    in_turn(supervisor, fn ->
+      with {:ok, servers} <- desired_servers(opts, serves?(supervisor)) do
+        {:ok, apply_server_diff(supervisor, servers, collaborators(opts))}
+      end
+    end)
   end
 
   @doc """
@@ -169,6 +183,10 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @spec stop_server(Supervisor.supervisor(), source_id(), keyword()) :: :ok | {:error, term()}
   def stop_server(supervisor, {kind, name} = source_id, opts \\ [])
       when is_atom(kind) and is_binary(name) and is_list(opts) do
+    in_turn(supervisor, fn -> stop_running(supervisor, source_id, opts) end)
+  end
+
+  defp stop_running(supervisor, source_id, opts) do
     case find_child(supervisor, source_id) do
       # Nothing running for this source: there is no client left holding a
       # credential, which is precisely what the caller needed proven.
@@ -178,27 +196,66 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   end
 
   @doc """
-  Stop a source-qualified server, prove it stopped, then start `spec` in its
-  place. The old client is never left running: a start failure is reported
-  with the source already stopped. A tree that does not serve runs none to
-  stop and starts none: it answers `{:error, :not_serving}`.
-  """
-  @spec restart_server(source_id(), map()) :: {:ok, pid()} | {:error, term()}
-  def restart_server(source_id, spec), do: restart_server(__MODULE__, source_id, spec, [])
+  Stop a source-qualified server, prove it stopped, then start it from what the
+  configuration says of it now. A start failure is reported with the old client
+  already stopped.
 
-  @spec restart_server(Supervisor.supervisor(), source_id(), map(), keyword()) ::
+  A source the configuration does not run (turned off, removed, or waiting for
+  a value) is not started, and what still runs of it is the `reload/2` of that
+  change to stop: `{:error, :not_desired}`. A tree that does not serve runs none
+  to stop and starts none: it answers `{:error, :not_serving}`, and reads
+  nothing. Opts are `reload/2`'s.
+  """
+  @spec restart_server(source_id()) :: {:ok, pid()} | {:error, term()}
+  def restart_server(source_id), do: restart_server(__MODULE__, source_id, [])
+
+  @spec restart_server(Supervisor.supervisor(), source_id(), keyword()) ::
           {:ok, pid()} | {:error, term()}
-  def restart_server(supervisor, {kind, name} = source_id, spec, opts)
-      when is_atom(kind) and is_binary(name) and is_map(spec) and is_list(opts) do
-    with :ok <- serving(supervisor),
-         :ok <- stop_server(supervisor, source_id, opts) do
-      Supervisor.start_child(supervisor, child_spec_for(spec, collaborators(opts)))
-    end
+  def restart_server(supervisor, {kind, name} = source_id, opts)
+      when is_atom(kind) and is_binary(name) and is_list(opts) do
+    in_turn(supervisor, fn ->
+      with :ok <- serving(supervisor),
+           {:ok, server} <- desired_server(source_id, opts),
+           :ok <- stop_running(supervisor, source_id, opts) do
+        Supervisor.start_child(supervisor, child_spec_for(server, collaborators(opts)))
+      end
+    end)
   end
 
   defp serving(supervisor) do
     if serves?(supervisor), do: :ok, else: {:error, :not_serving}
   end
+
+  # One change to a tree's servers at a time, in the caller's own process: the
+  # work can take a stop's 15 seconds, and a process that did it for everyone
+  # would answer nobody meanwhile. The lock is this node's alone and is let go
+  # if its holder dies. It does not count a second turn of the same process, so
+  # nothing inside a turn asks for one.
+  defp in_turn(supervisor, fun) do
+    lock = {{__MODULE__, GenServer.whereis(supervisor)}, self()}
+    take_turn(lock, fun, now_ms() + @turn_wait_ms)
+  end
+
+  # Asked at a pace of its own: `:global`'s waits between two asks are random
+  # and grow to eight seconds, which a turn long free would still be waited for.
+  defp take_turn(lock, fun, deadline) do
+    case :global.trans(lock, fun, [node()], 0) do
+      :aborted -> ask_again(lock, fun, deadline)
+      result -> result
+    end
+  end
+
+  defp ask_again(lock, fun, deadline) do
+    if now_ms() >= deadline do
+      Logger.error("MCP servers: a change waited #{@turn_wait_ms}ms for its turn and gave up")
+      {:error, :busy}
+    else
+      Process.sleep(@turn_poll_ms)
+      take_turn(lock, fun, deadline)
+    end
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   # What this tree's start said of servers, kept by the registry it started
   # and asked of the tree itself: a caller's options name the registry a
@@ -208,6 +265,18 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
       supervisor |> Supervisor.which_children() |> List.keyfind(McpRegistry, 0)
 
     McpRegistry.serves?(registry)
+  end
+
+  @doc """
+  Whether this engine runs MCP servers at all: only the home's daemon does. One
+  that does not, and a verb with no tree, hold no status that means anything.
+  """
+  @spec serving?(atom()) :: boolean()
+  def serving?(registry \\ McpRegistry) when is_atom(registry) do
+    case Process.whereis(registry) do
+      nil -> false
+      pid -> McpRegistry.serves?(pid)
+    end
   end
 
   @doc """
@@ -278,6 +347,24 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
         end
     end
   end
+
+  defp desired_server(source_id, opts) do
+    with {:ok, servers} <- desired_beside(source_id, Keyword.fetch(opts, :servers)) do
+      case Enum.find(servers, &(source_id(&1) == source_id)) do
+        nil -> {:error, :not_desired}
+        server -> {:ok, server}
+      end
+    end
+  end
+
+  # Only the source's own half is read: a plugin's spec is built with the other
+  # plugins' (`McpSource.server_specs/0` keeps their token files), and an
+  # operator server's values are looked up for that server alone.
+  defp desired_beside(_source_id, {:ok, servers}), do: {:ok, servers}
+  defp desired_beside({:plugin, _name}, :error), do: McpSource.server_specs()
+
+  defp desired_beside({:operator, name}, :error),
+    do: {:ok, Enum.filter(McpConfig.configured(), &(&1.name == name and runs?(&1)))}
 
   defp apply_server_diff(supervisor, servers, config) do
     desired = Enum.map(servers, fn server -> {server_child_id(server), server} end)
@@ -351,9 +438,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   end
 
   # The owner registered in `RuntimeStatus` answers `:teardown`: a remote owner
-  # closes its authenticated session, an operator stdio server's transport ends
-  # its program. A plugin's stdio subtree has no owner and nothing to say
-  # goodbye with.
+  # closes its authenticated session, a stdio server's transport ends its
+  # program.
   defp owner_pid(source_id, opts) do
     status_server = Keyword.get(opts, :runtime_status, RuntimeStatus)
 
@@ -411,8 +497,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
         {:error, server.name}
     end
   rescue
-    # resolve_server_env! refuses bad env declarations loudly; on the reload
-    # path one bad server must not abort the whole diff.
+    # refuse_remote_env! refuses a blended spec loudly; on the reload path one
+    # bad server must not abort the whole diff.
     error in ArgumentError ->
       Logger.error("MCP server #{server.name} rejected on reload: #{Exception.message(error)}")
       {:error, server.name}
@@ -494,10 +580,10 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
     end
   end
 
-  # Child identity = source-qualified id + hash of the raw (pre-env-resolution)
-  # spec without its tool overrides: an unchanged spec maps to the same id and
-  # is never restarted; a changed spec for the same source maps to a new id
-  # (old stops, new starts); a changed tool switch keeps the id (`retool/3`).
+  # Child identity = source-qualified id + hash of the spec without its tool
+  # overrides: an unchanged spec maps to the same id and is never restarted; a
+  # changed spec for the same source maps to a new id (old stops, new starts);
+  # a changed tool switch keeps the id (`retool/3`).
   #
   # The hash covers the non-secret spec only — the `auth_ref` is opaque, so a
   # rotated credential does NOT change this id. That is why rotation must go
@@ -516,10 +602,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   defp source_id(%{name: name}) when is_binary(name), do: {:operator, name}
 
   defp child_spec_for(server, config) do
-    # The id hashes the raw spec — env resolution mixes in ambient sandbox
-    # env and must not perturb child identity across reloads.
     id = server_child_id(server)
-    server = server |> Map.put(:source_id, source_id(server)) |> resolve_server_env!()
+    server = server |> Map.put(:source_id, source_id(server)) |> refuse_remote_env!()
 
     %{children: anubis_children, client_name: anubis_client} =
       config.anubis_starter.child_specs_for(server, config)
@@ -581,6 +665,7 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
     |> maybe_put(:extra_metadata, Map.get(server, :capability_metadata))
     |> maybe_put(:max_discovery_attempts, Map.get(server, :max_discovery_attempts))
     |> maybe_put(:retry_base_ms, Map.get(server, :retry_base_ms))
+    |> maybe_put(:first_connection_ms, Map.get(server, :first_connection_ms))
   end
 
   defp maybe_put(opts, _key, nil), do: opts
@@ -608,9 +693,11 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
 
   # A remote spec describes an HTTPS endpoint, not a process: it has no
   # environment to build, and `env`/`pass_env` on one would be a
-  # half-local/half-remote spec (§7.3). Refuse it loudly rather than resolving
-  # an environment nothing will ever read.
-  defp resolve_server_env!(%{transport: :streamable_http} = server) do
+  # half-local/half-remote spec (§7.3), refused loudly. Every other server
+  # passes: a stdio one's `StdioTransport` builds its environment in its own
+  # process, so no value it reads is ever in this spec (M74 E3), and an
+  # operator http server's header values are read by its session (M74 E4).
+  defp refuse_remote_env!(%{transport: :streamable_http} = server) do
     leaked = Enum.filter([:env, :pass_env], &Map.has_key?(server, &1))
 
     if leaked == [],
@@ -622,32 +709,7 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
         )
   end
 
-  # An operator stdio server's `StdioTransport` builds its environment in its
-  # own process, so no value it reads is ever in this spec (M74 E3).
-  defp resolve_server_env!(%{transport: :stdio} = server), do: server
-
-  # An operator http server is a URL, not a process; its header values are read
-  # by its session (M74 E4).
-  defp resolve_server_env!(%{transport: :http} = server), do: server
-
-  defp resolve_server_env!(server) do
-    pass_env = Map.get(server, :pass_env, [])
-    literal_env = Map.get(server, :env, %{})
-
-    case SandboxEnv.build_command(SandboxConfig.current(), pass_env) do
-      {:ok, sandbox_env} ->
-        effective_env =
-          sandbox_env
-          |> Map.new()
-          |> Map.merge(literal_env)
-
-        Map.put(server, :env, effective_env)
-
-      {:error, reason} ->
-        raise ArgumentError,
-              "MCP server #{server.name} env could not be built: #{SandboxEnv.format_error(reason)}"
-    end
-  end
+  defp refuse_remote_env!(server), do: server
 
   @doc """
   Whether the daemon runs this operator server now: its configuration starts

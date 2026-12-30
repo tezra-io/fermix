@@ -8,8 +8,9 @@ defmodule FermixCore.PhoneCalls.Grok.Session.Printable do
   Taken out: the create request (the API key, the connection's password, the
   instructions and the brief), the scrub (which holds every form of both
   secrets), the voice's socket options, the words held for a worker not yet
-  attached, the keys pressed, and the conversation, which holds audio and
-  what was said (each becomes a count).
+  attached, the keys pressed (each becomes a count), and the conversation,
+  which holds the instructions, the opening, audio and what was said, and
+  prints as where it stands alone.
   """
 
   alias FermixCore.PhoneCalls.Call.Printable, as: CallPrintable

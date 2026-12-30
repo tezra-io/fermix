@@ -63,7 +63,7 @@ defmodule FermixCore.Tools.ScheduleJob do
           type: "array",
           items: %{type: "string"},
           description:
-            "Optional narrowing list of tool names the future run may call. Names must be a subset of the tools available to the caller now; unknown names are rejected. Capability policy is derived from the caller — the model cannot widen the future run's policy class."
+            "Optional narrowing list of tool names the future run may call. Left out, the run has every tool but those that read what is the owner's own: their lists, their trips, their coding projects and sessions. A task about any of these needs checklist_read, trip_read or coding_brief named here, with every other tool it uses. Names must be a subset of the tools available to the caller now; unknown names are rejected. Capability policy is derived from the caller — the model cannot widen the future run's policy class."
         },
         skill_name: %{
           type: "string",
@@ -287,7 +287,7 @@ defmodule FermixCore.Tools.ScheduleJob do
   defp rule_words(:not_visible), do: "not visible to this turn"
   defp rule_words(:consent_tool), do: "the owner's own to name"
   defp rule_words(:job_access), do: "held or widening for a job here"
-  defp rule_words(:kept_access), do: "a list or trip tool"
+  defp rule_words(:kept_access), do: "a list, trip or coding-project tool"
   defp rule_words(:skill_reach), do: "out of the skill's runs' reach"
 
   defp skill_job(allowed_tools, trust),
@@ -335,6 +335,25 @@ defmodule FermixCore.Tools.ScheduleJob do
     Map.put(payload, :note, note)
   end
 
+  # Nobody named tools and nothing narrows it: the job has every tool but the
+  # owner's kept kinds (`KeptAccess.job_run?/2`). A turn that may name those is
+  # told, while the job can still be set up right.
+  defp put_tools_note(payload, %{allowed: [], skill: nil}, context) do
+    case kept_tools_to_name(context) do
+      [] ->
+        payload
+
+      names ->
+        note =
+          "This job's runs have every tool but the owner's lists, trips and coding projects " <>
+            "(#{Enum.join(names, ", ")}), which a job has only by name. If its task needs one " <>
+            "of these, remove this job and schedule it again with allowed_tools naming that " <>
+            "one and every other tool the task needs."
+
+        Map.put(payload, :note, note)
+    end
+  end
+
   defp put_tools_note(payload, %{from: :call, requested: requested, allowed: allowed}, context),
     do: put_run_tools_note(payload, requested, allowed, context)
 
@@ -351,6 +370,15 @@ defmodule FermixCore.Tools.ScheduleJob do
   end
 
   defp put_run_tools_note(payload, _requested, _allowed, _context), do: payload
+
+  defp kept_tools_to_name(context) do
+    context
+    |> Support.tool_names(trust: Map.get(context, :source_trust))
+    |> Enum.filter(&(KeptAccess.tool_name?(&1) and nameable?(&1, context)))
+    |> Enum.sort()
+  end
+
+  defp nameable?(name, context), do: KeptAccess.check_job_tools([name], context) == :ok
 
   defp dropped_note([]), do: ""
 

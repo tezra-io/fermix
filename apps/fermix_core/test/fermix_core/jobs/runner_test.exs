@@ -18,6 +18,7 @@ defmodule FermixCore.Jobs.RunnerTest do
   alias FermixCore.Net.Egress
   alias FermixCore.Providers.Error, as: ProviderError
   alias FermixCore.Tools.UpdateJob
+  alias FermixTestSupport.WatchedProcess
 
   # How long to wait for a runner's own exit. It is an arrival bound, so a run
   # that ends early returns at once; a loaded runner (attachment read gates, the
@@ -594,8 +595,11 @@ defmodule FermixCore.Jobs.RunnerTest do
 
   setup do
     unique = System.unique_integer([:positive])
-    db_path = Path.join(System.tmp_dir!(), "fermix-jobs-runner-#{unique}.db")
-    output_base_dir = Path.join(System.tmp_dir!(), "fermix-jobs-runner-output-#{unique}")
+    # A directory made for this test: a counter's number comes round again in
+    # a later run, which would then open a database an ended one left.
+    dir = FermixTestSupport.SafeRm.make_tmp_dir!("fermix-jobs-runner")
+    db_path = Path.join(dir, "runner.db")
+    output_base_dir = Path.join(dir, "output")
     repo = :"jobs_runner_repo_#{unique}"
     capability_registry = :"jobs_runner_capability_registry_#{unique}"
 
@@ -609,8 +613,7 @@ defmodule FermixCore.Jobs.RunnerTest do
 
     on_exit(fn ->
       Application.put_env(:fermix_core, :routing, routing)
-      Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
-      FermixTestSupport.SafeRm.rm_rf!(output_base_dir)
+      FermixTestSupport.SafeRm.rm_rf!(dir)
     end)
 
     %{repo: repo, capability_registry: capability_registry, output_base_dir: output_base_dir}
@@ -729,6 +732,73 @@ defmodule FermixCore.Jobs.RunnerTest do
     assert memory.source_description == "Summarizes the morning project state."
     assert memory.session_id == run.session_id
     assert memory.run_id == run.id
+  end
+
+  # The context a real run hands the memory tools is the one they find the job's
+  # own memory by: a note saved in a run and the run's own rows come back by key
+  # and all at once, where each of these calls used to raise.
+  test "a run keeps a note in its job's memory and recalls it by key and with no key", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    for tool <- [FermixCore.Tools.MemoryStore, FermixCore.Tools.MemoryRecall] do
+      :ok =
+        CapabilityRegistry.register(capability_registry, BuiltinCapability.from_tool_module(tool))
+    end
+
+    assert {:ok, {job, run}} =
+             create_claimed_job(repo,
+               name: "Price watch",
+               allowed_tools: ["memory_store", "memory_recall"]
+             )
+
+    save = ~s({"key": "last_price", "value": "412"})
+    by_key = ~s({"key": "last_price"})
+
+    assert_runner_exits_normally(job, run,
+      repo: repo,
+      capability_registry: capability_registry,
+      output_base_dir: output_base_dir,
+      script: [
+        %{tool_calls: [%{scripted_call("call_1", "memory_store") | arguments: save}]},
+        %{tool_calls: [%{scripted_call("call_2", "memory_recall") | arguments: by_key}]},
+        %{tool_calls: [scripted_call("call_3", "memory_recall")]},
+        %{content: "The price is still 412."}
+      ]
+    )
+
+    assert_receive {:adapter_continue, [%{output: "Saved as a note for this job only" <> _}]}
+    assert_receive {:adapter_continue, [%{output: "412"}]}
+    assert_receive {:adapter_continue, [%{output: "last_price: 412"}]}
+
+    assert {:ok, %{status: "ok", tool_failures: failures} = stored} =
+             Repo.get_job_run(run.id, server: repo)
+
+    assert failures in [0, nil]
+    assert stored.prompt_snapshot =~ "Memory of this job's own: "
+  end
+
+  test "a run is told of its job's memory only when it is offered both memory tools", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    recall = BuiltinCapability.from_tool_module(FermixCore.Tools.MemoryRecall)
+    :ok = CapabilityRegistry.register(capability_registry, recall)
+
+    assert {:ok, {job, run}} =
+             create_claimed_job(repo, name: "Reader", allowed_tools: ["memory_recall"])
+
+    assert_runner_exits_normally(job, run,
+      repo: repo,
+      capability_registry: capability_registry,
+      output_base_dir: output_base_dir,
+      script: [%{content: "Done."}]
+    )
+
+    assert {:ok, stored} = Repo.get_job_run(run.id, server: repo)
+    refute stored.prompt_snapshot =~ "Memory of this job's own: "
   end
 
   test "passes job allowlist to AgentLoop and records max iteration failure", %{
@@ -1960,7 +2030,7 @@ defmodule FermixCore.Jobs.RunnerTest do
     # The provider call runs inside the loop process, so the held pid is the loop.
     assert_receive {:held, loop}
     refute loop == runner
-    loop_ref = Process.monitor(loop)
+    loop_ref = WatchedProcess.monitor!(loop)
 
     :ok = DynamicSupervisor.terminate_child(supervisor, runner)
 

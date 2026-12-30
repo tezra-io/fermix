@@ -23,6 +23,7 @@ defmodule FermixCore.Realtime.SessionServerScreenTest do
 
   alias FermixCore.ComputerUse.CaptureHealth
   alias FermixCore.Realtime.Config
+  alias FermixCore.Realtime.CostTracker
   alias FermixCore.Realtime.SessionServer
   alias FermixTestSupport.CallLeases
   alias FermixTestSupport.RealtimeSocket
@@ -478,14 +479,13 @@ defmodule FermixCore.Realtime.SessionServerScreenTest do
   # provider's reported image tokens are dominated by the model's high-detail
   # tool screenshots — attributing them to the feed closed the model's ambient
   # eyes as ":cost" for its own precision looks.
-  test "the feed stops at its own budget share while the call continues" do
+  test "the feed stops at its own bound while the call continues" do
     {:ok, server} =
       SessionServer.start_link(
         companion: self(),
         endpoint: :desktop,
         call_lease: CallLeases.own!(),
-        # A tiny budget so a realistic frame count crosses the feed's share.
-        config: Config.normalize(enabled: true, max_estimated_cost_cents_per_session: 1),
+        config: Config.normalize(enabled: true),
         openai_client: FakeOpenAIClient,
         api_key: "sk-test",
         safety_identifier: "safe-id",
@@ -501,22 +501,29 @@ defmodule FermixCore.Realtime.SessionServerScreenTest do
     openai = SessionServer.openai_pid(server)
 
     # The model's own tool screenshots (reported image tokens) do NOT close the
-    # feed. 1k tokens = 0.5 cents: over the feed's 0.5-cent share if it were
-    # (wrongly) attributed there, while staying under the 1-cent call ceiling.
+    # feed. 200k tokens = 100 cents: over the feed's 50 cents if it were
+    # (wrongly) attributed there.
     :ok =
       SessionServer.handle_provider_event(
         server,
         {:response_done,
          %{
            "id" => "resp_1",
-           "usage" => %{"input_token_details" => %{"image_tokens" => 1_000}}
+           "usage" => %{"input_token_details" => %{"image_tokens" => 200_000}}
          }}
       )
 
     assert is_pid(:sys.get_state(server).screen_feed), "reported image spend is not the feed's"
 
-    # Twelve of the feed's own frames cross the 0.5-cent share of the 1-cent budget.
-    for n <- 1..12, do: send_frame(server, "frame-#{n}")
+    # The feed has one frame left before its 50 cents: 1,176 of them are behind it.
+    :sys.replace_state(server, fn state ->
+      %{
+        state
+        | usage: Enum.reduce(1..1_176, state.usage, fn _n, u -> CostTracker.add_feed_frame(u) end)
+      }
+    end)
+
+    send_frame(server, "frame-1177")
 
     :ok =
       SessionServer.handle_provider_event(
@@ -530,6 +537,13 @@ defmodule FermixCore.Realtime.SessionServerScreenTest do
 
     # The model is told, so it stops narrating a screen it can no longer see.
     assert Enum.any?(text_parts(openai), &String.contains?(&1, "[fermix] Screen sharing stopped"))
+
+    # The bound is the call's: asked to watch again, it says so and opens nothing.
+    start_sharing(server)
+
+    assert_receive {:realtime, %{type: "tool_event", status: "error", reason: reason}}
+    assert reason == "screen_share_limit_reached"
+    assert :sys.get_state(server).screen_feed == nil
   end
 
   # The verb is answered inline (not via ToolBridge), which once meant it left no
@@ -705,44 +719,6 @@ defmodule FermixCore.Realtime.SessionServerScreenTest do
     assert_receive {:provider_error, %{session_id: ^scope, reason: "{:decode_failed" <> _detail}}
     assert Process.alive?(server)
     refute_receive {:realtime, %{type: "error"}}, 100
-  end
-
-  # Reported spend crossing the CALL ceiling must end the call — previously only
-  # the audio-estimate path enforced it.
-  test "reported spend over the call ceiling ends the call loudly" do
-    {:ok, server} =
-      SessionServer.start_link(
-        companion: self(),
-        endpoint: :desktop,
-        call_lease: CallLeases.own!(),
-        config: Config.normalize(enabled: true, max_estimated_cost_cents_per_session: 1),
-        openai_client: FakeOpenAIClient,
-        api_key: "sk-test",
-        safety_identifier: "safe-id",
-        capabilities: [],
-        screen_feed_module: FakeFeed,
-        screen_probe: &FakeProbe.run/0,
-        prompt_loader: fn _opts -> {:ok, %{messages: [], parts: [], accounting: []}} end
-      )
-
-    :ok = SessionServer.call_start(server)
-    :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
-    Process.unlink(server)
-    ref = Process.monitor(server)
-
-    # 100k image tokens = 50 cents, far over the 1-cent ceiling.
-    :ok =
-      SessionServer.handle_provider_event(
-        server,
-        {:response_done,
-         %{
-           "id" => "resp_1",
-           "usage" => %{"input_token_details" => %{"image_tokens" => 100_000}}
-         }}
-      )
-
-    assert_receive {:realtime, %{type: "usage", status: "limit_reached"}}
-    assert_receive {:DOWN, ^ref, :process, ^server, {:shutdown, :cost_limit}}
   end
 
   test "the feed dies with the session", %{server: server} do

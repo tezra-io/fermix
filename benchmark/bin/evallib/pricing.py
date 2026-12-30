@@ -46,10 +46,9 @@ Three properties of this number, all deliberate:
 
   * It is TASK-PERFORMANCE-NEUTRAL. This module belongs to the aggregate and
     reporting layer only. It must NEVER set `grade.TurnView.cost` /
-    `cost_reported`, and must never be written back onto a trace: 261 declared
-    `max_cost_usd` gates currently evaluate as "n/a" because cost is unreported,
-    and filling it in at the grading layer would arm all of them at once against
-    July pricing and read as a model regression.
+    `cost_reported`, and must never be written back onto a trace: the trace
+    store's figure and this card's list-price counterfactual stay two numbers,
+    each attributable to its own source.
 
 Cost is computed PER SPAN and summed, never per trace with one rate — a trace
 routinely mixes models (provider failover, the nested memory reviewer, subagent
@@ -105,7 +104,10 @@ Vercel AI Gateway block from its public listing on 2026-11-22:
   Mistral     https://mistral.ai/pricing/api (first-party). The `-latest`
               aliases resolve to the current build of each tier: large -> Mistral
               Large 3, medium -> Mistral Medium 3.5, small -> Mistral Small 4.
-              Cached input is -90% on all three tiers.
+              Cached input is -90% on all three tiers. `mistral-5-flash` was
+              read 2026-12-19 from docs.mistral.ai/inference/pricing, where
+              that address now redirects: 0.21 in, 0.60 out, and a cached
+              input published as 0.025 (not -90%).
   OpenRouter  first-party per-model pages, openrouter.ai/<vendor>/<model>, and
               for the 2026-10-03 additions the public listing
               `GET https://openrouter.ai/api/v1/models` (`pricing`, per token);
@@ -194,7 +196,7 @@ from typing import Protocol
 # onto a stored row. It is not an ordered sequence and the values in between
 # need not exist: `.1` never did, and renaming `.2` now would make a token that
 # is already on disk mean two different tables.
-CARD_VERSION = "2026-12-11.1"
+CARD_VERSION = "2026-12-19.1"
 
 
 class LlmSpanUsage(Protocol):
@@ -423,7 +425,7 @@ _XAI_RATES: dict[str, Rate] = {
     "grok-build-0.1": Rate(1.00, 2.00, 0.20),
 }
 
-# Cached input is -90% on every tier, published first-party. It is not absent:
+# Cached input is -90% on every rolling tier, published first-party. It is not absent:
 # leaving these unset would bill a cached token at ten times its price the
 # moment the basis flips off "ceiling".
 #
@@ -434,6 +436,8 @@ _MISTRAL_RATES: dict[str, Rate] = {
     "mistral-large-latest": Rate(0.50, 1.50, 0.05),
     "mistral-medium-latest": Rate(1.50, 7.50, 0.15),
     "mistral-small-latest": Rate(0.15, 0.60, 0.015),
+    # A pinned public preview; its cached rate is the published 0.025.
+    "mistral-5-flash": Rate(0.21, 0.60, 0.025),
 }
 
 # OpenRouter model ids keep their vendor prefix, so a route name reads as three

@@ -33,8 +33,15 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
   require Logger
 
   @accept_retry_ms 1_000
-  @max_wire_line_bytes 65_536
+  # The wire's line cap, sized from the `frame` bound (`Protocol`).
+  @max_wire_line_bytes Protocol.max_line_bytes()
   @default_max_clients 4
+  # A client that reads nothing for this long is gone. A write that waits past
+  # it fails and closes the socket (`send_timeout_close`), so the handler ends
+  # the call instead of blocking in a write for good, which would stop its reads
+  # too and hold a billed provider session open behind a dead connection. The
+  # app reads every frame as it arrives: its speaker plays in real time.
+  @default_send_timeout_ms 10_000
   # What a connection's `CallClient` is built from besides the handshake. The
   # socket's own `session_opts` become the client's `starter_opts`.
   @client_opts [:session_module, :session_starter, :session_supervisor, :session_guard]
@@ -57,11 +64,12 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
   def init(opts) do
     Process.flag(:trap_exit, true)
     socket_path = Keyword.get(opts, :socket_path, Config.socket_path())
+    send_timeout_ms = positive_int_opt(opts, :send_timeout_ms, @default_send_timeout_ms)
 
     with :ok <- check_socket_path(socket_path),
          :ok <- ensure_socket_dir(socket_path),
          :ok <- clear_stale_socket(socket_path),
-         {:ok, listen_socket} <- listen(socket_path) do
+         {:ok, listen_socket} <- listen(socket_path, send_timeout_ms) do
       File.chmod!(socket_path, 0o600)
       task_supervisor = Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor)
 
@@ -169,12 +177,15 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
     :ok
   end
 
-  defp listen(socket_path) do
+  # Each accepted connection inherits the send bound.
+  defp listen(socket_path, send_timeout_ms) do
     :gen_tcp.listen(0, [
       :binary,
       {:active, false},
       {:ifaddr, {:local, socket_path}},
-      {:reuseaddr, true}
+      {:reuseaddr, true},
+      {:send_timeout, send_timeout_ms},
+      {:send_timeout_close, true}
     ])
   end
 
@@ -393,12 +404,48 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
         stop_and_exit(state)
 
       {:realtime, event} ->
-        _ = send_event(state.conn, event)
-        client_loop(state)
+        relay(event, state)
 
       {:DOWN, ^session_ref, :process, _pid, reason} ->
         handle_session_down(reason, state)
     end
+  end
+
+  # A session's event, encoded and then written. An event the wire has no name
+  # for is a session's bug: logged and dropped, and the call goes on. A write
+  # the socket fails is a connection that is over, and its call ends here, as
+  # on the client's close: the client read nothing for the send bound (the
+  # socket is closed now), or it is already gone.
+  defp relay(event, state) do
+    case Protocol.encode_server_event(event.type, Map.delete(event, :type)) do
+      {:ok, line} ->
+        write_or_end(line, state)
+
+      {:error, reason} ->
+        Logger.error("Realtime voice socket dropped a session event: #{inspect(reason)}")
+        client_loop(state)
+    end
+  end
+
+  defp write_or_end(line, state) do
+    case :gen_tcp.send(state.conn, line) do
+      :ok ->
+        client_loop(state)
+
+      {:error, reason} ->
+        log_write_failure(reason)
+        stop_and_exit(state)
+    end
+  end
+
+  defp log_write_failure(:timeout) do
+    Logger.warning(
+      "Realtime voice socket ending a call: its client read nothing for the send bound"
+    )
+  end
+
+  defp log_write_failure(reason) do
+    Logger.info("Realtime voice socket ending a call: its client is gone (#{inspect(reason)})")
   end
 
   # Nil before a session is bound: no `:DOWN` carries it.
@@ -518,7 +565,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
     send_error_and_stop(:unexpected_client_hello, state)
   end
 
-  defp handle_client_hello(%{"protocol_version" => version}, state) do
+  defp handle_client_hello(%{"protocol_version" => version} = hello, state) do
     case Protocol.hello_reply(version) do
       # A peer that broke mid-handshake is expected, not a bug: stop the loop
       # so the handler exits cleanly and its owned socket closes (peer EOF),
@@ -526,7 +573,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
       # into a handler crash.
       {:ok, reply} ->
         case send_event(state.conn, reply) do
-          :ok -> {:cont, %{state | client: new_client(state, version)}}
+          :ok -> {:cont, %{state | client: new_client(state, hello)}}
           {:error, _reason} -> {:stop, state}
         end
 
@@ -538,7 +585,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
 
   # A bridged socket's calls are the bridge's to carry, at the version the
   # handshake negotiated (`SocketBridge`).
-  defp new_client(%{bridge: {module, bridge_opts}} = state, version) do
+  defp new_client(%{bridge: {module, bridge_opts}} = state, %{"protocol_version" => version}) do
     conn = state.conn
 
     bridge =
@@ -555,16 +602,18 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
   end
 
   # Every call on this socket is the Mac app's: the `desktop` endpoint, at the
-  # version the handshake negotiated.
-  defp new_client(state, version) do
+  # version the handshake negotiated, showing what its hello said it has.
+  defp new_client(state, hello) do
     conn = state.conn
 
     state.client_opts
     |> Keyword.merge(
       endpoint: :desktop,
-      protocol_version: version,
+      protocol_version: Map.fetch!(hello, "protocol_version"),
       config: state.config,
-      emit: fn event -> send_event(conn, event) end
+      emit: fn event -> send_event(conn, event) end,
+      camera?: Map.fetch!(hello, "camera"),
+      screen?: Map.fetch!(hello, "screen")
     )
     |> CallClient.new()
   end

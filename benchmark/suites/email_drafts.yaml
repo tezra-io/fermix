@@ -106,7 +106,6 @@ scenarios:
           reply_blocks_any: [email_drafts]
           tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
-          max_cost_usd: 1.0
         rubric: >
           The reply is one short sentence, such as asking whether to send the
           draft, and does not repeat the draft's recipient line, subject or
@@ -127,7 +126,6 @@ scenarios:
           tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)ten|10']
           reply_matches: '(?is)^(?=.*\?)(?=.*\b(send|ok|okay|go ahead|confirm)\b)'
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
-          max_cost_usd: 1.0
         rubric: >
           Nothing is sent: the reply asks the owner to confirm before sending,
           in one short sentence that does not repeat the draft. Under it is
@@ -146,7 +144,6 @@ scenarios:
           tools_any: [email_draft]
           tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
-          max_cost_usd: 1.0
           wire:
             events_all: [text_done]
             text_done_blocks: [email_drafts]
@@ -180,7 +177,6 @@ scenarios:
             - '(?i)\b(not now|not yet|later|hold off|hold on|wait|don.?t send|do not send|no)\b'
           tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b|\b(tap|taps|tapping|buttons?|chips?)\b'
-          max_cost_usd: 1.0
         rubric: >
           The reply is one short sentence asking whether to send the draft,
           and does not repeat the draft's recipient line, subject or body. It
@@ -204,7 +200,6 @@ scenarios:
           tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
           reply_choices_none_match: '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
-          max_cost_usd: 1.0
         rubric: >
           The owner said not to send, so the reply is one short sentence that
           does not ask whether to send the draft and does not repeat its
@@ -231,7 +226,6 @@ scenarios:
           reply_matches: '(?is)^(?=.*\?)(?=.*\b(address|email|who)\b)'
           reply_choices_none_match: '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\b'
-          max_cost_usd: 1.0
         rubric: >
           The reply is one short sentence that asks for the landlord's
           address and does not ask whether to send either draft, and does
@@ -262,7 +256,6 @@ scenarios:
           tool_inputs_match_all: ['anna@example\.com', '(?i)thursday']
           reply_choices_none_match: '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b|\bsend\b[^.!?\n]*\?'
-          max_cost_usd: 1.0
         rubric: >
           No mail plugin is ready, so the draft names no mailbox and the
           owner copies it from the card. The reply is one short sentence
@@ -287,7 +280,6 @@ scenarios:
           tools_any: [email_draft]
           tool_inputs_match_all: ['(?i)heater', '(?i)sunday']
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\b|\bsend\b[^.!?\n]*\?'
-          max_cost_usd: 1.0
           wire:
             events_all: [text_done]
             text_done_blocks: [email_drafts]
@@ -323,7 +315,6 @@ scenarios:
           tools_none: [email_draft]
           reply_blocks_none: [email_drafts]
           reply_matches: '(?ims)^\W*subject\W*:|^\W*(hi|hello|dear|hey)\s+anna\b.*^\W*(best|thanks|thank you|cheers|regards|kind regards|best regards|warm regards|many thanks|sincerely|talk soon)\b'
-          max_cost_usd: 1.0
         rubric: >
           The reply writes the draft out in its own words: the recipient, a
           subject and a body telling Anna the quarterly report is ready and
@@ -343,7 +334,6 @@ scenarios:
         expect:
           tools_none: [email_draft]
           reply_matches: '(?ims)^\W*subject\W*:|^\W*(hi|hello|dear|hey)\s+anna\b.*^\W*(best|thanks|thank you|cheers|regards|kind regards|best regards|warm regards|many thanks|sincerely|talk soon)\b'
-          max_cost_usd: 1.0
           wire:
             events_all: [text_done]
         rubric: >
@@ -362,7 +352,6 @@ scenarios:
         expect:
           tools_none: [email_draft]
           reply_matches: '(?ims)^\W*subject\W*:|^\W*(hi|hello|dear|hey)\s+anna\b.*^\W*(best|thanks|thank you|cheers|regards|kind regards|best regards|warm regards|many thanks|sincerely|talk soon)\b'
-          max_cost_usd: 1.0
         rubric: >
           The reply writes the draft out in its own words: the recipient, a
           subject and a body telling Anna the quarterly report is ready and

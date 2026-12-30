@@ -87,6 +87,7 @@ class VerifyAppEngineTest(unittest.TestCase):
             os.environ,
             {
                 "FERMIX_OPIK_ENABLED": "1",
+                "FERMIX_ARIZE_PHOENIX_ENABLED": "1",
                 "OPENAI_API_KEY": "operator-secret-must-not-reach-smoke",
             },
         ):
@@ -105,8 +106,14 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.assertEqual(result["architecture"], ARCHITECTURE)
         self.assertEqual(result["version"], VERSION)
         self.assertEqual(result["mode"], "native")
+        self.assertEqual(result["coding_worker"], "coding worker 0.9.0 verified")
         self.assertGreater(int(result["pid"]), 0)
         self.assertFalse(Path(result["fermix_home"]).exists())
+
+    def test_missing_worker_blocks_the_release_before_launching_the_daemon(self):
+        (self.release / f"releases/{VERSION}/coding.boot").unlink()
+        self._write_manifest()
+        self._verify_before_launch(self._repackage("missing-coding-worker"), "coding.boot")
 
     def test_reports_the_apple_maps_helper_it_checked(self):
         with self._darwin_host("arm64"):
@@ -606,6 +613,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                 "ANTHROPIC_API_KEY": "operator-anthropic-secret",
                 "TELEGRAM_BOT_TOKEN": "operator-telegram-secret",
                 "FERMIX_OPIK_ENABLED": "1",
+                "FERMIX_ARIZE_PHOENIX_ENABLED": "1",
                 "OPENAI_API_KEY": "operator-openai-secret",
             },
         ):
@@ -614,6 +622,7 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.assertNotIn("ANTHROPIC_API_KEY", environment)
         self.assertNotIn("TELEGRAM_BOT_TOKEN", environment)
         self.assertNotIn("FERMIX_OPIK_ENABLED", environment)
+        self.assertNotIn("FERMIX_ARIZE_PHOENIX_ENABLED", environment)
         self.assertEqual(environment["OPENAI_API_KEY"], verify.SMOKE_OPENAI_API_KEY)
         self.assertEqual(environment["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
         self.assertTrue(environment["USER"])
@@ -1021,6 +1030,14 @@ class VerifyAppEngineTest(unittest.TestCase):
         shutil.copyfile(fixture, script)
         script.chmod(0o755)
         self._write_helper("#!/bin/sh\necho 'fermix-maps: ok'\n")
+        (self.release / f"lib/fermix_core-{VERSION}/ebin").mkdir(parents=True)
+        boot = self.release / f"releases/{VERSION}/coding.boot"
+        boot.parent.mkdir(parents=True)
+        boot.write_bytes(b"test boot")
+        runtime = self.release / "erts-16/bin/erlexec"
+        runtime.parent.mkdir(parents=True)
+        runtime.write_text("#!/bin/sh\necho fermix-coding-ok\n")
+        runtime.chmod(0o755)
         self._write_serial_helper(SERIAL_USAGE)
         self._write_iroh_helper(IROH_VERSION_LINE)
         notices = self.release / IROH_NOTICES
@@ -1217,7 +1234,7 @@ class VerifyAppEngineTest(unittest.TestCase):
 
     def _write_manifest(self, with_helper=True, with_serial=True):
         script = self.release / "bin/fermix_app_engine"
-        helper_entries = []
+        helper_entries = [self._script_entry("erts-16/bin/erlexec")]
         if with_helper:
             helper_entries.append(self._script_entry(MAPS_HELPER))
         if with_serial:

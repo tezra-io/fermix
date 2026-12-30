@@ -248,6 +248,7 @@
     "computer.disconnect": 2,
     "computer.journal.list": 2,
     "computer.screen.stop": 2,
+    "computer.sign_in_command": 2,
     "accessories.status": 2,
     "accessories.pair.start": 2,
     "accessories.pair.begin": 2,
@@ -395,6 +396,7 @@
             "computer.disconnect",
             "computer.journal.list",
             "computer.screen.stop",
+            "computer.sign_in_command",
             "accessories.status",
             "accessories.pair.start",
             "accessories.pair.begin",
@@ -1176,6 +1178,13 @@
         {
           "if": {
             "required": ["method"],
+            "properties": { "method": { "const": "computer.sign_in_command" } }
+          },
+          "then": { "properties": { "params": { "$ref": "#/$defs/computer_sign_in_command_params" } } }
+        },
+        {
+          "if": {
+            "required": ["method"],
             "properties": { "method": { "const": "accessories.status" } }
           },
           "then": { "properties": { "params": { "$ref": "#/$defs/accessories_status_params" } } }
@@ -1536,6 +1545,7 @@
         { "$ref": "#/$defs/computer_disconnect_result" },
         { "$ref": "#/$defs/computer_journal_list_result" },
         { "$ref": "#/$defs/computer_screen_stop_result" },
+        { "$ref": "#/$defs/computer_sign_in_command_result" },
         { "$ref": "#/$defs/accessories_status_result" },
         { "$ref": "#/$defs/accessories_pair_start_result" },
         { "$ref": "#/$defs/accessories_pair_begin_result" },
@@ -1855,12 +1865,71 @@
       }
     },
     "lifecycle_prepare_restart_params": {
-      "type": "object",
-      "description": "The owner's own restart (fermix restart, the apps' restart to apply): the drain window lifecycle.prepare opens, refused with unavailable (capability phone_calls, and the sentence saying how to go on) while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; unreadable call records do not refuse it. An update, a move or a disable takes lifecycle.prepare, which no call holds.",
-      "maxProperties": 0,
-      "additionalProperties": false
+      "description": "An owner restart rechecks phone calls and local coding writers. Coding-aware clients can ask, then confirm a specific set of writers.",
+      "oneOf": [
+        { "type": "object", "additionalProperties": false },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["coding_v"],
+          "properties": { "coding_v": { "const": 1 } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["coding_v", "choice", "revision"],
+          "properties": {
+            "coding_v": { "const": 1 },
+            "choice": { "$ref": "#/$defs/restart_choice" },
+            "revision": { "$ref": "#/$defs/restart_revision" }
+          }
+        }
+      ]
     },
-    "lifecycle_prepare_restart_result": { "$ref": "#/$defs/lifecycle_prepare_result" },
+    "restart_choice": { "enum": ["defer", "now", "cancel"] },
+    "restart_revision": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+    "restart_run": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "state"],
+      "properties": {
+        "source": { "enum": ["code", "one_shot"] },
+        "state": { "enum": ["starting", "running", "waiting", "stopping"] },
+        "agent": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "turn_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "lifecycle_prepare_restart_result": {
+      "oneOf": [
+        { "$ref": "#/$defs/lifecycle_prepare_result" },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status"],
+          "properties": { "status": { "const": "cancelled" } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "revision", "count", "waiting", "runs", "choices"],
+          "properties": {
+            "status": { "const": "confirmation_required" },
+            "revision": { "$ref": "#/$defs/restart_revision" },
+            "count": { "type": "integer", "minimum": 1 },
+            "waiting": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/restart_run" } },
+            "choices": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "$ref": "#/$defs/restart_choice" } }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "revision", "count", "waiting", "runs"],
+          "properties": {
+            "status": { "const": "deferred" },
+            "revision": { "$ref": "#/$defs/restart_revision" },
+            "count": { "type": "integer", "minimum": 1 },
+            "waiting": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/restart_run" } }
+          }
+        }
+      ]
+    },
     "lifecycle_commit_params": {
       "type": "object",
       "required": ["lease_id"],
@@ -2222,12 +2291,18 @@
         "auth_mode": { "type": ["string", "null"] },
         "configured": { "type": "boolean" },
         "primary": { "type": "boolean" },
-        "present_key": { "type": "boolean" },
+        "present_key": {
+          "type": "boolean",
+          "description": "The engine holds this provider's key. False for one its settings name and this computer's secret store did not give back."
+        },
         "default_model": { "type": ["string", "null"] },
         "reasoning_effort": { "type": ["string", "null"] },
         "fast": { "type": ["boolean", "null"] },
         "account_label": { "type": ["string", "null"] },
-        "token_state": { "type": ["string", "null"] }
+        "token_state": {
+          "type": ["string", "null"],
+          "description": "valid, or expired where the owner has to sign in again; a token that only waits for its next refresh is valid. Null with no stored sign-in. It says nothing of auth_mode: a provider that runs on its key can carry an old sign-in."
+        }
       }
     },
     "setupChannelRow": {
@@ -2499,7 +2574,7 @@
       "type": "object",
       "required": ["section"],
       "additionalProperties": false,
-      "properties": { "section": { "type": "string", "minLength": 1, "maxLength": 128 } }
+      "properties": { "coding_v": { "const": 1 }, "section": { "type": "string", "minLength": 1, "maxLength": 128 } }
     },
     "settings_get_result": {
       "type": "object",
@@ -2516,7 +2591,7 @@
       "required": ["section", "values"],
       "additionalProperties": false,
       "properties": {
-        "section": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "coding_v": { "const": 1 }, "section": { "type": "string", "minLength": 1, "maxLength": 128 },
         "values": {
           "type": "object",
           "maxProperties": 60,
@@ -2752,10 +2827,42 @@
         "results": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/detectResult" } }
       }
     },
+    "codingAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor","state","ready","recovery","checked_at"],
+      "properties": {
+        "vendor": { "enum": ["claude","codex"] },
+        "ready": { "type": "boolean" },
+        "state": { "enum": ["ready","unverified","missing","login_found","missing_login","signed_out","expiring","expired","quota","offline","forbidden","not_permitted","unsupported_cli","worker_unavailable"] },
+        "recovery": { "enum": ["device_code","host",null] },
+        "billing": { "enum": ["api","subscription"] },
+        "account_label": { "type": "string","maxLength": 80 },
+        "version": { "type": "string", "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$" },
+        "expires_at": { "type": "integer" },
+        "checked_at": { "type": "integer" }
+      }
+    },
+    "codingStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coding_v","executor_id","agents","installation"],
+      "properties": {
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string","maxLength": 128 },
+        "total_memory_bytes": { "type": "integer","minimum": 1 },
+        "code_session_limit": { "type": "integer","minimum": 1 },
+        "code_capacity_error": { "const": "code_capacity_unavailable" },
+        "installation": { "const": "host" },
+        "agents": { "type": "array","minItems": 1,"maxItems": 2,"items": { "$ref": "#/$defs/codingAccount" } }
+      }
+    },
     "coding_agents_check_params": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "vendors": {
           "type": "array",
           "minItems": 1,
@@ -2770,6 +2877,7 @@
       "required": ["results"],
       "additionalProperties": false,
       "properties": {
+        "coding": { "$ref": "#/$defs/codingStatus" },
         "results": {
           "type": "array",
           "minItems": 1,
@@ -2974,11 +3082,12 @@
     },
     "pluginOAuthClient": {
       "type": "object",
-      "description": "A sign-in client the operator registered. client_id is its public identifier; secret_present reports credential presence independently from configured. The secret value is never returned. region is the account region this client signs in to, chosen before connecting because it selects the token audience; regions lists the choices the daemon offers, and is empty for a provider that serves one region. The added fields are optional for older protocol-2 engines. A null redirect_port selects the daemon's default.",
+      "description": "A sign-in client the operator registered. label is its provider's name as a client shows it. client_id is its public identifier; secret_present reports credential presence independently from configured. The secret value is never returned. region is the account region this client signs in to, chosen before connecting because it selects the token audience; regions lists the choices the daemon offers, and is empty for a provider that serves one region. The added fields are optional for older protocol-2 engines. A null redirect_port selects the daemon's default.",
       "required": ["provider", "configured", "redirect_port"],
       "additionalProperties": false,
       "properties": {
         "provider": { "type": "string" },
+        "label": { "type": "string" },
         "configured": { "type": "boolean" },
         "redirect_port": { "type": ["integer", "null"] },
         "client_id": { "type": ["string", "null"] },
@@ -6277,7 +6386,7 @@
           "maxLength": 256
         },
         "computer_changes": {
-          "description": "On the primary, the newest change its computers made to each of its limits, newest first (one write's changes, which share at, in this order of what): at (an RFC 3339 instant, to the millisecond), computer (its name), what and value: sandbox_mode with the mode it was set to (strict, standard or open), sandbox_profile with the command profile (bare, assistant or extended), sandbox_env_allow with the names of the environment variables commands may get, or harness_approved with whether coding agents may run there. A write that changed nothing is none. Empty when none and on every other engine. The summary's notice computer_change:<what>:<at> says the newest for a week, there and on each linked computer, which reads them from primary_home. Absent from an engine older than it, which a client reads as none.",
+          "description": "On the primary, the newest change its computers made to each of its limits, newest first (one write's changes, which share at, in this order of what): at (an RFC 3339 instant, to the millisecond), computer (its name), what and value: sandbox_mode with the mode it was set to (strict, standard or open), sandbox_profile with the command profile (bare, assistant or extended), sandbox_env_allow with the names of the environment variables commands may get, or harness_approved with whether coding harnesses may run there. A write that changed nothing is none. Empty when none and on every other engine. The summary's notice computer_change:<what>:<at> says the newest for a week, there and on each linked computer, which reads them from primary_home. Absent from an engine older than it, which a client reads as none.",
           "type": "array",
           "maxItems": 4,
           "items": {
@@ -6299,7 +6408,7 @@
           }
         },
         "restart_hold": {
-          "description": "What holds the engine's restart after an update, which the server's update reads: reason move (a move under way, for as long as it runs) or computer_work (work in progress on a computer, at most ten minutes from the oldest one's start), count (the work in progress, 0 for a move), wait_s (the seconds the restart still waits, 0 to 600; 0 once the ten minutes are over) and the sentence; null when nothing holds it. Absent from an engine older than it.",
+          "description": "What holds the engine's restart after an update, which the server's update reads: reason move (a move under way, for as long as it runs) or computer_work (work in progress on a computer, a local coding session holds this until it settles, other work at most ten minutes from the oldest start), count (the work in progress, 0 for a move), wait_s (the seconds the restart still waits, 0 to 600; 0 once the ten minutes are over) and the sentence; null when nothing holds it. Absent from an engine older than it.",
           "oneOf": [
             {
               "type": "object",
@@ -6458,7 +6567,7 @@
         "seen_at": { "type": ["string", "null"] },
         "keeps_on": { "$ref": "#/$defs/computerKeepBlock" },
         "not_yet": {
-          "description": "What Always On does not do yet (M97): what does not work, or takes a terminal on the server, while the home runs there, each one short sentence only where it applies to this home, in this order: google_meet (meetings on), coding_signin (coding agents approved), whatsapp (WhatsApp on), slack (Slack on without Socket Mode), stackchan (StackChan on a Mac), dev_plugins (a dev plugin folder named) and computer_history (a computer with no history recorder). On every screen before a move but off, on the server's own primary (the home's and the server's own) and on a linked computer's on (its server's, but WhatsApp's where webhooks already says it, then its own); absent where none applies and on every other screen. A client draws it as a short list under its own heading, never as a notice; a client that does not know an id shows its sentence as it is.",
+          "description": "What Always On does not do yet (M97): what does not work, or takes a terminal on the server, while the home runs there, each one short sentence only where it applies to this home, in this order: google_meet (meetings on), coding_signin (coding harnesses approved), whatsapp (WhatsApp on), slack (Slack on without Socket Mode), stackchan (StackChan on a Mac), dev_plugins (a dev plugin folder named) and computer_history (a computer with no history recorder). On every screen before a move but off, on the server's own primary (the home's and the server's own) and on a linked computer's on (its server's, but WhatsApp's where webhooks already says it, then its own); absent where none applies and on every other screen. A client draws it as a short list under its own heading, never as a notice; a client that does not know an id shows its sentence as it is.",
           "type": "array",
           "minItems": 1,
           "maxItems": 16,
@@ -7085,6 +7194,22 @@
       "additionalProperties": false,
       "properties": {
         "stopped": { "type": "boolean" }
+      }
+    },
+    "computer_sign_in_command_params": {
+      "type": "object",
+      "description": "The coding CLI to sign in on this computer. Codex signs in over the Code connection, never by a command.",
+      "required": ["vendor"],
+      "additionalProperties": false,
+      "properties": { "vendor": { "const": "claude" } }
+    },
+    "computer_sign_in_command_result": {
+      "type": "object",
+      "description": "The command that signs the CLI in, for the app to run as it stands in a terminal of this computer: the program Fermix runs, with the sign-in Fermix reads.",
+      "required": ["argv"],
+      "additionalProperties": false,
+      "properties": {
+        "argv": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 4096 } }
       }
     },
     "computerJournalEntry": {

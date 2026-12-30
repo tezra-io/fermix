@@ -6,6 +6,7 @@ defmodule FermixCore.ComputerUse.SessionManagerTest do
   alias FermixCore.ComputerUse.Session
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
+  alias FermixCore.Realtime.HandedOverCalls
 
   defmodule StubDriver do
     @behaviour Compux.Driver
@@ -209,6 +210,109 @@ defmodule FermixCore.ComputerUse.SessionManagerTest do
 
       assert {:error, {:host_start_refused, :unattended}} =
                SessionManager.ensure(config, buzz, driver: stub_driver())
+    end
+  end
+
+  # M119 decision 8: a call that ended and handed its tasks to the chat takes
+  # the screen from every turn of it, read through the one test both doors to
+  # the screen ask (`Temporal.Access.owner_at_screen/1`), and from nothing else.
+  describe "a voice task its call handed over" do
+    @ended "live_call_41"
+
+    setup do
+      calls = :"session_manager_handed_over_#{System.unique_integer([:positive])}"
+      start_supervised!({HandedOverCalls, name: calls})
+      %{calls: calls}
+    end
+
+    defp call_turn(call, ctx, extra \\ %{}) do
+      %{computer_use_origin: :voice, voice_call_id: call, handed_over_calls: ctx.calls}
+      |> Map.merge(%{session_id: "voice_delegation_#{System.unique_integer([:positive])}"})
+      |> Map.merge(extra)
+      |> context()
+    end
+
+    test "is refused before a session is started, and starts no driver", ctx do
+      :ok = HandedOverCalls.hold(@ended, ctx.calls)
+
+      assert {:error, :handed_over} =
+               SessionManager.ensure(ctx.config, call_turn(@ended, ctx), driver: stub_driver())
+
+      assert :error = SessionManager.lookup(context())
+    end
+
+    test "is refused the session the conversation already holds", ctx do
+      task = call_turn(@ended, ctx)
+      {:ok, _pid} = SessionManager.ensure(ctx.config, task, driver: stub_driver())
+      :ok = HandedOverCalls.hold(@ended, ctx.calls)
+
+      assert {:error, :handed_over} =
+               SessionManager.ensure(ctx.config, task, driver: stub_driver())
+    end
+
+    # A skill's worker runs under a session id of its own, but on its parent's
+    # call (`Capabilities.Skill.invoke`), so it loses the screen with it.
+    test "is refused to a skill's worker of that call", ctx do
+      :ok = HandedOverCalls.hold(@ended, ctx.calls)
+      worker = call_turn(@ended, ctx, %{skill_depth: 1, session_id: "skill-worker-1"})
+
+      assert {:error, :handed_over} =
+               SessionManager.ensure(ctx.config, worker, driver: stub_driver())
+    end
+
+    test "leaves a typed turn of the same conversation its session", ctx do
+      {:ok, pid} =
+        SessionManager.ensure(ctx.config, call_turn(@ended, ctx), driver: stub_driver())
+
+      :ok = HandedOverCalls.hold(@ended, ctx.calls)
+
+      typed =
+        context(%{
+          computer_use_origin: :interactive,
+          session_id: "main-42",
+          handed_over_calls: ctx.calls
+        })
+
+      assert {:ok, ^pid} = SessionManager.ensure(ctx.config, typed, driver: stub_driver())
+    end
+
+    test "leaves a task still on its call the screen", ctx do
+      :ok = HandedOverCalls.hold(@ended, ctx.calls)
+
+      assert {:ok, pid} =
+               SessionManager.ensure(ctx.config, call_turn("live_call_43", ctx),
+                 driver: stub_driver()
+               )
+
+      assert is_pid(pid)
+    end
+
+    # The precheck reads the one test in place of the origin gate alone: every
+    # turn that reached a screen before still does, and every one refused
+    # still is, by the same reason.
+    test "changes nothing for a turn whose call was not handed over", ctx do
+      :ok = HandedOverCalls.hold(@ended, ctx.calls)
+
+      for extra <- [
+            %{skill_depth: 1, session_id: "skill-worker-2"},
+            %{
+              computer_use_origin: :interactive,
+              harness_continuation_depth: 1,
+              voice_call_id: nil
+            },
+            %{computer_use_origin: :interactive, skill_depth: 1, voice_call_id: nil}
+          ] do
+        turn = call_turn("live_call_44", ctx, extra)
+        assert {:ok, pid} = SessionManager.ensure(ctx.config, turn, driver: stub_driver())
+        assert is_pid(pid)
+      end
+
+      for origin <- [:unattended, nil] do
+        turn = call_turn("live_call_44", ctx, %{computer_use_origin: origin})
+
+        assert {:error, {:host_start_refused, ^origin}} =
+                 SessionManager.ensure(ctx.config, turn, driver: stub_driver())
+      end
     end
   end
 

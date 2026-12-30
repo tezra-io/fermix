@@ -4,14 +4,17 @@ defmodule FermixCore.ComputerUse.SessionManager do
   long-lived OS-driver process is opened only when the tool is actually used (not
   per turn) and reused across actions in the same conversation.
 
-  `ensure/3` is keyed by `conversation_key`; it resolves the session's origin from
-  the call context and **fails closed** for an unattended host-mode origin (§7.6),
-  and for a turn from a shared Buzz channel (`Acp.Identity.multi_principal?/1`),
-  before any process or sidecar is started or a running session is handed back.
-  It also refuses while the global `CaptureHealth` breaker is open, so a wedged
-  capture host stops being handed fresh sidecars (`WATCH_HARDENING.md` §3). The
-  driver defaults to `PortDriver` (the real sidecar) in production; tests inject a
-  stub driver, so the manager is fully exercised without the binary.
+  `ensure/3` is keyed by `conversation_key`; it asks whether the owner is at the
+  screen for the call's turn (`Temporal.Access.owner_at_screen/1`, the test the
+  person's own browser tab asks too) and **fails closed** for an unattended
+  host-mode origin (§7.6) and for a voice task's turn whose call ended and
+  handed it over to the chat (M119 decision 8), and for a turn from a shared
+  Buzz channel (`Acp.Identity.multi_principal?/1`), before any process or
+  sidecar is started or a running session is handed back. It also refuses while
+  the global `CaptureHealth` breaker is open, so a wedged capture host stops
+  being handed fresh sidecars (`WATCH_HARDENING.md` §3). The driver defaults to
+  `PortDriver` (the real sidecar) in production; tests inject a stub driver, so
+  the manager is fully exercised without the binary.
   """
 
   require Logger
@@ -23,14 +26,15 @@ defmodule FermixCore.ComputerUse.SessionManager do
   alias FermixCore.ComputerUse.CaptureHealth
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.OperatorStop
-  alias FermixCore.ComputerUse.Safety
   alias FermixCore.ComputerUse.Session
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
+  alias FermixCore.Temporal.Access
 
   @doc """
   Find or start the computer-use session for `context`'s conversation. Returns the
-  session pid, or fails closed for an unattended host origin or a shared Buzz
-  channel — also when a session is already running for the conversation.
+  session pid, or fails closed for an unattended host origin, a shared Buzz
+  channel or a voice task's turn its call handed over (`:handed_over`) — also
+  when a session is already running for the conversation.
   """
   #
   # `opts`' `:computer` is the computer whose screen the call drives (M97 §6.4,
@@ -44,7 +48,7 @@ defmodule FermixCore.ComputerUse.SessionManager do
     key = conversation_key(context)
     computer = Keyword.get(opts, :computer)
 
-    with :ok <- precheck_host_origin(config, origin(context)),
+    with :ok <- precheck_owner_at_screen(context),
          :ok <- precheck_shared_channel(context),
          :ok <- precheck_attended_turn(computer, context),
          :ok <- OperatorStop.check(key, Map.get(context, :session_id)) do
@@ -253,12 +257,16 @@ defmodule FermixCore.ComputerUse.SessionManager do
   # `{:error, _}` instead of a supervisor `{:stop, _}` for the common refusal.
   # Computer-use is host-desktop control only, so the gate applies uniformly. It
   # runs before the Stop hold and the registry lookup: a session outlives the turn
-  # that opened it, so an origin that may not start one must neither drive the one
-  # an attended turn left open nor lift that conversation's Stop hold.
-  defp precheck_host_origin(%Config{}, origin) do
-    if Safety.host_start_allowed?(origin),
-      do: :ok,
-      else: {:error, {:host_start_refused, origin}}
+  # that opened it, so a turn that may not start one must neither drive the one
+  # an attended turn left open nor lift that conversation's Stop hold. Its one
+  # test is the screen's (`Temporal.Access.owner_at_screen/1`), whose origin half
+  # is the §7.6 gate (`Safety.host_start_allowed?/1`).
+  defp precheck_owner_at_screen(context) do
+    case Access.owner_at_screen(context) do
+      :ok -> :ok
+      {:error, :handed_over} -> {:error, :handed_over}
+      {:error, :unattended} -> {:error, {:host_start_refused, origin(context)}}
+    end
   end
 
   # A Buzz-wired ACP session is a channel other people can post in, so its turn is

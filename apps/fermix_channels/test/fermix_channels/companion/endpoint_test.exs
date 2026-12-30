@@ -10,13 +10,8 @@ defmodule FermixChannels.Companion.EndpointTest do
   use ExUnit.Case, async: false
 
   alias FermixChannels.Companion.Endpoint
+  alias FermixTestSupport.IdleServer
   alias FermixTestSupport.SafeRm
-
-  # Once it has taken a connection, a server that waits in a 50 ms accept takes
-  # each call only when that accept times out, so these calls in a row would
-  # need over 5 s; answered at once they take a few milliseconds.
-  @calls_in_a_row 101
-  @calls_bound_ms 2_500
 
   # A connection that only tells the test it holds its socket.
   defmodule HeldConnection do
@@ -59,19 +54,14 @@ defmodule FermixChannels.Companion.EndpointTest do
   end
 
   # The held connection is the endpoint's accept loop at work.
-  test "answers a call at once while it waits for a connection", ctx do
+  test "waits for a connection where a call still reaches it", ctx do
     test = self()
 
     {:ok, _client} =
       :gen_tcp.connect({:local, to_charlist(ctx.socket_path)}, 0, [:binary, active: false])
 
     assert_receive {:held, _connection}
-    started = System.monotonic_time(:millisecond)
-
-    for _call <- 1..@calls_in_a_row,
-        do: assert({:ok, [test: ^test]} = Endpoint.connection_opts(ctx.endpoint))
-
-    took_ms = System.monotonic_time(:millisecond) - started
-    assert took_ms < @calls_bound_ms, "#{@calls_in_a_row} calls took #{took_ms} ms"
+    assert {:ok, [test: ^test]} = Endpoint.connection_opts(ctx.endpoint)
+    IdleServer.assert_idle!(ctx.endpoint)
   end
 end

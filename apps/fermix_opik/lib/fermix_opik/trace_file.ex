@@ -554,6 +554,7 @@ defmodule FermixOpik.TraceFile do
       :endpoint,
       :model,
       :voice,
+      :connection,
       :provider_session_id,
       :delegation_id,
       :revision,

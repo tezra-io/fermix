@@ -79,8 +79,20 @@ LANDLOCK_SRC = c_src/fermix_landlock.c
 LANDLOCK_BIN = $(PREFIX)/fermix_landlock
 LANDLOCK_CFLAGS = -std=c99 -O2 -Wall -Wextra -Werror
 
+# The session directory listener, one program per system under one name:
+# inotify on Linux, FSEvents on macOS, each through the cross target of the
+# helpers beside it. The macOS one loads Apple's frameworks with dlopen, as the
+# serial helper does, and so links none. The release and CI compile both for
+# size and strip them; keep WATCH_CFLAGS in lockstep with the ci.yml
+# disclaim-shim job. Apple's own linker calls -s obsolete, so a native macOS
+# build strips nothing.
+WATCH_SRC = c_src/fermix_watch.c
+WATCH_MAC_SRC = c_src/fermix_watch_mac.c
+WATCH_BIN = $(PREFIX)/fermix_watch
+WATCH_CFLAGS = -std=c99 -Os -Wall -Wextra -Werror
+
 ifdef DISCLAIM_TARGET
-all: $(DISCLAIM_BIN) $(SERIAL_BIN)
+all: $(DISCLAIM_BIN) $(SERIAL_BIN) $(WATCH_BIN)
 
 $(DISCLAIM_BIN): $(DISCLAIM_SRC)
 	mkdir -p $(PREFIX)
@@ -89,14 +101,22 @@ $(DISCLAIM_BIN): $(DISCLAIM_SRC)
 $(SERIAL_BIN): $(SERIAL_SRC)
 	mkdir -p $(PREFIX)
 	zig cc -target $(DISCLAIM_TARGET) $(SERIAL_CFLAGS) $(SERIAL_SRC) -o $(SERIAL_BIN)
+
+$(WATCH_BIN): $(WATCH_MAC_SRC)
+	mkdir -p $(PREFIX)
+	zig cc -target $(DISCLAIM_TARGET) $(WATCH_CFLAGS) -s $(WATCH_MAC_SRC) -o $(WATCH_BIN)
 else ifdef LANDLOCK_TARGET
-all: $(LANDLOCK_BIN)
+all: $(LANDLOCK_BIN) $(WATCH_BIN)
 
 $(LANDLOCK_BIN): $(LANDLOCK_SRC)
 	mkdir -p $(PREFIX)
 	zig cc -target $(LANDLOCK_TARGET) $(LANDLOCK_CFLAGS) $(LANDLOCK_SRC) -o $(LANDLOCK_BIN)
+
+$(WATCH_BIN): $(WATCH_SRC)
+	mkdir -p $(PREFIX)
+	zig cc -target $(LANDLOCK_TARGET) $(WATCH_CFLAGS) -s $(WATCH_SRC) -o $(WATCH_BIN)
 else ifeq ($(KERNEL_NAME), Darwin)
-all: $(DISCLAIM_BIN) $(SERIAL_BIN) $(MAPS_BIN)
+all: $(DISCLAIM_BIN) $(SERIAL_BIN) $(WATCH_BIN) $(MAPS_BIN)
 
 $(DISCLAIM_BIN): $(DISCLAIM_SRC)
 	mkdir -p $(PREFIX)
@@ -106,18 +126,26 @@ $(SERIAL_BIN): $(SERIAL_SRC)
 	mkdir -p $(PREFIX)
 	cc $(SERIAL_CFLAGS) $(SERIAL_SRC) -o $(SERIAL_BIN)
 
+$(WATCH_BIN): $(WATCH_MAC_SRC)
+	mkdir -p $(PREFIX)
+	cc $(WATCH_CFLAGS) $(WATCH_MAC_SRC) -o $(WATCH_BIN)
+
 $(MAPS_BIN): $(MAPS_SRC)
 	mkdir -p $(PREFIX)
 	swiftc $(MAPS_SWIFTFLAGS) $(MAPS_SRC) -o $(MAPS_BIN)
 else ifeq ($(KERNEL_NAME), Linux)
-all: $(LANDLOCK_BIN)
+all: $(LANDLOCK_BIN) $(WATCH_BIN)
 
 $(LANDLOCK_BIN): $(LANDLOCK_SRC)
 	mkdir -p $(PREFIX)
 	cc $(LANDLOCK_CFLAGS) $(LANDLOCK_SRC) -o $(LANDLOCK_BIN)
+
+$(WATCH_BIN): $(WATCH_SRC)
+	mkdir -p $(PREFIX)
+	cc $(WATCH_CFLAGS) -s $(WATCH_SRC) -o $(WATCH_BIN)
 endif
 
 clean:
-	$(RM) $(LIB_NAME) $(DISCLAIM_BIN) $(SERIAL_BIN) $(MAPS_BIN) $(LANDLOCK_BIN)
+	$(RM) $(LIB_NAME) $(DISCLAIM_BIN) $(SERIAL_BIN) $(MAPS_BIN) $(LANDLOCK_BIN) $(WATCH_BIN)
 
 .PHONY: all clean

@@ -80,6 +80,8 @@ defmodule FermixChannels.Companion.Requests do
   # The word that ends the turn of a request that may have run before a
   # restart (M75).
   @uncertain_reason :uncertain_after_restart
+  # The fields of a card that name the command each of its answers sends.
+  @answer_routes ~w(approve_command deny_command always_command)
 
   @typedoc """
   What one transport hands the shared path.
@@ -335,8 +337,145 @@ defmodule FermixChannels.Companion.Requests do
          {:ok, {append_status, row}} <-
            append_user(run.profile, message, run.client_id, media_refs, opts),
          :ok <- after_user_append(run.transport, append_status, run.profile, row, message, opts),
-         :ok <- ingest_gateway(message, row.content, run, opts) do
+         :ok <- ingest_answer(message, row, run, opts) do
       settle_after_ingest(run, opts)
+    end
+  end
+
+  # A command that answers an approval card is only how the answer was given,
+  # so its row keeps the card and how it ended (`answers_approval`): the chat
+  # can show what was approved or denied, and still can when the card and its
+  # token are gone. The cards that wait are read before the command runs, each
+  # with the end it last had, if it was offered again since. Most have ended
+  # when ingest returns; one whose answer is carried out later (a job's change)
+  # has when its deferred command reports, so both ask. Neither reading the
+  # cards nor keeping one is part of the answer, so neither can fail it.
+  defp ingest_answer(message, row, run, opts) do
+    command = as_the_gateway_reads(row.content)
+
+    case failing_nothing(row, [], fn -> answerable_cards(command, run, opts) end) do
+      [] ->
+        ingest_gateway(message, row.content, run, opts)
+
+      cards ->
+        keep = fn -> keep_answer(cards, command, row, run, opts) end
+        run = %{run | defer_command_fn: keeping_deferral(run.defer_command_fn, keep)}
+        result = ingest_gateway(message, row.content, run, opts)
+        :ok = keep.()
+        result
+    end
+  end
+
+  defp keeping_deferral(defer, keep) do
+    fn ->
+      finish = defer.()
+
+      fn outcome ->
+        settled = finish.(outcome)
+        :ok = keep.()
+        settled
+      end
+    end
+  end
+
+  # A command as the gateway reads one: its word in any case, its arguments as
+  # they were typed, one space between. `nil` for a text that is none.
+  defp as_the_gateway_reads(content) do
+    case String.split(content) do
+      ["/" <> _name = word | args] -> Enum.join([String.downcase(word) | args], " ")
+      _said -> nil
+    end
+  end
+
+  # The waiting cards a command can answer: the one whose route it is, or, for
+  # a `/confirm`, `/deny` or `/always` that names no token, each one such a
+  # route answers, of which the command answers the only one that waits in the
+  # chat. Each comes with the end it last had, or `nil`.
+  defp answerable_cards(nil, _run, _opts), do: []
+
+  defp answerable_cards(command, run, opts) do
+    store = approvals(opts)
+
+    for card <- Approvals.pending(store, run.profile, run.transport.name),
+        command in answers(card, @answer_routes),
+        do: {card, Approvals.ended(store, card["approval_id"])}
+  end
+
+  defp answers(card, routes) do
+    for key <- routes,
+        route = card[key],
+        answer <- [route | bare(String.split(route))],
+        do: answer
+  end
+
+  defp bare([word, _token]), do: [word]
+  defp bare(_words), do: []
+
+  defp keep_answer(cards, command, row, run, opts) do
+    failing_nothing(row, :ok, fn ->
+      case Enum.find_value(cards, &ended_by_this(&1, command, run, opts)) do
+        {card, outcome} ->
+          always? = command in answers(card, ["always_command"])
+          record_answer(Output.answered_approval(card, outcome, always?), row, run, opts)
+
+        nil ->
+          :ok
+      end
+    end)
+  end
+
+  # The card and how this answer ended it, or `nil`: it waits still, or
+  # another answer ended it first, whose row keeps it.
+  defp ended_by_this({card, end_before}, command, run, opts) do
+    case Approvals.ended(approvals(opts), card["approval_id"]) do
+      ^end_before -> nil
+      ending -> if gave?(ending, card, command, run), do: {card, ending.outcome}
+    end
+  end
+
+  # An end that names its answer is that answer's alone. One resolved from its
+  # record names none, and is this answer's when it is what the command asks
+  # for, or when the card ended unanswered (`expired`: the command could not
+  # be carried out).
+  defp gave?(%{answer: nil, outcome: "approved"}, card, command, _run),
+    do: command in answers(card, ["approve_command", "always_command"])
+
+  defp gave?(%{answer: nil, outcome: "denied"}, card, command, _run),
+    do: command in answers(card, ["deny_command"])
+
+  defp gave?(%{answer: nil}, _card, _command, _run), do: true
+  defp gave?(%{answer: answer}, _card, _command, run), do: answer == answer_id(run)
+
+  defp answer_id(run), do: {run.client_id, run.attempt}
+
+  # A store that does not answer in time exits its caller.
+  defp failing_nothing(row, otherwise, fun) do
+    fun.()
+  catch
+    :exit, reason ->
+      Logger.error(
+        "row #{row.server_seq} could not keep the approval it answered: #{inspect(reason)}"
+      )
+
+      otherwise
+  end
+
+  # A row that could not keep its card is logged, and shows its command.
+  defp record_answer(answer, row, run, opts) do
+    case store(opts).record_answered_approval(
+           run.profile,
+           row.server_seq,
+           answer,
+           store_opts(opts)
+         ) do
+      {:ok, row} ->
+        best_effort_emit(opts, {:profile, run.profile}, row_updated(run.profile, row))
+
+      {:error, reason} ->
+        Logger.error(
+          "row #{row.server_seq} could not keep the approval #{answer["approval_id"]} it " <>
+            "answered: #{inspect(reason)}"
+        )
     end
   end
 
@@ -478,14 +617,14 @@ defmodule FermixChannels.Companion.Requests do
 
   # A still uploaded with `poster_of` is the poster frame of the video it names
   # in the same message, not an attachment of its own (M67).
-  defp poster?(attachment), do: is_binary(value(attachment, :poster_of))
+  defp poster?(attachment), do: is_binary(Map.get(attachment, :poster_of))
 
   # A poster naming no attachment of this message would be dropped unseen, so
   # the message is refused instead.
   defp posters_paired(posters, attachments) do
-    ids = MapSet.new(attachments, &value(&1, :attach_id))
+    ids = MapSet.new(attachments, & &1.attach_id)
 
-    if Enum.all?(posters, &MapSet.member?(ids, value(&1, :poster_of))),
+    if Enum.all?(posters, &MapSet.member?(ids, &1.poster_of)),
       do: :ok,
       else: {:error, {:invalid_field, "poster_of"}}
   end
@@ -609,7 +748,7 @@ defmodule FermixChannels.Companion.Requests do
       agent_server: Keyword.get(opts, :agent_server, Queue),
       ingress_context: run.transport.ingress_context,
       defer_command_fn: run.defer_command_fn,
-      approval_resolution_fn: approval_resolution_fn(message.chat_id, run.transport.name, opts),
+      approval_resolution_fn: approval_resolution_fn(message.chat_id, run, opts),
       ingest_enriched_fn:
         enrichment_fn(message.chat_id, run.client_id, run.attempt, stored_text, opts)
     )
@@ -618,11 +757,13 @@ defmodule FermixChannels.Companion.Requests do
   # A token resolves only on the transport that raised its card, which is the
   # one this request came on, so the card is forgotten and its resolution
   # announced there alone; a client that connects from then on is never sent
-  # it again.
-  defp approval_resolution_fn(profile_id, transport, opts) do
+  # it again. The end names this request's answer, so of two answers to one
+  # card only the one that ended it keeps it.
+  defp approval_resolution_fn(profile_id, run, opts) do
     fn %{kind: kind, token: token, outcome: outcome} ->
       resolved = Output.approval_resolved(kind, token, outcome)
-      Approvals.resolve(approvals(opts), profile_id, resolved, transport)
+      transport = run.transport.name
+      Approvals.resolve(approvals(opts), profile_id, resolved, transport, answer_id(run))
     end
   end
 
@@ -770,15 +911,15 @@ defmodule FermixChannels.Companion.Requests do
   # The phone declares; the gateway's attachment pipeline names the kind from
   # the bytes and treats the phone's `kind` as a hint (M67).
   defp gateway_attachment(attachment, posters) do
-    attach_id = value(attachment, :attach_id)
+    attach_id = attachment.attach_id
 
     %{
       file_id: attach_id,
-      hint: attachment |> value(:kind) |> hint(),
-      mime_type: value(attachment, :mime_type),
-      size_bytes: value(attachment, :size_bytes),
-      file_name: value(attachment, :file_name),
-      poster: posters |> Enum.find(&(value(&1, :poster_of) == attach_id)) |> poster()
+      hint: hint(attachment.kind),
+      mime_type: attachment.mime_type,
+      size_bytes: attachment.size_bytes,
+      file_name: Map.get(attachment, :file_name),
+      poster: posters |> Enum.find(&(&1.poster_of == attach_id)) |> poster()
     }
   end
 
@@ -786,20 +927,20 @@ defmodule FermixChannels.Companion.Requests do
 
   defp poster(still) do
     %{
-      file_id: value(still, :attach_id),
-      mime_type: value(still, :mime_type),
-      size_bytes: value(still, :size_bytes)
+      file_id: still.attach_id,
+      mime_type: still.mime_type,
+      size_bytes: still.size_bytes
     }
   end
 
   defp timeline_ref(attachment) do
     %{
-      "ref" => value(attachment, :ref),
-      "kind" => attachment |> value(:kind) |> timeline_kind(),
-      "mime" => value(attachment, :mime_type),
-      "size_bytes" => value(attachment, :size_bytes)
+      "ref" => attachment.ref,
+      "kind" => timeline_kind(attachment.kind),
+      "mime" => attachment.mime_type,
+      "size_bytes" => attachment.size_bytes
     }
-    |> maybe_put("filename", value(attachment, :file_name))
+    |> maybe_put("filename", Map.get(attachment, :file_name))
   end
 
   # `voice` is a recording the owner made in the app: the `:voice` hint a
@@ -902,5 +1043,4 @@ defmodule FermixChannels.Companion.Requests do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
-  defp value(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
 end

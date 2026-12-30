@@ -38,6 +38,9 @@ defmodule FermixCore.Computers.Registry do
 
   Seams: `:name`, `:home`, `:clock` (0-arity, the wall clock),
   `:status_changed` (0-arity, in place of telling the watch),
+  `:coding_offered` (0-arity, in place of waking Code subscriptions),
+  `:targets_changed` (0-arity, in place of telling the Code connections that
+  a computer came or went),
   `:places_offered` (1-arity, told the device id, in place of telling the
   trip placer) and `:announce` (1-arity, told this registry's name, in place
   of asking the link).
@@ -47,6 +50,10 @@ defmodule FermixCore.Computers.Registry do
 
   require Logger
 
+  alias FermixCore.Coding.Executor.Link, as: CodeLink
+  alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Route
+  alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Capabilities.Places
   alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Store
@@ -134,6 +141,8 @@ defmodule FermixCore.Computers.Registry do
        clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
        status_changed:
          Keyword.get(opts, :status_changed, fn -> StatusWatch.changed(:computers) end),
+       coding_offered: Keyword.get(opts, :coding_offered, &Follow.reconcile/0),
+       targets_changed: Keyword.get(opts, :targets_changed, &Route.changed/0),
        places_offered: Keyword.get(opts, :places_offered, &Placer.places_offered/1),
        announce:
          Keyword.get(opts, :announce, fn name -> Link.impl().announce_computers(name) end),
@@ -180,6 +189,7 @@ defmodule FermixCore.Computers.Registry do
     live = %{since: since, session: session, standing: standing, offers: [], offers_rev: nil}
     true = :ets.insert(state.table, {device_id, Map.put(live, :path, nil)})
 
+    :ok = tell_refused(state, standing)
     changed(%{state | monitors: Map.put(state.monitors, ref, {device_id, session})})
   end
 
@@ -187,7 +197,12 @@ defmodule FermixCore.Computers.Registry do
     case current(device_id, session, state) do
       {:ok, live} ->
         true = :ets.insert(state.table, {device_id, %{live | offers: offers, offers_rev: rev}})
-        :ok = keep(state, device_id, %{offers: offers, offers_rev: rev})
+
+        :ok =
+          keep(state, device_id, Map.merge(executor(offers), %{offers: offers, offers_rev: rev}))
+
+        :ok = tell_coding(state, offers)
+        :ok = state.targets_changed.()
         :ok = tell_places(state, device_id, offers)
         changed(state)
 
@@ -218,6 +233,7 @@ defmodule FermixCore.Computers.Registry do
       {:ok, _live} ->
         true = :ets.delete(state.table, device_id)
         :ok = keep(state, device_id, %{seen_at: state.clock.()})
+        :ok = state.targets_changed.()
         changed(state)
 
       :stale ->
@@ -250,9 +266,39 @@ defmodule FermixCore.Computers.Registry do
     end
   end
 
+  # The ID its Code runs under outlasts the offer that said it: a computer
+  # that switched Code off, or is yet to say what it offers, is still told by
+  # it.
+  defp executor(offers) do
+    wanted = Atom.to_string(Coding.offer())
+
+    with %{state: :on, detail: detail} <- Enum.find(offers, &(&1.id == wanted)),
+         {:ok, %{executor_id: id}} <- CodeLink.parse(detail) do
+      %{executor_id: id}
+    else
+      _no_code -> %{}
+    end
+  end
+
   defp changed(state) do
     :ok = state.status_changed.()
     state
+  end
+
+  # A computer that is served says what it offers next, and until then it is
+  # neither here nor gone. One too old to be served offers nothing more.
+  defp tell_refused(state, standing) do
+    if Versions.served?(standing), do: :ok, else: state.targets_changed.()
+  end
+
+  # Recovery reads the live view in another process. Wake it only after
+  # the current session's offer is visible, including after a registry restart.
+  defp tell_coding(state, offers) do
+    wanted = Atom.to_string(Coding.offer())
+
+    if Enum.any?(offers, &(&1.id == wanted and &1.state == :on)),
+      do: state.coding_offered.(),
+      else: :ok
   end
 
   # The trip placer decides itself whether a Mac it can ask is online; this

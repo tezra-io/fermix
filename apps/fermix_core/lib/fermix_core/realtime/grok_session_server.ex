@@ -86,7 +86,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   @minute_ms 60_000
 
   # Bounds the design fixes (M70 §05). All internal constants: the operator
-  # configures a ceiling and a max duration, not a protocol.
+  # configures a max duration, not a protocol.
   #
   # Connect, configure and the bridge open, end to end, inside
   # `SessionControl`'s 12-second `call_start`.
@@ -234,9 +234,10 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       # `session.created`), `:configuring` (awaiting `session.updated`) and
       # `:ready`.
       phase: :idle,
-      # The phone camera's rule (M87 Phase 2): `:unsaid` until the camera first
-      # turns on, `:owed` until the session is ready to hear it, `:said`.
-      camera_rule: :unsaid,
+      # The rule of what a call shows (M87 Phase 2, M117): `:unsaid` until a
+      # camera or a screen share first turns on, `:owed` until the session is
+      # ready to hear it, `:said`.
+      sharing_rule: :unsaid,
       # When the socket opened, on the call's clock: the provider's session
       # and its bill start there.
       connected_ms: nil,
@@ -250,12 +251,15 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       muted?: false,
       speaking?: false,
       closing?: false,
-      ledger: GrokLedger.new(config.max_estimated_cost_cents_per_session, clock.()),
+      ledger: GrokLedger.new(clock.()),
       playback: GrokPlayback.new(Endpoint.grok_playback_opts(Keyword.fetch!(opts, :endpoint))),
       turn: GrokTurn.new(),
       # Whether the owner's goodbye ends the call (M96), `nil` for a client
       # older than wire version 5.
       goodbye: goodbye(Keyword.get(opts, :ends_on_goodbye, false)),
+      # The sources this call can show (M117): what the endpoint offered and
+      # the owner's settings allow, `CallClient`'s to name; `[]` shows nothing.
+      shows: Keyword.get(opts, :shows, []),
       transcript: LiveTranscript.new(),
       speech: CallSpeech.new(),
       # VAD bounds of the owner's utterances awaiting their transcript.
@@ -273,7 +277,6 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       start_timer: nil,
       max_session_timer: nil,
       usage_timer: nil,
-      ceiling_timer: nil,
       ack_timer: nil,
       vad_timer: nil,
       continuation_timer: nil
@@ -352,12 +355,12 @@ defmodule FermixCore.Realtime.GrokSessionServer do
 
   def handle_call(:socket_pid, _from, state), do: {:reply, state.socket, state}
 
-  # M87 Phase 2: Grok sees nothing, so the first Camera on tells the voice so,
-  # as one quiet system item once the session is ready; off lets the camera's
-  # frame go.
-  def handle_call({:camera, on?}, _from, state) do
-    state = %{state | tasks: CallTasks.camera(state.tasks, on?)}
-    {:reply, :ok, if(on?, do: owe_camera_rule(state), else: state)}
+  # M87 Phase 2, M117: Grok sees nothing, so the first camera or screen share
+  # on tells the voice so, as one quiet system item once the session is
+  # ready; a change lets the newest still go.
+  def handle_call({:sharing, source}, _from, state) do
+    state = %{state | tasks: CallTasks.share(state.tasks, source)}
+    {:reply, :ok, if(source, do: owe_sharing_rule(state), else: state)}
   end
 
   def handle_call(:call_context, _from, state) do
@@ -375,7 +378,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   @impl true
   def handle_cast({:chat, event}, state), do: {:noreply, mirror_chat(state, event)}
 
-  def handle_cast({:camera_frame, frame}, state),
+  def handle_cast({:frame, frame}, state),
     do: {:noreply, %{state | tasks: CallTasks.put_frame(state.tasks, frame)}}
 
   def handle_cast({:audio_chunk, audio}, state) do
@@ -431,11 +434,8 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   def handle_info(:usage_tick, state) do
     state = tick_ledger(state)
     notify_usage(state)
-    enforce_ceiling(schedule_usage_tick(state))
+    {:noreply, schedule_usage_tick(state)}
   end
-
-  def handle_info(:ceiling, state),
-    do: enforce_ceiling(%{tick_ledger(state) | ceiling_timer: nil})
 
   # Stalled only when audio is still unreported and nothing more was heard
   # since the watch began: a client reporting the same offset again is not
@@ -479,7 +479,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     {:noreply, tell(%{state | tasks: tasks}, told)}
   end
 
-  def handle_info({:camera_frame_stale, ref}, state),
+  def handle_info({:frame_stale, ref}, state),
     do: {:noreply, %{state | tasks: CallTasks.frame_stale(state.tasks, ref)}}
 
   def handle_info({:delegation_event, task_id, revision, event}, state) do
@@ -513,7 +513,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   def terminate(_reason, _state), do: :ok
 
   # A crash report, and `:sys.get_status/1`, print the state and the message
-  # being handled: the camera's frame, the owner's held microphone audio, the
+  # being handled: the call's still, the owner's held microphone audio, the
   # voice's audio held back and the provider key print as their sizes or not
   # at all, never their bytes.
   @impl true
@@ -561,7 +561,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
           phase: :connecting,
           connected_ms: now(state),
           # Billed from the connection, so the ledger starts with it.
-          ledger: GrokLedger.new(state.config.max_estimated_cost_cents_per_session, now(state))
+          ledger: GrokLedger.new(now(state))
       }
 
       LiveTelemetry.call_start(
@@ -674,7 +674,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
         {:noreply,
          state
          |> start_timers()
-         |> say_camera_rule()
+         |> say_sharing_rule()
          |> say_greeting()
          |> notify_call_ready()
          |> release_held_audio()
@@ -1365,7 +1365,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
 
   # M56 §4.3 on Grok's wire: a line the owner typed, or the chat's answer, as
   # one quiet `system` item, never followed by `response.create`, only while a
-  # call in the chat is up and its budget still affords a text item.
+  # call in the chat is up.
   defp mirror_chat(state, event) do
     case mirror_line(state, event) do
       {:ok, line} ->
@@ -1378,11 +1378,9 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   end
 
   defp mirror_line(%{phase: :ready, closing?: false} = state, event) do
-    cond do
-      Config.conversation(state.config) != "chat" -> {:drop, :private}
-      not GrokLedger.affords_text_item?(state.ledger) -> {:drop, :budget}
-      true -> chat_line(event)
-    end
+    if Config.conversation(state.config) == "chat",
+      do: chat_line(event),
+      else: {:drop, :private}
   end
 
   defp mirror_line(_state, _event), do: {:drop, :not_ready}
@@ -1400,63 +1398,40 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   defp mirrored_taint(state, {:typed, _text}), do: state
 
   # A text item is a possible charge from the moment it is sent, so it is
-  # counted then, and the ceiling's deadline moves closer.
+  # counted then.
   defp send_billable_item(state, role, text) do
-    if GrokLedger.affords_text_item?(state.ledger) do
-      id = XAIRealtimeClient.new_item_id()
+    id = XAIRealtimeClient.new_item_id()
 
-      %{
-        state
-        | ledger: GrokLedger.text_item_sent(state.ledger),
-          unacked_items: MapSet.put(state.unacked_items, id)
-      }
-      |> send_provider(XAIRealtimeClient.context_item_event(id, role, text))
-      |> arm_ceiling_timer()
-    else
-      Logger.warning("voice_grok: a #{role} item was not sent: the call's budget is spent")
+    %{
       state
-    end
+      | ledger: GrokLedger.text_item_sent(state.ledger),
+        unacked_items: MapSet.put(state.unacked_items, id)
+    }
+    |> send_provider(XAIRealtimeClient.context_item_event(id, role, text))
   end
 
   defp taint_if(tasks, true), do: CallTasks.mark_tainted(tasks)
   defp taint_if(tasks, false), do: tasks
 
-  ## The phone's camera
+  ## What the call shows
 
-  # Owed until it is sent: a rule the budget could not afford is tried again
-  # at the next Camera on.
-  defp owe_camera_rule(%{camera_rule: :said} = state), do: state
-  defp owe_camera_rule(state), do: say_camera_rule(%{state | camera_rule: :owed})
+  # Owed until it is sent: one asked for before the call is ready is said once
+  # it is.
+  defp owe_sharing_rule(%{sharing_rule: :said} = state), do: state
+  defp owe_sharing_rule(state), do: say_sharing_rule(%{state | sharing_rule: :owed})
 
   # A quiet item like a mirrored chat line, never followed by `response.create`.
-  # Marked said only once it is sent.
-  defp say_camera_rule(%{camera_rule: :owed, phase: :ready, closing?: false} = state) do
-    if GrokLedger.affords_text_item?(state.ledger) do
-      send_billable_item(%{state | camera_rule: :said}, "system", LivePrompt.camera_rule())
-    else
-      Logger.warning("voice_grok: the camera's rule waits: the call's budget is spent")
-      state
-    end
+  defp say_sharing_rule(%{sharing_rule: :owed, phase: :ready, closing?: false} = state) do
+    send_billable_item(%{state | sharing_rule: :said}, "system", LivePrompt.sharing_rule())
   end
 
-  defp say_camera_rule(state), do: state
+  defp say_sharing_rule(state), do: state
 
   ## The greeting (M96 §4.2)
 
   # The reply that greets the owner is owed, and `maybe_continue/1` asks for it
-  # under the greeting's own instructions (`greeting_instructions/1`). A call
-  # the connect already took over its budget is not greeted: its ceiling ends
-  # it.
-  defp say_greeting(state) do
-    state = tick_ledger(state)
-
-    if GrokLedger.over_ceiling?(state.ledger) do
-      Logger.warning("voice_grok: the call is not greeted: the call's budget is spent")
-      state
-    else
-      %{state | turn: GrokTurn.owe(state.turn)}
-    end
-  end
+  # under the greeting's own instructions (`greeting_instructions/1`).
+  defp say_greeting(state), do: %{state | turn: GrokTurn.owe(state.turn)}
 
   # The greeting rides in the instructions of the one response that says it,
   # after the call's own (the quoted chat included): xAI documents that
@@ -1495,11 +1470,6 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   defp notify_terminal(state, :goodbye) do
     notify(state, LiveFrames.call_ended(:goodbye))
     state
-  end
-
-  defp notify_terminal(state, :cost_limit) do
-    notify_usage(state, "limit_reached")
-    notify_error(state, :cost_limit, nil)
   end
 
   defp notify_terminal(state, reason), do: notify_error(state, reason, state.failure_detail)
@@ -1576,12 +1546,9 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     %{state | speaking?: value == "speaking"}
   end
 
-  # `expires_at` is whichever limit ends the call first, as things stand when
-  # it is ready: the configured duration or Grok's own maximum, counted from
-  # the connection, or the budget at the session clock's rate.
+  # `expires_at` is whichever limit ends the call first, the configured
+  # duration or Grok's own maximum, counted from the connection.
   defp notify_call_ready(state) do
-    ends_in_ms = min(remaining_ms(state), GrokLedger.ms_until_ceiling(tick_ledger(state).ledger))
-
     notify(
       state,
       LiveFrames.call_ready(
@@ -1590,19 +1557,21 @@ defmodule FermixCore.Realtime.GrokSessionServer do
         state.call_uuid,
         Config.conversation(state.config),
         state.provider_session_id,
-        state.unix_clock.() + div(ends_in_ms, 1_000)
+        state.unix_clock.() + div(remaining_ms(state), 1_000),
+        seen_by(state.shows)
       )
     )
 
     notify_state(state, "listening")
   end
 
-  defp notify_usage(state, status \\ nil) do
-    notify(
-      state,
-      LiveFrames.usage(state.call_uuid, GrokLedger.usage_payload(state.ledger), status)
-    )
+  # Who reads what the call shows (Realtime v6, M117): the agent, at a
+  # hand-off, and only on a call that can show something.
+  defp seen_by([]), do: nil
+  defp seen_by(_shows), do: "agent"
 
+  defp notify_usage(state) do
+    notify(state, LiveFrames.usage(state.call_uuid, GrokLedger.usage_payload(state.ledger)))
     state
   end
 
@@ -1713,12 +1682,6 @@ defmodule FermixCore.Realtime.GrokSessionServer do
 
   defp tick_ledger(state), do: %{state | ledger: GrokLedger.tick(state.ledger, now(state))}
 
-  defp enforce_ceiling(state) do
-    if GrokLedger.over_ceiling?(state.ledger),
-      do: end_call(state, :cost_limit),
-      else: {:noreply, arm_ceiling_timer(state)}
-  end
-
   # The session's length counts from the connection, as the provider counts
   # its own maximum.
   defp start_timers(state) do
@@ -1727,23 +1690,12 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       | max_session_timer: Process.send_after(self(), :max_session_duration, remaining_ms(state))
     }
     |> schedule_usage_tick()
-    |> arm_ceiling_timer()
   end
 
   defp remaining_ms(state), do: max(0, state.max_duration_ms - (now(state) - state.connected_ms))
 
   defp schedule_usage_tick(state),
     do: %{state | usage_timer: Process.send_after(self(), :usage_tick, state.usage_tick_ms)}
-
-  # The budget's own deadline at the current text count, re-armed whenever a
-  # text item moves it closer.
-  defp arm_ceiling_timer(%{phase: :ready} = state) do
-    cancel_timer(state.ceiling_timer)
-    delay = GrokLedger.ms_until_ceiling(tick_ledger(state).ledger)
-    %{state | ceiling_timer: Process.send_after(self(), :ceiling, delay)}
-  end
-
-  defp arm_ceiling_timer(state), do: state
 
   defp arm_start_deadline(state),
     do: %{
@@ -1817,7 +1769,6 @@ defmodule FermixCore.Realtime.GrokSessionServer do
         state.start_timer,
         state.max_session_timer,
         state.usage_timer,
-        state.ceiling_timer,
         state.continuation_timer
       ],
       &cancel_timer/1
@@ -1828,7 +1779,6 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       | start_timer: nil,
         max_session_timer: nil,
         usage_timer: nil,
-        ceiling_timer: nil,
         continuation_timer: nil,
         tasks: CallTasks.cancel_timers(state.tasks)
     }

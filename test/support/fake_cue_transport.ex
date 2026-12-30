@@ -18,8 +18,9 @@ defmodule FermixTestSupport.FakeCueTransport do
   @impl true
   def start(url, owner, opts) when is_binary(url) and is_pid(owner) and is_list(opts) do
     test = Keyword.fetch!(opts, :test)
-    socket = spawn(fn -> loop(test, Process.monitor(test)) end)
-    monitor = Process.monitor(socket)
+    # In one step, as the real transport: taken after the spawn, the monitor can
+    # reach the socket behind the test's `:die`, and the worker reads `:noproc`.
+    {socket, monitor} = spawn_monitor(fn -> loop(test, Process.monitor(test)) end)
     send(test, {:dialed, url, socket, opts})
     {:ok, socket, monitor}
   end

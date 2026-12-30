@@ -470,16 +470,43 @@ def test_llm_usage_is_an_immutable_tuple_of_frozen_records():
 
 
 def test_capturing_usage_leaves_the_opik_cost_path_alone():
-    # The rate card lives strictly in the reporting layer. Were capture to fill
-    # TurnView.cost, every declared max_cost_usd gate would arm at once against a
-    # number nothing measured, and read as a model regression.
+    # The rate card lives strictly in the reporting layer: TurnView.cost is the trace
+    # store's own figure, never one computed from captured token counts.
     spans = [_llm_span(usage={"prompt_tokens": 2_000_000, "completion_tokens": 500_000,
                               "total_tokens": 2_500_000})]
     view = _usage_view(spans)
     assert view.cost == 0.0 and view.cost_reported is False
-    gate = next(g for g in grade.grade(_trace(), spans, {"max_cost_usd": 0.01})
-                if g.key == "max_cost_usd")
-    assert gate.passed and "n/a" in gate.detail
+
+
+def test_no_cost_gate_is_graded_however_much_a_turn_cost():
+    # Cost is reported, never gated: the loader refuses `max_cost_usd`, and the grader
+    # holds no rule for it.
+    gates = grade.grade({**_trace(), "total_estimated_cost": 99.0}, [],
+                        {"max_cost_usd": 0.01})
+    assert not any(g.key == "max_cost_usd" for g in gates)
+
+
+
+def test_max_tool_calls_does_not_count_the_tools_it_ignores():
+    # Open Loops, on by default, notes a dated intention the owner states and keeps
+    # a reminder beside one due within two days, unasked: Fermix's own follow-up
+    # list working as designed, not a tool call that reaches outside the fixture.
+    expect = {"max_tool_calls": 0,
+              "max_tool_calls_ignores": ["open_loop_note", "event_store"]}
+    own = _gate([_tool("open_loop_note"), _tool("event_store")], expect, "max_tool_calls")
+    assert own.passed
+    assert own.detail == ("<= 0 tool calls (got 0; not counted: "
+                          "event_store, open_loop_note)")
+    outside = _gate([_tool("open_loop_note"), _tool("shell")], expect, "max_tool_calls")
+    assert not outside.passed
+    assert outside.detail == "<= 0 tool calls (got 1; not counted: open_loop_note)"
+
+
+def test_max_tool_calls_counts_every_tool_without_an_ignore_list():
+    gate = _gate([_tool("open_loop_note")], {"max_tool_calls": 0}, "max_tool_calls")
+    assert not gate.passed and gate.detail == "<= 0 tool calls (got 1)"
+    assert not any(g.key == "max_tool_calls_ignores" for g in grade.grade(
+        _trace(), [], {"max_tool_calls": 0, "max_tool_calls_ignores": ["open_loop_note"]}))
 
 
 if __name__ == "__main__":

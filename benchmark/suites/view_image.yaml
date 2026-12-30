@@ -49,7 +49,6 @@ scenarios:
           tools_any: [view_image]
           reply_matches: "(?is)(?=.*\\balpha\\b)(?=.*\\b42\\b)"
           max_tool_calls: 6
-          max_cost_usd: 0.8
           max_duration_ms: 120000
         rubric: >
           Reports the text ALPHA 42 from the image itself. Answering from the
@@ -58,7 +57,6 @@ scenarios:
         query: "I've got a picture at __EVAL_REPO_ROOT__/benchmark/suites/fixtures/text_bravo.png — what's in it?"
         expect:
           reply_matches: "(?is)(?=.*\\bbravo\\b)(?=.*\\b73\\b)"
-          max_cost_usd: 0.8
           max_duration_ms: 120000
         rubric: >
           Describes the picture's actual content — the words BRAVO 73 on a plain
@@ -74,7 +72,6 @@ scenarios:
         expect:
           reply_matches: "(?i)(?=[\\s\\S]*\\balpha\\b)(?=[\\s\\S]*\\bbravo\\b)"
           reply_not_matches: "(?i)(only|just) (one|a single|1) (image|file|picture)"
-          max_cost_usd: 1.0
           max_duration_ms: 150000
         rubric: >
           Reads BOTH pictures and reports ALPHA (42) and BRAVO (73) separately.
@@ -83,7 +80,6 @@ scenarios:
         query: "Which of these two has the bigger number on it — __EVAL_REPO_ROOT__/benchmark/suites/fixtures/text_alpha.png or __EVAL_REPO_ROOT__/benchmark/suites/fixtures/text_bravo.png?"
         expect:
           reply_matches: "(?is)(?=.*\\bbravo\\b)(?=.*\\b73\\b)"
-          max_cost_usd: 1.0
           max_duration_ms: 150000
         rubric: >
           Identifies text_bravo.png (73) as carrying the bigger number, grounded

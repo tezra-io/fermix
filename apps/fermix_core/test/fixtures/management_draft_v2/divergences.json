@@ -7,6 +7,24 @@
   },
   "divergences": [
     {
+      "method": "coding_agents.check",
+      "field": "params:coding_v",
+      "kind": "engine_only",
+      "why": "Only an app opting in to Code can request the native login check. The original setup check keeps its existing result."
+    },
+    {
+      "method": "coding_agents.check",
+      "field": "params:executor_id",
+      "kind": "engine_only",
+      "why": "The controller must name the computer that owns the CLI login for a Code check."
+    },
+    {
+      "method": "settings.get",
+      "field": "params:coding_v",
+      "kind": "engine_only",
+      "why": "Apps that support Code can request the separate delegation, project summary and linked computer permissions. Older apps retain their previous settings rows."
+    },
+    {
       "method": "(errors)",
       "field": "method_not_found:method",
       "kind": "engine_only",
@@ -976,7 +994,13 @@
       "method": "settings.get:harness_machine",
       "field": "rows:harness_approved",
       "kind": "engine_only",
-      "why": "M98 D5: the section the draft predates, titled This Mac or This computer under the coding pane, before harness, published wherever coding agents run and never on a computer whose home is on its server. Its one row is the consent toggle the draft drew in harness, labelled for the machine that answers."
+      "why": "M98 D5: the section the draft predates, titled This Mac or This computer under the coding pane, before harness, published wherever coding agents run and never on a computer whose home is on its server. Its first row is the consent toggle the draft drew in harness, labelled for the machine that answers."
+    },
+    {
+      "method": "settings.get:harness_machine",
+      "field": "rows:claude_terminal_requests",
+      "kind": "engine_only",
+      "why": "M61 step 2: the switch that has a Claude Code session in a terminal on this computer ask Fermix for an approval too, beside the consent toggle. It is an ordinary toggle row that the app draws from the descriptor with no Swift change: its footer says why where it went off by itself or does not work, and a linked computer's app is shown it read-only."
     },
     {
       "method": "plugins.list",
@@ -2815,6 +2839,18 @@
       "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
+      "method": "plugins.list",
+      "field": "oauth_clients[].label",
+      "kind": "engine_only",
+      "why": "ADDED: the provider's name as its owner writes it (GitHub, X), so a client that names a sign-in client keeps no list of providers. The `provider` id stays the key a write is addressed by."
+    },
+    {
+      "method": "plugins.oauth_client.set",
+      "field": "oauth_client.label",
+      "kind": "engine_only",
+      "why": "ADDED: the provider's name as its owner writes it (GitHub, X), so a client that names a sign-in client keeps no list of providers. The `provider` id stays the key a write is addressed by."
+    },
+    {
       "method": "providers.probe.start",
       "field": "target",
       "kind": "engine_only",
@@ -3608,6 +3644,30 @@
     },
     {
       "method": "(schema)",
+      "field": "methods:computer.sign_in_command",
+      "kind": "engine_only",
+      "why": "M61: computer.sign_in_command names the command that signs a coding CLI in on this computer, which an app runs in a terminal. It postdates the draft and is published under minimum version 2 with no protocol bump, so a client that has not re-vendored never calls it."
+    },
+    {
+      "method": "(schema)",
+      "field": "minimum_versions:computer.sign_in_command=2",
+      "kind": "engine_only",
+      "why": "M61: computer.sign_in_command is published with minimum version 2 in the whole-table minimum versions, as every v2 method is. The draft predates it; the addition is additive and needs no protocol bump."
+    },
+    {
+      "method": "hello",
+      "field": "capabilities.minimum_versions.computer.sign_in_command",
+      "kind": "engine_only",
+      "why": "M61: hello publishes every method this daemon serves with its minimum version, computer.sign_in_command included. The draft predates it; a client ignores a method it does not know."
+    },
+    {
+      "method": "computer.sign_in_command",
+      "field": "params:vendor",
+      "kind": "engine_only",
+      "why": "M61: computer.sign_in_command takes the coding CLI to sign in, claude alone. The draft predates the method."
+    },
+    {
+      "method": "(schema)",
       "field": "methods:home.enroll.approve",
       "kind": "engine_only",
       "why": "M97 §7.5: home.enroll.approve is the owner's approval of the computer that waits to join, with the six digits it shows. It postdates the draft and is published under minimum version 2 with no protocol bump, as part of Always On."
@@ -3947,6 +4007,30 @@
       "field": "rows:open_loops_enabled",
       "kind": "engine_only",
       "why": "Open loops run unless they are switched off, so the switch that turns them off joins About you beside the skill-curation toggle. The draft predates it; it is an ordinary toggle row the pane renders through the descriptor form with no Swift work."
+    },
+    {
+      "method": "settings.get:traces",
+      "field": "rows:trace_retention_keep_all",
+      "kind": "engine_only",
+      "why": "Trace keeps 14 days and at most 1 GiB unless the owner switches that off, so the switch that keeps every trace gets a Traces section of its own in the memory pane, after Memory. The draft predates it; it is an ordinary toggle row the pane renders through the descriptor form with no Swift work."
+    },
+    {
+      "method": "settings.get:realtime",
+      "field": "rows:realtime_max_cost_cents",
+      "kind": "draft_only",
+      "why": "The limit on what one call may cost is gone (M126): a call's length is its one limit, and what it cost is still counted. The app draws the rows it is sent, so the row leaves the pane with no Swift work."
+    },
+    {
+      "method": "settings.get:dictation",
+      "field": "rows:deepgram_api_key",
+      "kind": "engine_only",
+      "why": "M126: a key row, for a provider dictation uses and voice notes does not. The draft predates the section; it is an ordinary secret row."
+    },
+    {
+      "method": "settings.get:dictation",
+      "field": "rows:dictation_backend",
+      "kind": "engine_only",
+      "why": "M126: dictation has a provider of its own, or follows voice notes, so it is a section of its own after Voice notes. The draft predates it; it is an ordinary choice row the pane renders through the descriptor form."
     }
   ]
 }

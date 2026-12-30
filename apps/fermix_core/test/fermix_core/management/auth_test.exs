@@ -11,6 +11,7 @@ defmodule FermixCore.Management.AuthTest do
   alias FermixCore.Management.Auth
   alias FermixCore.Management.Copy
   alias FermixCore.Management.Jobs
+  alias FermixTestSupport.ManagementJob
 
   @entry %{
     auth_mode: "chatgpt",
@@ -728,19 +729,7 @@ defmodule FermixCore.Management.AuthTest do
     :ok
   end
 
-  defp terminal(jobs, job_id, attempts \\ 200)
-  defp terminal(_jobs, job_id, 0), do: {:error, {:never_terminal, job_id}}
-
-  defp terminal(jobs, job_id, attempts) do
-    {:ok, view} = Jobs.get(job_id, jobs)
-
-    if view["status"] == "running" do
-      Process.sleep(10)
-      terminal(jobs, job_id, attempts - 1)
-    else
-      {:ok, view}
-    end
-  end
+  defp terminal(jobs, job_id), do: {:ok, ManagementJob.ended!(job_id, jobs)}
 
   # The settings file as this VM last wrote it: no outside edit stands.
   defp settings_writable, do: :ok

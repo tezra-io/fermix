@@ -553,6 +553,21 @@ def test_a_numbered_rubric_asks_the_claude_judge_for_one_verdict_per_requirement
     assert json.loads(request["messages"][0]["content"])["rubric"] == NUMBERED_RUBRIC
 
 
+def test_a_requirement_gives_its_reason_before_its_verdict(sdk):
+    # A structured reply is written in the schema's order, so a flag ahead of its
+    # reason is decided before the reasoning: asked about a reply that names a wrong
+    # step only to advise against it, Claude Haiku 5.5 wrote "so the point is met"
+    # under `met: false` in 9 verdicts of 10, and in none of 10 with the reason first.
+    sdk.run(_message(text=_numbered(_req(1), _req(2), _req(3))), rubric=NUMBERED_RUBRIC)
+    item = _requirements_schema(sdk.requests[0]["output_config"]["format"]["schema"])
+    assert list(item["properties"]) == ["n", "why", "met"]
+    assert item["required"] == ["n", "why", "met"]
+    # The instructions name the keys in the order the schema writes them.
+    prompt = judge._SYSTEM_NUMBERED
+    assert prompt.index("n, its number") < prompt.index("why, one sentence") \
+        < prompt.index("met, a boolean")
+
+
 def test_a_numbered_rubric_asks_the_openai_judge_for_the_same_schema(dispatch, sdk):
     sdk.run(_message(text=_numbered(_req(1), _req(2), _req(3))), rubric=NUMBERED_RUBRIC)
     claude_schema = sdk.requests[0]["output_config"]["format"]["schema"]

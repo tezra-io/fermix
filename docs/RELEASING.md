@@ -58,7 +58,7 @@ engine newly carries needs no signing change there.
 
 An app that has not updated keeps working against every later engine that still
 serves it. `test/released_contracts/<tag>/` holds each such release's wire
-contracts (the management, Realtime and mobile schemas and golden fixtures, byte for
+contracts (the management, Realtime, companion and mobile schemas and golden fixtures, byte for
 byte as the tag published them under `apps/fermix_core/priv/`), and
 `FermixCore.ReleasedContractsTest` and `FermixChannels.Mobile.ReleasedContractsTest`
 hold the engine to them on every run: a released app's version is inside the
@@ -77,6 +77,247 @@ schema says that field may be null.
   working in that commit. That is the only way a change that breaks a released app
   ships: otherwise a failing released-contract test is a break to fix, never a
   snapshot to retake.
+
+## Bundled coding worker
+
+Bump `apps/fermix_coding/mix.exs` with the umbrella and the other engine
+applications. Each distribution includes the same runtime and an independent
+`coding.boot` entry. The app archive, standalone extraction and both installed
+Linux packages run `scripts/release/verify_coding_worker.sh` against their own
+payload. It exercises the production engine launcher, build identity and
+process cleanup with a local echo. On both systems it starts the packaged
+`fermix_watch` on a release directory and checks the startup receipt.
+It needs no vendor installation or login.
+A failed probe blocks publication. Never substitute a different worker.
+
+### Rollback
+
+**The rule.** A home can go back to the oldest release whose settings
+generation and store floors its data satisfy, and to no older one.
+
+- **Settings.** Every save stamps `config.toml` and `machine.toml` with the
+  writer's settings generation (`generation` in `[fermix_core.settings]`,
+  `Setup.SettingsGeneration`), and so does each writer that changes a line in
+  place (the engine role, a machine table, a moved home's settings), never
+  lowering a stamp it found. An engine that
+  reads a file stamped above its own generation runs without every key and table
+  it does not know, and every value its boot guards refuse, names them once at
+  warning, and writes them back unchanged when it saves; a file at or below its
+  generation is its own, and an unknown key or refused value there is still
+  refused as a typo. A withheld value counts as never chosen, so nothing runs
+  on a default it was not written for: one that other keys are checked against
+  withholds them all, one a cue source cannot run without withholds that
+  source, one whose default would widen what is shared or where data goes runs
+  its section with its own switch off, and one with neither a switch nor a
+  state where nothing is chosen still stops the boot (below). The boot's
+  move of keys between the two files changes nothing while either is stamped
+  above the engine's generation. The registry is kept per file, with the values
+  each guard accepts, so a change that adds or removes a settings key, moves one
+  between `config.toml` and `machine.toml`, or adds a value a boot guard accepts
+  (a provider, backend, mode, effort or streaming kind), a key it withholds, or
+  a key's declared requirement (below) raises `@generation` by one
+  (`settings_generation_test.exs` fails until it does, and prints the registry
+  copy to check in). A removed key stays readable as
+  retired (accepted, dropped and named once at warning, as `sites` is in
+  `ComputerHistory.Config`'s `@retired`) for as long as the rollback target can
+  still write it: the target knows the key and writes it on every save, and a
+  file it saved carries a stamp at or below the newer engine's generation, where
+  an unknown key is refused as a typo.
+- **What still stops the boot.** A newer value of these keys stops an older
+  engine's boot by name, because running without it is worse than stopping
+  (`ConfigStore.settings_guards/0` gives each reason): `[fermix_core]
+  secret_store`; `[sandbox] mode`; an env source's `source` under `[sandbox.env]`;
+  `[fermix_core.engine] role`; `[fermix_core.computer_history] summarizer`, in
+  either file; `[fermix_core.agent] provider`; `[fermix_core.transcription]
+  backend` and `dictation_backend`; `[fermix_core.tools.place_search] backend`;
+  and a provider's `primary` and `auth_mode`. Every form and range check stops it too, in a newer
+  file as in any other (a fraction where a whole number was, a limit past the
+  old range, a list where a string was), so a key never changes its form or
+  widens its range: a later release that needs another adds a key.
+- **What a newer key requires.** A key an older engine must not simply run
+  without declares what that engine must do instead
+  (`ConfigStore.settings_requires/0`): turn its section's switch off, or refuse
+  the file naming the key; a key that declares nothing is run without. Every
+  write records each declared key the file holds beside the stamp, as
+  `requires` in `[fermix_core.settings]`: an array of inline tables, each naming
+  its table by path, a string a segment, so a name holding a dot or a space is
+  read one way (`{path = ["fermix_core", "providers", "anthropic"], key =
+  "primary", action = "refuse"}`, or `action = "off"` with `switch` beside it).
+  An engine that reads a file stamped above its generation applies each entry
+  for a key it does not know, names it once and writes the entry, as it was
+  written, and the key back when it saves; a refusal recorded for a key it
+  cannot find in the file (its decoder splits a table header on every dot,
+  quoted or not) stops the boot too. An action word it does not know reads
+  as refuse and a field it does not know is ignored, so a later generation
+  can add either; an entry missing its `path`, `key` or `action`, or
+  holding one of the wrong type, stops the boot naming the record. This form
+  is frozen with generation 2, as every reader of it is. A provider table
+  marked `primary = true` is one such entry. The registry copy carries every
+  declaration.
+- **Stores.** `memory.db`, `device/coding.db` and `device/history.db` each hold
+  a set of floors (the `store_floor` table, one row per floor, `StoreFloor`):
+  each floor is a migration a reader must know to read the file safely. Each
+  migration declares its floor (`Memory.Repo` `@migration_floors`,
+  `Harness.MachineStore.Sql` `@migrations`, `ComputerHistory.Spool`
+  `@migration_floors`): 0 for an additive change an older engine can read past,
+  its own version when it changes what existing rows mean, and the store adds
+  that version to its floors once the migration has run. Floors are only added,
+  never removed. An engine opens a store only when it knows every floor the store
+  holds; otherwise it refuses the store by name, changes nothing in it, and runs
+  without it (`memory.db` stops that engine's start, `coding.db` makes Code
+  unavailable, `history.db` records nothing). A declared floor of 0 is checked
+  against the schema the store was released with (`store_schema_test.exs`). A
+  migration that raises a `memory.db` floor also raises `Home.Readable`'s
+  `@home_format` (`readable_test.exs` holds the two together), so an older engine
+  refuses an archive or a move of that home too. For `coding.db` and `history.db`
+  the copy also holds each table's `CREATE TABLE`, indexes and triggers, so a
+  narrower constraint, a new unique index or trigger, or a changed index or
+  trigger on an existing table asks for a floor; only a floor the same change
+  raises excuses it, and a floor no longer declared fails.
+- **The release notes.** A release that raises a floor or the settings
+  generation says so in its `CHANGELOG.md` entry: the store or the settings, the
+  new floor or generation, and the oldest release that still reads them. That
+  release is the new rollback target. A release that raises a `memory.db` floor
+  names no older release: it is its own rollback floor.
+- **A released generation is frozen.** The release pull request records the
+  tree's settings generation as released, once, with
+  `uv run scripts/release/settings_released.py --record`: it adds the registry
+  copy under its number to `released.json` beside it, and changes nothing when
+  that number is already there. `preflight` refuses a tag whose generation is
+  not recorded (`--check`), and `settings_generation_test.exs` fails a tree whose
+  copy differs from the one released under its number, or sits below a released
+  number. A change after a release therefore takes the next number, and two lines
+  that used one number fail that test when they meet, never in a home.
+- **The target and its rehearsal.** `scripts/release/rollback_target.json` names
+  the rollback target. `release.yml` runs `scripts/release/verify_coding_rollback.py`
+  in its own `rollback-rehearsal` job, which `stage-release` waits on: it seeds a
+  home with the target's published app engine (its checksum and signature checked
+  against the target's tag), starts the candidate on it, rolls back to the
+  target, and starts the candidate twice more. The target's step
+  (`fixtures/coding_target.exs`) reads `coding.db`'s and `history.db`'s floors
+  with plain SQL, never through the target's own store code, and requires the
+  target to open each store exactly when it knows every floor in it and to refuse
+  it by the lowest floor it does not know otherwise. While it refuses `coding.db`
+  it must refuse a one-shot run with that store's refusal. The target's step reads
+  `memory.db`'s floors first; a target that refuses it starts nothing, writes
+  nothing and saves nothing, which in the release job stops the rehearsal with
+  the answer that the candidate is its own rollback floor. Otherwise it writes a
+  message, which the candidate must read back, and saves the settings, into
+  which the candidate's step wrote a key and a guarded value the target's
+  registry lacks, taken from the difference between the two registries (the
+  baseline's step dumps the target's), beside a recorded `requires` entry. The
+  rehearsal refuses a stamp that went down, a floor a store lost, any of those
+  three the target did not write back, and any change to the coding records. A
+  target file that names no release fails the run, unless it says the candidate
+  is the first floor-aware release (`first_floor_aware`: its own version, with no
+  other release after `v0.22.1`), since no engine released before it checks a
+  floor, or that it raises a `memory.db`
+  floor (`raises_memory_floor`: its own version and that floor), since an older
+  engine cannot start on that home and the release is its own rollback floor. The
+  job checks either claim against the code instead of rehearsing
+  (`rollback_target_test.exs`): the build's own version, and for the second a
+  declared `memory.db` floor, so a later release that claims neither fails until
+  it names its target. The same test runs in
+  every CI suite, so a merge that keeps a claim on a tree it no longer holds for
+  fails before any tag.
+- **The rehearsal before a tag.** The driver and its three fixtures also run in
+  every CI suite against the tree's own test build
+  (`verify_coding_rollback.py --source`, `rollback_rehearsal_test.exs`): every
+  stage on that one build, then the target's step again for each store in turn
+  (`coding.db`, `history.db`, `memory.db`), each on its own copy of the upgraded
+  home holding a floor no engine knows there, which the target must refuse by
+  that floor, leaving that store (for `memory.db`, the whole home) unchanged. A fixture
+  that names a module, a function or a shape the tree no longer has fails there,
+  not in the release job after a tag. That run proves the fixtures run; only the
+  release job, with the target's published engine, proves two releases can trade
+  a home.
+
+Run the rehearsal by hand against extracted app engines (each must support the
+release `eval` command and carry its source commit), after
+`MIX_ENV=test mix compile --warnings-as-errors` has built the isolated secret
+writer the fixtures use, or against the checkout's test build alone with
+`--source` in place of the three engines:
+
+```sh
+uv run scripts/release/verify_coding_rollback.py \
+  "$target/bin/fermix_app_engine" \
+  "$target/bin/fermix_app_engine" \
+  "$candidate/bin/fermix_app_engine"
+```
+
+**Before a planned rollback**, stop admissions and drain active work while owners
+can still answer or stop it, and set `enabled = false` under
+`[fermix_core.harness]` in `config.toml` before starting the older release, so
+neither coding path starts while the two releases change places. Keep the
+machine's own consent and grants intact, and restore the setting once the older
+release has started cleanly. Never discard a database or resend a turn to make a
+downgrade pass; with no release the data satisfies, keep new launches paused and
+repair forward.
+
+### First floor-aware release
+
+The first release with Code (M61) is also the first floor-aware release: no
+release goes out before it, so it has no rollback target (the owner's decision,
+29 December 2026). Every engine released before it checks neither floors nor the
+settings generation, and Code raises both: it moves the one-shot runs into the
+machine ledger (`coding.db` floors 2, 26, 29, 33 and 37) and writes settings an
+older engine refuses (settings generation 6).
+A home it has run on cannot go back to an older release.
+
+**In its release pull request**, set `first_floor_aware` in
+`scripts/release/rollback_target.json` to its version (`"0.0.0"`, without the
+`v`). The release job holds that to the build's own version and rehearses
+nothing. The job also refuses the claim once the changelog names a release between
+`v0.22.1`, the last that checks no floor, and this one; if one that checks none
+either goes out first, `@last_before_floors` in `rollback_target_test.exs` moves to
+it. So the next release fails
+there until it names this one as its target, by tag and source commit, and sets
+`first_floor_aware` back to `null`. From then on
+the rehearsal's target step (`fixtures/coding_target.exs`) runs inside a
+published engine, so every later release keeps what that step calls:
+`MachineStore.open/1`, `path/1`, `start_link/1` and `Sql.migration_floors/0`;
+`ComputerHistory.Spool.open/1`, `path/1` and `migration_floors/0`;
+`Ledger.admit/2`; `Repo.insert_message/2`; and `StoreFloor.sentence/1`.
+
+**An update to it that fails.** The older engine runs `fermix upgrade`, so what
+happens then cannot be changed any more: when the new engine is not healthy
+within ten seconds of the swap, it puts itself back and restarts, and checks
+nothing first. The new engine may have changed the home by then. The older one
+refuses to start on a setting Code wrote; on a home that holds none yet it
+starts, and what it records of its one-shot coding runs the new engine no longer
+reads. The way out is forward, by installing the release again. The first start is the slow one, since it runs every new migration, so
+before the tag:
+
+- start the candidate on a copy of a large home that the last release wrote, and
+  see it healthy well within those ten seconds;
+- upgrade a standalone install of the last release with `fermix upgrade`, and a
+  Mac app of the last release through its own update;
+- put the older engine back on a home the candidate has run on, see what it
+  says, then install the candidate again and see the home whole.
+
+Making `fermix upgrade` ask `.previous` whether it reads the home before it
+restores it would help the releases after this one. It is the owner's decision
+and is not built.
+
+**`v0.22.1` cannot be made a safe target after the fact.** It is not
+floor-aware, it refuses three keys Code writes and one dictation writes, and it
+cannot safely take over the coding ledger Code moved. Rolling back a home that ran Code to `v0.22.1` is not
+supported. If it has to be done: drain as above, set `enabled = false` under
+`[fermix_core.harness]` in `config.toml`, and remove by hand `code_briefs` from
+`[fermix_core.harness]` in `machine.toml` (only a `dev` build before project
+status wrote it, and the next save drops it), `claude_terminal_requests` from
+the same table (written the first time a terminal's requests are turned on, which
+a release with Code does by itself where Claude Code is installed, and there from
+then on, off or on), `coding` from `[fermix_core.computer]` in
+`machine.toml` (written by every save of this computer's switches), and
+`dictation_backend` from `[fermix_core.transcription]` in `config.toml` (written
+when dictation was given a provider of its own), or `v0.22.1` refuses to start.
+An engine that does not know `claude_terminal_requests` opens no door and leaves
+the plugin in Claude Code, where its script stays silent. Turn the requests off
+before going back, or take the plugin out by its name with
+`claude plugin marketplace remove fermix-approvals`
+(`fermix-<profile>-approvals` for a named profile).
+Leave coding off on `v0.22.1`.
 
 ## Install paths to walk before announcing
 
@@ -280,8 +521,9 @@ The release table names each release's format in a `home_format
 one needs its own, or the server refuses the table and installs nothing.
 
 **The version rule, and what it costs.** Neither package may carry a Debian
-revision or an rpm epoch, because `fermix-desktop` pins `Depends: fermix (= <v>)`
-and `Requires: fermix = <v>` and the two spellings must mean the same thing. The
+revision or an rpm epoch, because `fermix-desktop`, which carries the engine
+itself, declares `Provides: fermix (= <v>)` beside its conflict with `fermix`,
+and a version must mean the same thing in both package families. The
 build script refuses a version containing `-` or `:` before it builds anything,
 so **a prerelease tag produces no packages at all**. One consequence is worth
 stating: nFPM's rpm packager defaults an empty `release` to `1`, so the rpm is

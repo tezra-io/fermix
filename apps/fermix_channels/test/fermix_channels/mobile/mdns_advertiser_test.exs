@@ -95,6 +95,32 @@ defmodule FermixChannels.Mobile.MdnsAdvertiserTest do
     assert_receive :stopped
   end
 
+  # The application controller answers `Application.stop/1` this way while it
+  # stops the whole engine, `mdns_lite` with it.
+  @tag :capture_log
+  test "stops cleanly while the engine is stopping every application itself" do
+    test_pid = self()
+
+    remove = fn id ->
+      send(test_pid, {:removed, id})
+      :ok
+    end
+
+    {:ok, advertiser} =
+      MdnsAdvertiser.start_link(
+        name: nil,
+        enabled: true,
+        start_mdns: fn -> {:ok, [:mdns_lite]} end,
+        add_service: fn _service -> :ok end,
+        remove_service: remove,
+        stop_mdns: fn -> exit(:terminating) end
+      )
+
+    Process.unlink(advertiser)
+    assert GenServer.stop(advertiser) == :ok
+    assert_receive {:removed, :fermix_mobile}
+  end
+
   test "releases mDNS when service registration fails during initialization" do
     test_pid = self()
     start = fn -> {:ok, [:mdns_lite]} end

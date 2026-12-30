@@ -60,6 +60,10 @@ defmodule FermixChannels.Companion.AttachmentKindTest do
   defmodule MediaStoreStub do
     def attachment(:media, "rec-1"), do: {:ok, audio("rec-1", "voice", "a")}
     def attachment(:media, "file-1"), do: {:ok, audio("file-1", "audio", "b")}
+
+    def attachment(:media, "rec-strings"),
+      do: {:ok, Map.new(audio("rec-strings", "voice", "c"), fn {k, v} -> {"#{k}", v} end)}
+
     def attachment(:media, _id), do: {:error, :unknown_attachment}
 
     defp audio(id, kind, fill) do
@@ -157,5 +161,23 @@ defmodule FermixChannels.Companion.AttachmentKindTest do
 
     assert UntrustedContent.attachment_sources([transcribed(declared)]) ==
              MapSet.new([{:attachment, "attached audio"}])
+  end
+
+  test "an attachment in any shape but the media store's own is refused, never read", ctx do
+    event = %{
+      type: "msg",
+      seq: 2,
+      version: 2,
+      bytes: <<>>,
+      payload: %{
+        "client_msg_id" => "client-rec-strings",
+        "profile_id" => "main",
+        "text" => "",
+        "attach_ids" => ["rec-strings"]
+      }
+    }
+
+    assert_raise KeyError, fn -> EventRouter.route(event, ctx.context, ctx.opts) end
+    refute_received {:gateway_ingest, _messages, _gateway_opts}
   end
 end

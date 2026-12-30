@@ -463,7 +463,7 @@ defmodule FermixCore.Tools.CodexRunTest do
         })
 
       assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
-      assert error =~ "Setup → Coding Agents"
+      assert error =~ "Setup → Coding Harnesses"
       refute_received {:approval_prompt, _prompt, _token}
       refute_received {:start_run, _request}
       refute_received {:block_scheduled, _block}

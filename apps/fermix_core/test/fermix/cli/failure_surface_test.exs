@@ -10,6 +10,8 @@ defmodule Fermix.CLI.FailureSurfaceTest do
   alias Fermix.CLI.SkillsCommand
   alias Fermix.CLI.StatusCommand
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     previous_home = System.get_env("FERMIX_HOME")
     socket_dir = mkdir!()

@@ -42,6 +42,7 @@ defmodule FermixChannels.Desktop.Offers do
   require Logger
 
   alias FermixChannels.Desktop.Relay
+  alias FermixCore.Coding.Executor.Link
   alias FermixCore.Computers.Consent
   alias FermixCore.Computers.Facts
   alias FermixCore.Computers.Offers
@@ -73,9 +74,12 @@ defmodule FermixChannels.Desktop.Offers do
 
   @impl true
   def init(opts) do
-    :ok = derive_moved(Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0))
+    home = Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0)
+    :ok = derive_moved(home)
 
     state = %{
+      home: home,
+      coding: Keyword.get(opts, :coding, []),
       relay: Keyword.get(opts, :relay, Relay),
       modules: Keyword.get(opts, :modules, Offers.modules()),
       facts: Keyword.get(opts, :facts, fn -> Facts.read() end),
@@ -124,7 +128,11 @@ defmodule FermixChannels.Desktop.Offers do
     end
   end
 
-  defp compute(state), do: Offers.compute(state.modules, state.switches.(), state.facts.())
+  defp compute(state) do
+    switches = state.switches.()
+    facts = Map.put(state.facts.(), :coding, Link.detail(state.home, switches, state.coding))
+    Offers.compute(state.modules, switches, facts)
+  end
 
   # Sent only to a server that takes them, and only when the revision moved.
   defp send_offers(%{takes: false} = state), do: state

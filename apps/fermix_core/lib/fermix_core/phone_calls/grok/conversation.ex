@@ -27,6 +27,14 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
   A continuation is asked for exactly when `GrokTurn.due?/2` says, after
   every change (`continue/1`).
 
+  The call's opening, the worker's commentary for the whole call, is no
+  conversation item: it is the reply owed (`GrokTurn.owe/1`, the greeting
+  Talk to Fermix owes the same way), asked for when due under the session's
+  instructions, which the conversation holds from its start (`new/1`),
+  followed by the opening (`Grok.Voice.opening_event/3`), and asked for so
+  again while that reply has not started. Any response that starts first,
+  the voice's own to the called party among them, has answered it.
+
   Functions: `ask_fermix` is the seam's delegation at once, and its answer
   is the worker's `commentary/4`, sent as the function's output; `end_call`
   with one of the call's reasons is a finish marker in the play queue,
@@ -63,6 +71,8 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
           | {:warn, term()}
 
   @type t :: %__MODULE__{
+          instructions: String.t(),
+          opening: String.t() | nil,
           playout: Playout.t(),
           turn: GrokTurn.t(),
           utterances: Utterances.t(),
@@ -72,21 +82,29 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
           answered?: boolean()
         }
 
-  defstruct playout: Playout.new(),
-            turn: GrokTurn.new(),
-            utterances: Utterances.new(),
-            # Whether the call was answered: the called party is heard from then.
-            answered?: false,
-            # Ticks left of the grace after the called party stopped speaking.
-            vad_left: nil,
-            # The continuation asked for, and the ticks left for it to start.
-            continuation: nil,
-            # The `ask_fermix` calls the worker has still to answer.
-            pending: MapSet.new()
+  @enforce_keys [:instructions]
+  defstruct [
+    # The session's instructions, which the reply saying the opening carries.
+    :instructions,
+    # The opening the worker had the voice say, while it is owed.
+    opening: nil,
+    playout: Playout.new(),
+    turn: GrokTurn.new(),
+    utterances: Utterances.new(),
+    # Whether the call was answered: the called party is heard from then.
+    answered?: false,
+    # Ticks left of the grace after the called party stopped speaking.
+    vad_left: nil,
+    # The continuation asked for, and the ticks left for it to start.
+    continuation: nil,
+    # The `ask_fermix` calls the worker has still to answer.
+    pending: MapSet.new()
+  ]
 
-  @doc "A conversation not yet begun."
-  @spec new() :: t()
-  def new, do: %__MODULE__{}
+  @doc "A conversation not yet begun, on a session configured with `instructions`."
+  @spec new(String.t()) :: t()
+  def new(instructions) when is_binary(instructions) and instructions != "",
+    do: %__MODULE__{instructions: instructions}
 
   @doc "The call was answered: from here on the called party can be heard."
   @spec call_answered(t()) :: t()
@@ -119,18 +137,18 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
   end
 
   @doc """
-  The worker has the voice say `text` as the item `item_id`: for `nil`,
-  something for the whole call (a system note, and a reply owed); for an
-  `ask_fermix` call's id, that call's output. Its first effect is the
-  sending of the text; `{:error, :not_pending}` for a call id the voice is
-  not waiting on.
+  The worker has the voice say `text`: for an `ask_fermix` call's id, that
+  call's output as the item `item_id`, the first effect; for `nil`, the
+  call's opening, a reply owed and no item (the module doc), whose
+  `response.create` is the first effect when it is due now and there is none
+  otherwise. `{:error, :not_pending}` for a call id the voice is not waiting
+  on.
   """
   @spec commentary(t(), String.t() | nil, String.t(), String.t()) ::
-          {:ok, [effect(), ...], t()} | {:error, :not_pending}
+          {:ok, [effect()], t()} | {:error, :not_pending}
   def commentary(%__MODULE__{} = conversation, nil, text, item_id)
-      when is_binary(text) and is_binary(item_id) do
-    said = {:send, Voice.commentary_event(item_id, nil, text)}
-    {effects, conversation} = continue({[said], owe(conversation)})
+      when is_binary(text) and text != "" and is_binary(item_id) do
+    {effects, conversation} = continue({[], owe(%{conversation | opening: text})})
     {:ok, effects, conversation}
   end
 
@@ -363,12 +381,20 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
   defp continue({effects, conversation}) do
     if GrokTurn.due?(conversation.turn, Playout.drained?(conversation.playout)) do
       {id, turn} = GrokTurn.request(conversation.turn)
-      asked = {:send, XAIRealtimeClient.response_create_event(id)}
+      asked = {:send, response_create(conversation, id)}
       wait = {id, ticks(Limits.continuation_wait_ms())}
       {effects ++ [asked], %{conversation | turn: turn, continuation: wait}}
     else
       {effects, conversation}
     end
+  end
+
+  # The reply owed for the opening says it under the session's instructions
+  # followed by it; any other continuation reads the session's own.
+  defp response_create(conversation, id) do
+    if GrokTurn.greeting?(conversation.turn),
+      do: Voice.opening_event(id, conversation.instructions, conversation.opening),
+      else: XAIRealtimeClient.response_create_event(id)
   end
 
   defp ticks(ms), do: div(ms, Playout.frame_ms())

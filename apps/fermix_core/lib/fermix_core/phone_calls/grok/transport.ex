@@ -12,13 +12,14 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
 
   `create_session/2` refuses before anything starts a request no call could
   carry (`{:not_sent, {:invalid, field}}`: a key no header can carry, a
-  number that is not E.164, an empty instruction, model or voice, a
-  connection credential outside its one rule) and a route the network proxy
-  would carry (`route/1`); then it starts a bridge under the Grok subtree
-  (`children/1`) and asks it to place the call, waiting at most
-  `Limits.max_place_wait_ms/0`. The bridge finds the session id it answers
-  with in its registry: `attach/3`, `hangup/3` and `cleanup_hangup/2` find
-  the bridge by it.
+  number that is not E.164, an empty instruction, model or voice, any
+  context, which a Grok call has no item to carry in since its brief rides
+  in the instructions (`Grok.Voice`), a connection credential outside its
+  one rule) and a route the network proxy would carry (`route/1`); then it
+  starts a bridge under the Grok subtree (`children/1`) and asks it to place
+  the call, waiting at most `Limits.max_place_wait_ms/0`. The bridge finds
+  the session id it answers with in its registry: `attach/3`, `hangup/3` and
+  `cleanup_hangup/2` find the bridge by it.
 
   A bridge that is gone has ended its call with its own process: its leg's
   port closes as it ends, the end of the helper's stdin is the helper's
@@ -232,7 +233,7 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
          :ok <- check(present?(request[:model]), :model),
          :ok <- check(present?(request[:voice]), :voice),
          :ok <- check(present?(request[:instructions]), :instructions),
-         :ok <- check(texts?(request[:context]), :context),
+         :ok <- check(request[:context] == [], :context),
          :ok <- check(UsNumbers.e164?(request[:destination]), :destination),
          :ok <- check(UsNumbers.e164?(request[:caller_number]), :caller_number),
          :ok <- check(credential?(:username, request[:sip_username]), :sip_username),
@@ -245,7 +246,6 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
   defp check(false, field), do: {:error, {:not_sent, {:invalid, field}}}
 
   defp present?(value), do: is_binary(value) and String.trim(value) != ""
-  defp texts?(context), do: is_list(context) and Enum.all?(context, &is_binary/1)
   defp credential?(kind, value), do: CarrierProfile.check_credential(kind, value) == :ok
 
   defp start_session(request, opts) do

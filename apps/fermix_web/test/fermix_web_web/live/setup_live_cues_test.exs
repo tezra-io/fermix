@@ -35,6 +35,8 @@ defmodule FermixWebWeb.SetupLiveCuesTest do
   # The X sign-in the X accounts form reads, so no test reaches a token store.
   @x_signed_out {:error, :no_token}
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup %{conn: conn} do
     saved = %{
       core:

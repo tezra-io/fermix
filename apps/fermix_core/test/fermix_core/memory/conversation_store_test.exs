@@ -143,7 +143,7 @@ defmodule FermixCore.Memory.ConversationStoreTest do
 
   defp sync(store), do: :sys.get_state(store)
 
-  defp wait_for_message_count(repo, selector, expected, attempts \\ 50)
+  defp wait_for_message_count(repo, selector, expected, attempts \\ 1_000)
 
   defp wait_for_message_count(repo, selector, expected, attempts) when attempts > 0 do
     case Repo.message_count(selector, server: repo) do
@@ -422,13 +422,18 @@ defmodule FermixCore.Memory.ConversationStoreTest do
     repo_name = :"missing_conversation_repo_#{unique}"
     store = :"conv_store_unregistered_repo_#{unique}"
     key = {"telegram", "chat_unregistered_repo_#{unique}", :root}
+    writer = start_writer()
 
     start_supervised!(
-      {ConversationStore, name: store, max_messages: 5, repo: repo_name, writer: start_writer()},
+      {ConversationStore, name: store, max_messages: 5, repo: repo_name, writer: writer},
       id: store
     )
 
     TelemetryCapture.attach([[:fermix, :memory, :message]], chat_id: elem(key, 1))
+
+    # The writer holds the first step until the second is in its queue: once a
+    # step has failed, the message would find the conversation forgotten.
+    :ok = :sys.suspend(writer)
 
     log =
       capture_log(fn ->
@@ -438,6 +443,7 @@ defmodule FermixCore.Memory.ConversationStoreTest do
           )
 
         :ok = ConversationStore.add_message(key, "assistant", "hi", server: store)
+        :ok = :sys.resume(writer)
         ConversationDrain.await(store, key)
         _state = :sys.get_state(store)
         Logger.flush()

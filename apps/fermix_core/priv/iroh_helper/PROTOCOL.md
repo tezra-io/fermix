@@ -37,8 +37,7 @@ the protocol; the helper implements it.
   names), resolves through the system's nameservers only, never a public
   resolver, and uses no address lookup service. Proxy variables in its
   environment have no effect: it never calls iroh's `proxy_from_env`, and it
-  removes them from its own environment before anything reads them, since
-  iroh's relay probes would otherwise honour them.
+  removes them from its own environment before anything reads them.
 
 ## Process
 
@@ -103,7 +102,7 @@ helper                                   daemon
 ## Events the helper sends
 
 ```json
-{"event":"hello","protocol_version":4,"helper_version":"0.4.0","iroh_version":"1.3.0"}
+{"event":"hello","protocol_version":4,"helper_version":"0.5.0","iroh_version":"1.7.0"}
 {"event":"ready","endpoint_id":"79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664"}
 {"event":"relay","home_relay":"https://us1.relay.fermix.ai/","connected":true}
 {"event":"path","endpoint_id":"79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664","kind":"relay","relay":"https://us1.relay.fermix.ai/"}
@@ -121,7 +120,7 @@ helper                                   daemon
 |---|---|---|
 | `hello` | `protocol_version`, `helper_version`, `iroh_version` | The first line, within **10 s** of spawn. |
 | `ready` | `endpoint_id` | The endpoint is bound with the key from `start`, or with a fresh key for an endpoint that only dials. `endpoint_id` is the lowercase hex of the key's Ed25519 public key (iroh's own display form); the daemon checks it against its own derivation from the same key and ends a helper that disagrees (an endpoint that only dials has no key the daemon knows). Sent once. |
-| `relay` | `home_relay` (a URL, or `null` before one is chosen), `connected`; `error?` | The endpoint's home relay and whether it is connected, sent after `ready` and whenever either changes. iroh reports home relays as a list; `home_relay` is the connected entry, else the first. `error` is the first line of iroh's error text, at most 512 bytes, with any `user:password@` removed from URLs: relay-influenced text the daemon logs and never matches on. |
+| `relay` | `home_relay` (a URL, or `null` before one is chosen, or after `set_relays` drops the chosen one and until another answers), `connected`; `error?` | The endpoint's home relay and whether it is connected, sent after `ready` and whenever either changes. iroh reports home relays as a list; `home_relay` is the connected entry, else the first. `error` is the first line of iroh's error text, at most 512 bytes, with any `user:password@` removed from URLs: relay-influenced text the daemon logs and never matches on. |
 | `path` | `endpoint_id`, `kind` (`relay` or `direct`), `relay` (a URL, or `null` for a direct path) | A connection's selected path, sent when the connection opens and whenever its selected path changes. `endpoint_id` is the peer's: per phone process, since a phone makes a new iroh key on each launch. For the Phone sheet's route line and the speed measurement (M62 §3.2, D5). |
 | `closed` | `endpoint_id` | A connection that had a `path` ended, however it ended. Sent once per connection, after its last `path`; the daemon forgets that peer's path. |
 | `refused` | `reason`, `endpoint_id` (hex, or `null` where it is not known) | A connection or stream the helper refused: `busy` (over `limits.max_connections` with no connection that can make way, refused before its handshake, so `endpoint_id` is `null`), `alpn` (no matching application protocol), `bridge_unreachable` (the bridge socket could not be reached for a stream). The daemon counts these toward its admission bound and per-peer accounting; it never parses `log` text. |

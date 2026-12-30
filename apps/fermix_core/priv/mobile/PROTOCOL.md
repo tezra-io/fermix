@@ -11,6 +11,7 @@ vendors this directory pinned by checksum; it does not hand-copy event shapes.
 | `protocol.schema.json` | every frame header, and the pairing link (`$defs/pairingLink`) |
 | `fixtures/client_events.jsonl`, `fixtures/server_events.jsonl` | one golden header per event, and more for the shapes that matter |
 | `fixtures/client_binary_frames.jsonl`, `fixtures/server_binary_frames.jsonl` | frames with a raw tail, as `{header, bytes_b64}`, including one whole `event_part` run and whole chunked runs (see *Chunked payloads*) |
+| `fixtures/coding_packed_line.json` | one packed Code line: its frame's `header`, its `bytes_b64` and the `line` they unpack to (see *Packed lines*) |
 | `fixtures/pairing_links.jsonl` | a pairing link and its decoded fields, as the daemon builds it |
 | `noise_vectors.json`, `push_vectors.json` | the Noise handshakes and the push encryption, byte for byte |
 | `webpush_vectors.json` | the sealing of an Android phone's push, byte for byte: the Web Push standard's own example (RFC 8291) and one Fermix message with the phone's private key so an app can open it (see *Android, through Fermix's push relay*) |
@@ -262,6 +263,9 @@ bytes, so a full tail still fits one plaintext.
 | `offers` | `rev` | 64 KiB |
 | `invoke_open` | `id` | 1 MiB |
 | `invoke_result` | `id` | 4 MiB |
+
+A payload whose header says `z` is packed (see *Packed lines*). Its frames cut
+the packed bytes, and its bound holds for those and for what they unpack to.
 
 `snapshot_chunk` and `move_chunk` are streams, not chunked payloads: `index`
 alone, contiguous from 0, ended by `snapshot_end` or `move_end`, and bounded
@@ -747,10 +751,12 @@ when `apns` is listed, an Android phone when `fcm` is. A daemon older than the
 list sends no `push`. A phone's `hello_ack` also carries
 `call`, whether this primary serves a call from the phone now (see *Calls
 from the phone*), `lists: true`, that it takes the phone's list channel
-(see *Lists on a phone*), and `trips: true`, that the channel serves the
-owner's trips too (see *Trips on a phone*); an older primary's may lack any
-of them, and a phone opens a list channel only on `lists: true` and sends a
-trip event on it only on `trips: true`. A desktop's
+(see *Lists on a phone*), `trips: true`, that the channel serves the
+owner's trips too (see *Trips on a phone*), and `dictation: true`, that it
+takes the owner's live dictation (see *Dictation on a phone*); an older
+primary's may lack any of them, and a phone opens a list channel only on
+`lists: true` and sends a trip event on it only on `trips: true` and a
+dictation event only on `dictation: true`. A desktop's
 carries `computer` instead, which of a computer's own events the primary
 takes (see *A computer's own record*); a phone's never does. A `hello_ack` with 16 numeric candidates and the whole
 command catalog fits one frame; one whose candidates are long MagicDNS names
@@ -765,9 +771,10 @@ A `history_page` message is the exported timeline shape and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind` (`text` or `media`), `client_msg_id`, `in_reply_to`,
 `metadata`, `link_previews[]`, `blocks[]`, `echoes_approval` (the
-`approval_id` of the card an answer only repeats the end of, never inside
-`metadata`; see *Approvals*) and `truncated`. Internal storage columns are
-never shipped, and `metadata` never holds a null.
+`approval_id` of the card an answer only repeats the end of),
+`answers_approval` (the card the user's row answered and how it ended; see
+*Approvals* for both, which never sit inside `metadata`) and `truncated`.
+Internal storage columns are never shipped, and `metadata` never holds a null.
 
 A `media_refs[]` entry carries `ref`, `kind`, `mime`, and `size_bytes`, plus
 optional `sha256`, `filename`, and `caption`.
@@ -1164,6 +1171,27 @@ rendered.
   `hello_ack`, or never had it) draws the row, and no client refuses one.
   `echoes_approval` needs no version and no capability: a phone that does not
   read it draws the row, as before.
+- The user's row that answered a card, typed or tapped, on this wire or the
+  other, holds only the command that carried the answer (`/confirm TOKEN`,
+  `/skills approve TOKEN`), and the card is gone once it has ended. So the
+  daemon keeps the card on the row: its `history_page` message carries
+  `answers_approval`, `{approval_id, kind, text, outcome}` with optional
+  `detail` and `always`. `approval_id`, `kind`, `text` and `detail` are what
+  the `approval` event carried, `text` without the last paragraph that said
+  how to answer or until when, `text` and `detail` cut to 8,192 bytes each;
+  `outcome` is what its `approval_resolved` carried; `always` is `true` when
+  the answer was Always allow and absent otherwise. The token is not in it. A
+  client may draw the row as the card it answered, with what was asked and how
+  it ended, in place of the command, and may then hide the row that echoes that
+  card: `always` says what that reply says. The daemon writes it once the card
+  has ended, after the row's own `row` event, which never carries it, so a
+  phone reads it with its next `history_pull` that covers the row. An answer
+  that ended no card (its token was unknown or spent, or nothing waited)
+  carries none, and no other row does. A row written before the daemon kept its
+  card carries one only when its card was a skill proposal's, whose record
+  outlives its answer. `history_search` finds no row that carries it: its text
+  is a command. `answers_approval` needs no version and no capability: a client
+  that does not read it draws the command, as before.
 
 ## Attachments
 
@@ -1584,8 +1612,9 @@ each two otherwise, and each six once the scene is still). The primary takes
 at most one a second (give or take 100 ms of the link's jitter) and at most 60
 a minute (a fixed minute from the first still taken), whatever the phone
 sends, so a phone at that cadence is never dropped. It drops a still past
-those bounds, one identical to the last one it took, one that comes while the
-camera is off, and one from a session the call is not attached to; a dropped
+those bounds, one that comes while the camera is off, and one from a session
+the call is not attached to, and takes one identical to the last, which says
+the picture is still current; a dropped
 still is counted in the primary's log and never ends the call. The voice never
 sees a still. The primary keeps the newest still for 8 s, the phone's longest
 gap and 2 s for the link's jitter, so each task the voice hands the Fermix
@@ -1671,8 +1700,8 @@ see *Lists on a phone*):
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `companion_open` | `channel` | a connection to the desktop's companion socket opened; `channel` is 1 to 64, at most 4 open at once; the primary runs an ordinary companion connection for it, with owner trust |
-| `companion_line` | `channel`, `index`, `last` + raw bytes | one line of that connection without its newline, chunked, at most 1 MiB; both directions |
+| `companion_open` | `channel`; `scope?`, `deflate?` | a connection to the desktop's companion socket opened; `channel` is 1 to 64, at most 4 open at once; the primary runs an ordinary companion connection for it, with owner trust; `scope` and `deflate` are a phone's (see *First-party Code channel*) |
+| `companion_line` | `channel`, `index`, `last` + raw bytes; `z?`, `deflate?` | one line of that connection without its newline, chunked, at most 1 MiB; both directions; `z` marks a packed line, and `deflate` is a desktop's word that it reads them (see *Packed lines*) |
 | `companion_close` | `channel`; `reason?` | the connection ended; both directions, `reason` (the primary's, at most 512 bytes) for logs |
 | `manage` | `call_id`, `method`, `protocol_version`, `index`, `last` + raw bytes | one management call the desktop forwards, its params JSON chunked, at most 1 MiB; at most 8 in flight; `method` as the management protocol names it |
 | `loopback_request` | `loopback_id`, `request_id`, `method`, `target`, `headers[]` + raw bytes | one request a browser made to a forwarded sign-in loopback, its body as the raw tail, at most 16 KiB and empty for none; at most 8 per loopback; `target` is the request's path and query |
@@ -1840,11 +1869,11 @@ on.
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `invoke_open` | `id`, `capability`, `op`, `deadline_ms`, `epoch`, `origin`, `index`, `last` + raw bytes; `turn?`, `part?` | the request: its arguments, a JSON object, chunked, at most 1 MiB |
+| `invoke_open` | `id`, `capability`, `op`, `deadline_ms`, `epoch`, `origin`, `index`, `last` + raw bytes; `turn?`, `part?`, `z?` | the request: its arguments, a JSON object, chunked, at most 1 MiB; `z` for Code alone (see *Linked execution*) |
 | `invoke_part` | `id`, `index`, `last`, `size_bytes` + raw bytes | the one part a request or its answer announced, a stream (see *The part*) |
 | `invoke_cancel` | `id`, `capability`, `op` | the caller cancels its request, naming the request's `capability` and `op` (its lane); answered with exactly one `invoke_result` |
 | `invoke_status` | `id`, `capability`, `op` | the caller asks for the answer again, naming the request's `capability` and `op` (its lane; see *After a reconnect*) |
-| `invoke_result` | `id`, `status`, `duration_ms`, `index`, `last` + raw bytes; `refusal?`, `message?`, `receipt?`, `part?` | how the request ended: its result, a JSON object, chunked, at most 4 MiB (each operation's own bound is tighter), `{}` for none |
+| `invoke_result` | `id`, `status`, `duration_ms`, `index`, `last` + raw bytes; `refusal?`, `message?`, `receipt?`, `part?`, `z?` | how the request ended: its result, a JSON object, chunked, at most 4 MiB (each operation's own bound is tighter), `{}` for none; `z` for Code alone |
 
 **The request.**
 
@@ -2082,13 +2111,14 @@ opens it only when its `hello_ack` says `caps.lists: true`; an older daemon
 says nothing and is sent no `companion_open`.
 
 The channel's first line is the phone's `client_hello`, in the companion
-window (`{7, 8}` today; a phone keeps up with companion versions as the Mac
+window (`{7, 10}` today; a phone keeps up with companion versions as the Mac
 does, and one too old is refused `client_too_old`). On the primary it is an
 ordinary companion connection placed as the owner's, the phone's pairing being
 the proof, in the lists scope: it takes `client_hello`, `checklists_pull`,
 `checklist_pull` and `checklist_edit`, and is sent `server_hello`,
 `checklists`, `checklist`, `accepted` (to a `checklist_edit`) and `error`,
-and the trips' events from companion 8 (see *Trips on a phone*).
+the trips' events from companion 8 (see *Trips on a phone*) and dictation's
+from companion 9 (see *Dictation on a phone*).
 Any other client event is refused `error{reason:"unknown_event", event}` on
 the channel, which then closes (`companion_close`); the session stays open.
 It is never sent a row, read state, history, a turn's stream, an approval, a
@@ -2147,6 +2177,35 @@ block (see *Timeline shapes*) on its `text_done` and `row`, and the model is
 told the trip is drawn under its reply rather than to write its days out. A
 phone at protocol 2 is sent no `trips` block, so its turns write the days out
 whatever its channel pulled.
+
+## Dictation on a phone
+
+The same channel takes the owner's live dictation when the phone's `hello_ack`
+says `caps.dictation: true`; an older daemon says nothing, and a phone sends it
+no dictation event, and says no higher companion version on the channel than
+it did before: one the daemon does not know closes the channel, and the lists
+with it. A phone that dictates says hello on the channel at companion 9, the
+version that brought it: the channel then takes
+`dictation_start`, `dictation_audio`, `dictation_finish` and
+`dictation_cancel`, and is sent `dictation_started`, `dictation_text` and
+`dictation_ended`, line for line as the companion wire carries them, with its
+rules and bounds (`priv/companion/PROTOCOL.md`, *Dictation*). A channel whose
+hello said companion 7 or 8 is refused each of the four
+`error{reason:"unknown_event", event}` and closes, as any event it does not
+take. From companion 10 it takes `dictation_prepare` and `dictation_release`
+too, by the same rules (*Dictation*, *Before the click*).
+
+It is the one way a phone dictates live, whichever message box is open, and it
+needs no `code` scope. The words are a draft the phone holds: nothing is
+stored, and the owner sends the message as any other. The phone's own chat
+waits for none of it: the session hands each line on to the channel and goes
+on. On the channel itself a line waits its turn, so sound or words can wait
+for a list or a trip being sent. Every text goes out, also to a phone that
+reads slowly, and each replaces the one before. A phone has this one channel,
+so none for dictation alone. The dictation ends with the channel, and so
+with the session, and does not go on in the next one. An `action` of
+`voice_settings` names a page a phone may not have; the `message` says what
+to do without it.
 
 ## Enrollment and the move
 
@@ -2376,3 +2435,126 @@ the device has since replaced.
 | `4003` | `device revoked`, `device unknown` (an `IK` handshake from a key no row holds), `pairing <reason>` after `pair_denied`, `authenticated device mismatch` (the `hello` named another device), `enrollment <reason>` after a refused enrollment, `join <reason>` after `join_denied`, or `move <code>` after a refused move step | do not reconnect with this identity until it pairs again; a candidate, a joining computer or a move's source reads the `error` or the `join_denied` before it |
 
 A connection past its memory bound is dropped with no close frame.
+
+## First-party Code channel
+
+Code uses an explicitly negotiated companion scope. The mobile outer
+protocol stays at 2–3, with Code available only at 3 and companion 8.
+The existing unscoped phone channel remains restricted to Lists and Trips.
+Both ends must opt in to `caps.coding.version = 2` before opening Code.
+A session that did not negotiate it receives no Code frames. Enrollment,
+joining and move messages retain their released versions. The capability
+remains unpublished until the engine can serve it.
+
+Open a second channel with `companion_open` carrying a distinct positive
+`channel` and `scope = "code"`. Send the companion Code hello as the
+first reassembled `companion_line`. Framing, fragment indexes and limits
+are those of the paired list channel. Only one channel of each scope may
+be open. A new connection negotiates again. Never send Code operations
+through `msg`, the list channel, or a third-party route.
+
+### Packed lines
+
+A Code line repeats its own field names and paths, so it shrinks to a fraction
+of its size. A phone asks for that with `deflate: true` beside
+`scope = "code"` in its `companion_open`:
+
+```json
+{"v":3,"t":"companion_open","seq":2,"channel":2,"scope":"code","deflate":true}
+```
+
+- A line is packed when its header says `"z": "deflate"`, on each of its
+  frames, and is itself when it says nothing. Read each line by its own header:
+  the engine packs a line of 1,400 bytes or more, and only when that makes it
+  smaller.
+- The payload is the line as one raw Deflate stream (RFC 1951), with no zlib or
+  gzip header and no checksum: on Android, `Inflater(true)` and
+  `Deflater(level, true)`. Join the frames up to `last`, then unpack.
+- Each line is packed alone. Use a new stream for each, finish it, and put
+  nothing after its end.
+- A phone that asked may pack its own lines under the same rule, from its first
+  line on. It waits for no answer: every engine that negotiates
+  `caps.coding.version = 2` reads them.
+- A line is at most 1 MiB packed and at most 1 MiB unpacked. Stop unpacking as
+  soon as more comes out, rather than after.
+- A line that unpacks past 1 MiB, one whose bytes are not one whole stream or go
+  on after its end, and a packed line on a channel that did not ask each end the
+  channel with `companion_close` and its `reason`. A phone closes the channel on
+  the first two as well. The session stays open, and the phone may open Code
+  again.
+
+Without `deflate: true` no line of the channel is packed, either way. A list
+channel's lines never are, whatever its `companion_open` says, and no other
+event of a phone's session is.
+
+Hold a reader to `fixtures/coding_packed_line.json` by unpacking its bytes and
+comparing the line. Two Deflate writers may give different bytes for the same
+line, so never compare what a writer of your own gives with those bytes.
+
+### Linked execution
+
+An M97 computer with local consent advertises `coding`. Its on-state
+`detail` is `2.<executor_id>.<binding_revision>.<codex><claude>`. The
+last two digits describe passive discovery. Zero means missing, one
+means unverified, and two means login files were found. Confirm readiness
+on the selected computer before Send. Use a fresh authenticated link after
+a move. A disabled offer carries no executor or login detail.
+
+Only a negotiated first-party Code request uses the non-turn origin
+`code` with capability `coding`. The invocation carries the home reference,
+peer ID, authenticated device and actor, client class and closed Code
+request. The executor verifies the home epoch, link, revision and local
+permission. A `read` returns one page, `change` modifies session metadata,
+`start` returns a receipt and `status` looks up the original request.
+`answer`, `cancel` and `watch` act on that same executor. Dropping an
+invocation cannot cancel a turn. Provider credentials stay on the target.
+
+A reconnected computer offers nothing until the home receives its current
+permissions. On `executor_unavailable`, keep the draft and any pending
+receipt. Once the offer returns, check the original request by ID.
+Do not automatically repeat a start or answer.
+
+A long Code request and its answer cross packed, by the rule of *Packed lines*:
+`z` in the header of an `invoke_open` whose `capability` is `coding`, or of its
+`invoke_result`, says so. The offer's leading `2` is what both ends go by. The
+home asks only a computer that offers it, and a computer offers it only to be
+asked by a home that reads it. No other capability's payload is packed.
+
+The tunnel a linked computer's own app talks through learns it on its channel.
+Once the primary answered the app's Code hello with a `coding_hello` whose
+`coding_v` is 2, the computer packs that channel's lines and says
+`deflate: true` in the header of each, and the primary packs its own lines there
+from the first that says so. Before that, and to an engine that answers
+otherwise, neither field is sent. The app's own socket never carries a packed
+line.
+
+### Code alerts
+
+On mobile 3, a phone supporting the Code inbox includes `notices_v = 1`
+alongside `version = 2` under `caps.coding`. Read the negotiated value on
+`hello_ack` and repeat `notices_v = 1` on the Code companion hello.
+Omitting that offer on a later phone hello disables Code push. A new
+pairing cannot inherit deliveries. Normal chat push is unchanged.
+
+An alert is generic. Open is the only action. Both APNs and the phone's
+encrypted Web Push subscription carry the same private object shown
+in `fixtures/coding_push.json` with `kind`, `version`, `notice_id` and
+`revision`. The outer alert never identifies a task, action or agent. The
+receiving app binds the reference to the authenticated home that decrypted
+it. Resolve `notice_id` with `coding_notice` after unlock, on each of that
+home's executors until one knows it, and use the executor and session in that
+record: a notice that was read or settled still names its session for 14 days,
+and its question or result can be obsolete. Never open a URL or submit a
+decision from a push.
+
+No Code socket means immediate push, except for a session some app has open,
+whose alerts wait five seconds on every device (the companion protocol's *Code
+inbox and delivery receipts*). With a live subscription, acknowledge
+presentation after posting or displaying the exact revision within five
+seconds. A missing receipt allows a push. The home leases each pending
+device delivery and records up to three total attempts across restarts.
+A relay or APNs receipt means transport acceptance only. One relay POST
+is one attempt. Its retry hint is persisted for the next attempt. A lost
+reply may cause a duplicate, so deduplicate by home, ID and revision even
+after restarting the app. Fetch outstanding results on return even if
+no alert arrived.

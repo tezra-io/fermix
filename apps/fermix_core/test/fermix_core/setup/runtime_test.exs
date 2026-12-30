@@ -10,6 +10,8 @@ defmodule FermixCore.Setup.RuntimeTest do
   alias FermixCore.Setup.Runtime
   alias FermixCore.Setup.SecretWriter
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     providers = Application.fetch_env(:fermix_core, :providers)
     # A setup run applies its home's config and saves through the wizard, and both
@@ -1000,7 +1002,6 @@ defmodule FermixCore.Setup.RuntimeTest do
         realtime_enabled: true,
         realtime_voice: "marin",
         realtime_max_session_minutes: 20,
-        realtime_max_cost_cents: 35,
         realtime_persist_transcripts: true
       ]
 
@@ -1012,7 +1013,6 @@ defmodule FermixCore.Setup.RuntimeTest do
       assert Keyword.get(answers, :realtime_enabled) == true
       assert Keyword.get(answers, :realtime_voice) == "marin"
       assert Keyword.get(answers, :realtime_max_session_minutes) == 20
-      assert Keyword.get(answers, :realtime_max_cost_cents) == 35
       assert Keyword.get(answers, :realtime_persist_transcripts) == true
     end
 
@@ -1239,6 +1239,57 @@ defmodule FermixCore.Setup.RuntimeTest do
       assert Keyword.get(transcription, :deepgram_api_key) == "@keyring"
       refute Keyword.has_key?(transcription, :openai_api_key)
       assert {:ok, "dg-generic-flag"} = FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
+    end
+
+    test "dictation's flags choose its backend and store the key under that one's slot" do
+      home = tmp_home()
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+      prepare(home)
+      {puts, _collector} = puts_collector()
+
+      assert :ok =
+               Runtime.run(
+                 [
+                   openai_api_key: "sk-test",
+                   dictation_backend: "deepgram",
+                   dictation_api_key: "dg-dictation-flag",
+                   skip_probe: true
+                 ],
+                 puts: puts,
+                 prompt: fn _ -> "" end
+               )
+
+      assert {:ok, snapshot} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      transcription = Keyword.get(snapshot.fermix_core, :transcription, [])
+      assert transcription[:backend] == "openai"
+      assert transcription[:dictation_backend] == "deepgram"
+      assert transcription[:deepgram_api_key] == "@keyring"
+
+      assert {:ok, "dg-dictation-flag"} =
+               FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
+    end
+
+    # The file is not at fault and holds no such value yet, so the answer names
+    # the flag and what it takes, with or without a key beside it.
+    test "a provider that cannot dictate is refused by the flag's name" do
+      home = tmp_home()
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+      prepare(home)
+      {puts, _collector} = puts_collector()
+
+      for name <- ["local", "whisper-cpp"], key <- [[], [dictation_api_key: "a-key"]] do
+        error =
+          assert_raise ArgumentError, fn ->
+            Runtime.run(
+              [openai_api_key: "sk-test", dictation_backend: name, skip_probe: true] ++ key,
+              puts: puts,
+              prompt: fn _ -> "" end
+            )
+          end
+
+        assert error.message ==
+                 "--dictation-backend takes deepgram, openai or xai; got #{inspect(name)}"
+      end
     end
 
     test "non-interactive run with provider/model/effort writes them through ConfigStore" do
@@ -1667,7 +1718,7 @@ defmodule FermixCore.Setup.RuntimeTest do
       assert Enum.any?(labels, &String.starts_with?(&1, "Enable local voice companion"))
       assert Enum.any?(labels, &String.starts_with?(&1, "Realtime voice"))
       assert Enum.any?(labels, &String.starts_with?(&1, "Realtime max session minutes"))
-      assert Enum.any?(labels, &String.starts_with?(&1, "Realtime max estimated cost cents"))
+      refute Enum.any?(labels, &String.contains?(&1, "cost"))
       refute Enum.any?(labels, &String.starts_with?(&1, "Realtime tool policy"))
 
       assert {:ok, snapshot} = ConfigStore.load_runtime_config()

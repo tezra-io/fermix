@@ -33,7 +33,6 @@ defmodule Mix.Tasks.Fermix.Setup do
     realtime_model: :string,
     realtime_voice: :string,
     realtime_max_session_minutes: :integer,
-    realtime_max_cost_cents: :integer,
     realtime_persist_transcripts: :boolean,
     telegram_bot_token: :string,
     telegram_owner_user_id: :string,

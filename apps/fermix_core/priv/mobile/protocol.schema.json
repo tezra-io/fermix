@@ -334,6 +334,8 @@
         "call": {"$ref": "#/$defs/callCaps"},
         "lists": {"type": "boolean", "description": "true on a phone's hello_ack when this primary takes the phone's list channel (M85 E4: companion_open, companion_line and companion_close carrying the companion wire's list events, one channel, lists only); absent from a desktop's and an older primary's, and a phone opens a list channel only when it is true."},
         "trips": {"type": "boolean", "description": "true on a phone's hello_ack when this primary serves the owner's trips on the phone's list channel (M89: the companion wire's trip events, from a channel whose client_hello says companion 8); absent from a desktop's and an older primary's, and a phone sends a trip event on its channel only when it is true."},
+        "dictation": {"type": "boolean", "description": "true on a phone's hello_ack when this primary takes the owner's live dictation on the phone's list channel (the companion wire's dictation events, from a channel whose client_hello says companion 9); absent from a desktop's and an older primary's, and a phone says companion 9 and sends a dictation event on its channel only when it is true."},
+        "coding": {"type":"object","required":["version"],"properties":{"version":{"const":2},"notices_v":{"const":1}}},
         "computer": {"$ref": "#/$defs/computerCaps"}
       }
     },
@@ -411,9 +413,11 @@
         "link_previews": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/linkPreviewCard"}},
         "blocks": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"$ref": "#/$defs/replyBlock"}},
         "echoes_approval": {"type": "string", "minLength": 1},
+        "answers_approval": {"$ref": "#/$defs/answeredApproval"},
         "truncated": {"const": true}
       }
     },
+    "answeredApproval": {"type": "object", "description": "The approval card the user's row answered, kept on the row once the card ended (the companion PROTOCOL.md, Approvals): approval_id, kind, text and detail as its approval event carried them, outcome as its approval_resolved did, and always, true alone, when the answer was Always allow. Never the token. The bounds are bytes of UTF-8 (x-max-bytes).", "required": ["approval_id", "kind", "text", "outcome"], "properties": {"approval_id": {"type": "string", "minLength": 1}, "kind": {"type": "string", "minLength": 1}, "text": {"type": "string", "minLength": 1, "maxLength": 8192, "x-max-bytes": 8192}, "detail": {"type": "string", "minLength": 1, "maxLength": 8192, "x-max-bytes": 8192}, "outcome": {"enum": ["approved", "denied", "expired"]}, "always": {"const": true}}},
     "replyBlock": {"type": "object", "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events, trips, choices and email_drafts. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries. choices and email_drafts are sent by name instead (x-sent-when-named): only to a session whose hello named them, a connection on companion 8 or later by client_hello.draws or a phone session at mobile 3 by caps.phone.draws.", "required": ["type"], "properties": {"type": {"enum": ["places", "checklists", "events", "trips", "choices", "email_drafts"]}}, "allOf": [{"if": {"required": ["type"], "properties": {"type": {"const": "places"}}}, "then": {"$ref": "#/$defs/placesBlock"}}, {"if": {"required": ["type"], "properties": {"type": {"const": "checklists"}}}, "then": {"$ref": "#/$defs/checklistsBlock"}}, {"if": {"required": ["type"], "properties": {"type": {"const": "events"}}}, "then": {"$ref": "#/$defs/eventsBlock"}}, {"if": {"required": ["type"], "properties": {"type": {"const": "trips"}}}, "then": {"$ref": "#/$defs/tripsBlock"}}, {"if": {"required": ["type"], "properties": {"type": {"const": "choices"}}}, "then": {"$ref": "#/$defs/choicesBlock"}}, {"if": {"required": ["type"], "properties": {"type": {"const": "email_drafts"}}}, "then": {"$ref": "#/$defs/emailDraftsBlock"}}]},
     "placesBlock": {"type": "object", "description": "The places place_search found that the reply links, in the order it first links them.", "required": ["type", "places"], "properties": {"type": {"const": "places"}, "places": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"$ref": "#/$defs/place"}}}},
     "checklistsBlock": {"type": "object", "description": "The owner's lists checklist_read or checklist_edit read or changed in the reply's turn, in the order the turn first touched them, each with the ids of the rows the turn added or changed (none for a list it only read). Ids and the title only: a client draws each list's rows as they stand now.", "required": ["type", "lists"], "properties": {"type": {"const": "checklists"}, "lists": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/checklistRef"}}}},
@@ -590,6 +594,7 @@
     },
     "wireId": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", "description": "An id one side mints for a call, a request, a stream or a session: 1 to 128 of letters, digits, '.', '_', ':' and '-', starting with a letter or digit."},
     "chunkIndex": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "packing": {"const": "deflate", "description": "The payload is packed: one raw Deflate stream (RFC 1951, no zlib or gzip header), alone and whole. Chunks and bounds count the packed bytes, and the payload bound holds for what they unpack to as well."},
     "companionChannel": {"type": "integer", "minimum": 1, "maximum": 64, "description": "One tunneled connection to the desktop's companion socket, at most 4 open at once; or a phone's list channel, one open at once."},
     "peerName": {"type": "string", "minLength": 1, "maxLength": 128, "x-max-bytes": 128, "description": "Text a person reads: valid UTF-8 without control characters."},
     "sha256Hex": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
@@ -600,14 +605,14 @@
     },
     "companion_open": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "channel"],
-      "description": "Desktop to primary: the desktop's companion socket took a connection; the primary runs an ordinary companion connection for it, with owner trust. Phone to primary: the phone opens its list channel (caps.lists), a companion connection in the lists scope; a second is answered companion_close.",
-      "properties": {"t": {"const": "companion_open"}, "channel": {"$ref": "#/$defs/companionChannel"}}
+      "description": "Desktop to primary: the desktop's companion socket took a connection; the primary runs an ordinary companion connection for it, with owner trust. Phone to primary: the phone opens its list channel (caps.lists), a companion connection in the lists scope; a second is answered companion_close. With scope code, deflate true asks for the channel's long lines packed and says the phone may pack its own.",
+      "properties": {"t": {"const": "companion_open"}, "channel": {"$ref": "#/$defs/companionChannel"}, "scope": {"const": "code"}, "deflate": {"type": "boolean"}}
     },
     "companion_line": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "channel", "x-max-payload-bytes": 1048576,
       "required": ["v", "t", "seq", "channel", "index", "last"],
-      "description": "Both directions: one line of a tunneled companion connection, chunked: the raw tails of one channel's frames from index 0 to the one marked last are the line.",
-      "properties": {"t": {"const": "companion_line"}, "channel": {"$ref": "#/$defs/companionChannel"}, "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}}
+      "description": "Both directions: one line of a tunneled companion connection, chunked: the raw tails of one channel's frames from index 0 to the one marked last are the line, packed when z says so. deflate is a desktop's: it reads packed lines on this channel.",
+      "properties": {"t": {"const": "companion_line"}, "channel": {"$ref": "#/$defs/companionChannel"}, "z": {"$ref": "#/$defs/packing"}, "deflate": {"type": "boolean"}, "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}}
     },
     "companion_close": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "channel"],
@@ -697,7 +702,7 @@
     "invoke_open": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "id", "x-max-payload-bytes": 1048576,
       "required": ["v", "t", "seq", "id", "capability", "op", "deadline_ms", "epoch", "origin", "index", "last"],
-      "description": "Either direction on a desktop's session (M97): the caller asks the other end to run one operation, the primary one of the computer's capabilities, the computer one of the home's services; a computer sends it only when the hello_ack's caps.computer.invoke is true. The chunked payload is the operation's arguments, a UTF-8 JSON object, at most 1 MiB. id is the caller's and never reused (this primary mints inv- and 26 lowercase base32 characters). deadline_ms counts from the request's arrival, its wait included; 0 means until cancelled and is taken only for a long-lived op. epoch is the caller's primary epoch: a computer that has seen a newer one refuses the request stale_epoch. origin is the kind of turn that asked, or computer for a computer's own request; turn names that turn, and a turn's request without one is refused unavailable. part announces the one upload that follows as invoke_part frames under the same id. An operation the receiver does not have is refused unavailable. Answered with invoke_result.",
+      "description": "Either direction on a desktop's session (M97): the caller asks the other end to run one operation, the primary one of the computer's capabilities, the computer one of the home's services; a computer sends it only when the hello_ack's caps.computer.invoke is true. The chunked payload is the operation's arguments, a UTF-8 JSON object, at most 1 MiB. id is the caller's and never reused (this primary mints inv- and 26 lowercase base32 characters). deadline_ms counts from the request's arrival, its wait included; 0 means until cancelled and is taken only for a long-lived op. epoch is the caller's primary epoch: a computer that has seen a newer one refuses the request stale_epoch. origin is the kind of turn that asked, or computer for a computer's own request; turn names that turn, and a turn's request without one is refused unavailable. part announces the one upload that follows as invoke_part frames under the same id. An operation the receiver does not have is refused unavailable. z marks packed arguments, of capability coding alone. Answered with invoke_result.",
       "properties": {
         "t": {"const": "invoke_open"},
         "id": {"$ref": "#/$defs/wireId"},
@@ -705,9 +710,10 @@
         "op": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"},
         "deadline_ms": {"type": "integer", "minimum": 0, "maximum": 900000},
         "epoch": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
-        "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer"]},
+        "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer", "code"]},
         "turn": {"type": "object", "required": ["session_id", "tool_call_id"], "properties": {"session_id": {"$ref": "#/$defs/peerName"}, "tool_call_id": {"$ref": "#/$defs/peerName"}}},
         "part": {"$ref": "#/$defs/invokePart"},
+        "z": {"$ref": "#/$defs/packing"},
         "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}
       }
     },
@@ -737,7 +743,7 @@
       ],
       "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "id", "x-max-payload-bytes": 4194304,
       "required": ["v", "t", "seq", "id", "status", "duration_ms", "index", "last"],
-      "description": "Either direction (M97): how an invocation ended, under its id. The chunked payload is its result, a UTF-8 JSON object of at most 4 MiB (each operation's own bound is tighter): {} for none, and {\"receipt_only\":true} for an answer that holds only the journal's receipt. status: ok (it ran), failed (it ran and failed, message its own words), refused (it never ran), timed_out (not finished within its deadline), cancelled, unknown (whether it ran is not known). refusal, present for refused alone: off (switched off there), unavailable (it cannot run there), outside_sandbox, not_attended (it runs only while the owner is in the conversation), stopped_here (the person at the computer stopped it), busy, stale_epoch (asked by an older copy of the home). message is required for failed and refused, optional for unknown and absent otherwise. receipt is the answering side's record that it took the request: when, in UTC, and what it acted on (a path, a host or an action, never content). part announces the one part that follows as invoke_part frames: the caller is done once both have arrived, in either order, since they may ride different lanes. duration_ms counts from the request's arrival.",
+      "description": "Either direction (M97): how an invocation ended, under its id. The chunked payload is its result, a UTF-8 JSON object of at most 4 MiB (each operation's own bound is tighter): {} for none, and {\"receipt_only\":true} for an answer that holds only the journal's receipt. status: ok (it ran), failed (it ran and failed, message its own words), refused (it never ran), timed_out (not finished within its deadline), cancelled, unknown (whether it ran is not known). refusal, present for refused alone: off (switched off there), unavailable (it cannot run there), outside_sandbox, not_attended (it runs only while the owner is in the conversation), stopped_here (the person at the computer stopped it), busy, stale_epoch (asked by an older copy of the home). message is required for failed and refused, optional for unknown and absent otherwise. receipt is the answering side's record that it took the request: when, in UTC, and what it acted on (a path, a host or an action, never content). part announces the one part that follows as invoke_part frames: the caller is done once both have arrived, in either order, since they may ride different lanes. z marks a packed result, of capability coding alone. duration_ms counts from the request's arrival.",
       "properties": {
         "t": {"const": "invoke_result"},
         "id": {"$ref": "#/$defs/wireId"},
@@ -753,6 +759,7 @@
         },
         "part": {"$ref": "#/$defs/invokePart"},
         "duration_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "z": {"$ref": "#/$defs/packing"},
         "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}
       }
     },
@@ -851,7 +858,7 @@
     "call_frame": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true, "x-max-raw-bytes": 61440, "x-raw-media-type": "image/jpeg",
       "required": ["v", "t", "seq", "call_id", "width", "height", "captured_ms"],
-      "description": "Phone to primary (M87 Phase 2): one camera still while the call's camera is on, its raw tail one JPEG (opening FF D8 FF) of at most 60 KiB. width and height are the still's pixels; captured_ms is when the phone took it, on the phone's own clock, for logs. The phone sends one at most once a second and at least every 6 s, sooner when the scene changes. The primary takes at most one a second and 60 a minute, so a phone at that cadence is never dropped; it drops a still past those, one identical to the last one it took, one that comes while the camera is off and one from a session not attached to the call, each without ending the call. It keeps the newest still for 8 s and no longer: each of the call's hand-offs reads the newest still taken within 8 s.",
+      "description": "Phone to primary (M87 Phase 2): one camera still while the call's camera is on, its raw tail one JPEG (opening FF D8 FF) of at most 60 KiB. width and height are the still's pixels; captured_ms is when the phone took it, on the phone's own clock, for logs. The phone sends one at most once a second and at least every 6 s, sooner when the scene changes. The primary takes at most one a second and 60 a minute, so a phone at that cadence is never dropped; it drops a still past those, one that comes while the camera is off and one from a session not attached to the call, each without ending the call, and takes one identical to the last, which keeps the held still current. It keeps the newest still for 8 s and no longer: each of the call's hand-offs reads the newest still taken within 8 s.",
       "properties": {"t": {"const": "call_frame"}, "call_id": {"$ref": "#/$defs/wireId"}, "width": {"type": "integer", "minimum": 1, "maximum": 4096}, "height": {"type": "integer", "minimum": 1, "maximum": 4096}, "captured_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}}
     },
     "call_close": {"allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "call_id"], "description": "Phone to primary: the owner ended the call. reason is the phone's, for logs.", "properties": {"t": {"const": "call_close"}, "call_id": {"$ref": "#/$defs/wireId"}, "reason": {"type": "string", "minLength": 1, "maxLength": 512, "x-max-bytes": 512}}},

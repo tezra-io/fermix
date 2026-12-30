@@ -31,6 +31,8 @@ defmodule Mix.Tasks.Fermix.Cues.LoadTest do
   @from ~U[2026-10-17 12:00:00Z]
   @to ~U[2026-10-17 12:00:30Z]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     writer = Application.get_env(:fermix_core, :secret_writer)

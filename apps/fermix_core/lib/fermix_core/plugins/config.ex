@@ -261,10 +261,16 @@ defmodule FermixCore.Plugins.Config do
 
   @doc """
   The resolved static credential for an `api_key` plugin (read from app env,
-  populated at boot from the keychain), or `nil` when unset.
+  populated at boot from the keychain), or `nil` when unset or when the store
+  did not give it back.
   """
   @spec plugin_secret(String.t()) :: String.t() | nil
   def plugin_secret(name) when is_binary(name) do
+    secret = stored_plugin_secret(name)
+    if SecretWriter.sentinel?(secret), do: nil, else: secret
+  end
+
+  defp stored_plugin_secret(name) do
     case Application.get_env(:fermix_core, :plugin_secrets, %{}) do
       secrets when is_map(secrets) -> Map.get(secrets, name)
       secrets when is_list(secrets) -> plugin_secret_from_keyword(secrets, name)
@@ -349,8 +355,24 @@ defmodule FermixCore.Plugins.Config do
 
   defp collect_setting(_other, acc), do: acc
 
+  @doc """
+  The sign-in client configured for `provider`, `[]` when there is none.
+
+  A client secret the store did not give back at boot is left in the app env as
+  its reference (`SecretWriter.sentinel?/1`). That is no secret: it is dropped
+  here, so every reader finds the client incomplete rather than sending the
+  reference to the vendor.
+  """
   @spec oauth_provider(String.t()) :: keyword()
   def oauth_provider(provider) when is_binary(provider) do
+    client = stored_oauth_provider(provider)
+
+    if SecretWriter.sentinel?(Keyword.get(client, :client_secret)),
+      do: Keyword.delete(client, :client_secret),
+      else: client
+  end
+
+  defp stored_oauth_provider(provider) do
     case Application.get_env(:fermix_core, :oauth, %{}) do
       oauth when is_map(oauth) -> Map.get(oauth, provider, [])
       oauth when is_list(oauth) -> oauth_provider_from_keyword(oauth, provider)

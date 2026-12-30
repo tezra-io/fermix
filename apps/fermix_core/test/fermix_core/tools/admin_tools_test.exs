@@ -9,6 +9,8 @@ defmodule FermixCore.Tools.AdminToolsTest do
 
   @context %{agent_name: "test_agent", conversation_key: :test}
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home =
       Path.join(System.tmp_dir!(), "fermix-admin-tools-#{System.unique_integer([:positive])}")

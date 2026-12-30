@@ -184,7 +184,7 @@ defmodule FermixChannels.Voice.BridgeTest do
         turn_session_id: "voice_delegation_1",
         text: "user: what is on my calendar",
         frame: nil,
-        camera_on?: false,
+        sharing: nil,
         outside_sources: MapSet.new()
       },
       overrides
@@ -407,14 +407,14 @@ defmodule FermixChannels.Voice.BridgeTest do
       Bridge.close_call(handle)
     end
 
-    # M87 Phase 2: the phone camera's newest fresh frame rides the turn as the
-    # screen's did, named for its source, and never persisted.
+    # M87 Phase 2, M117: a camera's newest fresh frame rides the turn as the
+    # screen's does, named for its source, and never persisted.
     test "a camera frame rides the turn as a transient picture named for the camera", ctx do
       handle = open(ctx)
       frame = %{source: :camera, mime_type: "image/jpeg", data: "jpeg"}
 
       {:ok, _ref} =
-        Bridge.submit(handle, request(%{frame: frame, camera_on?: true}), callbacks())
+        Bridge.submit(handle, request(%{frame: frame, sharing: :camera}), callbacks())
 
       assert_receive {:turn_started, msg, _pid}, @turn_start_wait_ms
 
@@ -433,21 +433,24 @@ defmodule FermixChannels.Voice.BridgeTest do
       Bridge.close_call(handle)
     end
 
-    # With the camera on and no fresh frame, the turn is told there is no
-    # current picture, in its prompt and not in the words the chat keeps.
-    test "a camera that is on with no current picture is said to the turn", ctx do
-      handle = open(ctx)
+    # With a camera or a screen share on and no fresh frame, the turn is told
+    # there is no current picture of that source, in its prompt and not in
+    # the words the chat keeps.
+    test "a source that is on with no current picture is said to the turn", ctx do
+      for source <- [:camera, :screen] do
+        handle = open(ctx)
+        {:ok, _ref} = Bridge.submit(handle, request(%{sharing: source}), callbacks())
+        assert_receive {:turn_started, msg, _pid}, @turn_start_wait_ms
 
-      {:ok, _ref} = Bridge.submit(handle, request(%{camera_on?: true}), callbacks())
-      assert_receive {:turn_started, msg, _pid}, @turn_start_wait_ms
+        assert msg.inbound_attachments == []
+        assert msg.content == "user: what is on my calendar"
 
-      assert msg.inbound_attachments == []
-      assert msg.content == "user: what is on my calendar"
+        assert msg.metadata.voice_call.prompt_addendum ==
+                 LivePrompt.backend_addendum("private") <>
+                   "\n\n" <> LivePrompt.no_picture_note(source)
 
-      assert msg.metadata.voice_call.prompt_addendum ==
-               LivePrompt.backend_addendum("private") <> "\n\n" <> LivePrompt.no_picture_note()
-
-      Bridge.close_call(handle)
+        Bridge.close_call(handle)
+      end
     end
 
     # What the call's earlier hand-offs read rides the turn as its starting

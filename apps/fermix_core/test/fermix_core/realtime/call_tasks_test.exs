@@ -135,24 +135,25 @@ defmodule FermixCore.Realtime.CallTasksTest do
     refute_received {:forwarded, _revision, {:result, {:cancelled}}}
   end
 
-  # M87 Phase 2: the phone's camera. A hand-off carries the newest frame the
-  # call holds while the camera is on and the frame is fresh (2 s); with the
-  # camera on and none fresh, it carries none and says the camera is on, so
-  # the agent is told there is no current picture.
-  describe "the camera's frame on a hand-off" do
+  # What a call shows (M87 Phase 2, M117): a camera, or the Mac's screen. A
+  # hand-off carries the newest still the call holds while its source is on
+  # and the still is fresh (8 s); with a source on and none fresh, it carries
+  # none and says which is on, so the agent is told there is no current
+  # picture.
+  describe "the newest still on a hand-off" do
     setup %{tasks: tasks} do
       Process.put(:now, 10_000)
       %{tasks: %{tasks | clock: fn -> Process.get(:now) end}}
     end
 
-    test "with the camera off a hand-off carries no frame and says it is off", %{
+    test "with nothing shown a hand-off carries no frame and says so", %{
       tasks: tasks,
       transcript: transcript
     } do
       tasks = CallTasks.put_frame(tasks, jpeg("ignored"))
       {:ok, _tasks, _told} = CallTasks.create(tasks, "t1", 9_500, transcript)
 
-      assert_received {:request, %{frame: nil, camera_on?: false}}
+      assert_received {:request, %{frame: nil, sharing: nil}}
     end
 
     test "the newest fresh frame rides the hand-off, named as the camera's", %{
@@ -161,7 +162,7 @@ defmodule FermixCore.Realtime.CallTasksTest do
     } do
       tasks =
         tasks
-        |> CallTasks.camera(true)
+        |> CallTasks.share(:camera)
         |> CallTasks.put_frame(jpeg("older"))
         |> CallTasks.put_frame(jpeg("newest"))
 
@@ -171,39 +172,65 @@ defmodule FermixCore.Realtime.CallTasksTest do
       assert_received {:request,
                        %{
                          frame: %{source: :camera, mime_type: "image/jpeg", data: "newest"},
-                         camera_on?: true
+                         sharing: :camera
                        }}
+    end
+
+    test "a shared screen's still rides the hand-off, named as the screen's", %{
+      tasks: tasks,
+      transcript: transcript
+    } do
+      tasks = tasks |> CallTasks.share(:screen) |> CallTasks.put_frame(still(:screen, "shown"))
+      {:ok, _tasks, _told} = CallTasks.create(tasks, "t1", 9_500, transcript)
+
+      assert_received {:request, %{frame: %{source: :screen, data: "shown"}, sharing: :screen}}
+    end
+
+    test "a new source lets the other's still go, and takes none of the other's", %{
+      tasks: tasks,
+      transcript: transcript
+    } do
+      screen = tasks |> CallTasks.share(:camera) |> CallTasks.put_frame(jpeg("seen"))
+      screen = CallTasks.share(screen, :screen)
+
+      assert screen.frame == nil
+      assert CallTasks.put_frame(screen, jpeg("late")).frame == nil
+      # The same source again keeps what it holds.
+      held = screen |> CallTasks.put_frame(still(:screen, "shown")) |> CallTasks.share(:screen)
+      {:ok, _tasks, _told} = CallTasks.create(held, "t1", 9_500, transcript)
+
+      assert_received {:request, %{frame: %{source: :screen, data: "shown"}}}
     end
 
     test "a frame older than the freshness bound is not used, and is let go", %{
       tasks: tasks,
       transcript: transcript
     } do
-      tasks = tasks |> CallTasks.camera(true) |> CallTasks.put_frame(jpeg("stale"))
+      tasks = tasks |> CallTasks.share(:camera) |> CallTasks.put_frame(jpeg("stale"))
 
       Process.put(:now, 10_000 + CallTasks.frame_fresh_ms() + 1)
       {:ok, tasks, _told} = CallTasks.create(tasks, "t1", 9_500, transcript)
 
-      assert_received {:request, %{frame: nil, camera_on?: true}}
+      assert_received {:request, %{frame: nil, sharing: :camera}}
       assert tasks.frame == nil
     end
 
-    test "turning the camera off, or clearing, lets the frame go", %{
+    test "turning the source off, or clearing, lets the frame go", %{
       tasks: tasks,
       transcript: transcript
     } do
-      on = tasks |> CallTasks.camera(true) |> CallTasks.put_frame(jpeg("seen"))
+      on = tasks |> CallTasks.share(:camera) |> CallTasks.put_frame(jpeg("seen"))
 
-      assert (on |> CallTasks.camera(false)).frame == nil
+      assert (on |> CallTasks.share(nil)).frame == nil
       assert (on |> CallTasks.put_frame(nil)).frame == nil
 
-      back_on = on |> CallTasks.camera(false) |> CallTasks.camera(true)
+      back_on = on |> CallTasks.share(nil) |> CallTasks.share(:camera)
       {:ok, _tasks, _told} = CallTasks.create(back_on, "t1", 9_500, transcript)
 
-      assert_received {:request, %{frame: nil, camera_on?: true}}
+      assert_received {:request, %{frame: nil, sharing: :camera}}
     end
 
-    test "a frame that comes while the camera is off is not kept", %{tasks: tasks} do
+    test "a frame that comes while nothing is shown is not kept", %{tasks: tasks} do
       assert CallTasks.put_frame(tasks, jpeg("late")).frame == nil
     end
 
@@ -224,7 +251,7 @@ defmodule FermixCore.Realtime.CallTasksTest do
         |> elem(0)
 
       arrivals = Enum.with_index(sends, fn send, n -> send + rem(n, 2) * 100 end)
-      on = CallTasks.camera(tasks, true)
+      on = CallTasks.share(tasks, :camera)
 
       for {at, next} <- Enum.zip(arrivals, tl(arrivals) ++ [List.last(arrivals) + 6_100]) do
         Process.put(:now, at)
@@ -241,7 +268,7 @@ defmodule FermixCore.Realtime.CallTasksTest do
     # Kept only while fresh, not until the next hand-off: each frame arms its
     # own clear at the freshness bound, and a newer frame's supersedes it.
     test "a frame is let go by its own timer once it is no longer fresh", %{tasks: tasks} do
-      first = tasks |> CallTasks.camera(true) |> CallTasks.put_frame(jpeg("first"))
+      first = tasks |> CallTasks.share(:camera) |> CallTasks.put_frame(jpeg("first"))
       %{ref: first_ref, timer: first_timer} = first.frame
 
       assert Process.read_timer(first_timer) in (CallTasks.frame_fresh_ms() - 100)..CallTasks.frame_fresh_ms()
@@ -255,10 +282,10 @@ defmodule FermixCore.Realtime.CallTasksTest do
       assert CallTasks.frame_stale(second, second_ref).frame == nil
     end
 
-    test "Camera off and a clear stop the frame's timer", %{tasks: tasks} do
-      on = tasks |> CallTasks.camera(true) |> CallTasks.put_frame(jpeg("seen"))
+    test "a source turned off and a clear stop the frame's timer", %{tasks: tasks} do
+      on = tasks |> CallTasks.share(:camera) |> CallTasks.put_frame(jpeg("seen"))
 
-      for gone <- [CallTasks.camera(on, false), CallTasks.put_frame(on, nil)] do
+      for gone <- [CallTasks.share(on, nil), CallTasks.put_frame(on, nil)] do
         assert gone.frame == nil
         refute Process.read_timer(on.frame.timer)
       end
@@ -268,16 +295,17 @@ defmodule FermixCore.Realtime.CallTasksTest do
     test "the frame prints as its size, never its bytes", %{tasks: tasks} do
       tasks =
         tasks
-        |> CallTasks.camera(true)
-        |> CallTasks.put_frame(jpeg(<<0xFF, 0xD8, 0xFF, "picture">>))
+        |> CallTasks.share(:screen)
+        |> CallTasks.put_frame(still(:screen, <<0xFF, 0xD8, 0xFF, "picture">>))
 
       printable = CallTasks.printable(tasks)
 
-      assert %{source: :camera, bytes: 10} = printable.frame
+      assert %{source: :screen, bytes: 10} = printable.frame
       refute inspect(printable, limit: :infinity) =~ "255, 216, 255"
-      assert CallTasks.printable(CallTasks.camera(tasks, false)).frame == nil
+      assert CallTasks.printable(CallTasks.share(tasks, nil)).frame == nil
     end
   end
 
-  defp jpeg(data), do: %{mime_type: "image/jpeg", data: data}
+  defp jpeg(data), do: still(:camera, data)
+  defp still(source, data), do: %{source: source, mime_type: "image/jpeg", data: data}
 end

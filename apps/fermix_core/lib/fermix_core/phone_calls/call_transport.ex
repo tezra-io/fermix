@@ -206,7 +206,8 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   Everything one create needs, explicit: the key it authenticates with, the
   model and voice the row was admitted with, the telephone instructions, the
   texts the session knows from its start (`PhoneCalls.Prompt`'s `context`:
-  the brief, then how the call opens), the number dialed and the owner's
+  on GPT-Live the brief, then how the call opens; none on Grok, whose
+  instructions end with both), the number dialed and the owner's
   connection it is dialed through, and the call's telemetry identifiers
   (`session_id`, and `parent_session`, the turn that asked for the call), for
   a transport whose engine calls a model provider itself and reports each
@@ -226,11 +227,15 @@ defmodule FermixCore.PhoneCalls.CallTransport do
           parent_session: String.t() | nil
         }
 
-  @typedoc "The provider's own words: each `nil` when it gave none."
+  @typedoc """
+  The provider's own words: each `nil` when it gave none, and `param`, the
+  field it named, only when it named one.
+  """
   @type vendor :: %{
-          message: String.t() | nil,
-          code: String.t() | nil,
-          type: String.t() | nil
+          required(:message) => String.t() | nil,
+          required(:code) => String.t() | nil,
+          required(:type) => String.t() | nil,
+          optional(:param) => String.t()
         }
 
   @type created :: %{

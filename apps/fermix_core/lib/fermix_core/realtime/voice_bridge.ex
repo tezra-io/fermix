@@ -74,9 +74,9 @@ defmodule FermixCore.Realtime.VoiceBridge do
   `revision` fences a re-asked task against a late answer to the earlier one.
   `outside_sources` is what the call's earlier hand-offs read that someone else
   could have written; the turn starts with it. `frame` is the picture the task
-  reads, attached to its turn and never persisted; `camera_on?` with no
-  `frame` is a phone camera that is on with no current picture, which the
-  turn is told.
+  reads, attached to its turn and never persisted; `sharing` with no `frame`
+  is a camera or a screen share that is on with no current picture, which
+  the turn is told.
   """
   @type request :: %{
           call_id: String.t(),
@@ -85,18 +85,18 @@ defmodule FermixCore.Realtime.VoiceBridge do
           turn_session_id: String.t(),
           text: String.t(),
           frame: nil | frame(),
-          camera_on?: boolean(),
+          sharing: nil | source(),
           outside_sources: MapSet.t()
         }
 
+  @typedoc "What a call can show: a camera (a phone's or the Mac's), or the Mac's screen."
+  @type source :: :camera | :screen
+
   @typedoc """
   A picture a task reads with its request, never persisted: the newest fresh
-  frame of the phone's camera (M87 Phase 2), named by where it came from.
+  still of what the call shows (M87 Phase 2, M117), named by its source.
   """
-  @type frame :: %{source: :camera | :screen, mime_type: String.t(), data: binary()}
-
-  @typedoc "A frame as a session is given it, before it is named by its source."
-  @type frame_input :: %{mime_type: String.t(), data: binary()}
+  @type frame :: %{source: source(), mime_type: String.t(), data: binary()}
 
   @typedoc """
   How the running turn reports back. Each is called from the bridge's process,

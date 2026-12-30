@@ -142,8 +142,9 @@ primary's, exactly as its own socket would give it.
   robot is wired to this computer), `computer.*` (this computer's own
   record of what its server did here, `computer.journal.list`, the Stop
   beside the mark while its server controls its screen,
-  `computer.screen.stop`, and its own link to a home, `computer.join.start`,
-  `computer.join.cancel` and `computer.disconnect`),
+  `computer.screen.stop`, the command that signs a coding CLI in here,
+  `computer.sign_in_command`, and its own link to a home,
+  `computer.join.start`, `computer.join.cancel` and `computer.disconnect`),
   `job.get` and `job.cancel` of a job this computer started (its id begins
   `computer.`),
   `browser.install.start` (the browser the server's requests drive here),
@@ -164,7 +165,7 @@ primary's, exactly as its own socket would give it.
   settings section or a secret whose id is `computer` or begins `computer.`
   is this computer's and answered here; every other id is the home's, which
   after a move is the server, its own machine sections included: its
-  `sandbox`, `browser` and `harness_machine` (whether coding agents may run
+  `sandbox`, `browser` and `harness_machine` (whether coding harnesses may run
   on the server), and a sandbox value of the server's, `env:<NAME>`. One id
   names one machine, for the read and for the write, and this computer
   decides by the id before it asks the server anything. This computer
@@ -227,7 +228,7 @@ primary's, exactly as its own socket would give it.
   the engine started it is `unavailable`, `details.capability` `settings`,
   `details.sentence` `Only the owner can change a computer's own settings,
   its sandbox among them: use the Fermix app or the setup page.` (`computer` keeps its own sentence, above). After a move the
-  notetaker, the local speech-to-text and the coding agents run on the
+  notetaker, the local speech-to-text and the coding harnesses run on the
   server: `capabilities.install.start` for `meetbot` or `local_stt`,
   `coding_agents.check`, and `setup.detect` whose every target is the
   home's (`existing_primary`, the provider the home's settings chose,
@@ -526,7 +527,7 @@ it with their "update Fermix" screen, so they raise their own minimum for
   so this is where the owner reads each before anything moves. During a move
   back it says what runs on this computer again and what the move back
   costs, each only where this computer's settings have it (Telegram set up;
-  coding agents cost nothing, since this computer keeps its own approval,
+  coding harnesses cost nothing, since this computer keeps its own approval,
   M98 D5). Restore here's names the date of the backup it restores, stated
   absolutely in the owner's zone, asks the owner's word that the server is
   deleted, or stopped for good, and names Telegram's 24 hours only where this
@@ -789,7 +790,7 @@ Meet needs the notetaker signed in on a computer with a screen, so your
 server joins only Zoom meetings." where the home's settings set up its Zoom
 app, all four of its values, and otherwise "Google Meet needs a computer
 with a screen, so your server joins no meetings until Zoom is set up."),
-`coding_signin` while coding agents are
+`coding_signin` while coding harnesses are
 approved ("Installing and signing in Codex or Claude Code on your server
 takes a terminal there."), `whatsapp` while WhatsApp is on (the sentence
 `webhooks`' own starts with: "WhatsApp needs a public address to reach your
@@ -862,8 +863,8 @@ linked computer, which reads it from its server's `home.status`
 `computer_changes`; a write that changed nothing is told nothing:
 "garden-server's sandbox was set to Open from loft-linux.", "garden-server's
 command profile was set to Extended from loft-linux.", "garden-server's
-allowed environment variables were changed from loft-linux.", "Coding agents
-were allowed to run on garden-server from loft-linux." or "Coding agents were
+allowed environment variables were changed from loft-linux.", "Coding harnesses
+were allowed to run on garden-server from loft-linux." or "Coding harnesses were
 turned off on garden-server from loft-linux."; on the server itself "This
 server's sandbox …" and "… on this server …"). Its `id` stays
 the same while the occurrence stands, so an app posts when the id changes
@@ -1108,19 +1109,19 @@ daemon onto anything else.
 | `doctor.cancel` | `session_id` | The terminal session view. Cancelling a finished session is a no-op, not an error. |
 | `logs.query` | `limit`, `level`, `subsystem`, `search`, `direction`, `cursor` | A bounded page of redacted entries plus the opaque cursor for the next page in the same direction. |
 | `lifecycle.prepare` | none | `lease_id` and the relative `ttl_ms` of the single drain window. |
-| `lifecycle.prepare_restart` | none | The owner's own restart (`fermix restart`, the apps' restart to apply): the same window and answer as `lifecycle.prepare`, refused with `unavailable` {`capability`: `phone_calls`, `sentence`} while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; the sentence says how to go on, and no window opens. A call record left not ended with no worker, or call records that cannot be read, do not refuse it: those are what a restart clears, and the engine's stop hangs up any live call first. An update, a move or a disable takes `lifecycle.prepare`, which no call holds. A daemon that does not publish it runs no phone calls, so a client asks it for `lifecycle.prepare`. Minimum version `2`. |
+| `lifecycle.prepare_restart` | Empty or the Code revision and optional decision described under *Coding harnesses in Code-aware apps* | The owner's own restart (`fermix restart`, the apps' restart to apply): the same window and answer as `lifecycle.prepare`, refused with `unavailable` {`capability`: `phone_calls`, `sentence`} while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; the sentence says how to go on, and no window opens. A call record left not ended with no worker, or call records that cannot be read, do not refuse it: those are what a restart clears, and the engine's stop hangs up any live call first. An update, a move or a disable takes `lifecycle.prepare`, which no call holds. A daemon that does not publish it runs no phone calls, so a client asks it for `lifecycle.prepare`. Minimum version `2`. |
 | `lifecycle.commit` | `lease_id` | Runs the daemon's shutdown path and answers before the VM stops. |
 | `lifecycle.cancel` | `lease_id` | Releases the window with the daemon untouched. |
 | `diagnostics.build` | none | A bounded, field-allowlisted, scrubbed diagnostic object for user-selected export. |
 | `setup.state.get` | none | Everything a setup surface reads before it renders: readiness with its gating split, restart state with the daemon's own reason sentences, one row per provider and per channel, the personalization presence summary, feature switches, the profile, and the coexistence facts. Minimum version `2`. |
-| `settings.sections` | none | The ordered inventory of every section this daemon can serve, each with the pane it renders under, as `{sections, primary_missing}`. The one enumerator: a section reachable through `settings.get` and absent here fails the daemon's own contract test. On a linked desktop it is composed (see *After a move*): this computer's own sections (`sandbox`, `computer_use`, `computer_history`, `accessories`, and `computer`, which only a linked computer publishes) and the primary's others, `channels.imessage` among them where the primary publishes it but not its `harness_machine` (whether coding agents may run on the server, which only the server shows), and `primary_missing` the sentence while the primary's are missing; null everywhere else. Every engine but a linked computer publishes its own `harness_machine` (M98 D5: whether coding agents may run on this machine, its `machine.toml`), titled "This Mac" or "This computer", in the `coding` pane before `harness`, which keeps the home's preferred tool. Minimum version `2`. |
+| `settings.sections` | none | The ordered inventory of every section this daemon can serve, each with the pane it renders under, as `{sections, primary_missing}`. The one enumerator: a section reachable through `settings.get` and absent here fails the daemon's own contract test. On a linked desktop it is composed (see *After a move*): this computer's own sections (`sandbox`, `computer_use`, `computer_history`, `accessories`, and `computer`, which only a linked computer publishes) and the primary's others, `channels.imessage` among them where the primary publishes it but not its `harness_machine` (whether coding harnesses may run on the server, which only the server shows), and `primary_missing` the sentence while the primary's are missing; null everywhere else. Every engine but a linked computer publishes its own `harness_machine` (M98 D5: whether coding harnesses may run on this machine, its `machine.toml`), titled "This Mac" or "This computer", in the `coding` pane before `harness`, which keeps the home's preferred tool. Minimum version `2`. |
 | `settings.get` | `section` | One section's rows. Exactly one section per call, which is what keeps every result inside the published depth budget. On a linked computer, `computer` and `computer.<id>` are this computer's and every other section the server's (*After a move*, *One set of settings*). Minimum version `2`. |
 | `settings.apply` | `section`, `values` | Applies the changed keys of one section and answers with what landed, the restart state, a readiness summary, and the changes the operator did not type. A write of a machine section, of `computer` or of `computer.<id>` is an owner decision (*One set of settings*). Minimum version `2`. |
 | `settings.reload` | `section` (optional: the section an outside edit was refused for) | Re-reads the settings file, pushes it into the running configuration, and re-records the baseline. The one action behind `Reload settings from disk`. On a linked computer, a `section` of `computer` or `computer.<id>` reloads this computer's own; any other, or none, the server's (sent without its `section` to a server without the rule, *One set of settings*). Minimum version `2`. |
 | `secret.set` | `id`, `value` | Stores one secret and answers with its presence, never its value, and the environment variable that overrides it, if any. On a linked computer, `computer.env:<NAME>` is a sandbox value of this computer's own, every other id the server's; a sandbox value is an owner decision. Minimum version `2`. |
 | `secret.clear` | `id` | Forgets one secret: the keyring item, the reference that reads it, and the value in force. Answers with the environment variable still in use, if any. Placed as `secret.set`. Minimum version `2`. |
 | `setup.detect` | `targets` | One row per target asked for: whether this Mac already has it, and a short detail where there is one. The harness target also reports vendor installation, version and sign-in state (`auth`, and `signed_out` once a run there failed to sign in), with guidance. The `meetbot` target reports whether both halves of the meeting notetaker are installed, its detail carries the state of the notetaker's Google sign-in as a sentence, and `signed_in` carries the same state as a boolean, null while the notetaker is absent. Only the `meetbot` row carries `available`: false where Google Meet cannot run on the machine that answers (an Always On server, M97 D24), its `detail` then Google Meet's sentence there in place of the sign-in's ("Google Meet is not available on your server yet: the notetaker needs a Google sign-in on a computer with a screen.", then "Zoom meetings work on your server." where the server's Zoom app is set up, else "Zoom meetings work on your server once Zoom is set up."), and true everywhere else; `present` and `signed_in` are read as they are either way (`setup_detect_server`). `available` came after the method, so an older engine's row has none, which a client reads as true. Never a credential value. On a linked computer a request whose every target is the home's (`existing_primary`, `claude_code`, `codex_cli`, `ollama`, `harness_vendors`, `meetbot`) is the server's, any other this computer's (*After a move*). Minimum version `2`. |
-| `coding_agents.check` | `vendors` (optional: a list naming `codex` and `claude`, each at most once; both when absent) | Check again for this computer's coding agents: the owner's word that they signed in again. The sign-in marks of the agents it names (an agent whose last run here failed to sign in, `signed_out` in `setup.detect`) are cleared on this computer, and the answer is `{results}` with the one `harness_vendors` row `setup.detect` answers, read again. A client calls it only when `hello` lists it, and `setup.detect` otherwise. Refusals: a parameter it does not take, or `vendors` that is not such a list, is `invalid_params` with `field`; sign-in marks this computer cannot read are `unavailable` {`capability`: `coding_agents`, `sentence`: "Fermix could not read the coding agents' sign-in marks here, so none was cleared."}, and nothing is cleared. On a linked computer it is the server's (M97 §19, D28: the coding agents the server runs, *After a move*); this computer's own coding facts are not drawn there. Minimum version `2`. |
+| `coding_agents.check` | `vendors` (optional: a list naming `codex` and `claude`, each at most once; both when absent) | Check again for this computer's coding harnesses: the owner's word that they signed in again. The sign-in marks of the agents it names (an agent whose last run here failed to sign in, `signed_out` in `setup.detect`) are cleared on this computer, and the answer is `{results}` with the one `harness_vendors` row `setup.detect` answers, read again. A client calls it only when `hello` lists it, and `setup.detect` otherwise. Refusals: a parameter it does not take, or `vendors` that is not such a list, is `invalid_params` with `field`; sign-in marks this computer cannot read are `unavailable` {`capability`: `coding_agents`, `sentence`: "Fermix could not read the coding harnesses' sign-in marks here, so none was cleared."}, and nothing is cleared. On a linked computer it is the server's (M97 §19, D28: the coding harnesses the server runs, *After a move*); this computer's own coding facts are not drawn there. Minimum version `2`. |
 | `providers.set_primary` | `provider` | Makes one configured provider the primary and answers with the restart state and any change the operator did not type. Minimum version `2`. |
 | `providers.models.list` | `provider`, `live`, `query`, `cursor`, `limit` | One page of models, from the catalog this build ships or from the provider's own live listing, with the cursor for the next page. Minimum version `2`. |
 | `providers.probe.start` | `provider` | Starts a metered call against the provider. A job; the result carries the model and the latency. Minimum version `2`. |
@@ -1132,7 +1133,7 @@ daemon onto anything else.
 | `auth.logout` | `provider` | Forgets one provider's local session and reverts the route it fed. Nothing is revoked upstream, except for `openai_codex`: its sign-out revokes the ChatGPT session and forgets the registration, so the next sign-in asks which account and workspace to use. `mcp:<name>` forgets one MCP server's sign-in, revokes nothing upstream, and starts the server again without it; a client its sign-in registered is kept for the next one. Minimum version `2`. |
 | `plugins.list` | none | Every integration this daemon can show, installed or not, in one row shape, plus one entry per sign-in client a published plugin needs, each carrying the account region it is bound to and the regions this daemon offers for it. Every word on a row is the daemon's. Minimum version `2`. |
 | `plugins.install.start` | `name` | Fetches, verifies and activates one catalog plugin. A job. Minimum version `2`. |
-| `plugins.check.start` | `name` | Runs one plugin's own health check, live probe included. A job. Minimum version `2`. |
+| `plugins.check.start` | `name` | Runs one plugin's own health check, live probe included, and starts its connection or helper program again if that had ended. A job. Minimum version `2`. |
 | `plugins.workspaces.discover.start` | `name` | Lists the workspaces a hosted plugin's stored credential can reach. A job; what it finds is republished on the plugin's row rather than in the job result. Minimum version `2`. |
 | `plugins.workspace.select.start` | `name`, `profile`, `workspace_id`, `label` | Binds one hosted plugin to one workspace under one access profile, and answers only once the replacement client is connected and contract-checked. A job. Minimum version `2`. |
 | `plugins.enable` | `name` | Turns one installed plugin on and answers with its row. Minimum version `2`. |
@@ -1199,7 +1200,7 @@ daemon onto anything else.
 | `home.enroll.open` | `purpose` (optional: `candidate`, the default, or `computer`) | On the primary only: opens the one enrollment window, for thirty minutes and replacing an open one of the same purpose, kept across an engine restart, and answers `{code, expires_at}`. With `purpose` `computer` the code is for a computer that joins the home (`home.act`'s `add_computer`, *Adding a computer*) and for nothing else; a code of either purpose is refused, `unavailable` with its sentence, while one of the other purpose is open, which stays as it is. Its code is the one `home.act`'s `own_server` opens on the computer that sets up, which reaches this window directly; a window a desktop asks for is that desktop's move back (`home.act`'s `move_back`): the window names the desktop, and so does the candidate that enrolls through it, which is how this server knows the move goes back to it. The code (`fxenroll1.` and base64url, at most 2,048 characters) is single use and answered once: it is never logged, and `home.status` shows the window's `state` and `expires_at` and never the code. `unavailable` {`capability`: `home`} with the daemon's sentence in any other role, or while the rail cannot open a window. Rail-only: answered only to a desktop's forward, which a linked desktop's own `home.act` sends; on `daemon.sock` it is `unavailable` {`capability`: `home`, `method`} with "Always On takes this step itself: send home.act with the action the summary offers." (*After a move*). Minimum version `2`. |
 | `home.enroll.withdraw` | none | On the primary only: releases the window, the copied code a desktop opened to move back, when its owner cancels (`home.act`'s `cancel` on a move back). An open one ends now and its secret leaves the disk, a used one stays as the record of who used it. None is left as it is. Answers `{withdrawn: true}`; `unavailable` {`capability`: `home`} with the daemon's sentence in any other role, or when the window cannot be kept. Rail-only: answered only to a desktop's forward, which a linked desktop's own `home.act` sends; on `daemon.sock` it is `unavailable` {`capability`: `home`, `method`} with "Always On takes this step itself: send home.act with the action the summary offers." (*After a move*). Minimum version `2`. |
 | `home.candidates.list` | none | The candidate primaries this home holds, oldest first: `{candidates}`, each `{candidate_id, name, os, arch, version, node_id, snapshots, enrolled_at, expires_at}` and never its keys. A candidate is held for 24 hours after it enrolled, at most four at once. `snapshots` (`{s3_bucket, s3_region}`) is the bucket it was told to keep snapshots in, null when the host gave none. `unavailable` {`capability`: `home`} with the daemon's sentence when the list cannot be read. Minimum version `2`. |
-| `home.move.readiness` | `candidate_id` | On the primary only: what the owner reviews before moving this home to a held candidate, answered `{ready, items}`, each item `{id, status, sentence}` with `status` `ok`, `warn` or `block` and `ready` false while any item blocks. The items, in order: `call_in_progress` (first, and only while a voice call is in progress: it warns, naming whom the call is with, "on this computer", "from your phone", "from an accessory", or "on <name>" for a linked computer's call bridged from its app (M97 §9.2), which on a move back is the computer the home moves to, whose Move now hangs it up before it sends the move, since the move ends the call before it starts), `meeting_in_progress` (next, and only while the meeting notetaker is in a meeting: it blocks, naming the meeting by its title and platform where its record has them, "The notetaker is in Quarter planning on Zoom now, and the move would end it before its notes are written: ask Fermix to leave the meeting, or wait until it ends, then check again.", on a move and on a move back alike; `home.move.start` asks again whatever review it takes, since a meeting can start after the review), `keychain_secrets` (the secrets this computer keeps in its keychain move with the home, into the server's secret files; one the keychain will not give blocks, named as its settings row labels it ("your Anthropic key", with the section's title when the label alone does not say which; one no row shows is counted), never by its id or its value; checking reads each value, which opens the keychain and can raise its prompt, and the sentence says so), `engine_version` (a server that runs an older Fermix blocks, and so does a newer one, which could never move the home back here; on a move back to the Mac the home left, a candidate whose `os` is macOS, only a Mac older than the server blocks), `disk` (the capture needs about twice the home free here; short of it blocks, with the numbers; a home the move cannot carry, such as a link out of it, blocks, naming the path and what to do in the words `fermix home export` uses), `s3_size` (a home over one S3 upload, 5 GiB, warns where the server keeps snapshots in S3), `plugins` (on a server of another OS or architecture, the plugins the catalog has no build of for it warn, named; the server installs every other one again right after the move), `dev_plugins` (only while this computer's settings name a dev plugin folder, `[fermix_core.plugins] dev_local`, it warns: "Dev plugins stay on this Mac: north-box runs none of them."; the folder, its links and the setting stay on this computer, and a move back keeps them), `stays_here` (what the home has turned on that runs only on this computer stops after the move: iMessage on a Mac, Google Meet meetings, each named; voice calls are never named: after the move this computer's app calls the server through its engine (M97 §9.2); meetings run on the server, which joins Zoom's and cannot sign the notetaker in to Google, so with a Zoom app set up it adds "Zoom meetings carry on at north-box."; `ok` when none is on; on a move back to a Mac, what of them the server's settings turn on runs there again, named, and is `ok`), `whatsapp` (WhatsApp turned on warns: it stops after the move until the owner runs the Tailscale Funnel command the Always On screen shows for the server, which gives it an inbound address there, and points Meta at the address it prints), `slack` (Slack turned on without Socket Mode warns: it stops after the move unless switched to Socket Mode), `coding_agents` (coding agents approved on this computer warn: "Coding agents stop on this Mac after the move. They run on north-box only with your approval there."; the approval is this computer's own, in its `machine.toml`, and stays here, and the server runs them only with its own (M98 D5); `ok` when none is approved here; where it warns it adds "To run them on north-box too, allow them there in Settings, Coding agents, after the move."), `settings` (always `ok`, on a move and never on a move back: "After the move, Settings in this app change Fermix on north-box, its sandbox and coding agents included. A new server's sandbox starts Open. What north-box may use on this Mac, and this Mac's own sandbox, are under This Mac.", "this computer" and "This computer" off a Mac), `cutover_gap` (a recurring job more than an hour late is skipped; with Telegram set up, its messages sent during the move wait until it is done), `serves_nothing` (this computer serves nothing during the move) and `service` (Fermix run from a terminal, with nothing to start it again, warns: "Fermix runs from a terminal here, so it stops when the move starts. Start it again to finish."; the Mac app's engine, a process inside Fermix's own systemd unit (`fermix.service`, read from its cgroup, never from an inherited `INVOCATION_ID`) and a `fermix service` install are `ok`). A client that does not know an id shows its sentence as it is. The engine keeps the review for the start that follows it; one it cannot keep is `unavailable` {`capability`: `home`}. A candidate this home does not hold is `invalid_params` on `candidate_id`; another role is `unavailable` {`capability`: `home`}. It walks the whole home first: a client gives it at least 65 s, and a desktop forwarding it waits 60 s (*Forward deadlines*). Rail-only: answered only to a desktop's forward, which a linked desktop's own `home.act` sends; on `daemon.sock` it is `unavailable` {`capability`: `home`, `method`} with "Always On takes this step itself: send home.act with the action the summary offers." (*After a move*). On the computer that sets up, `home.act` runs the same review at Move now and at Check again. Minimum version `2`. |
+| `home.move.readiness` | `candidate_id` | On the primary only: what the owner reviews before moving this home to a held candidate, answered `{ready, items}`, each item `{id, status, sentence}` with `status` `ok`, `warn` or `block` and `ready` false while any item blocks. The items, in order: `call_in_progress` (first, and only while a voice call is in progress: it warns, naming whom the call is with, "on this computer", "from your phone", "from an accessory", or "on <name>" for a linked computer's call bridged from its app (M97 §9.2), which on a move back is the computer the home moves to, whose Move now hangs it up before it sends the move, since the move ends the call before it starts), `meeting_in_progress` (next, and only while the meeting notetaker is in a meeting: it blocks, naming the meeting by its title and platform where its record has them, "The notetaker is in Quarter planning on Zoom now, and the move would end it before its notes are written: ask Fermix to leave the meeting, or wait until it ends, then check again.", on a move and on a move back alike; `home.move.start` asks again whatever review it takes, since a meeting can start after the review), `keychain_secrets` (the secrets this computer keeps in its keychain move with the home, into the server's secret files; one the keychain will not give blocks, named as its settings row labels it ("your Anthropic key", with the section's title when the label alone does not say which; one no row shows is counted), never by its id or its value; checking reads each value, which opens the keychain and can raise its prompt, and the sentence says so), `engine_version` (a server that runs an older Fermix blocks, and so does a newer one, which could never move the home back here; on a move back to the Mac the home left, a candidate whose `os` is macOS, only a Mac older than the server blocks), `disk` (the capture needs about twice the home free here; short of it blocks, with the numbers; a home the move cannot carry, such as a link out of it, blocks, naming the path and what to do in the words `fermix home export` uses), `s3_size` (a home over one S3 upload, 5 GiB, warns where the server keeps snapshots in S3), `plugins` (on a server of another OS or architecture, the plugins the catalog has no build of for it warn, named; the server installs every other one again right after the move), `dev_plugins` (only while this computer's settings name a dev plugin folder, `[fermix_core.plugins] dev_local`, it warns: "Dev plugins stay on this Mac: north-box runs none of them."; the folder, its links and the setting stay on this computer, and a move back keeps them), `stays_here` (what the home has turned on that runs only on this computer stops after the move: iMessage on a Mac, Google Meet meetings, each named; voice calls are never named: after the move this computer's app calls the server through its engine (M97 §9.2); meetings run on the server, which joins Zoom's and cannot sign the notetaker in to Google, so with a Zoom app set up it adds "Zoom meetings carry on at north-box."; `ok` when none is on; on a move back to a Mac, what of them the server's settings turn on runs there again, named, and is `ok`), `whatsapp` (WhatsApp turned on warns: it stops after the move until the owner runs the Tailscale Funnel command the Always On screen shows for the server, which gives it an inbound address there, and points Meta at the address it prints), `slack` (Slack turned on without Socket Mode warns: it stops after the move unless switched to Socket Mode), `coding_agents` (coding harnesses approved on this computer warn: "Coding harnesses stop on this Mac after the move. They run on north-box only with your approval there."; the approval is this computer's own, in its `machine.toml`, and stays here, and the server runs them only with its own (M98 D5); `ok` when none is approved here; where it warns it adds "To run them on north-box too, allow them there in Settings, Code, after the move."), `settings` (always `ok`, on a move and never on a move back: "After the move, Settings in this app change Fermix on north-box, its sandbox and coding harnesses included. A new server's sandbox starts Open. What north-box may use on this Mac, and this Mac's own sandbox, are under This Mac.", "this computer" and "This computer" off a Mac), `cutover_gap` (a recurring job more than an hour late is skipped; with Telegram set up, its messages sent during the move wait until it is done), `serves_nothing` (this computer serves nothing during the move) and `service` (Fermix run from a terminal, with nothing to start it again, warns: "Fermix runs from a terminal here, so it stops when the move starts. Start it again to finish."; the Mac app's engine, a process inside Fermix's own systemd unit (`fermix.service`, read from its cgroup, never from an inherited `INVOCATION_ID`) and a `fermix service` install are `ok`). A client that does not know an id shows its sentence as it is. The engine keeps the review for the start that follows it; one it cannot keep is `unavailable` {`capability`: `home`}. A candidate this home does not hold is `invalid_params` on `candidate_id`; another role is `unavailable` {`capability`: `home`}. It walks the whole home first: a client gives it at least 65 s, and a desktop forwarding it waits 60 s (*Forward deadlines*). Rail-only: answered only to a desktop's forward, which a linked desktop's own `home.act` sends; on `daemon.sock` it is `unavailable` {`capability`: `home`, `method`} with "Always On takes this step itself: send home.act with the action the summary offers." (*After a move*). On the computer that sets up, `home.act` runs the same review at Move now and at Check again. Minimum version `2`. |
 | `home.move.start` | `candidate_id`, `recovery_passphrase` (12 to 1024 bytes), `keep_as_desktop?` (boolean, true unless said) | On the primary only, and only while `home.move.readiness` has no item that blocks (otherwise `unavailable` {`capability`: `home`} with the sentence of each block). A ready review of the same candidate at most 15 minutes old is taken as it was shown, so the keychain is not read again before the move's capture reads it; with none, the engine checks now. Before anything else of the move, the recovery passphrase is checked against the recovery key this primary keeps: with one set, it must be the passphrase that set it (derived under the kept key's own salt, it must give its public half), else `invalid_params` on `recovery_passphrase` with "That is not the recovery passphrase you set."; with none set, it sets one, as `home.snapshots.passphrase` does, and a start refused after that keeps it. The move carries the kept key, so the new primary's snapshots open with the passphrase the owner already has and a move never makes a second key. On a move back this runs on the server, whose key it is. It writes the move to a held candidate, hands this home to the device role, removes this home's record of a move back that ended (`device/return.json`), answers `{move_id, candidate, recovery_recipient, key_id, keep_as_desktop, sentence}`, and then restarts the engine through the daemon's one stop path; the service manager brings it back in the device role, which carries the move out. The passphrase is never stored, logged or answered. A candidate this home does not hold is `invalid_params` on `candidate_id` and a passphrase under 12 bytes `invalid_params` on `recovery_passphrase`, each with a sentence; another role, a move already under way, or a home that never started as the primary is `unavailable` {`capability`: `home`} with the daemon's sentence. It may walk the whole home first: a client gives it at least 65 s, and a desktop forwarding it waits 60 s, answering `unconfirmed` when the primary had it and its answer was lost (*After a move*). Rail-only: answered only to a desktop's forward, which a linked desktop's own `home.act` sends; on `daemon.sock` it is `unavailable` {`capability`: `home`, `method`} with "Always On takes this step itself: send home.act with the action the summary offers." (*After a move*). On the computer that sets up, `home.act`'s Move now reaches the same start in place. Minimum version `2`. |
 | `home.restart` | none | On the server only: a linked computer's Restart <server> (`home.act`'s `restart_server`, M97 D28c), taken as `fermix restart` would be there, after the restart hold (`home.status.restart_hold`). Nothing holds it: answers `{when: "now", wait_s: 0, sentence}` ("Fermix on your server restarts now, with the changes that waited for it.") and restarts right after, through the daemon's one stop path, which the service manager brings back (a systemd user unit's start budget reset first, as a move's restart is). Work in progress on a computer: answers at once `{when: "after_work", wait_s, sentence}`, the hold's own sentence, and restarts once nothing holds it, the hold's own wait runs out (the oldest work ran ten minutes), or 600 seconds pass since the request, whichever is first: work that starts while it waits holds it too, within those 600 seconds, and a hold the server cannot read while it waits still holds it; one wait at a time, so a request while one waits looks again, restarting now (`when: "now"`) once nothing holds it any more and otherwise answering the same wait, `wait_s` the hold's own, never past the request's 600 seconds. Refusals, each `unavailable` {`capability`: `home`, `sentence`}: a move under way, in the hold's sentence ("A move is under way, so Fermix on your server restarts once it is done."), and a move that starts while it waits ends the wait, since the move restarts the engine itself; Fermix run from a terminal, which nothing starts again ("Fermix on your server runs from a terminal, so nothing would start it again. Restart it there."); no waiter running ("Fermix on your server cannot be restarted from here right now. Its log says why."). A param is `invalid_params` naming it. Rail-only: answered only to a desktop's forward, which a linked computer's own `home.act` sends; on `daemon.sock` it is `unavailable` {`capability`: `home`, `method`} with "Always On takes this step itself: send home.act with the action the summary offers." (*After a move*). Part of Always On (*The Always On summary*). Minimum version `2`. |
 | `home.enroll.approve` | `sas` (text: the six digits the computer that asks shows; spaces are dropped) | On the primary only: the owner adds the computer waiting on the window (`home.act`'s `approve_computer`). Its row is written, with its system, every offer off and no backup copies, under the name it said unless another device holds it (then suffixed ` 2`, ` 3` and on), it is told where its server is, and the answer is `{device_id, name}`. Refusals: `invalid_params` on `sas` for anything but six digits ("Type the six digits the new computer shows."), and for six that are not the computer's ("Those digits are not the ones the new computer showed, so it was not added. Open a new code to try again."), which denies the computer and spends the code; `unavailable` {`capability`: `home`} with "No computer is waiting to join your Fermix." when none waits, and with the daemon's sentence in any other role. Rail-only, as `home.enroll.open` is. Part of Always On (*The Always On summary*). Minimum version `2`. |
@@ -1211,6 +1212,7 @@ daemon onto anything else.
 | `computer.disconnect` | `confirmed` (optional boolean) | This computer leaves the home it is linked to (M97): it tells the server (`mobile.devices.revoke` for its own id, over the link), which forgets it and closes its session, then deletes its key from the secret store, its link and what the server may use here, and the engine restarts; a computer that joined is its own home again, and the one a home moved from stays retired with its own copies of the server's backups. Answers `{disconnected: true, server_told, sentence}`. A server that cannot be told is `unavailable` {`capability`: `computer`, `sentence`: "Fermix could not tell your server. Disconnect anyway? Your server lists this computer until you remove it there.", `confirm`: true} and nothing changes; with `confirmed: true` the computer leaves anyway and `server_told` is false. A computer with no link is `unavailable` with "This computer is not connected to a Fermix." An owner decision. Device-class. Part of Always On (*The Always On summary*). Minimum version `2`. |
 | `computer.journal.list` | `limit` (integer 1 to 200, default 50), `before` (an invocation's id) | What Fermix on its server did on this computer (M97 §6.3), from this computer's own journal, which the server cannot edit: the app shows it as "What Fermix did on this computer". Answers `{entries, more}`, the newest first, at most `limit`, only those older than the invocation `before` when it is given; `more` is true while older ones remain. Each entry is `{id, at, finished_at, capability, capability_label, op, op_label, target, origin, status, refusal, result_bytes, duration_ms}`: `capability_label` and `op_label` the owner's words for `capability` and `op`, from the capability's own module, lower case as an offer's `label` (`commands` and `run a command`, `files` and `write a file`), each null where this computer's engine has no words for its id (an older journal row), which a client shows as the id, as it does for an engine before them, which sends neither; `at` when it came (an RFC 3339 instant), `finished_at` when it ended, null while it runs; `target` a short description of what it acted on (a path, a host or an action, never content); `origin` the kind of turn that asked (`chat`, `voice`, `scheduled`, `cue`, `worker`, `background`, or `computer` for a computer's own request); `status` `ok`, `failed`, `refused`, `timed_out`, `cancelled` or `unknown` (the engine stopped while it ran), null while it runs; `refusal` (`off`, `unavailable`, `outside_sandbox`, `not_attended`, `stopped_here`, `busy`, `stale_epoch`) only when refused, else null; `result_bytes` and `duration_ms` null while it runs. A request refused before it ran opens and ends at once. The journal keeps the newest 2,000 invocations of the last 7 days. A computer that never moved, and a server, answer no entries. Refusals: a parameter it does not take, a `limit` outside its range or a `before` that is not an id is `invalid_params` with `field`; a journal this computer cannot read is `unavailable` with `sentence` ("This computer's record of what Fermix did here could not be read. See the daemon log."). Device-class: answered on the computer that asks; a server refuses a forwarded one (`device_class_method`). Part of Always On (*The Always On summary*). Minimum version `2`. |
 | `computer.screen.stop` | none | The person at this computer stops Fermix on its server controlling its screen (M97 §7.4): the Stop beside the mark `home.status`'s `screen` draws. The server's hold ends at once: held keys and buttons are released, the helper stops, the mark goes (`screen` null, told as `home_status_changed`), and the server hears that the person at this computer stopped it and tells the model so; the server's session on this screen ends and that session is refused from then on, so the screen is used again only when the owner asks again. Answers `{stopped}`, false when the server held nothing. Switching the master switch or the screen switch off in the `computer` section ends the hold the same way. A parameter it does not take is `invalid_params` with `field`. Device-class: answered on the computer that asks. Part of Always On (*The Always On summary*). Minimum version `2`. |
+| `computer.sign_in_command` | `vendor` (`claude`) | The command that signs the coding CLI in on this computer, for the app to run in a terminal: Claude Code takes its sign-in only from its own command, and Codex signs in over the Code connection (*Sign in* in the companion protocol). Answers `{argv}`, such as `/usr/bin/env -u CLAUDE_CONFIG_DIR /Users/pat/.local/bin/claude auth login`: the program Fermix runs, with the sign-in Fermix reads, whatever the terminal's shell exports. Run it as it stands, each part quoted, and show the same where no terminal opens. Ask this computer's own engine, never take a command from another computer, and read nothing from the terminal: `coding_check` says when the agent is signed in. Where Claude Code is not here it is `unavailable` with its `sentence`. Any other `vendor`, and a parameter it does not take, is `invalid_params` with `field`. Device-class: answered on the computer that asks. Minimum version `2`. |
 | `accessories.status` | none; or `after` (a `key`) and `wait_ms` (at most 25,000) together, to wait for a change | The accessory picture this Mac draws (see *Accessories*): `key`, `state` (`off`, `needs_local_primary`, `not_running`, `on`), `sentence`, `enabled`, `kinds`, `voice`, `voice_device`, `ports`, `accessories`, `pairing` and `call`. Answered in every role and with accessories off. With `after` and `wait_ms` it is answered once its `key` is not `after`, or when `wait_ms` passed. Device-class. Minimum version `2`. |
 | `accessories.pair.start` | `path` | Opens the port the owner selected for pairing, ending whatever held it, and answers the status. A port must be listed (`invalid_params` on `path`) and not released for a firmware update. An owner decision. Device-class. Minimum version `2`. |
 | `accessories.pair.begin` | `path`, `name` (optional, 1 to 64 bytes) | Starts the pairing attempt on the selected port once it reads `unpaired`: the robot asks "Pair with this Mac?" on its screen. `name` is the name the paired robot is kept under, the kind's name when absent. Answers the status, whose `pairing` names the new `attempt`. An owner decision. Device-class. Minimum version `2`. |
@@ -1729,6 +1731,18 @@ Notes that the shapes alone do not carry:
   stays in the store it was saved to and is read back from there, and `fermix
   setup --migrate-secrets` is what moves them. `secret.set` refusing a locked
   keyring (`secret_store_failed`, reason `locked`) is unchanged.
+- **`traces` keeps every trace when the owner asks.** Section `traces`, title
+  Traces, under pane `memory` right after `memory`, publishes one toggle,
+  `trace_retention_keep_all` ("Keep every trace"), recorded as
+  `[fermix_core.trace_retention] keep_all`. Off, the default, Fermix keeps 14
+  days of traces and at most 1 GiB; on, it removes none and the store grows
+  until the owner deletes days. The footer says both, with the bounds the
+  engine holds; on an Always On server it adds that the switch also keeps the
+  text of prompts and replies, which is otherwise removed after about a day.
+  The row carries `restart: false`: every hourly retention pass reads the
+  switch, so the next one honours it. It is the home's section, not this
+  machine's, so a linked computer lists the server's and its write goes to the
+  server.
 - **The sandbox section publishes one row per environment variable name.**
   After `sandbox_env_allow` come the allowed names in allow-list order, then
   the names Fermix still stores but no longer allows, sorted. Each row's key is
@@ -1763,26 +1777,31 @@ Notes that the shapes alone do not carry:
   only under a task engine too, a choice of `chat` or `private` stored as
   `realtime.conversation`: `chat`, the value in force while the key is unset,
   runs a call's hand-offs in the chat's own conversation, and `private` keeps
-  them in one of the call's own. `realtime_camera_share` ("Share the phone's
-  camera") is present only under a task engine as well, a toggle stored as
+  them in one of the call's own. `realtime_camera_share` ("Share a camera") is
+  present only under a task engine as well, a toggle stored as
   `realtime.camera_share` and on by default: whether a call from a paired phone
-  may share its camera once the owner turns the camera on in the call (M87).
-  The Realtime engine takes no calls from the phone, so it has no such row and
-  refuses the key. The key row is the voice provider's own slot:
-  `openai_api_key` under both OpenAI engines and `xai_api_key` under Grok, which
-  takes an API key only (a SpaceXAI sign-in does not authorize voice). Applying a
-  model of another engine therefore moves the engine and its provider with it,
-  adds or removes the reasoning effort, moves a voice the new engine does not
-  ship to that engine's default, drops a chosen `realtime_conversation` and the
-  camera switch on the way to Realtime, puts the camera switch back, on, on the
-  way from Realtime to a task engine (a move between Live and Grok keeps it as it
-  was), and on the way to Grok turns off screen sharing during calls, which Grok
-  does not support. The result names every key the daemon derived in
-  `applied` — including `realtime_engine`, which is a derived key rather than a
-  row — with a sentence for each in `side_effects` (screen sharing has a
-  sentence and no row); reload the section when one of those keys appears,
-  because its row list has changed. `overview.get` reports the same selection as
-  `realtime.engine`, null while voice is disabled.
+  or the Mac may share a camera once the owner turns the camera on in the call
+  (M87, M117). `realtime_screen_share` ("Share your screen") is present
+  under every engine, a toggle stored as `realtime.screen_share` and on by
+  default: under a task engine whether a call from the Mac may share the
+  owner's screen once they share it in the call, and under the Realtime engine
+  whether the voice may watch the screen when asked (M9.5, M117); its footer
+  says which. The Realtime engine shows no camera, so it has no camera row and
+  refuses that key. The key row is the voice provider's own
+  slot: `openai_api_key` under both OpenAI engines and `xai_api_key` under
+  Grok, which takes an API key only (a SpaceXAI sign-in does not authorize
+  voice). Applying a model of another engine therefore moves the engine and its
+  provider with it, adds or removes the reasoning effort, moves a voice the new
+  engine does not ship to that engine's default, drops a chosen
+  `realtime_conversation` and the camera switch on the way to Realtime, and
+  puts the camera switch back, on, on the way from Realtime to a task engine (a
+  move between Live and Grok keeps it as it was). No move changes the screen
+  switch. The result names every key the daemon derived in `applied` —
+  including `realtime_engine`, which is a derived key rather than a row — with
+  a sentence for each in `side_effects`; reload the section when one of those
+  keys appears, because its row list has changed.
+  `overview.get` reports the same selection as `realtime.engine`, null while
+  voice is disabled.
 - **Secrets travel inbound only, in `secret.set`, one per call.** Every other
   method reports presence as a boolean. "Present" means a reference or a value
   sits at that key's own path, never "the keyring holds an item": a key stored
@@ -1882,6 +1901,16 @@ Notes that the shapes alone do not carry:
   expected to have words for it. `primary_verb` is `null` where the next step is
   not a button this surface owns, and a client then uses its own word for
   whatever control it drew.
+- **A plugin that can start also answers for what the daemon started.** For a
+  `remote_mcp` plugin that is its connection, for a `local_stdio` one its
+  helper program: `connecting`, `ready`, or what ended it. The sentence of a
+  helper that exited ends with the last line it wrote. `plugins.check.start` on
+  either kind looks again: one that ended or is not running is started anew, one
+  that is starting is waited for, and the job completes once it is ready or
+  fails with how it ended this time. Two ends are not tried again: a refused
+  key, and for its first minute a service that asked for fewer requests. The
+  `sentence` of a check that failed with an end is the row's `status_sentence`,
+  word for word, so a client showing both can show it once.
 - **After a move from another system the new primary installs the plugins
   again.** A plugin it could not install again is `reinstall_failed`, enabled
   or not, and leads with `install`; one the catalog has no build of for that
@@ -1911,8 +1940,10 @@ Notes that the shapes alone do not carry:
   drawn as a text field is how an operator turns a tool on by typing `TRUE` and
   finds it still off.
 - **`credential_present` is published rather than inferred.** A plugin that
-  authenticates with a typed token never has an `account_label`, so reading
-  presence off that field would hide the token that is actually stored.
+  authenticates with a typed token never has an `account_label`, and a sign-in
+  has one only where its provider gives an email address, so reading presence
+  off that field would hide the credential that is actually stored. It is true
+  for a stored sign-in that has to be renewed too: there is one to forget.
 - **A discovery is republished on the row, not in the job.** A job result is
   flat scalars only, so `plugins.workspaces.discover.start` records what it
   found and `plugins.list` carries it in `workspaces`. It is boot-bound: a
@@ -2239,10 +2270,13 @@ Notes that the shapes alone do not carry:
   later one is refused with the daemon's sentence and runs nothing.
 - **A sign-in client appears only where a plugin needs one.** `oauth_clients` is
   derived from the providers the published rows name, so a client row for a
-  family this Mac has no plugin for is never drawn. `client_id` is the public
+  family this Mac has no plugin for is never drawn. `label` is the provider's
+  name, "GitHub" for `github`. `client_id` is the public
   identifier, or null when unset. `secret_present` reports the stored secret
-  independently of `configured`, which requires both identifier and secret.
-  These two fields are optional for older protocol-2 engines. The secret value
+  independently of `configured`, which requires both identifier and secret; a
+  secret the settings name and this computer's secret store did not give back
+  is not present.
+  These three fields are optional for older protocol-2 engines. The secret value
   is never returned. A null `redirect_port` means the daemon's own default is in
   force, not that no port is used.
 - **The region is chosen before connecting, because it selects the token
@@ -2294,11 +2328,11 @@ Notes that the shapes alone do not carry:
 - A **prepared daemon auto-resumes.** The drain lease is finite: if the app
   crashes or the machine reboots between prepare and commit, the lease expires
   and the daemon keeps serving.
-- **`lifecycle.prepare` quiesces nothing.** It takes the single-flight window
-  and nothing else: in-flight agent turns and tool runs continue, and new work
-  is still accepted. `busy` means another lease is open, never "this daemon has
-  work in flight". A client that must not interrupt work has to establish that
-  itself before committing.
+- **`lifecycle.prepare` guards coding launches.** A lease blocks new local
+  launches by both Code and chat or scheduled jobs until cancellation,
+  expiry or shutdown. Active local writers or another hold return `busy`.
+  The updater waits for the safe point and prepares again. Ordinary
+  non-coding turns can continue during the window.
 - **`ttl_ms` is relative, deliberately.** The expiry timer runs on monotonic
   time, which is frozen across sleep and never stepped by NTP, so a wall-clock
   deadline would disagree with it. Clients start their own timer on receipt.
@@ -2980,3 +3014,102 @@ own client tests against the same golden frames the daemon is tested against.
 
 Re-vendor whenever `protocol_version` changes, a method or error code is added,
 or a bound moves. The daemon ships first; see *Rollout / rollback order*.
+
+## Coding harnesses in Code-aware apps
+
+On management 2 a client that negotiated Code can include `coding_v: 1` in
+`settings.get` and `settings.apply` for `harness` and `harness_machine`.
+This `coding_v`, here and in every management method, is this protocol's own
+number: the Code connection counts its revisions apart.
+The original keys still name chat delegation and the preferred agent.
+Omit the revision to keep the released controls. No setting here is about a
+project's recaps: each project has a switch of its own in Code
+(`priv/companion/PROTOCOL.md`, "Recaps").
+
+For a local coding operation the existing `restart_hold` object uses
+`computer_work` and a positive `wait_s` until the last writer settles.
+This is an interval before checking again. It never expires a coding turn.
+Independent terminals and work on other computers do not hold this engine.
+
+For a manual restart, `lifecycle.prepare_restart` with `coding_v: 1`
+returns a lease when safe. With local writers, `confirmation_required`
+includes `count` and `waiting` for the full set, the first 50 `runs`, an
+opaque `revision` and the available `choices`. Runs identify a source and
+state, plus the agent and task and turn handles when known. Display the
+impact and explain that a stopped command can leave partial edits.
+Dismissal cancels. Prefer `defer` where a service manager can restart
+the engine. Send one offered `choice` and the same `revision` on the
+same method. A changed set returns `busy` and needs a new decision.
+
+- `deferred` holds new launches until the last writer settles. Answers
+  and Stop keep working. A new preview shows the deferral. `cancel`
+  with its revision releases the hold. A new phone call at the safe
+  point aborts a deferred restart.
+- `now` returns an ordinary short lease. Only `lifecycle.commit` after a
+  final check interrupts work. Cancel or expiry lets launches resume.
+- Older callers with empty params receive `busy` while there are writers.
+
+See `fixtures/coding_restart.jsonl` for the exchange.
+
+On an explicit Check again, `coding_agents.check` accepts `coding_v: 1`
+with the selected `executor_id` and requested vendors. A stale target is
+unavailable. The extra `coding` result contains, for each checked CLI, a
+workspace or masked account label where known (never an account id: Code
+follows whatever account the CLI is signed in to), installed CLI version,
+billing type, supported recovery method (null where none applies, as for a
+CLI Fermix could not verify or a worker that is unavailable), evidence
+timestamp and the execution computer's measured memory and limit. A failed memory read
+yields `code_capacity_unavailable`. Fermix sets no version limit on an
+installed CLI and no longer sends `unsupported_cli`. A login file is only evidence of a
+saved profile. Only successful native checks clear corresponding sign-out
+marks. Installation remains a prerequisite on the named computer. No
+installer URL, command, bearer token or login challenge is accepted here.
+
+On a linked computer, a local app may also select the `computer` section
+with `coding_v = 1`. The `computer_coding` toggle starts off and applies
+live on macOS and Linux. The home cannot write it over a link. The
+computer-wide master switch remains authoritative. Moves never preselect
+this permission. An engine from before Code refuses a machine file this writer
+saved, and going back to one is not supported.
+
+### The switch for the requests of a terminal
+
+`harness_machine` has a second row, after the approval, with `coding_v` and
+without it: the toggle `claude_terminal_requests`. On, what Claude Code asks the
+owner's approval for in their own terminal on that computer comes to the apps as a
+card too (`priv/companion/PROTOCOL.md`, "Requests that wait in a terminal"). It
+installs a plugin into that computer's Claude Code. An engine built as a release (a
+released one, or the one a development app packages) turns it on by itself where
+Claude Code is on that computer; one run from source with `mix`, or on a linked
+computer, does not. It stays off where the owner turned it off, needs no
+restart, and is about Claude Code alone.
+
+- **`footer` is how it stands, so always show it.** With nothing to report it says
+  what the switch does. Otherwise it says why the switch went off by itself, why
+  it could not come on by itself, what it waits for (with `value` true), why it
+  does not work, why the last change failed, or that a change is going on.
+  `value` is where the switch stands, or where a change that still runs takes it.
+  While the engine takes its first look after a start, `value` is what is stored
+  and the `footer` says what the switch does. Where the switch does not answer,
+  `value` is false and the `footer` says that Fermix could not check, so take that
+  `value` for not known.
+- **Read the section again each time its pane is shown.** An answer never waits
+  for Claude Code. It says what the engine holds, and lets the engine look at
+  Claude Code, at most once in ten seconds. The next answer has what that look
+  found, such as a plugin the owner removed in Claude Code.
+- **A change can outlast its save.** Claude Code installs the plugin with its own
+  command, which can take minutes, and the save waits seven seconds for it, inside
+  the ten an app waits. A change that is not done by then answers as `applied`, and
+  `side_effects` says that it goes on, as the row's `footer` does until it is
+  over: read the section again a little later. One that failed by then is
+  `invalid_params` on the row's key with the reason as its sentence, and one that
+  fails later says so in the `footer`. A second change meanwhile is refused the
+  same way. Where the settings file was changed outside Fermix, or cannot be read,
+  a save is refused as every other is: `external_change` or `config_unreadable`.
+- **One row a save.** A save that names both rows is `invalid_params` on the
+  section and changes neither.
+- **It is changed on the computer it is about.** A linked computer's app is
+  answered the home's row with `read_only: true`, and its `footer` says where to
+  change it. A save of it is `invalid_params` on the row's key. A linked computer
+  has no such row for its own Claude Code, in `computer` or anywhere else: what a
+  terminal there asks does not reach the home's apps yet.

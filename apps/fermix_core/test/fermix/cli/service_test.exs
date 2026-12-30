@@ -310,6 +310,9 @@ defmodule Fermix.CLI.ServiceTest do
           "FERMIX_OPIK_ENABLED" => "1",
           "FERMIX_OPIK_BASE_URL" => "http://localhost:5173/api",
           "FERMIX_OPIK_PROJECT" => "fermix",
+          "FERMIX_ARIZE_PHOENIX_ENABLED" => "1",
+          "FERMIX_ARIZE_PHOENIX_BASE_URL" => "http://localhost:6006",
+          "FERMIX_ARIZE_PHOENIX_PROJECT" => "fermix-phoenix",
           "FERMIX_TRACE_CONTENT" => "1"
         })
 
@@ -319,6 +322,9 @@ defmodule Fermix.CLI.ServiceTest do
       assert spec.service_env["FERMIX_OPIK_ENABLED"] == "1"
       assert spec.service_env["FERMIX_OPIK_BASE_URL"] == "http://localhost:5173/api"
       assert spec.service_env["FERMIX_OPIK_PROJECT"] == "fermix"
+      assert spec.service_env["FERMIX_ARIZE_PHOENIX_ENABLED"] == "1"
+      assert spec.service_env["FERMIX_ARIZE_PHOENIX_BASE_URL"] == "http://localhost:6006"
+      assert spec.service_env["FERMIX_ARIZE_PHOENIX_PROJECT"] == "fermix-phoenix"
       assert spec.service_env["FERMIX_TRACE_CONTENT"] == "1"
     end
 

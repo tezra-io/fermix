@@ -10,6 +10,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   alias FermixWebWeb.SetupLive.CuesPane
   alias FermixWebWeb.SetupLive.Phone
   alias FermixWebWeb.SetupLive.PhoneCalls
+  alias FermixWebWeb.SetupLive.TerminalRequests
 
   @local_process_consent "Runs a local process with direct access to the folders you configure."
 
@@ -32,6 +33,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   attr :phone, :map, required: true
   attr :accessories, :map, default: nil
   attr :phone_calls, :map, default: nil
+  attr :terminal_requests, :map, default: nil
   attr :xai_auth, :map, required: true
   attr :xai_auth_running?, :boolean, required: true
   attr :xai_auth_url, :string, default: nil
@@ -164,6 +166,7 @@ defmodule FermixWebWeb.SetupLive.Components do
               phone={@phone}
               accessories={@accessories}
               phone_calls={@phone_calls}
+              terminal_requests={@terminal_requests}
               xai_auth={@xai_auth}
               xai_auth_running?={@xai_auth_running?}
               xai_auth_url={@xai_auth_url}
@@ -326,6 +329,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   attr :phone, :map, required: true
   attr :accessories, :map, default: nil
   attr :phone_calls, :map, default: nil
+  attr :terminal_requests, :map, default: nil
   attr :xai_auth, :map, required: true
   attr :xai_auth_running?, :boolean, required: true
   attr :xai_auth_url, :string, default: nil
@@ -1540,16 +1544,11 @@ defmodule FermixWebWeb.SetupLive.Components do
 
   defp realtime_limit_fields(assigns) do
     ~H"""
-    <div class="grid items-start gap-4 lg:grid-cols-3">
+    <div class="grid items-start gap-4 lg:grid-cols-2">
       <.number_field
         label="Max session minutes"
         name="realtime_form[max_session_minutes]"
         value={@form.max_session_minutes}
-      />
-      <.number_field
-        label="Max cost cents"
-        name="realtime_form[max_cost_cents]"
-        value={@form.max_cost_cents}
       />
       <label class="form-control w-full">
         <span class="label pb-1 text-sm font-medium">Save transcripts</span>
@@ -2209,11 +2208,60 @@ defmodule FermixWebWeb.SetupLive.Components do
           </div>
         </div>
 
+        <.dictation_fields form={@transcription_form} />
+
         <.form_actions active_tab={@active_tab} tabs={@tabs} save_label="Save transcription" />
       </form>
     </div>
     """
   end
+
+  attr :form, :map, required: true
+
+  # Dictation follows voice notes until a provider of its own is chosen. Its key
+  # is asked for only then: voice notes' own is above.
+  defp dictation_fields(assigns) do
+    ~H"""
+    <div class="max-w-xl space-y-4">
+      <label class="form-control w-full">
+        <span class="label pb-1 text-sm font-medium">Dictate with</span>
+        <select
+          name="transcription_form[dictation_backend]"
+          class="select select-bordered w-full bg-base-100"
+        >
+          <option
+            :for={{value, label} <- @form.dictation_options}
+            value={value}
+            selected={value == @form.dictation_backend}
+          >
+            {label}
+          </option>
+        </select>
+        <span
+          :if={@form.dictation_backend == "" and @form.backend == :local}
+          class="label pt-1 text-xs text-base-content/60"
+        >
+          On-device transcription cannot dictate live. Choose another.
+        </span>
+      </label>
+      <.secret_input
+        :if={@form.dictation_backend not in ["", Atom.to_string(@form.backend)]}
+        label={dictation_key_label(@form)}
+        name="transcription_form[dictation_api_key]"
+        set={dictation_key_set?(@form)}
+      />
+    </div>
+    """
+  end
+
+  defp dictation_key_label(form) do
+    {_value, provider} = List.keyfind(form.dictation_options, form.dictation_backend, 0)
+    "#{provider} API key"
+  end
+
+  defp dictation_key_set?(%{dictation_backend: "openai"} = form), do: form.openai_api_key_set
+  defp dictation_key_set?(%{dictation_backend: "xai"} = form), do: form.xai_api_key_set
+  defp dictation_key_set?(%{dictation_backend: "deepgram"} = form), do: form.deepgram_api_key_set
 
   attr :open?, :boolean, required: true
   attr :meetings_form, :map, required: true
@@ -2630,13 +2678,21 @@ defmodule FermixWebWeb.SetupLive.Components do
     ~H"""
     <div>
       <.pane_header
-        title="Coding agents"
+        title="Coding harnesses"
         subtitle="Hand off repository work (reviewing PRs, fixing bugs, building features) to the Codex or Claude Code CLI on this machine."
       />
-      <form phx-submit="save_coding" class="mt-6 space-y-5">
+      <form id="coding-form" phx-submit="save_coding" class="mt-6 space-y-5">
         <.harness_card harness_setup={@harness_setup} />
-        <.form_actions active_tab={@active_tab} tabs={@tabs} save_label="Save coding agents" />
       </form>
+
+      <TerminalRequests.card :if={@terminal_requests} terminal_requests={@terminal_requests} />
+
+      <.form_actions
+        active_tab={@active_tab}
+        tabs={@tabs}
+        save_label="Save coding harnesses"
+        form="coding-form"
+      />
     </div>
     """
   end
@@ -2668,7 +2724,7 @@ defmodule FermixWebWeb.SetupLive.Components do
               class="toggle toggle-sm toggle-primary"
             />
             <span class="label-text text-sm font-medium">
-              Allow coding agents to run on this machine
+              Allow coding harnesses to run on this machine
             </span>
           </label>
           <span class="label pt-0 text-xs text-base-content/60">
@@ -2702,14 +2758,19 @@ defmodule FermixWebWeb.SetupLive.Components do
 
       <div :if={not @any_detected?} class="form-control opacity-60" data-harness-none>
         <label class="label justify-start gap-3">
-          <input type="checkbox" disabled class="toggle toggle-sm" />
+          <input
+            type="checkbox"
+            disabled
+            checked={@harness_setup.approved}
+            class="toggle toggle-sm"
+          />
           <span class="label-text text-sm font-medium">
-            Allow coding agents to run on this machine
+            Allow coding harnesses to run on this machine
           </span>
         </label>
         <span class="label pt-0 text-xs text-base-content/60">
           No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix to
-          enable coding agents.
+          enable coding harnesses.
         </span>
       </div>
 
@@ -2726,7 +2787,9 @@ defmodule FermixWebWeb.SetupLive.Components do
   end
 
   defp harness_consent_status(true), do: "On. Coding runs use your Codex / Claude Code logins."
-  defp harness_consent_status(_false), do: "Off. Approve before the first coding run."
+
+  defp harness_consent_status(_false),
+    do: "Off. Fermix starts no coding run from your chats or jobs."
 
   defp harness_vendor_label("codex"), do: "Codex"
   defp harness_vendor_label("claude"), do: "Claude Code"
@@ -3600,9 +3663,18 @@ defmodule FermixWebWeb.SetupLive.Components do
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
           <h3 class="truncate text-sm font-semibold">{@label || @plugin.display_name}</h3>
-          <.status_pill :if={@plugin.status != :not_configured} status={@plugin.status} />
+          <.status_pill
+            :if={@plugin.status != :not_configured}
+            status={if @plugin.live, do: @plugin.live.status, else: @plugin.status}
+          />
         </div>
         <p :if={@plugin.account} class="truncate text-xs text-base-content/55">{@plugin.account}</p>
+        <p
+          :if={@plugin.live && @plugin.live.status not in [:ready, :connecting]}
+          class="text-xs text-error"
+        >
+          {@plugin.live.sentence}
+        </p>
         <p :if={@plugin.client_rejection} class="text-xs text-error">{@plugin.client_rejection}</p>
         <p :if={@plugin.yanked_version} class="text-xs text-error">
           Version {@plugin.yanked_version} was yanked; run `fermix plugins upgrade {@plugin.name}`.
@@ -3715,10 +3787,7 @@ defmodule FermixWebWeb.SetupLive.Components do
           <.icon name="hero-check-circle" class="size-3.5" /> Check
         </button>
         <button
-          :if={
-            !@oauth_unset? && @plugin.enabled? &&
-              (@plugin.account || (@plugin.auth_type == :api_key && @plugin.status == :ready))
-          }
+          :if={!@oauth_unset? && @plugin.enabled? && @plugin.credential_present?}
           type="button"
           class="btn btn-ghost btn-xs"
           phx-click="plugin_disconnect"

@@ -114,10 +114,11 @@ defmodule FermixCore.Setup.ConfigStoreMcpWriteTest do
   @recording [mcp_supervisor: RecordingReloader]
   @files %{"command" => "/opt/homebrew/bin/npx", "args" => ["-y", "server-filesystem"]}
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = SafeRm.make_tmp_dir!("config-store-mcp-write")
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = Application.get_all_env(:fermix_core)
 
     SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
@@ -126,7 +127,6 @@ defmodule FermixCore.Setup.ConfigStoreMcpWriteTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      restore_core_env(previous_env)
       SecretWriterStub.reset()
       restore_home(previous_home)
       SafeRm.rm_rf!(home)
@@ -552,15 +552,6 @@ defmodule FermixCore.Setup.ConfigStoreMcpWriteTest do
     # sleep: polls a registry the code under test fills asynchronously
     Process.sleep(20)
     await(condition, deadline)
-  end
-
-  defp restore_core_env(previous) do
-    for {key, _value} <- Application.get_all_env(:fermix_core),
-        not Keyword.has_key?(previous, key) do
-      Application.delete_env(:fermix_core, key)
-    end
-
-    Enum.each(previous, fn {key, value} -> Application.put_env(:fermix_core, key, value) end)
   end
 
   defp restore_home(nil), do: System.delete_env("FERMIX_HOME")

@@ -94,6 +94,7 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"fermix {VERSION}", result.stdout)
         self.assertIn("would perform this transaction:", result.stdout)
+        self.assertIn("coding worker 0.9.0 verified", result.stdout)
         self.assertIn("disclaim: ok", result.stdout)
 
     def test_rejects_macos_artifact_without_packaged_disclaim(self):
@@ -1637,6 +1638,12 @@ class VerifyStandaloneTest(unittest.TestCase):
         helper_setup = 'mkdir -p "$payload/lib"\n'
         helper_setup += self._helper_setup(self.helpers["iroh"], iroh_helper, iroh_notices, version)
         helper_setup += self._helper_setup(self.helpers["sip"], sip_helper, sip_notices, version)
+        helper_setup += (
+            f'mkdir -p "$payload/lib/fermix_core-{version}/ebin" "$payload/releases/{version}" "$payload/erts-16/bin"\n'
+            f'touch "$payload/releases/{version}/coding.boot"\n'
+            "printf '#!/bin/sh\\necho fermix-coding-ok\\n' > \"$payload/erts-16/bin/erlexec\"\n"
+            'chmod +x "$payload/erts-16/bin/erlexec"\n'
+        )
         helper_setup += self._landlock_shim_setup(landlock_shim, version)
         marker_line = "" if marker is None else f"touch '{marker}'\n"
         self.empty_payload.mkdir(exist_ok=True)

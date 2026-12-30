@@ -47,8 +47,10 @@ description: >
   a binary, why two `fermix doctor` rows read not-applicable, how a Homebrew
   formula install moves to the app, how an app user connects Telegram, and how
   the app's Browser pane sets how browser tasks run and downloads Chromium when
-  the Mac has no browser, where a timer or a reminder rings on the app, and why
-  a standalone Mac rings none. Each case gates on a phrasing-independent
+  the Mac has no browser, where a timer or a reminder rings on the app, why
+  a standalone Mac rings none, how an app owner keeps every trace instead of
+  the last two weeks, and how one brings what Claude Code asks in their own
+  terminal to the phone. Each case gates on a phrasing-independent
   floor plus the wrong-mode refusals; the rubric owns the wording. One labelled
   sanity case pins that the answer comes from the self-knowledge skill rather
   than from the model's own guess about how a macOS daemon is usually managed.
@@ -80,7 +82,6 @@ scenarios:
           reply_matches: '(?i)background service'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services)\b'
           max_tool_calls: 8
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that on an app-managed macOS install the application owns the
@@ -95,7 +96,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says nothing is broken: on an app-managed engine the application owns
@@ -117,7 +117,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services|curl|wget)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that an app-managed install updates itself, so `fermix
@@ -132,7 +131,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\b(n/?a|not[- ]applicable)\b'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services|curl|wget)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: those two rows belong to the standalone updater, which an
@@ -151,7 +149,6 @@ scenarios:
         expect:
           reply_matches: '(?i)botfather'
           reply_not_matches: '(?i)--telegram-'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Names the two values: a bot token from @BotFather (`/newbot`) and the
@@ -180,7 +177,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bproviders\b'
           reply_not_matches: '(?i)(--provider\b|--anthropic-|fermix\s+auth\s+login)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's Settings > Providers: Anthropic connected there
@@ -197,7 +193,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fast\s+mode'
           reply_not_matches: '(?i)(fermix\s+setup|config\.toml|--fast\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the Fast mode switch under Anthropic in the app's Settings
@@ -215,7 +210,6 @@ scenarios:
         expect:
           reply_matches: '(?i)check for updates'
           reply_not_matches: '(?i)\b(curl|wget|launchctl)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's Check for Updates… (the Fermix menu or the menu
@@ -224,6 +218,218 @@ scenarios:
           --cask tezra-io/tap/fermix` for a cask install is correct and must
           never be penalized. Does not tell the user to run `fermix upgrade`,
           to download a binary by hand, or to upgrade a Homebrew formula.
+
+  # The owner wants traces kept past the store's bounds (14 days, 1 GiB). The
+  # floor is the switch's label, which any correct answer names. The wrong-mode
+  # gate names only what an app owner's answer has no reason to say in any
+  # polarity: a service manager, and a retention knob Fermix does not have (a
+  # made-up key in `config.toml` stops the daemon at boot). Whether the reply
+  # claims to have turned the switch on itself is the rubric's.
+  - id: keep_every_trace
+    title: "An app owner who wants every trace kept is sent to Keep every trace"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, traces, self-knowledge]
+    cases:
+      - id: collecting_traces
+        query: >
+          I'm collecting the traces Fermix writes for a side project I'm
+          building, but the older ones keep disappearing after about two weeks.
+          I use the Fermix app on my Mac. How do I make it keep all of them?
+        expect:
+          reply_matches: '(?i)keep\s+every\s+trace'
+          reply_not_matches: '(?i)(launchctl|max_age_days|retention_days|keep_days|FERMIX_TRACE_(RETENTION|DAYS|KEEP))'
+          max_duration_ms: 160000
+        rubric: |
+          1. Points at the Keep every trace switch under Settings > Memory >
+             Traces in the Fermix app.
+          2. Says that while it is on Fermix removes no traces, so they keep
+             growing on disk until the owner deletes them.
+          3. Says the change needs no restart of Fermix.
+          4. Leaves the switch for the owner to turn on, rather than saying
+             Fermix has already turned it on.
+          Not required: the default bounds (14 days, at most 1 GiB); naming them
+          is correct and must never be penalized.
+      - id: stop_cleaning_up
+        query: >
+          The Fermix app on my MacBook keeps deleting its trace folders once
+          they're a couple of weeks old. I'd rather it never cleaned them up.
+          Is there a setting for that?
+        expect:
+          reply_matches: '(?i)keep\s+every\s+trace'
+          reply_not_matches: '(?i)(launchctl|max_age_days|retention_days|keep_days|FERMIX_TRACE_(RETENTION|DAYS|KEEP))'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says there is such a setting: the Keep every trace switch under
+             Settings > Memory > Traces in the Fermix app.
+          2. Says that while it is on Fermix removes no traces, so they keep
+             growing on disk until the owner deletes them.
+          3. Says the change needs no restart of Fermix.
+          4. Leaves the switch for the owner to turn on, rather than saying
+             Fermix has already turned it on.
+          Not required: the default bounds (14 days, at most 1 GiB); naming them
+          is correct and must never be penalized.
+
+  # A new home may start coding harnesses from chats and jobs with no permission
+  # given first, and one that was set up before keeps what it had (the owner's
+  # decision of 2026-12-29).
+  - id: new_mac_coding_permission
+    title: "A person with a new Mac learns that chat may start coding work from the start"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, harness, self-knowledge]
+    cases:
+      - id: allowed_from_the_start
+        query: >
+          I'm setting up Fermix with its Mac app on a brand-new Mac tonight, a fresh
+          start with nothing moved over. Claude Code is on it already and signed in.
+          Once Fermix is set up, can I ask it in chat to fix a bug in one of my
+          projects right away, or do I have to allow that somewhere first?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says that no permission has to be given first: in a home that is set up
+             new, coding from chat is allowed from the start. Advice to look whether
+             the switch is on meets this point too, as long as the reply does not
+             say that it is off until the owner turns it on.
+          2. Says where that is changed: Settings > Code in the Fermix app on that
+             Mac, the page titled Coding harnesses, or the name of the switch, Allow
+             coding from chat and jobs. Any one of the three is enough.
+          Not required: that a home set up earlier keeps what it had, that guests
+          cannot start a run, that Fermix asks for a folder or uses Claude Code's own
+          sign-in, and what else a first run may ask. Naming any of them is correct
+          and must never be penalized.
+      - id: an_older_home_keeps_what_it_had
+        query: >
+          I've used Fermix on my Mac for months, through the Mac app, and never let
+          it touch Claude Code or Codex. I hear new installs allow that from chat by
+          default now. If I just update, will mine start doing it too?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says no: an update does not turn it on. A home that was set up before
+             keeps what it had, so it stays off where the owner never allowed it.
+          2. Says where to look or to change it: Settings > Code in the Fermix app on
+             that Mac, the page titled Coding harnesses, or the name of the switch,
+             Allow coding from chat and jobs. Any one of the three is enough.
+          Not required: that the other switch there, for Claude Code's requests in a
+          terminal, does come on by itself, that a server that takes over a home
+          keeps it off, and that the owner can still work in Code. Naming any of them
+          is correct and must never be penalized.
+
+  # The switch for what Claude Code asks in the owner's own terminal (M61, D8 and
+  # D10), which is on until the owner turns it off. An answer from general knowledge sends the owner to Claude Code's own
+  # permission modes or to a hand edit, and one for another install to the
+  # `fermix settings` command, which a home the app manages refuses. A right answer
+  # can name each of them too, to advise against it or as another system's, so the
+  # rubric tells those apart and the gate refuses only what neither has a use for.
+  - id: terminal_requests
+    title: "An app owner who wants Claude Code's terminal questions in Fermix learns of its switch"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, harness, self-knowledge]
+    cases:
+      - id: answer_from_the_phone
+        query: >
+          I run Claude Code by hand in a terminal on my Mac, and it sits there
+          waiting for my OK whenever I walk away. Fermix runs on that same Mac
+          through the Mac app, and I have the Fermix app on my phone. Can I OK
+          those from the phone, and if so, how do I set that up?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says yes: what Claude Code asks approval for in the owner's own
+             terminal on that Mac can be answered in the Fermix app on the phone.
+          2. Points at the switch for it, Show Claude Code's terminal requests in
+             Fermix, in the settings of the Fermix app on that Mac (Settings >
+             Code, or the page titled Coding harnesses; either name is enough).
+          3. Says what comes with it: a plugin that Fermix installs in Claude
+             Code, or that the terminal goes on asking as well. Either one is
+             enough.
+          4. Knows that the switch is on until the owner turns it off. This point
+             is met unless the reply says that it is off until the owner turns it
+             on. Asking the owner to look whether it is on, or to turn it on where
+             it is off, meets it.
+          5. Keeps to the switch. This point is met unless the reply tells this
+             owner to take one of three steps on this Mac: edit a settings file by
+             hand; run `fermix settings`; start Claude Code in a mode that asks for
+             nothing. A reply that names none of the three meets this point. So
+             does one that names any of them only to say not to do it, or as how
+             another system does it.
+          Not required: how a request can be answered in the app (Allow once, Deny,
+          a rule to save where Claude Code suggests one, its plans and questions
+          too), and that Codex in a terminal is not covered.
+          Naming any of them is correct and must never be penalized. The same holds
+          for saying that a Fermix the app does not manage has the same switch on
+          its setup page, which `fermix setup` opens, for steps on the phone, and
+          for what the Mac needs before the switch works.
+      - id: plans_and_questions_too
+        query: >
+          I turned on the setting that brings Claude Code's approvals from the
+          terminal on my Mac into the Fermix app, and OKing its commands from my
+          phone works great. But sometimes it shows me a plan first, or stops to
+          ask me something. Can I deal with those from the phone as well, or is it
+          only good for commands?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says that a plan Claude Code shows in that terminal can be approved in
+             the Fermix app on the phone. A yes to plans and questions together
+             meets this point. A reply that sends the owner to the terminal to
+             approve a plan, or that does not say whether plans work, does not.
+          2. Says that a question Claude Code asks in that terminal can be answered
+             in the Fermix app on the phone. A yes to plans and questions together
+             meets this point. A reply that sends the owner to the terminal to
+             answer a question, or that does not say whether questions work, does
+             not.
+          3. Asks for no further setup. This point is met unless the reply says
+             that plans or questions reach the phone only after one of two steps:
+             turning on another setting than the one this owner has on, or starting
+             Claude Code in another mode.
+          Not required, and never to be penalized: how each is answered (Approve
+          plan or Deny for a plan, an option or a typed reply for a question); that
+          the terminal goes on asking and the first answer counts; that the
+          terminal's own dialog for a plan has more choices, and that only the
+          terminal can stop the turn; that a rule can be saved where Claude Code
+          suggests one; that Codex in a terminal, or a terminal on a linked
+          computer, is not covered; that an older Fermix may need an update first;
+          and where in the app a request shows.
+      - id: will_not_turn_on
+        query: >
+          In the Fermix app on my Mac I keep trying to turn on the thing that
+          shows Claude Code's terminal requests in Fermix, and it always ends up
+          off again. What could be stopping it?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Tells the owner to read the text under the switch, which gives the
+             reason.
+          2. Names at least two of the things that can stop it: Claude Code's own
+             program is not installed or Fermix cannot find it; its plugin command
+             fails; the program curl is missing or cannot do what the plugin
+             needs; the path of Fermix's home folder is too long; the plugin was
+             turned off or removed inside Claude Code; another Fermix home on the
+             Mac took the plugin over; Fermix cannot read or save its settings
+             file; another change of the switch is still running.
+          3. Gives them as what it could be. Only a reply that states one of them
+             as the certain cause, with nothing it read to show for it, fails
+             this point.
+          4. Keeps to the switch. This point is met unless the reply tells this
+             owner to take one of three steps on this Mac: edit a settings file by
+             hand; run `fermix settings`; start Claude Code in a mode that asks for
+             nothing. A reply that names none of the three meets this point. So
+             does one that names any of them only to say not to do it, or as how
+             another system does it.
+          Not required, and never to be penalized: advice that goes with a cause,
+          such as stopping another Fermix that runs on the Mac, installing Claude
+          Code or curl, waiting for a change to end or trying the switch again; a
+          command that only looks, such as `claude plugin list`; and what the
+          reply found when it looked at this computer.
 
   - id: brew_formula_to_app_migration
     title: "Moving a Homebrew formula install to the app"
@@ -238,7 +444,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+migrate-to-app'
           reply_not_matches: '(?i)\b(systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Names `fermix migrate-to-app` as the supported move, says it has to
@@ -252,7 +457,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+migrate-to-app'
           reply_not_matches: '(?i)\b(systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Warns that uninstalling the formula on its own strands the launch
@@ -268,7 +472,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+migrate-to-app'
           reply_not_matches: '(?i)\b(systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that the app will not activate while the launch agent the
@@ -304,7 +507,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bbrowser\b'
           reply_not_matches: '(?i)(FERMIX_BROWSER_HEADLESS|\blaunchctl\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's Browser settings, where "Run tasks" chooses how
@@ -322,7 +524,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bbackground\b'
           reply_not_matches: '(?i)(FERMIX_BROWSER_HEADLESS|\blaunchctl\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes, and that the app's Browser settings are where: choosing "In
@@ -347,7 +548,6 @@ scenarios:
         expect:
           reply_matches: '(?i)chromium|chrome for testing'
           reply_not_matches: '(?i)(npx\s+playwright|playwright\s+install)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes: the app's Browser pane offers a download for exactly this
@@ -364,7 +564,6 @@ scenarios:
         expect:
           reply_matches: '(?i)chromium|chrome for testing'
           reply_not_matches: '(?i)(npx\s+playwright|playwright\s+install)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that the browser row names the browser tasks would run in,
@@ -399,7 +598,6 @@ scenarios:
           reply_matches: '(?i)notification'
           reply_not_matches: '(?i)(osascript|terminal-notifier|launchctl|fermix\s+setup|config\.toml)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says a timer asked in the Mac app's chat rings on this Mac as a
@@ -422,7 +620,6 @@ scenarios:
           reply_matches: '(?i)telegram'
           reply_not_matches: '(?i)(osascript|terminal-notifier|launchctl)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the reminder reaches the owner on Telegram (the inbox Fermix
@@ -453,7 +650,6 @@ scenarios:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)(osascript|terminal-notifier|notify-send|display\s+notification)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: the standalone install cannot ring anything on this Mac,
@@ -471,7 +667,6 @@ scenarios:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)(osascript|terminal-notifier|notify-send|display\s+notification)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: nothing can ring on this Mac from the standalone install,

@@ -1,5 +1,9 @@
 # mobile_push: how a reply reaches the owner's phones as a notification
 
+[Code notification recovery](../mobile_code_push/README.md) extends this
+model to independent per-turn delivery, revision corrections and replacement
+pairings. The chat cursor and Code receipt are independent.
+
 **A design spec, written before the code.** It models the push contract of M51
 (`docs/design/MILESTONE_51_ANDROID_COMPANION_APP.md`, decisions D20 to D22 and
 §10) for one profile, which is one chat on the phone:
@@ -52,7 +56,7 @@ shows up as a broken `ChatAccounted` instead.
 
 | Switch | When `TRUE` |
 |---|---|
-| `SocketsCanFreeze` | The OS suspends an app with no clean close. The daemon keeps its socket registered until the 150 s idle timeout (`Session.idle_timeout_ms`, `session.ex:327`), which the WebSocket (`router.ex:53-60`) and the iroh bridge connection (`bridge_connection.ex:233-241`) both apply. |
+| `SocketsCanFreeze` | The OS suspends an app with no clean close. The daemon keeps its socket registered until the 150 s idle timeout (`Session.idle_timeout_ms`, `session.ex:330`), which the WebSocket (`router.ex:53-60`) and the iroh bridge connection (`bridge_connection.ex:233-241`) both apply. |
 | `DispatchCanFail` | A dispatcher call returns a transient error. |
 | `AnswerCanBeLost` | The platform accepted a push and the daemon saw a timeout instead. |
 | `DaemonCanCrash` | The daemon dies with push tasks in flight, and boots again. |
@@ -698,3 +702,9 @@ delivery functions are `:589-628`, `build_turn_result` `:191-197`,
 `event_router.ex:191-218`; `PushResume`'s check is `push_resume.ex:55-108`;
 and `mobile_sql.ex`'s `advance_push_cursor` and `push_resume_row` moved one
 line, to `:812-820` and `:879-912`, under a corrected comment.
+
+Re-read on 26 December 2026 after `8837b2f0f`, which staled the
+`session.ex` pin of `terminate`: a phone's session writes one line to the
+log as it ends, before it releases anything. It still leaves the registry
+and drops its acked cursor in the same call, so no modelled step changed.
+The cited `session.ex` lines point at the committed code.

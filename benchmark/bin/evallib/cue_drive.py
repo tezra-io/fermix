@@ -48,9 +48,22 @@ UNSEEDED = ("the eval home was not seeded with --cues (FERMIX_CAP_SEED_ARGS=--cu
             "capability-daemon.sh up runs seed_capability_home.py --cues and seed_cues.exs)")
 
 
+# What kept the harness from driving a case: the home was not seeded for it, the door
+# did not answer, the door refused an event.
+UNSEEDED_HOME, DOOR_UNREACHABLE, DOOR_REFUSED = "unseeded", "unreachable", "refused"
+DRIVE_FAILURES = (UNSEEDED_HOME, DOOR_UNREACHABLE, DOOR_REFUSED)
+
+
 class CueDriveError(Exception):
     """The harness could not drive the case (no manifest, door unreachable, an event
-    the door refused). An evaluator failure: the trial is invalid, never a zero."""
+    the door refused), named by `kind` (DRIVE_FAILURES). An evaluator failure: the
+    trial is invalid, never a zero."""
+
+    def __init__(self, message: str, kind: str):
+        if kind not in DRIVE_FAILURES:
+            raise ValueError(f"a cue drive failure is one of {DRIVE_FAILURES}, got {kind!r}")
+        super().__init__(message)
+        self.kind = kind
 
 
 @dataclass
@@ -129,7 +142,7 @@ def load_manifest(home: str) -> dict:
         with open(os.path.join(home, WATCHERS), encoding="utf-8") as fh:
             watchers = json.load(fh)
     except (OSError, ValueError) as exc:
-        raise CueDriveError(UNSEEDED) from exc
+        raise CueDriveError(UNSEEDED, UNSEEDED_HOME) from exc
     return {**manifest, "watchers": watchers.get("watchers", {}),
             "mandates": watchers.get("mandates", {})}
 
@@ -209,7 +222,8 @@ def http_post(port: int, source: str, token: str, event: dict) -> tuple[int, dic
         except ValueError:
             return exc.code, {"error": body[:200].decode("utf-8", "replace")}
     except (urllib.error.URLError, OSError) as exc:
-        raise CueDriveError(f"the door on 127.0.0.1:{port} did not answer: {exc}") from exc
+        raise CueDriveError(f"the door on 127.0.0.1:{port} did not answer: {exc}",
+                            DOOR_UNREACHABLE) from exc
 
 
 def accepted(status: int, body: dict) -> str | None:
@@ -234,7 +248,7 @@ def drive(home: str, spec: dict, token: str, trial: str, ws: str, timeout_s: flo
     source = spec["source"]
     problem = missing_source(manifest, source)
     if problem:
-        raise CueDriveError(problem)
+        raise CueDriveError(problem, UNSEEDED_HOME)
     port, secret = manifest["door_port"], manifest["sources"][source]["token"]
     db = os.path.join(home, "memory.db")
     deadline = clock() + timeout_s
@@ -245,7 +259,8 @@ def drive(home: str, spec: dict, token: str, trial: str, ws: str, timeout_s: flo
             return _incomplete(db, episode, "an earlier post had not settled before the next")
         refusal = accepted(*post(port, source, secret, entry["event"]))
         if refusal:
-            raise CueDriveError(f"the door did not accept event {entry['index']}: {refusal}")
+            raise CueDriveError(f"the door did not accept event {entry['index']}: {refusal}",
+                                DOOR_REFUSED)
         episode.posts.append({k: entry[k] for k in ("index", "item_id")}
                              | {"event_id": entry["event"]["id"],
                                 "subject": entry["event"]["subject"]})

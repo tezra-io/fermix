@@ -4,6 +4,8 @@ defmodule FermixCore.Tools.MemoryStoreTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Memory.Store
+  alias FermixCore.Tools.MemoryForget
+  alias FermixCore.Tools.MemoryRecall
   alias FermixCore.Tools.MemoryStore
 
   alias FermixCore.Memory.PromptFiles
@@ -150,6 +152,86 @@ defmodule FermixCore.Tools.MemoryStoreTest do
     end
   end
 
+  # A scheduled run has no conversation to keep a note for: the note is the
+  # job's, and its later runs read it.
+  describe "execute/2 — a note in a scheduled run" do
+    setup %{context: context} do
+      %{context: Map.merge(context, run_of("price_watch", "run_1"))}
+    end
+
+    test "is the job's: a later run recalls it, another job does not", %{context: context} do
+      assert {:ok, saved} =
+               MemoryStore.execute(%{"key" => "last_price", "value" => "412"}, context)
+
+      assert saved.success == true
+      assert saved.output =~ "last_price"
+      assert saved.output =~ "this job"
+      refute saved.output =~ "conversation only"
+
+      later = Map.merge(context, run_of("price_watch", "run_2"))
+      assert {:ok, recalled} = MemoryRecall.execute(%{"key" => "last_price"}, later)
+      assert recalled.output == "412"
+
+      other = Map.merge(context, run_of("other_job", "run_3"))
+      assert {:ok, missing} = MemoryRecall.execute(%{"key" => "last_price"}, other)
+      assert missing.output == "No memories stored for this job."
+    end
+
+    test "saving a key again replaces its value", %{context: context} do
+      for value <- ["412", "398"] do
+        assert {:ok, %{success: true}} =
+                 MemoryStore.execute(%{"key" => "last_price", "value" => value}, context)
+      end
+
+      assert {:ok, recalled} = MemoryRecall.execute(%{}, context)
+      assert recalled.output == "last_price: 398"
+    end
+
+    test "cannot take a key Fermix writes itself", %{context: context, repo: repo} do
+      for key <- ["latest", "harness_latest"] do
+        assert {:ok, result} = MemoryStore.execute(%{"key" => key, "value" => "mine"}, context)
+        assert result.success == false
+        assert result.error =~ "pick another key"
+      end
+
+      assert {:ok, []} = Repo.get_memories(%{scope_type: "job"}, server: repo)
+    end
+
+    test "carries the run it came from", %{context: context, repo: repo} do
+      assert {:ok, %{success: true}} =
+               MemoryStore.execute(%{"key" => "last_price", "value" => "412"}, context)
+
+      assert {:ok, [row]} = Repo.get_memories(%{scope_type: "job"}, server: repo)
+      assert row.scope_id == "job:price_watch"
+      assert row.category == "fact"
+      assert row.source_type == "scheduled_job"
+      assert row.source_name == "Price watch"
+      assert row.run_id == "run_1"
+    end
+
+    test "can be forgotten by its id", %{context: context, repo: repo} do
+      assert {:ok, %{success: true}} =
+               MemoryStore.execute(%{"key" => "last_price", "value" => "412"}, context)
+
+      assert {:ok, [row]} = Repo.get_memories(%{scope_type: "job"}, server: repo)
+      assert {:ok, %{success: true}} = MemoryForget.execute(%{"id" => row.id}, context)
+
+      assert {:ok, recalled} = MemoryRecall.execute(%{"key" => "last_price"}, context)
+      assert recalled.output == "No memories stored for this job."
+    end
+
+    test "without the job's memory source it is refused, never raised", %{context: context} do
+      assert {:ok, result} =
+               MemoryStore.execute(
+                 %{"key" => "last_price", "value" => "412"},
+                 Map.delete(context, :memory_source_id)
+               )
+
+      assert result.success == false
+      assert result.error =~ "memory source is missing"
+    end
+  end
+
   describe "execute/2 — long-term memory" do
     test "a category makes it long-term: saved, published, and the prompt invalidated", %{
       context: context,
@@ -261,6 +343,21 @@ defmodule FermixCore.Tools.MemoryStoreTest do
 
       :telemetry.detach(handler_id)
     end
+  end
+
+  # What `Jobs.Runner` gives a run's tools about the job and its memory.
+  defp run_of(job_id, run_id) do
+    %{
+      conversation_key: {:scheduled_job, job_id, run_id},
+      memory_source_id: "job:#{job_id}",
+      memory_source_type: "scheduled_job",
+      memory_source_name: "Price watch",
+      memory_read_scopes: ["job:self"],
+      job_id: job_id,
+      run_id: run_id,
+      session_id: "cron_#{job_id}_#{run_id}",
+      trigger: "schedule"
+    }
   end
 
   defp attach_telemetry do

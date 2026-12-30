@@ -655,7 +655,8 @@ defmodule FermixCore.ComputerUse.CheckTest do
                    stale_mutation stale_observation state_unreadable target_binding_unavailable
                    target_minimized target_obstructed target_unavailable text_outside_layout
                    toolkit_accessibility_off unknown_action unknown_field unknown_frame_type
-                   unknown_observation untagged_frame)
+                   unknown_observation untagged_frame visual_binding_required
+                   semantic_binding_unavailable)
 
   # A code on the check of an action already sent is about the LOOK. A sentence
   # that opens "this action was not sent" would tell the model a click that

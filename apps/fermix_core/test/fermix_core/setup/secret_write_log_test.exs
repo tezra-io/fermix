@@ -15,6 +15,8 @@ defmodule FermixCore.Setup.SecretWriteLogTest do
   alias FermixTestSupport.SecretWriterStub
   alias FermixTestSupport.UnavailableSecretWriter
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     writer = Application.get_env(:fermix_core, :secret_writer)
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)

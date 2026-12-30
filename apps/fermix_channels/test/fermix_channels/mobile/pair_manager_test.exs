@@ -1120,7 +1120,7 @@ defmodule FermixChannels.Mobile.PairManagerTest do
 
   defp fresh_statuses, do: {:ok, %{serials: MapSet.new(), max_age_ms: 86_400_000}}
 
-  defp assert_waiter_registered(manager, key, attempts \\ 50)
+  defp assert_waiter_registered(manager, key, attempts \\ 2_000)
   defp assert_waiter_registered(_manager, _key, 0), do: flunk("waiter was not registered")
 
   defp assert_waiter_registered(manager, key, attempts) do

@@ -6,7 +6,9 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.Checklists.Access, as: ChecklistAccess
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
   alias FermixCore.Delivery.OwnerInbox
+  alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
+  alias FermixCore.Management.Settings.TerminalRequests
   alias FermixCore.NativeHost.Server, as: NativeHostServer
   alias FermixCore.PhoneCalls.CallControls, as: PhoneCallControls
   alias FermixCore.PhoneCalls.CarrierProfile
@@ -328,8 +330,9 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     reference = "linux_app" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
 
     panes =
-      ~w(Providers Personality Memory Channels Integrations Cues Voice Meetings Computer) ++
-        ["Coding agents"] ++ ~w(Search Images Secrets Sandbox Permissions Updates)
+      ~w(Providers Personality Memory Channels Integrations Cues Voice) ++
+        ["Phone calls" | ~w(Meetings Computer Code Search Images Browser)] ++
+        ["Always On", "This computer" | ~w(Secrets Sandbox Permissions Updates)]
 
     assert reference =~ Enum.join(panes, ", "),
            "linux_app reference does not list the app's panes in order"
@@ -623,7 +626,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert reference =~ "`mix fermix.sip_helper`"
     refute reference =~ "no released build carries"
     refute body =~ "no released build carries yet"
-    assert reference =~ "No real call has been placed on Grok yet."
+    refute reference =~ "No real call has been placed on Grok yet."
 
     finish =
       Enum.map_join(PhoneCallControls.finish_reasons(), ", ", fn reason ->
@@ -887,6 +890,25 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     end
 
     refute reference =~ "No camera yet"
+  end
+
+  # M117 Stage 2: a call from the Mac shows the agent its camera or its screen
+  # on GPT-Live and Grok alike, so "can you see my screen?" on a task-engine
+  # call is not answered with "this engine cannot watch the screen".
+  test "documents a Mac call's camera and screen on both task engines" do
+    reference = File.read!(reference_path("voice"))
+
+    for required <- ["**Share your screen**", "one at a time", "No move changes"] do
+      assert reference =~ required, "the voice reference does not say #{required}"
+    end
+
+    for stale <- [
+          "this engine cannot watch the screen",
+          "under Grok it is off",
+          "Share the Mac's screen"
+        ] do
+      refute reference =~ stale, "the voice reference still says #{stale}"
+    end
   end
 
   # After the first provider, the primary moves only by an explicit action; a
@@ -1419,6 +1441,64 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
 
   defp reference_path(name) do
     Path.expand("../../../priv/skills/self_knowledge/references/#{name}.md", __DIR__)
+  end
+
+  test "interactive Code and delegated coding have separate guidance and machine permissions" do
+    body = File.read!(self_knowledge_path())
+    assert body =~ ~s(file: "code_sessions")
+    assert body =~ "coding_brief"
+    sessions = File.read!(reference_path("code_sessions"))
+    assert sessions =~ "Allow coding from chat and jobs"
+    assert sessions =~ "## Project status"
+    assert sessions =~ "coding_brief"
+    refute body <> sessions =~ "ummaries can"
+    refute sessions =~ "Share project summaries"
+    assert body =~ "Code sessions on one computer can message each other"
+    for tool <- ~w(list_sessions message_session), do: assert(sessions =~ tool)
+    assert sessions =~ "Steer"
+
+    # The setting the recaps replaced is named nowhere.
+    for name <- ~w(config coding_harness),
+        do: refute(File.read!(reference_path(name)) =~ "code_briefs")
+  end
+
+  test "documents the switch for what Claude Code asks in a terminal" do
+    [_before, rest] =
+      String.split(File.read!(reference_path("code_sessions")), "## Approvals Claude Code asks")
+
+    [section | _after] = String.split(rest, "\n## ")
+    # The row by the name its owner reads, which the config reference has too.
+    %{"label" => label} = TerminalRequests.row("Mac", terminal_requests: {:error, :not_running})
+
+    for required <- [
+          label,
+          "off until the owner turns it on",
+          "installs one small plugin into Claude Code",
+          "**Allow once** and **Deny**",
+          "the plan it wants to start",
+          "a question it asks",
+          "**Approve plan**",
+          "where Claude Code itself suggests a rule",
+          "has not confirmed the answer yet",
+          "Codex in a terminal is not covered",
+          "not yet for a terminal on a linked computer",
+          "install the package `curl`"
+        ],
+        do: assert(section =~ required)
+
+    assert File.read!(config_reference_path()) =~ label
+    assert File.read!(self_knowledge_path()) =~ label
+  end
+
+  # The row of the harness's settings and the section on `machine.toml` each
+  # name the keys that are one computer's own.
+  test "names each harness key that is this computer's own, twice" do
+    config = File.read!(config_reference_path())
+
+    for key <- HarnessConfig.machine_keys() do
+      named = config |> String.split("`#{key}`") |> length()
+      assert named >= 3, "config self-knowledge does not name #{key} in both places"
+    end
   end
 
   test "stays decomposed: main body has headroom, references are bounded, pointers resolve" do

@@ -13,6 +13,15 @@ defmodule FermixNifTest do
   @absent_pgid 999_999_999
 
   describe "kill_pgid/2 signals a real process group" do
+    test "a presence probe sends no signal and can prove the group is gone" do
+      {_port, os_pid} = spawn_sleeper()
+      on_exit(fn -> liveness_gated_kill(os_pid) end)
+      assert await_group(os_pid) == :present
+      assert :ok = FermixNif.check_pgid(os_pid)
+      assert await_group(os_pid) == :present
+      assert {:error, :esrch} = FermixNif.check_pgid(@absent_pgid)
+    end
+
     test "SIGKILL reaps a live group and returns :ok" do
       {_port, os_pid} = spawn_sleeper()
       on_exit(fn -> liveness_gated_kill(os_pid) end)
@@ -31,6 +40,139 @@ defmodule FermixNifTest do
       assert await_death(os_pid) == :dead
 
       assert FermixNif.kill_pgid(os_pid, :sigkill) == {:error, :esrch}
+    end
+  end
+
+  # A coding CLI runs each command in a process group of its own, so the CLI's
+  # group says nothing of it.
+  describe "kill_tree/1" do
+    # A leader whose child leads a group of its own, whose child leads another:
+    # each prints its process ID once it has its group.
+    @tree ~S"""
+    $| = 1;
+    sub nested {
+      my $left = shift;
+      print "$$\n";
+      if ($left and !fork) { setpgrp(0, 0); nested($left - 1) }
+      sleep 600;
+    }
+    nested(2);
+    """
+
+    test "ends a group and every group its processes started" do
+      port = Port.open({:spawn_executable, "/usr/bin/perl"}, [:binary, args: ["-e", @tree]])
+      {:os_pid, leader} = Port.info(port, :os_pid)
+      groups = printed(port, 3)
+      on_exit(fn -> Enum.each(groups, &FermixNif.kill_pgid(&1, :sigkill)) end)
+      assert [^leader, command, nested] = groups
+
+      for group <- [command, nested], do: assert(FermixNif.check_pgid(group) == :ok)
+      assert FermixNif.kill_tree(leader) == :ok
+      for group <- groups, do: assert(await_death(group) == :dead)
+    end
+
+    test "leaves every process it did not start alone" do
+      {_port, other} = spawn_sleeper()
+      {_port, target} = spawn_sleeper()
+      on_exit(fn -> Enum.each([other, target], &liveness_gated_kill/1) end)
+      for group <- [other, target], do: assert(await_group(group) == :present)
+      assert FermixNif.kill_tree(target) == :ok
+      assert await_death(target) == :dead
+      assert FermixNif.check_pgid(other) == :ok
+    end
+
+    test "answers :esrch for a group that is gone" do
+      assert FermixNif.kill_tree(@absent_pgid) == {:error, :esrch}
+    end
+
+    test "rejects a group no kill may name" do
+      for bad <- [0, 1, -5, 2_147_483_648, :group],
+          do: assert_raise(FunctionClauseError, fn -> FermixNif.kill_tree(bad) end)
+    end
+  end
+
+  # flock(2) belongs to the open file, so another process has to hold it.
+  describe "lock_held/1" do
+    @holder ~S"""
+    use Fcntl qw(:flock);
+    $| = 1;
+    open(my $file, '>>', $ARGV[0]) or die;
+    flock($file, LOCK_EX | LOCK_NB) or die;
+    print "$$\n";
+    <STDIN>;
+    flock($file, LOCK_UN);
+    print "$$\n";
+    <STDIN>;
+    """
+
+    # Takes the lock and gives it back that many times, then says how often it was refused.
+    @taker ~S"""
+    use Fcntl qw(:flock);
+    $| = 1;
+    open(my $file, '>>', $ARGV[0]) or die;
+    print "$$\n";
+    <STDIN>;
+    my $refused = 0;
+    for (1 .. $ARGV[1]) {
+        if (flock($file, LOCK_EX | LOCK_NB)) { flock($file, LOCK_UN); } else { $refused++; }
+    }
+    print "$refused\n";
+    <STDIN>;
+    """
+
+    test "refuses no one who wants the lock while it asks" do
+      path = Path.join(FermixTestSupport.SafeRm.make_tmp_dir!("lock-asked"), "a.lock")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(Path.dirname(path)) end)
+      File.write!(path, "")
+      args = ["-e", @taker, path, "100000"]
+      port = Port.open({:spawn_executable, "/usr/bin/perl"}, [:binary, args: args])
+      printed(port, 1)
+      test = self()
+
+      asker =
+        start_supervised!(
+          {Task,
+           fn ->
+             for n <- 1..10_000_000 do
+               FermixNif.lock_held(path)
+               if n == 1, do: send(test, :asking)
+             end
+           end}
+        )
+
+      assert_receive :asking
+      Port.command(port, "\n")
+      assert printed(port, 1) == [0]
+      # It asked all the while.
+      assert Process.alive?(asker)
+    end
+
+    test "says on a Mac whether another process has the file locked, and takes no lock" do
+      path = Path.join(FermixTestSupport.SafeRm.make_tmp_dir!("lock-held"), "a.lock")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(Path.dirname(path)) end)
+      mac? = :os.type() == {:unix, :darwin}
+      answers = fn held -> if mac?, do: {:ok, held}, else: {:error, :enotsup} end
+      if mac?, do: assert(FermixNif.lock_held(path) == {:error, :enoent})
+
+      File.write!(path, "")
+      assert FermixNif.lock_held(path) == answers.(false)
+
+      args = ["-e", @holder, path]
+      port = Port.open({:spawn_executable, "/usr/bin/perl"}, [:binary, args: args])
+      printed(port, 1)
+      # Asked twice: the first took nothing the holder has, and left it held.
+      for _ <- 1..2, do: assert(FermixNif.lock_held(path) == answers.(true))
+
+      # Open and no longer locked.
+      Port.command(port, "\n")
+      printed(port, 1)
+      assert FermixNif.lock_held(path) == answers.(false)
+    end
+
+    test "rejects a path that is none" do
+      assert_raise FunctionClauseError, fn -> FermixNif.lock_held("") end
+      assert_raise FunctionClauseError, fn -> FermixNif.lock_held(:path) end
+      assert_raise ArgumentError, fn -> FermixNif.lock_held("a\0b") end
     end
   end
 
@@ -143,6 +285,18 @@ defmodule FermixNifTest do
 
   # A child that fails to boot writes no crash dump into the working tree.
   defp pty_cmd_opts, do: [stderr_to_stdout: true, env: [{"ERL_CRASH_DUMP_SECONDS", "0"}]]
+
+  # The first `count` numbers the port prints, one a line.
+  defp printed(port, count, text \\ "") do
+    case String.split(text, "\n", trim: true) do
+      lines when length(lines) == count and binary_part(text, byte_size(text), -1) == "\n" ->
+        Enum.map(lines, &String.to_integer/1)
+
+      _more ->
+        assert_receive {^port, {:data, data}}, 10_000
+        printed(port, count, text <> data)
+    end
+  end
 
   defp spawn_sleeper do
     port =

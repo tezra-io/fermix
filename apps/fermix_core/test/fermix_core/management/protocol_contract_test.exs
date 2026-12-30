@@ -635,6 +635,26 @@ defmodule FermixCore.Management.ProtocolContractTest do
   # section the daemon publishes with none is one an app built from the goldens
   # refuses as "not published by this daemon", as the Mac's fake daemon did for
   # `accessories`; said here by name rather than as a shape mismatch.
+  test "the separate coding permissions match the versioned settings fixtures" do
+    for section <- ~w(harness harness_machine) do
+      params = %{"section" => section, "coding_v" => 1}
+      assert named_fixture_result("settings_get_code_" <> section) == fresh_home(params)
+    end
+
+    plain = named_fixture_result("settings_get_harness_machine")
+    assert plain == fresh_home(%{"section" => "harness_machine"})
+  end
+
+  # A coding section as a Mac answers it that approved nothing yet and never turned
+  # a terminal's requests on.
+  defp fresh_home(params) do
+    off = %{on?: false, state: :off, failed: nil}
+    home = [snapshot: %{fermix_core: [harness: []]}, terminal_requests: off]
+    opts = [macos?: true, computer?: false] ++ home
+    assert {:ok, actual} = Router.route(request("settings.get", params), opts)
+    json(actual)
+  end
+
   test "every section the daemon publishes has its own settings.get golden" do
     goldens =
       for fixture <- fixtures(@successes),
@@ -1294,6 +1314,21 @@ defmodule FermixCore.Management.ProtocolContractTest do
     assert {:ok, answer} = Router.route(request, operation_opts: [seat: name])
     assert named_fixture_result("computer_screen_stop") == json(answer)
     assert {:ok, %{"stopped" => false}} = Router.route(request, operation_opts: [seat: name])
+  end
+
+  # M61: what an app runs in a terminal to sign Claude Code in.
+  test "the golden sign-in command is the one a computer with Claude Code answers" do
+    request = %{
+      request_id: "req-computer-sign-in-1",
+      protocol_version: 2,
+      method: "computer.sign_in_command",
+      params: %{"vendor" => "claude"}
+    }
+
+    found = fn "claude" -> "/Users/pat/.local/bin/claude" end
+    opts = [find_executable: found, config_dir: fn "claude" -> nil end]
+    assert {:ok, answer} = Router.route(request, operation_opts: opts)
+    assert named_fixture_result("computer_sign_in_command") == json(answer)
   end
 
   # M97 §7.2: a computer linked to its server publishes `computer`, what Fermix
@@ -2436,6 +2471,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
 
     seams = [
       server_restart: name,
+      coding_store: FermixTestSupport.CodingStore.start!(),
       restart_hold: fn -> nil end,
       restarts_itself: true,
       restart: fn -> :ok end
@@ -3351,7 +3387,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
 
     def subtree_alive?(_source_id), do: true
     def list_tools(_source_id, _server), do: {:ok, [%{name: "create_issue"}]}
-    def restart_server(_source_id, _server), do: {:ok, self()}
+    def restart_server(_source_id), do: {:ok, self()}
   end
 
   # The three MCP reads and the check against servers whose declared values are

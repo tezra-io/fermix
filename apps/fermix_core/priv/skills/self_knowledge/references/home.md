@@ -399,7 +399,7 @@ reminders, coding runs, meetings and calls as they were.
   Always On shows for the server and point Meta at its address);
   Slack turned on without Socket Mode (warns: it stops
   unless switched to Socket Mode in the Slack app's settings and Fermix's);
-  coding agents approved here (warns: they stop here, and run on the
+  coding harnesses approved here (warns: they stop here, and run on the
   server only once approved there); the cutover gap
   (a recurring job more than an hour late is skipped; while Telegram is set
   up, its messages wait until the move is done); this computer
@@ -521,7 +521,9 @@ reminders, coding runs, meetings and calls as they were.
   there, the logs (10 MB, five files) and the traces: the prompts, replies,
   tool input and output and shell commands in them are kept about a day
   (through the previous UTC day) on a server, the rest of each record (when,
-  which model, tokens, errors, ids) 14 days and at most 1 GiB. Fermix adds no
+  which model, tokens, errors, ids) 14 days and at most 1 GiB. Keep every
+  trace (Settings > Memory > Traces) keeps all of it, the prompts and replies
+  included, until the owner deletes it. Fermix adds no
   disk encryption on the server: one that restarts on its own would need the
   key on the same disk, so it would protect little. The hosting provider can
   technically read the server's disk, so turn on two-factor sign-in for the
@@ -615,7 +617,7 @@ reminders, coding runs, meetings and calls as they were.
   computer.
 - Settings and other Fermix-wide requests from the app go to the primary
   too, recovery, enrollment and move included: after the move the server
-  holds them, its own sandbox, browser and coding agents included. Answered
+  holds them, its own sandbox, browser and coding harnesses included. Answered
   here: Fermix's own status and lifecycle, its logs, diagnostics and Doctor,
   the setup page, computer use, iMessage, its browser's installer, and its
   own settings under This Mac (the `computers` reference, "Settings after a

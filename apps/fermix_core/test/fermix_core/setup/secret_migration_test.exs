@@ -7,6 +7,8 @@ defmodule FermixCore.Setup.SecretMigrationTest do
   alias FermixCore.Setup.SecretPaths
   alias FermixCore.Setup.SecretWriter
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     previous_home = System.get_env("FERMIX_HOME")
     previous_writer = Application.get_env(:fermix_core, :secret_writer)

@@ -61,7 +61,10 @@ defmodule FermixCore.Harness.Identity do
 
   # The vendor's own "my state lives here" variable. Claude Code additionally
   # derives its Keychain service name from this value; codex only relocates files.
-  @vendor_config_env %{"claude" => "CLAUDE_CONFIG_DIR", "codex" => "CODEX_HOME"}
+  @vendor_config_env %{
+    "claude" => {:claude_config_dir, "CLAUDE_CONFIG_DIR"},
+    "codex" => {:codex_home, "CODEX_HOME"}
+  }
 
   @type opt :: {:resolver, (-> String.t() | nil)}
 
@@ -85,28 +88,32 @@ defmodule FermixCore.Harness.Identity do
   default. Fermix's explicit key wins; otherwise the daemon's own environment,
   which is the context the operator logged in under.
   """
-  @spec vendor_config_dir(String.t()) :: String.t() | nil
-  def vendor_config_dir(vendor) when is_binary(vendor) do
-    with name when is_binary(name) <- Map.get(@vendor_config_env, vendor),
-         nil <- present(configured_dir(vendor)) do
-      present(System.get_env(name))
-    else
-      nil -> nil
-      dir when is_binary(dir) -> dir
+  @spec vendor_config_dir(String.t(), keyword()) :: String.t() | nil
+  def vendor_config_dir(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
+    case @vendor_config_env[vendor] do
+      {key, name} ->
+        present(opts[key]) || present(configured_dir(vendor)) || present(System.get_env(name))
+
+      nil ->
+        nil
     end
   end
 
-  @doc """
-  `vendor_config_dir/1` as the `%{name => value}` overlay `Harness.Env` takes, or
-  `%{}` when the vendor should use its own default.
-  """
-  @spec vendor_config_env(String.t()) :: %{optional(String.t()) => String.t()}
-  def vendor_config_env(vendor) when is_binary(vendor) do
-    with name when is_binary(name) <- Map.get(@vendor_config_env, vendor),
-         dir when is_binary(dir) <- vendor_config_dir(vendor) do
+  @doc "Resolve a CLI's on-disk profile without exporting a default directory into its environment."
+  @spec profile_dir(String.t(), keyword()) :: Path.t()
+  def profile_dir(vendor, opts) when is_map_key(@vendor_config_env, vendor) and is_list(opts) do
+    vendor_config_dir(vendor, opts) ||
+      Path.join(Keyword.get_lazy(opts, :home, &System.user_home!/0), "." <> vendor)
+  end
+
+  @doc "Only an explicit directory is passed to a child. Claude keys its Keychain service on this."
+  @spec vendor_config_env(String.t(), keyword()) :: %{optional(String.t()) => String.t()}
+  def vendor_config_env(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
+    with {_, name} <- @vendor_config_env[vendor],
+         dir when is_binary(dir) <- vendor_config_dir(vendor, opts) do
       %{name => dir}
     else
-      _none -> %{}
+      nil -> %{}
     end
   end
 

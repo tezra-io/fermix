@@ -36,7 +36,7 @@ A Meet link never takes the Zoom path and a Zoom link never takes the sidecar; a
 
 - Each meeting writes `<FERMIX_HOME>/workspace/meetings/<meeting id>/`: `transcript.jsonl`, `transcript.md` (timestamped, speaker-labelled), `meta.json`, and `audio.raw` only with `retain_audio`. The file tools can read them back.
 - It ends when the host removes it, the owner asks it to leave, or the long-run watchdog fires (four hours). On Meet it leaves about a minute after the last other participant, and waits ten minutes in a room nobody has entered yet; on Zoom it leaves after ten minutes with nobody transmitting.
-- The summary goes to the conversation the join came from, or the owner's inbox when that origin cannot receive it. A capture cut short delivers what it heard, labelled partial. With no delivery target at all it fails loudly and the summary stays on disk; `list_meetings` shows the path.
+- The summary goes to the conversation the join came from, or the owner's inbox when that origin cannot receive it. A capture cut short delivers what it heard, labelled partial, and notes with gaps, where some of what was said was never transcribed, say so. With no delivery target at all it fails loudly and the summary stays on disk; `list_meetings` shows the path.
 - Speech to text uses the configured transcription backend unless `transcription_backend` names another for meetings.
 - The summary runs on the default route unless `[fermix_core.routing]` `meeting_provider`, `meeting_model` and `meeting_reasoning_effort` point it elsewhere (hand-written in `config.toml`; `fermix doctor`'s `routing` row checks them). It is a no-tools run that treats the transcript and roster as untrusted content, and it sends both to that provider.
 

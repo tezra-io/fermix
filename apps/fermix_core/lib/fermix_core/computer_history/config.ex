@@ -220,6 +220,13 @@ defmodule FermixCore.ComputerHistory.Config do
   @spec apps(keyword()) :: [String.t()]
   def apps(config \\ current()), do: Keyword.get(config, :apps, @default_apps)
 
+  @doc """
+  Every provider a Tier-2 grant may name: each remote one. The one list its
+  guard and the settings registry read (`Setup.ConfigStore.settings_guards/0`).
+  """
+  @spec remote_providers() :: [atom()]
+  def remote_providers, do: Enum.filter(Descriptor.ids(), &(Descriptor.locality(&1) == :remote))
+
   @doc "Tier-2 grant: providers that may receive derived summaries, as atoms."
   @spec remote_summaries(keyword()) :: [atom()]
   def remote_summaries(config \\ current()),
@@ -548,7 +555,7 @@ defmodule FermixCore.ComputerHistory.Config do
   defp validate_remote_provider(provider_string) do
     provider = validate_provider(provider_string)
 
-    if Descriptor.locality(provider) == :remote do
+    if provider in remote_providers() do
       provider
     else
       raise ArgumentError,

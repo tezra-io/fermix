@@ -18,8 +18,10 @@ defmodule FermixCore.Transcription.WsSocket do
   the vendor's API key travels in the handshake headers, so an unverified socket
   would hand it to whoever answered.
 
-  The connect deadline is `FermixCore.Timeouts.transcription_ws_connect/0`,
-  enforced by WebSockex's own `handshake_timeout`. A blown handshake surfaces as
+  The connect deadlines are `FermixCore.Timeouts.transcription_ws_connect/0` for
+  TCP and as much again for TLS, then
+  `FermixCore.Timeouts.transcription_ws_upgrade/0` for the vendor's answer, all
+  kept by WebSockex and Erlang's `ssl`. A blown one surfaces as
   `{:error, reason}` from `start/1`, which the session returns from its `open`
   — there is no `Timeouts.expired/3` call for it, and no second timer belongs
   here.
@@ -30,7 +32,8 @@ defmodule FermixCore.Transcription.WsSocket do
   |---|---|
   | `{:transcription_ws, socket, {:frame, {:text, payload}}}` | a text frame arrived |
   | `{:transcription_ws, socket, {:frame, {:binary, payload}}}` | a binary frame arrived (neither vendor sends these; sessions count them as malformed) |
-  | `{:transcription_ws, socket, {:sent, bytes}}` | a queued binary frame reached the wire (text frames are not acked) |
+  | `{:transcription_ws, socket, {:sent, bytes}}` | queued audio reached the wire: a binary frame, or the text frame of `send_audio_text/3` (control frames are not acked) |
+  | `{:transcription_ws, socket, :pong}` | the vendor answered a `ping/1`, or sent a pong of its own |
   | `{:transcription_ws, socket, {:disconnect, status}}` | the connection dropped; the socket stops right after |
 
   The `:sent` acknowledgement is what bounds this process's mailbox. Sends are
@@ -84,7 +87,8 @@ defmodule FermixCore.Transcription.WsSocket do
         {:ok,
          [
            extra_headers: headers,
-           handshake_timeout: Timeouts.transcription_ws_connect(),
+           socket_connect_timeout: Timeouts.transcription_ws_connect(),
+           socket_recv_timeout: Timeouts.transcription_ws_upgrade(),
            ssl_options: Tls.client_options(host)
          ]}
 
@@ -103,6 +107,20 @@ defmodule FermixCore.Transcription.WsSocket do
   def send_text(socket, payload) when is_pid(socket) and is_binary(payload),
     do: WebSockex.cast(socket, {:send_frame, {:text, payload}})
 
+  @doc """
+  Queues audio a vendor takes inside a text frame, acknowledged like a binary
+  one with the `bytes` of audio it carries, so the sender's in-flight window
+  counts the same thing whatever the vendor's framing.
+  """
+  @spec send_audio_text(pid(), String.t(), pos_integer()) :: :ok
+  def send_audio_text(socket, payload, bytes)
+      when is_pid(socket) and is_binary(payload) and is_integer(bytes) and bytes > 0,
+      do: WebSockex.cast(socket, {:send_audio_text, payload, bytes})
+
+  @doc "Asks the vendor for a sign of life. Its answer reaches the parent as `:pong`."
+  @spec ping(pid()) :: :ok
+  def ping(socket) when is_pid(socket), do: WebSockex.cast(socket, {:send_frame, :ping})
+
   @doc "Closes the connection. The socket then stops and the session sees its `:DOWN`."
   @spec close(pid()) :: :ok
   def close(socket) when is_pid(socket), do: WebSockex.cast(socket, :close)
@@ -116,12 +134,23 @@ defmodule FermixCore.Transcription.WsSocket do
   def handle_frame(_frame, state), do: {:ok, state}
 
   @impl true
+  def handle_pong(_pong, state) do
+    send(state.parent, {:transcription_ws, self(), :pong})
+    {:ok, state}
+  end
+
+  @impl true
   def handle_cast({:send_frame, {:binary, payload}}, state) do
     # Acked BEFORE the reply, because WebSockex performs the blocking send after
     # this callback returns: the session must hear about the frame that is about
     # to be written, and hear nothing at all once a send stops returning.
     send(state.parent, {:transcription_ws, self(), {:sent, byte_size(payload)}})
     {:reply, {:binary, payload}, state}
+  end
+
+  def handle_cast({:send_audio_text, payload, bytes}, state) do
+    send(state.parent, {:transcription_ws, self(), {:sent, bytes}})
+    {:reply, {:text, payload}, state}
   end
 
   def handle_cast({:send_frame, frame}, state), do: {:reply, frame, state}

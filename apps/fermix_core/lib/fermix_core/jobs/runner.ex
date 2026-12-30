@@ -802,7 +802,7 @@ defmodule FermixCore.Jobs.Runner do
 
     with {:ok, skill} <- load_skill(state),
          {:ok, loop_opts, media, offered_tools} <- loop_opts(state, skill, media) do
-      messages = prompt_messages(state.job, skill, media, run_text(state))
+      messages = prompt_messages(state.job, skill, media, offered_tools, run_text(state))
 
       {:ok,
        %{
@@ -906,11 +906,11 @@ defmodule FermixCore.Jobs.Runner do
 
   # Job runs bypass TurnRunner, so they stamp the current date themselves —
   # scheduled work is exactly where "today" matters most.
-  defp prompt_messages(job, skill, media, text) do
+  defp prompt_messages(job, skill, media, offered_tools, text) do
     [
       %{role: "system", content: cron_guidance()},
       skill_prompt_message(skill, job),
-      %{role: "system", content: job_context_prompt(job, media)},
+      %{role: "system", content: job_context_prompt(job, media, offered_tools)},
       %{role: "system", content: CurrentDate.note()},
       run_message(text)
     ]
@@ -969,7 +969,7 @@ defmodule FermixCore.Jobs.Runner do
     |> String.trim()
   end
 
-  defp job_context_prompt(job, media) do
+  defp job_context_prompt(job, media, offered_tools) do
     """
     Scheduled job: #{job.name}
     Job id: #{job.id}
@@ -977,9 +977,21 @@ defmodule FermixCore.Jobs.Runner do
     Memory source id: #{job.memory_source_id}
     Delivery mode: #{job.delivery_mode}
     #{attachment_line(media)}
+    #{memory_line(offered_tools)}
     """
     |> String.trim()
   end
+
+  # The memory tools describe a conversation, which a run does not have: unsaid,
+  # a run saved what it wanted to keep as a fact about the owner, where neither
+  # it nor its later runs read.
+  defp memory_line(%{"memory_recall" => _recall, "memory_store" => _store}) do
+    "Memory of this job's own: memory_recall reads what earlier runs kept, and memory_store " <>
+      "without a category keeps a note for later runs. A category makes it a fact about the " <>
+      "owner instead, for every conversation, which this job does not read back."
+  end
+
+  defp memory_line(_offered_tools), do: ""
 
   # The prompt says what is actually wired (M46 §7.2), derived from the SAME
   # resolution the closure came from — never a hopeful sentence the run cannot

@@ -11,6 +11,7 @@ defmodule FermixCore.Setup.RestartStateTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Sandbox.Config, as: SandboxConfig
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretWriteLog
   alias FermixTestSupport.SafeRm
@@ -25,6 +26,8 @@ defmodule FermixCore.Setup.RestartStateTest do
     :sandbox,
     :network
   ]
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = System.get_env("FERMIX_HOME")
@@ -355,6 +358,48 @@ defmodule FermixCore.Setup.RestartStateTest do
       refute RestartState.boot_bound?([:cues, :sources])
       refute RestartState.boot_bound?([:cues, :screen])
       refute RestartState.boot_bound?([:cues, :decision_provider])
+    end
+  end
+
+  # Terminal requests are in `machine.toml` alone, written by the process that has just
+  # turned them on or off: application environment holds none (`Harness.Config`). A
+  # row of the settings asks `boot_bound?/1` whether its change waits for a restart;
+  # the rest of the section does.
+  describe "coding harness settings" do
+    setup do
+      original = Application.get_env(:fermix_core, :harness)
+
+      on_exit(fn ->
+        if original,
+          do: Application.put_env(:fermix_core, :harness, original),
+          else: Application.delete_env(:fermix_core, :harness)
+      end)
+    end
+
+    test "turning a terminal's requests on is no restart reason", %{home: home} do
+      Application.put_env(:fermix_core, :harness, approved: true)
+      server = start_state()
+
+      pairs = [{"approved", "true"}, {"claude_terminal_requests", "true"}]
+      :ok = ConfigStore.put_machine_table(home, "fermix_core.harness", pairs)
+      :ok = RestartState.record_persisted_baseline(server: server)
+
+      assert {:ok, %{"claude_terminal_requests" => true}} =
+               ConfigStore.machine_table(home, "fermix_core.harness")
+
+      assert RestartState.restart(server: server) == %{required: false, reasons: []}
+      refute RestartState.boot_bound?([:harness, :claude_terminal_requests])
+    end
+
+    test "approving coding harnesses is still a restart reason" do
+      Application.put_env(:fermix_core, :harness, approved: false)
+      server = start_state()
+
+      Application.put_env(:fermix_core, :harness, approved: true)
+
+      assert %{required: true, reasons: [reason]} = RestartState.restart(server: server)
+      assert reason.section == "harness"
+      assert RestartState.boot_bound?([:harness, :approved])
     end
   end
 

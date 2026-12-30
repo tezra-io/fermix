@@ -16,6 +16,7 @@ defmodule FermixChannels.Voice.CallRowSweepTest do
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.Repo
   alias FermixCore.Realtime.CallRecord
+  alias FermixTestSupport.OneShot
 
   @repo :voice_call_row_sweep_repo
   @gisted "3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b"
@@ -157,9 +158,7 @@ defmodule FermixChannels.Voice.CallRowSweepTest do
 
   # A boot step, not a service: the pass runs once and the process stops normally.
   defp run_sweep(repo \\ @repo) do
-    {:ok, sweep} = CallRowSweep.start_link(record_repo: repo)
-    ref = Process.monitor(sweep)
-    assert_receive {:DOWN, ^ref, :process, ^sweep, :normal}, 5_000
+    :ok = OneShot.run!(fn -> CallRowSweep.start_link(record_repo: repo) end)
   end
 
   defp restore_env({key, {:ok, value}}), do: Application.put_env(:fermix_channels, key, value)

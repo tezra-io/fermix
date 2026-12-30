@@ -88,7 +88,11 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
     memory = :"harness_gate_repo_#{System.unique_integer([:positive])}"
 
     start_supervised!(
-      {Repo, name: memory, enabled: true, database_path: Path.join(db_dir, "fermix.db")}
+      {Repo,
+       name: memory,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: Path.join(db_dir, "fermix.db")}
     )
 
     %{
@@ -490,7 +494,7 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
       for os <- [@darwin, @linux] do
         text = held_text(Capability.execute(codex(), run, follow_up(ctx, os)))
         assert text =~ "codex_run was not run"
-        assert text =~ "only in that run's own starting folder, with the same coding agent"
+        assert text =~ "only in that run's own starting folder, with the same coding harness"
         assert text =~ "carrying only its task, folder, model, effort and limits"
       end
 
@@ -713,7 +717,7 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
 
       assert outcome ==
                "codex_run did not start: you were asked to acknowledge a change to " <>
-                 "coding-agent config first."
+                 "coding-harness config first."
 
       assert_received {:start_run, _request}
 

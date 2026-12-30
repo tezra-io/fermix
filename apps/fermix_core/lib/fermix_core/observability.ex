@@ -1,6 +1,15 @@
 defmodule FermixCore.Observability do
   @moduledoc """
-  Reports the daemon's Opik exporter readiness — from inside the daemon process.
+  Reports the daemon's trace exporter readiness — from inside the daemon process.
+  The exporter sends traces to Opik, Arize Phoenix or both, each with its own
+  switch; the report lists every enabled destination with its address and
+  project.
+
+  Whether export is enabled is the exporter's own answer
+  (`FermixOpik.destinations/0` is non-empty), so a destination switched on in
+  app config reads as on. The env switches are read only when the exporter is
+  not loaded, to tell a missing exporter (`:enabled_missing_app`) from export
+  that is off.
 
   The exporter (`fermix_opik`) is the in-umbrella `apps/fermix_opik` app, bundled
   into every dev/prod build and absent only from the test build (`only: [:dev,
@@ -8,7 +17,7 @@ defmodule FermixCore.Observability do
   dynamic-dispatch and degrade to "not loaded" — so it also compiles cleanly in
   the exporter-less test build.
 
-  It must run in the daemon process. The env var, loaded modules, and attached
+  It must run in the daemon process. The env vars, loaded modules, and attached
   telemetry handlers it inspects are per-process state — a `fermix doctor` CLI
   process sees its own shell env and an empty handler table, not the daemon's, so
   the daemon answers this over its control socket rather than the CLI introspecting
@@ -20,42 +29,44 @@ defmodule FermixCore.Observability do
   # attached without loading FermixOpik or depending on its internals.
   @opik_handler_id "fermix-opik-reporter"
   @truthy ~w(1 true TRUE yes y)
+  # One env switch per destination, read only when the exporter is not loaded.
+  @switches ~w(FERMIX_OPIK_ENABLED FERMIX_ARIZE_PHOENIX_ENABLED)
 
   @type status :: :disabled | :enabled_missing_app | :enabled_not_attached | :enabled_ready
 
+  @type destination :: %{name: atom(), base_url: String.t(), project: String.t()}
+
   @type report :: %{
           status: status(),
-          enabled_env: boolean(),
+          enabled: boolean(),
           loaded: boolean(),
           attached: boolean(),
-          base_url: String.t() | nil,
-          project: String.t() | nil
+          destinations: [destination()]
         }
 
   @doc """
   Build the readiness report. Probes default to the real (dynamic-dispatch)
-  implementations; tests inject `:enabled_env?`, `:loaded?`, `:attached?`, and
-  `:config` to exercise every state without a bundled exporter.
+  implementations; tests inject `:switch_set?`, `:loaded?`, `:attached?`, and
+  `:destinations` to exercise every state without a bundled exporter.
   """
   @spec report(keyword()) :: report()
   def report(opts \\ []) when is_list(opts) do
-    enabled_env? = Keyword.get(opts, :enabled_env?, &default_enabled_env?/0)
+    switch_set? = Keyword.get(opts, :switch_set?, &default_switch_set?/0)
     loaded? = Keyword.get(opts, :loaded?, &default_loaded?/0)
     attached? = Keyword.get(opts, :attached?, &default_attached?/0)
-    config = Keyword.get(opts, :config, &default_config/0)
+    destinations = Keyword.get(opts, :destinations, &default_destinations/0)
 
-    env = enabled_env?.()
     loaded = loaded?.()
+    resolved = if loaded, do: destinations.(), else: []
+    enabled = if loaded, do: resolved != [], else: switch_set?.()
     attached = loaded and attached?.()
-    {base_url, project} = if loaded, do: config.(), else: {nil, nil}
 
     %{
-      status: status(env, loaded, attached),
-      enabled_env: env,
+      status: status(enabled, loaded, attached),
+      enabled: enabled,
       loaded: loaded,
       attached: attached,
-      base_url: base_url,
-      project: project
+      destinations: resolved
     }
   end
 
@@ -64,7 +75,7 @@ defmodule FermixCore.Observability do
   defp status(true, true, false), do: :enabled_not_attached
   defp status(true, true, true), do: :enabled_ready
 
-  defp default_enabled_env?, do: System.get_env("FERMIX_OPIK_ENABLED") in @truthy
+  defp default_switch_set?, do: Enum.any?(@switches, &(System.get_env(&1) in @truthy))
 
   defp default_loaded?, do: Code.ensure_loaded?(FermixOpik)
 
@@ -75,9 +86,17 @@ defmodule FermixCore.Observability do
   end
 
   # Dynamic dispatch: FermixOpik is not a compile-time dependency in default
-  # builds. Only invoked when `loaded` is true, so the module is present.
-  defp default_config do
-    base_url = apply(FermixOpik, :client_config, []) |> Map.get(:base_url)
-    {base_url, apply(FermixOpik, :project_name, [])}
+  # builds. Only invoked when `loaded` is true, so the module is present. Its
+  # answer is the exporter's own switch resolution, env and app config alike.
+  defp default_destinations do
+    FermixOpik
+    |> apply(:destinations, [])
+    |> Enum.map(fn destination ->
+      %{
+        name: destination.name,
+        base_url: destination.config.base_url,
+        project: destination.project
+      }
+    end)
   end
 end

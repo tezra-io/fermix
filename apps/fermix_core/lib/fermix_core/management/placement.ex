@@ -101,7 +101,7 @@ defmodule FermixCore.Management.Placement do
   )
   # `accessories.`: an accessory is wired to the computer that answers (M91).
   # `computer.`: this computer's own record of what its server did here
-  # (M97 §6.3); it does not match `computer_use.`.
+  # (M97 §6.3) and its own CLIs' sign-in; it does not match `computer_use.`.
   @device_families ~w(lifecycle. doctor. computer_use. imessage. accessories. computer.)
   # The primary-class families whose state is the primary's memory.db, which
   # a device never opens: one with no link refuses them as retired. A phone

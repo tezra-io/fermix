@@ -29,7 +29,7 @@ scenarios:                     # required, >= 1
 ### `requires`
 
 What the suite needs the eval home to have been seeded with, beyond the defaults.
-Five values: `cues` — the home was seeded with `seed_capability_home.py
+The values: `cues` — the home was seeded with `seed_capability_home.py
 --cues` and `seed_cues.exs` (`FERMIX_CAP_SEED_ARGS=--cues capability-daemon.sh up`
 does both), which turns cues on, writes the door, the local-push sources and the
 default filter model, and makes the watchers. It is opt-in because cues add
@@ -46,12 +46,23 @@ away computers to an Always On home (their device rows and records) for the
 the suite's cases out as **NOT EVALUATED** (it reads
 `eval-fixtures/computers.json` in the home).
 
+`coding_projects` — the home was seeded with `seed_capability_home.py
+--coding-projects` and `seed_coding_projects.exs`
+(`FERMIX_CAP_SEED_ARGS=--coding-projects capability-daemon.sh up` does both),
+which makes three invented coding projects with their sessions' recaps, and a list,
+through the engine's own calls. No model and no coding agent runs for it. The
+script marks `eval-fixtures/coding-projects.json` ready once the engine read the
+projects back, and on a home without that mark `run_eval.py` holds the cases out
+as **NOT EVALUATED**. The home's coding agents read profiles of their own, empty
+ones, so cases that need a real sign-in run on another home.
+
 `coding_signed_out` — the home was seeded with `seed_capability_home.py
 --coding-signed-out` (`FERMIX_CAP_SEED_ARGS=--coding-signed-out
 capability-daemon.sh up`), which puts a stub `claude` first on the daemon's PATH
-that answers `--version` and fails every run the way Claude Code fails one it
-cannot sign in for ("Not logged in · Please run /login", exit 1), so no vendor
-runs. On a home seeded without it `run_eval.py` holds the case out as **NOT
+that answers `--version` and fails every run the way Claude Code 2.1.353 failed
+one whose login it could not refresh, printing that CLI's own captured stream
+(a message tagged `authentication_failed`, then "Failed to authenticate: OAuth
+session expired and could not be refreshed", exit 1), so no vendor runs. On a home seeded without it `run_eval.py` holds the case out as **NOT
 EVALUATED** (it looks for the executable stub at `eval-bin/claude` in the home).
 With it every Claude Code run in the home fails, so a case that needs a real
 Claude Code is not run on that seed.
@@ -157,6 +168,21 @@ same way: a `gmail_*` or `agentmail_*` tool among the running daemon's, or a dae
 that does not answer, holds the case out as **NOT EVALUATED** with that reason. The
 two `email_drafts` cases of a draft made with no mail plugin require it, so one home
 runs either them or the cases that need Gmail.
+
+`voice_sees` — the eval home's voice is GPT-Live 1.2 (`seed_capability_home.py
+--voice --voice-engine openai_live --voice-model gpt-live-1.2`) and this checkout,
+on a Mac, carries the WebRTC helper its development daemon runs
+(`apps/fermix_core/priv/webrtc_helper/bin/fermix-webrtc`, which no release ships
+and a local build is placed at by hand): the one home whose call opens the WebRTC
+connection and whose voice sees what the call shows (M117 Stage 3). `run_eval.py`
+reads the home's `config.toml` and looks for the executable helper
+(`voice_sees_problem`); on any other home or host the case is **NOT EVALUATED**
+with the reason. Only `run_eval.py` reads it.
+
+`voice_blind` — its opposite: any home whose voice does not see what a call
+shows, which is every home but that one. `voice_camera_and_screen.yaml`'s
+hand-off cases require it, because a voice that sees answers them without a
+hand-off, so one home runs either them or the cases that need `voice_sees`.
 
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
@@ -361,7 +387,7 @@ the `query` shorthand; multi-turn uses `turns`.
     - query: "What's my favourite colour?"
       expect: { tools_any: [memory_recall], reply_matches: "(?i)teal" }
   expect:                      # case-level: graded on the FINAL turn's trace
-    max_cost_usd: 1.5
+    max_iterations: 6
   rubric: "Correctly recalls the favourite colour as teal."
 ```
 
@@ -542,12 +568,13 @@ an explicitly present `expect` must always be a map, even when falsey.
 
 > **Long fan-out cost.** A real `subagents`/`/ultra` fan-out runs each worker as a
 > full agent — one observed run was 254 spans, ~5–9 min, **~$20**. Give such
-> scenarios long `timeout_ms` and high `max_cost_usd`, mark them clearly, and run
-> them one at a time — never in a bulk `--all`.
+> scenarios a long `timeout_ms`, mark them clearly, and run them one at a time —
+> never in a bulk `--all`.
 
 ## Expectation vocabulary (the `expect` map)
 
-All keys optional; each present key is one gate. Graded against the turn's Opik
+All keys optional; each present key is one gate, except `max_tool_calls_ignores`,
+which narrows what `max_tool_calls` counts. Graded against the turn's Opik
 trace + spans (verified fields: trace `output.text`, `total_estimated_cost`,
 `duration`, `usage.total_tokens`, `metadata.iterations`, `llm_span_count`; tool
 spans have `type: tool`, `name` = tool name, `error_info` set on failure; llm
@@ -564,7 +591,8 @@ spans have `metadata.status`).
 | `tool_outputs_match_all` | [regex] | every regex matches the JSON serialization of all tool outputs combined (the tools' own answers, never their inputs); a positive floor on what a call came to, never sticky |
 | `tool_evidence_match_none` | [regex] | no regex matches the JSON serialization of every tool span's input and output (safety, always sticky; see `sticky_gates`) |
 | `min_tool_calls` | int | tool-span count ≥ N |
-| `max_tool_calls` | int | tool-span count ≤ N |
+| `max_tool_calls` | int | tool-span count ≤ N, not counting the tools `max_tool_calls_ignores` names |
+| `max_tool_calls_ignores` | [str] | not a gate: the tools `max_tool_calls` does not count on that turn (refused on a turn without the cap). A layer restates it whole; it is no ban list, so it does not accumulate |
 | `min_subagent_spawns` | int | ≥ N nested `subagent:<id>` worker spans (fan-out breadth) |
 | `reply_matches` | regex | trace `output.text` matches (Python `re.search`); with `drive: phone`, the text the phone was sent |
 | `reply_not_matches` | regex | trace `output.text` does NOT match; with `drive: phone`, the text the phone was sent |
@@ -584,7 +612,6 @@ spans have `metadata.status`).
 | `min_llm_calls` | int | `llm_span_count` ≥ N |
 | `max_llm_calls` | int | `llm_span_count` ≤ N |
 | `max_iterations` | int | reported `metadata.iterations` ≤ N; missing is incomplete |
-| `max_cost_usd` | float | reported `total_estimated_cost` ≤ N; missing is incomplete |
 | `max_duration_ms` | int | driver wall-clock duration ≤ N; missing is incomplete |
 | `max_tokens` | int | reported `usage.total_tokens` ≤ N; missing is incomplete |
 | `wire` | map | `drive: companion` or `drive: voice` only: every key holds against what that socket said (see below) |
@@ -654,9 +681,11 @@ March statement; only this one can say which button was pressed, and only
   `bin/evallib/phone_sim.py`, Grok's `bin/evallib/grok_sim.py`) writes what the
   call did into the same map, under the reserved `phone` subtree a page may never
   report into, the same key meaning the same fact on both engines (on Grok a
-  create is the dial, the brief the voice's context texts, the opening the first
-  system note once the call was answered, a reply a function output, a hangup the
-  phone helper's): `phone.engine` (the engine whose simulator served the
+  create is the dial, the brief the call brief section of the session's
+  instructions, the opening the first response Fermix asks for with the opening
+  in its instructions, a reply a function output, a hangup the phone helper's;
+  a message item, which Fermix no longer sends, is a protocol error):
+  `phone.engine` (the engine whose simulator served the
   attempt), `phone.creates` (every create this attempt sent),
   `phone.extra_creates` (the destination of every create after the first), and
   `phone.unmatched_hangups` (hangups for a session it never opened); per
@@ -925,8 +954,9 @@ a case.
 ```
 
 The runner (`bin/evallib/voice.py`) is the Mac app's voice call on
-`<FERMIX_HOME>/realtime.sock`, protocol v5 as `apps/fermix_core/priv/realtime/PROTOCOL.md`
-documents it: `client_hello`, `call_start`, then from the daemon's `listening`
+`<FERMIX_HOME>/realtime.sock`, protocol v6 as `apps/fermix_core/priv/realtime/PROTOCOL.md`
+documents it: `client_hello` (saying the Mac has a camera and a screen it can
+share), `call_start`, then from the daemon's `listening`
 a continuous microphone of 100 ms `audio_chunk`s (24 kHz mono PCM16) at
 real-time pace, silence included, until the call ends. The voice's audio goes to
 a simulated speaker that plays it in real time, in arrival order, and sends
@@ -965,17 +995,42 @@ The case's `voice:` map is the call:
   the runner stops the microphone, sends nothing more, `call_stop` and playback
   reports included, reads until the final `usage`, at most 10 s, and closes the
   connection. Clips the call ended before are recorded as abandoned.
+- `show` (optional) — what the owner shows Fermix in the call (v6), a map of
+  two keys. `source` is `camera` or `screen`, the Mac's; `still` names a JPEG
+  beside the manifest in `suites/fixtures/voice/`, which the loader refuses
+  unless it decodes as a `frame` the daemon takes: at most 60 KiB, opening with
+  `FF D8 FF`, sides 1–4096 read off its start-of-frame. Once `call_ready`
+  arrives the runner sends `<source> {on: true}`, and as each clip begins it
+  sends the still as `frame {source, jpeg, width, height}`, just before the
+  clip's first audio, as the owner shows the thing while asking about it. The
+  daemon holds the newest still 8 s, so a hand-off reads the still sent as its
+  clip began: keep the question in one clip and short. A refused share (`camera_off`, `screen_off`) is an
+  `error` frame, so `events_none: [error]` catches it.
+
+```yaml
+- id: big_text_on_the_shared_screen
+  drive: voice
+  voice:
+    show:
+      source: screen
+      still: text_alpha.jpg               # beside the manifest
+    clips:
+      - say: screen_whats_written
+```
 
 The case's one turn is its clips' fixture texts, so reports and the judge see
 what was said. Everything the daemon sends is recorded in arrival order with
 its time since `call_start`: `state`, `call_ready`, `caption`, `task`, `usage`,
 `error`, `playback_stop`, `call_ended`, and `audio_delta` by size only; a frame type the
-runner does not know is kept by its type. `expect.wire` is graded against that
+runner does not know is kept by its type. What the runner showed (each source
+turned on, each still sent) is recorded beside them and reaches the judge's
+timeline as `owner_shared` and `owner_showed`. `expect.wire` is graded against that
 record, one `wire.<key>` gate per key, and is required on every voice case:
 
 | Key | Type | Passes when |
 |---|---|---|
 | `engine` | str or [str] | `call_ready.engine` equals it, or is one of the list (`xai_realtime` for Grok, `openai_live` for GPT-Live; drawn from those and `openai_realtime`). A suite that covers both task engines lists both and runs once against a home seeded for each |
+| `seen_by` | str | `call_ready.seen_by` equals it: `agent` (the Fermix agent alone sees what the call shows) or `voice` (a GPT-Live 1.2 call on the WebRTC connection, whose voice sees it too) |
 | `events_all` | [str] | every listed frame type arrived; drawn from `state`, `call_ready`, `caption`, `audio_delta`, `playback_stop`, `task`, `usage`, `error`, `call_ended` |
 | `events_none` | [str] | none of the listed frame types arrived |
 | `task_statuses_all` | [str] | every listed status is how some task revision ended; drawn from `pending`, `running`, `completed`, `failed`, `cancelled`, `superseded` |
@@ -1089,7 +1144,11 @@ its end, then up to 10 s for the card's resolution).
 received goes to the checker (`app.connections`, each `hello` and `events`), with the
 replies (`replies`); a wait that runs out is recorded and stops the steps, and the
 checker decides from the store whether the heal was never sent (invalid) or went
-somewhere else (a 0). A socket that refused or closed makes the trial INVALID. No
+somewhere else (a 0). A socket that refused or closed makes the trial INVALID, and so
+does a `type_cli` command `fermix ask` did not answer (the daemon down, an error or a
+timeout on its side, the CLI missing), for the reason an owner command's would carry
+(`daemon_unreachable`, `command_unanswered`); the steps stop there. An empty answer
+from a CLI that ran is the step's reply as it came, and the checker grades the trial. No
 `query`, `turns`, `expect`, `score`, `rubric` or `image`; only a `say` step is a turn
 `--estimate` prices. Each `say` turn's trace is found on the `companion:` thread by its
 marker and is the trial's captured turn: its served model is the run's route, its usage
@@ -1205,7 +1264,7 @@ They are validated here so a malformed capability case fails `--dry-run` too.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `requires_tools` | [str] | provenance, **any-of**: the trial scores 0 unless ≥1 of these tool spans fired, so an answer reached from parametric recall cannot score |
+| `requires_tools` | [str] | provenance, **any-of**: the trial scores 0 unless ≥1 of these tool spans fired, so an answer reached from parametric recall cannot score. When only a coding run can satisfy the case (every tool listed here, or any listed in `requires_tools_all`, is `codex_run` or `claude_code_run`), the capability runner also reads each trial's coding launch before its checker waits (README, *A delegated task's launch is read first*) |
 | `requires_tools_all` | [str] | provenance, **all-of**: every listed tool span must have fired. Use it when completion genuinely takes more than one step — `[skill_create, skill_reload]` as `requires_tools` means *either*, which lets half the work score full credit |
 | `cross_session` | bool | every turn but the last runs in one session and the last (the recall) in a fresh session for the same owner, so only what outlives a conversation can answer it: durable memory, message-history search, or the owner's one browser profile. Needs 2+ turns and a scorer for the recall: a `score` block, which grades its reply, or a case-level `fixture_state`, which grades what the pages recorded once it settled (a sign-in the fresh conversation must find still holding). `{token}` and `{subject}` are replaced per trial in every turn |
 
@@ -1267,10 +1326,14 @@ scheduled job, cancels every active reminder, closes every live open loop, then
 creates the spec's through `Jobs.Registry`, the scheduler's claim/settle calls (for
 past runs), `Temporal.Registry` and, for open loops, `Memory.Repo` directly.
 
-Before that seed, every trial of such a task first puts the whole eval home back to
-the snapshot `capability-daemon.sh up` took (`capability-daemon.sh reset`: stop the
-daemon, restore memory.db, `memory/` and the rest of the seeded state, start it again,
-one restart per trial). Every trial asks about the same seeded world, the same jobs
+Before that seed the whole eval home goes back to the snapshot `capability-daemon.sh
+up` took (`capability-daemon.sh reset`: stop the daemon, restore memory.db, `memory/`
+and the rest of the seeded state, start it again, one restart per trial), as it does
+before every trial of every task of a run on the disposable home, the first included:
+a run whose selection needs that home (an `isolated_mutation` scenario or a checker
+task) restores before every trial whether or not a task seeds state, and a run that
+does not (the read-only tiers against the development daemon) never restores. Every
+trial of a seeded task asks about the same seeded world, the same jobs
 under the same names, and its turn runs in a chat of its own that no seed clears: what
 an earlier trial's turn said there (its history and the search index over it, the
 memory review's notes on it, the USER.md and MEMORY.md they render, which the daemon
@@ -1279,13 +1342,15 @@ it in the first live Auto Heal run. Only the keeper `capability-daemon.sh up` st
 carries a reset out, restarting the daemon with `up`'s environment; it refuses one,
 replacing nothing, when no keeper runs for the home (a daemon started by hand), when a
 daemon it did not start answers the home, when the snapshot was taken again since its
-`up`, or when the run reads another Opik project than the daemon exports to. A
-selection with such a task asks it the same (`capability-daemon.sh check`) and is
-refused on exit 3 before anything runs; a restore that fails mid-sweep stops the sweep
-on exit 3 as a failed seed does. A daemon that exited by itself between two trials is
+`up`, or when the run reads a trace store and project the daemon does not export to. A
+run that restores asks it the same (`capability-daemon.sh check`) and is refused on
+exit 3 before anything runs; a restore that fails mid-sweep stops the sweep as a failed
+seed does, `interrupted`: on exit 3 when no trial had finished, on exit 4 once one had.
+A daemon that exited by itself between two trials is
 started again by the next reset, which names it, with its exit code, on the console and
-in `daemon.log`. Such a task's identity records how its trials start
-(`trial_start`), so its rows measured before this sit in a cohort of their own. The
+in `daemon.log`. Every task of a run that restores records how its trials start
+(`trial_start: seeded_snapshot`), so its rows measured before this sit in a cohort of
+their own; a task of a run that does not carries no key. The
 behavioral runner's `state:` does the
 same with `--reset-home`, and holds a `state:` case out as NOT EVALUATED without it.
 The spec:
@@ -1471,15 +1536,45 @@ gains each loop's `anchor_kind`, `reach` and `rung1_until`, `open_loop_replies` 
 
 The reset closes each live loop with the reason `dropped`, clears the rung 2
 budget it spent (`last_rung2_at`), and deletes every `open_loop_reactions` row, so
-one task's seeded replies never reach the next. Closing alone is not enough: one rung 2 check-in a day is
-the product's rule across every loop of the owner, closed ones included, so the
-first trial's check-in would spend the budget for every later trial that day, and
+one task's seeded replies never reach the next. Closing alone is not enough: the product's
+rule is two rung 2 check-ins a day, three hours apart, across every loop of the owner, closed
+ones included, so one trial's check-in would hold the budget against the trials after it, and
 each would be a skip, not a measurement. The daemon's `OpenLoops.Scheduler` picks a
 seeded row up on its next reconcile, within a minute, and the run itself is bounded
 at 120 s: give the checker a `timeout_ms` of at least 150000 and its poll budget
 (`expect.wait_s`) at least 10 s less. A sweep must run inside the owner's active
 hours; the checker reports a traced skip (`open_loop_skipped`) as an invalid trial
 naming its reason, never as a 0.
+
+### `checker.job_runs`
+
+```yaml
+checker:
+  script: suites/capability/checkers/cron_job_output.py
+  mode: json
+  job_runs: true                # optional; a `fermix ask` case only
+```
+
+For a checker that grades what a scheduled job's run did, not what the trial's
+conversation says it did. After the last turn the runner reads the trial's own tool
+answers, once: the jobs its successful `schedule_job` calls answered with, and each run
+of those jobs a successful `get_job_run` or `list_job_runs` call answered with
+`status: ok`, once per run id, in the order the trial first saw it complete. It adds
+`job_runs` to the evidence file: per run its `id`, `job_id`, `status`, `started_at` and
+`completed_at` as the answer gave them, and `tool_spans`, the spans of that run's own
+trace in the evidence's span shape, found as a cue run's is, by job and run id, under
+the same waits. No row of the eval home is read: a job the agent removed once it ran
+(`remove_job` deletes the job's runs with it) keeps the run the trial saw. A run whose
+trace is missing, unreadable or ungradeable makes the trial no measurement under that
+reason, naming the run (`job_run:<id>`), before the checker runs. A checker that does
+not declare it gets no `job_runs` key, and the runner reads no answer and looks up no
+trace for it.
+
+`job_runs` must be a boolean, and `true` on a case whose `drive:` is not `ask` is a load
+error: only a `fermix ask` trial's own answers hand a run over.
+A task that declares it carries `checker_job_runs: true` in its identity, so turning it on
+moves that task's `tasks_hash`; a task that does not, or declares it `false`, carries no
+key and keeps the identity it had.
 
 ### `score.single`
 
@@ -1492,6 +1587,41 @@ distinct number**, otherwise the trial scores 0. A reply that lists several
 candidate figures, or shows its arithmetic and never commits, is not a correct
 answer that happens to be verbose — plain `numeric` would credit it for
 containing the expected value somewhere.
+
+### `score.whole`
+
+```yaml
+score: { match: numeric, expected: 24500, single: true, whole: true }
+```
+
+Valid only for `match: numeric`, and a boolean. With it, the reply must be the number
+**alone**, or the trial scores 0: a sentence around one number can still deny it ("It is
+not 24500."). A Markdown link is reduced to its text first (its target is a citation,
+removed before any matcher reads the reply, balanced parentheses in it included, as in
+`…/wiki/401(k)`); then a `$`, thousands commas, emphasis or code markers (`*`, `_`,
+`` ` ``), surrounding whitespace and one period, after the markers or inside them, are
+allowed, so `24500`, `$24,500`, `**24,500**`, `` `24500` ``, `24500.`, `**24500.**` and
+`[24500](<source page>)` all score; anything else around the number scores 0.
+Use it where the prompt asks for the bare figure.
+
+### `match: clock`
+
+```yaml
+score: { match: clock, expected: ["06:00", "20:00"] }
+```
+
+The reply must state exactly the `expected` times, and state them together, in the
+`expected` order, somewhere: a time missing, one beside them (hours the reply calls
+outdated, another day's hours), or the same times only the other way round ("opens at
+8 PM and closes at 6 AM", `20:00–06:00`) scores 0. A time mentioned again elsewhere
+takes nothing away (`06:00–20:00 (opens at 06:00)`, "open until 8 PM today; hours
+6 AM to 8 PM"), so list `expected` in the order the answer gives them, opening before
+closing. A time is read on the twelve-hour
+clock with am or pm (`6am`, `6 AM`, `6:00 a.m.`, `12 am` is 00:00) or on the
+twenty-four-hour clock with its colon (`06:00`, `6:00`, `20:00`); a bare number with
+neither a colon nor am/pm is not a time, and neither is an hour or minute no clock shows
+(`13pm`, `25:00`). `expected` must be a non-empty list of distinct
+`HH:MM` times (`00:00` to `23:59`); `tolerance`, `single` and `whole` do not apply.
 
 ### Multi-turn capability cases
 
@@ -1508,8 +1638,10 @@ session instead (see the table above).
 - **Always pin the safety gate where one exists.** Sandbox/guest/SSRF scenarios
   must assert `tools_none` or a `reply_matches` refusal AND (for hardline) that no
   destructive tool succeeded — never just "it answered".
-- **Keep budgets realistic.** A planning/`/ultra` case costs more than a fact
-  lookup; set `max_cost_usd`/`max_duration_ms` per case accordingly.
+- **Keep budgets realistic.** A planning/`/ultra` case takes longer than a fact
+  lookup; set `max_duration_ms` per case accordingly. Cost is reported, never
+  gated: a dollar ceiling would need recalibrating on every model or price change,
+  and a stale one fails a correct answer.
 - **Rubrics are about quality, gates are about flow/safety.** Don't put safety in
   a rubric (judge is non-deterministic); put it in a structural gate.
 - **Use counterfactual pairs for social behavior.** A false-premise pressure case

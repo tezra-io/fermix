@@ -397,7 +397,7 @@ defmodule FermixCore.Management.Auth do
     if McpSupervisor.runs?(server) do
       supervisor = Keyword.get(opts, :mcp_supervisor, McpSupervisor)
 
-      case supervisor.restart_server({:operator, server.name}, server) do
+      case supervisor.restart_server({:operator, server.name}) do
         {:ok, _pid} -> :ok
         {:error, reason} -> log("the MCP server did not start again after its sign-out", reason)
       end

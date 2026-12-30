@@ -432,6 +432,17 @@ defmodule FermixCore.Auth.OAuthProvidersTest do
       assert provider.scopes == ["repo"]
     end
 
+    # The refresh path: the reference would be sent to the vendor as the secret,
+    # which answers `invalid_client` and quarantines a grant that is fine.
+    test "a client secret the store could not resolve returns needs_client_config" do
+      Application.put_env(:fermix_core, :oauth, %{
+        "github" => [client_id: "gh-id", client_secret: "@keyring"]
+      })
+
+      assert {:error, :needs_client_config} =
+               OAuthProviders.definition_from_env("github", ["repo"])
+    end
+
     test "missing client config returns needs_client_config" do
       Application.put_env(:fermix_core, :oauth, %{})
 

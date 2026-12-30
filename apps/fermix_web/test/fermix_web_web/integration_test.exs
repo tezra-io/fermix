@@ -153,6 +153,8 @@ defmodule FermixWebWeb.IntegrationTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Application.put_env(:fermix_channels, :telegram, bot_token: "test_bot_token")
 

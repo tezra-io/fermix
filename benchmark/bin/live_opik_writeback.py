@@ -49,7 +49,11 @@ REMOVAL_TRIES = 3
 
 @pytest.fixture(scope="module")
 def opik():
-    return cfgmod.load(SKILL_DIR).opik
+    traces = cfgmod.load(SKILL_DIR).traces
+    # Write-back is Opik's alone: a config that reads another store has no Opik to write to.
+    if traces.backend != "opik":
+        raise RuntimeError(f"traces.backend is {traces.backend}; write-back needs opik")
+    return traces
 
 
 @pytest.fixture

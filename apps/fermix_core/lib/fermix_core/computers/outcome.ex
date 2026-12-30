@@ -37,6 +37,7 @@ defmodule FermixCore.Computers.Outcome do
   Pure.
   """
 
+  alias FermixCore.Coding.Deflate
   alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Switches
 
@@ -152,7 +153,8 @@ defmodule FermixCore.Computers.Outcome do
   The outcome an `invoke_result` carries: its header `fields` and its result
   JSON. Refuses what the closed sets do not hold, a refusal on another status,
   a message where none rides, a part or a receipt of the wrong shape, and a
-  result that is not a JSON object.
+  result that is not a JSON object. A result its header marks packed
+  (`Coding.Deflate`) is unpacked first, within the same bound.
   """
   @spec from_wire(map(), binary()) :: {:ok, t()} | {:error, term()}
   def from_wire(fields, payload) when is_map(fields) and is_binary(payload) do
@@ -162,7 +164,8 @@ defmodule FermixCore.Computers.Outcome do
          {:ok, receipt} <- receipt(fields["receipt"]),
          {:ok, part} <- part(fields["part"]),
          {:ok, duration} <- duration(fields["duration_ms"]),
-         {:ok, result, receipt_only} <- result(payload) do
+         {:ok, json} <- Deflate.unpack(fields, payload, @max_result_bytes),
+         {:ok, result, receipt_only} <- result(json) do
       {:ok,
        %__MODULE__{
          status: status,

@@ -32,7 +32,9 @@ defmodule FermixChannels.ApplicationDaemonBootTest do
   @primary_daemon_only [
     FermixChannels.Home.Enrollment,
     FermixChannels.Accessories.Supervisor,
-    FermixChannels.Voice.CallRowSweep
+    FermixChannels.Companion.CodeDispatcher,
+    FermixChannels.Voice.CallRowSweep,
+    FermixChannels.Companion.ApprovalBackfill
   ]
   @device_daemon_only [
     FermixChannels.Desktop.DeviceSupervisor,

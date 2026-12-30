@@ -32,6 +32,13 @@ defmodule FermixCore.Transcription.Support do
   alias FermixCore.Providers.Telemetry, as: ProviderTelemetry
   alias FermixCore.Telemetry
 
+  # What somebody dictates, in Code or live into a message box, is a draft only
+  # they have seen.
+  @dictation_agents ["code_dictation", "live_dictation"]
+  # How a stream ends that this side gave up on: it was told to stop, or whoever
+  # it was for is gone.
+  @given_up [:aborted, :consumer_down]
+
   # Cap on the vendor error string folded into a `provider_error` message, so a
   # giant HTML error page never floods a trace.
   @max_error_detail 200
@@ -121,7 +128,13 @@ defmodule FermixCore.Transcription.Support do
     :ok
   end
 
+  # The caller still receives the provider result. A private draft never
+  # becomes a captured preview or a vendor diagnostic in the trace.
   defp emit(provider, model, opts, result, duration_ms) do
+    agent = opts[:agent]
+    private = agent in @dictation_agents
+    safe = if private, do: safe_result(result), else: result
+
     metadata =
       %{
         provider: provider,
@@ -132,11 +145,23 @@ defmodule FermixCore.Transcription.Support do
         reasoning_effort: nil,
         purpose: :transcription
       }
-      |> put_error_metadata(result)
+      |> put_error_metadata(safe)
 
-    log_failure(provider, model, result)
-    ProviderTelemetry.emit_call(metadata, duration_ms, telemetry_opts(opts, result))
+    metadata = if private, do: Map.put(metadata, :agent, agent), else: metadata
+    unless given_up?(private, safe), do: log_failure(provider, model, safe)
+    ProviderTelemetry.emit_call(metadata, duration_ms, telemetry_opts(opts, safe))
   end
+
+  # The two ways a stream is given up on this side say nothing of the vendor's.
+  defp safe_result({:error, reason} = stopped) when reason in @given_up, do: stopped
+
+  defp safe_result({:error, _vendor}), do: {:error, :dictation_failed}
+  defp safe_result(result), do: result
+
+  # A person stops a dictation by typing, or by leaving. That is no failure to
+  # be warned of; a meeting's stream that was given up on is.
+  defp given_up?(private, {:error, reason}), do: private and reason in @given_up
+  defp given_up?(_private, _result), do: false
 
   defp status({:ok, text}) when is_binary(text), do: :ok
   defp status(_error), do: :error
@@ -181,6 +206,27 @@ defmodule FermixCore.Transcription.Support do
 
   defp output_preview({:ok, text}) when is_binary(text), do: text
   defp output_preview({:error, reason}), do: elem(error_info(reason), 1)
+
+  @doc """
+  The `format_status/1` of a process that holds a vendor key and what somebody
+  said: a crash report says what kind of error it was and where, and neither
+  the state, the message being handled, nor the value the error met.
+  """
+  @spec private_status(map()) :: map()
+  def private_status(status) when is_map(status) do
+    status
+    |> Map.replace(:state, :private)
+    |> Map.replace(:message, :private)
+    |> Map.replace_lazy(:reason, &private_reason/1)
+  end
+
+  defp private_reason(kind) when is_atom(kind), do: kind
+  defp private_reason(%kind{}), do: kind
+
+  defp private_reason(error) when is_tuple(error) and is_atom(elem(error, 0)),
+    do: elem(error, 0)
+
+  defp private_reason(_error), do: :private
 
   @doc """
   Maps a non-2xx provider response to a one-line, tagged error string shared by

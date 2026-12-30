@@ -7,6 +7,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
 
   alias FermixChannels.Gateway.Commands.Authorization
   alias FermixCore.ComputerHistory.Taint
+  alias FermixCore.Memory.CompactionTelemetry
   alias FermixCore.Memory.Compactor
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Providers.Failover
@@ -27,10 +28,12 @@ defmodule FermixChannels.Gateway.Commands.Compact do
   def authorize(message, metadata, context),
     do: Authorization.owner_only(message, metadata, context)
 
-  # The command compacts in passes (`Compactor`): each an ordinary compaction
-  # of a snapshot of its own, made on the checkpoint the pass before it
-  # committed, while a committed pass says more remains, up to
-  # `Compactor.max_passes/0`. Its one reply says what the passes did.
+  # The command compacts in passes (`Compactor`): each a compaction of a
+  # snapshot of its own, made on the checkpoint the pass before it committed,
+  # while a committed pass says more remains, up to `Compactor.max_passes/0`.
+  # The first leaves a conversation within its budget as it is ("Nothing to
+  # compact"); each after it is forced, since the turns the pass before left
+  # for it may be within the budget. Its one reply says what the passes did.
   @impl true
   def execute(_message, reply_fn, context) do
     run = %{
@@ -76,14 +79,19 @@ defmodule FermixChannels.Gateway.Commands.Compact do
 
   # The next pass reads a snapshot of its own, whose prior is the checkpoint
   # the pass before committed. At the bound the request stops with what its
-  # passes committed.
+  # passes committed, and sends the owner back for another only when one
+  # would act: with what is left still over the budget.
   defp next_pass(_run, done, false), do: Map.put(done, :ending, :done)
 
   defp next_pass(run, done, true) do
-    if done.passes >= Compactor.max_passes(),
-      do: Map.put(done, :ending, :more),
-      else: compaction_passes(run, snapshot(run), done)
+    cond do
+      done.passes < Compactor.max_passes() -> compaction_passes(run, snapshot(run), done)
+      done.after_tokens > forced_compact_budget(run.context, hd(run.routes)) -> ended(done, :more)
+      true -> ended(done, :done)
+    end
   end
+
+  defp ended(done, ending), do: Map.put(done, :ending, ending)
 
   defp compaction_pass(run, %{messages: history, version: version, checkpoint: prior}, pass) do
     before_tokens = Compactor.estimate_tokens(history)
@@ -97,7 +105,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
     run.routes
     |> compaction_routes(before_tokens)
     |> run_compaction(
-      %{messages: masked_history, prior: prior},
+      %{messages: masked_history, prior: prior, force?: pass > 1},
       run.context,
       run.conversation_key
     )
@@ -106,7 +114,12 @@ defmodule FermixChannels.Gateway.Commands.Compact do
 
   # Same primary/fallback chain and shared executor as auto-compaction (§7),
   # on the snapshot's history and its latest checkpoint as the prior.
-  defp run_compaction(routes, %{messages: history, prior: prior}, context, conversation_key) do
+  defp run_compaction(
+         routes,
+         %{messages: history, prior: prior} = pass,
+         context,
+         conversation_key
+       ) do
     attempt = fn {route_key, adapter_opts} ->
       # Route opts may carry a pre-bound :adapter (the AgentLoop.bind_route
       # seam); unwrap Compactor's tag so the shared executor classifies the
@@ -116,6 +129,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
       result =
         Compactor.compact(history,
           enabled: true,
+          force: pass.force?,
           token_budget: forced_compact_budget(context, {route_key, adapter_opts}),
           route: {route_key, adapter_opts},
           adapter: route_adapter,
@@ -135,7 +149,8 @@ defmodule FermixChannels.Gateway.Commands.Compact do
   end
 
   # The checkpoint commits with the replace, so a stale one leaves none. A
-  # committed pass answers the size it left and whether more remains.
+  # committed pass is said (`CompactionTelemetry.forced/2`), and answers the
+  # size it left and whether more remains.
   defp handle_result({{:ok, %{compacted?: true} = compacted}, duration_us}, pass) do
     run = pass.run
 
@@ -148,7 +163,15 @@ defmodule FermixChannels.Gateway.Commands.Compact do
          ) do
       :ok ->
         after_tokens = Compactor.estimate_tokens(compacted.messages)
-        emit_forced_compaction(pass, after_tokens, duration_us, compacted.more?)
+
+        CompactionTelemetry.forced(run.conversation_key, %{
+          pass: pass.pass,
+          more?: compacted.more?,
+          before_tokens: pass.before_tokens,
+          after_tokens: after_tokens,
+          duration_us: duration_us
+        })
+
         {:committed, after_tokens, compacted.more?}
 
       {:error, :stale_history} ->
@@ -161,21 +184,6 @@ defmodule FermixChannels.Gateway.Commands.Compact do
   defp handle_result({{:error, reason}, _duration_us}, _pass) do
     Logger.error("forced compaction failed: #{inspect(reason)}")
     {:failed, reason}
-  end
-
-  # Each committed pass is said, with which pass of the request it was, the
-  # most one request makes, and whether more remains after it.
-  defp emit_forced_compaction(pass, after_tokens, duration_us, more?) do
-    :telemetry.execute(
-      [:fermix, :compaction, :forced],
-      %{before_tokens: pass.before_tokens, after_tokens: after_tokens, duration_us: duration_us},
-      %{
-        conversation_key: pass.run.conversation_key,
-        pass: pass.pass,
-        max_passes: Compactor.max_passes(),
-        more?: more?
-      }
-    )
   end
 
   # The one reply: as it always was for a request whose first pass did not

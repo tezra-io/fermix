@@ -327,6 +327,18 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
     assert reply =~ "Revision must be a positive integer"
   end
 
+  test "a revert and a reset ask their question on an app's card", ctx do
+    for {command, text} <- [
+          {"/soul revert 1", "Revert SOUL.md to revision 1?"},
+          {"/soul reset",
+           "Reset SOUL.md to the shipped default?\nThe reset is a revision too, so it can be reverted."}
+        ] do
+      assert :ok = dispatch(command, ctx)
+      assert_receive {:soul_approval, spec}
+      assert %{"text" => ^text} = Output.approval(spec)
+    end
+  end
+
   test "a non-owner is refused", ctx do
     assert {:error, :unauthorized} = dispatch("/soul history", ctx, role: :guest)
     assert_receive {:soul_reply, "This command requires owner permissions."}
@@ -338,7 +350,13 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
       ~s({"no_change": false, "soul_md": "soul v2\\nNow terser.\\n", "rationale": "Tighter voice."})
 
     reply = draft("/soul review be terser", ctx, stub)
-    assert_receive {:soul_approval, %{kind: :soul}}
+    assert_receive {:soul_approval, %{kind: :soul} = spec}
+
+    # A Fermix app draws the diff and the two answers itself.
+    assert %{"text" => "Apply this SOUL.md edit?\nWhy: Tighter voice.", "detail" => diff} =
+             Output.approval(spec)
+
+    assert diff =~ "Now terser."
 
     assert reply =~ "Proposed SOUL.md edit (route: stub/stub-model)"
     assert reply =~ "Now terser."

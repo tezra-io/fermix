@@ -85,7 +85,8 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
   # Bounded async wait: the capture push is genuinely asynchronous (OS subprocess
   # → Port → timed flush → store write), so a deadline-bounded poll is the correct
   # tool, not a fixed sleep masking a race.
-  defp eventually(fun, timeout_ms \\ 2_000) do
+  # A fresh program can take over a second to start, so the bound is generous.
+  defp eventually(fun, timeout_ms \\ 10_000) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
     do_eventually(fun, deadline)
   end
@@ -103,6 +104,12 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
           flunk("condition not reached within deadline")
         end
     end
+  end
+
+  # The deadline of the sidecar opened `back` opens ago runs out, by hand: a
+  # sidecar starts when the machine gets to it, and no timer waits for that.
+  defp expire_handshake(capturer, back \\ 0) do
+    send(capturer, {:handshake_deadline, :sys.get_state(capturer).generation - back})
   end
 
   defp app_event(seq, extra \\ %{}) do
@@ -169,7 +176,6 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
       # a capturer that merely forgot the handle would leave this process running.
       pid =
         start_capturer(ctx,
-          handshake_timeout_ms: 150,
           sidecar_env: [
             {~c"FAKE_SILENT", ~c"1"},
             {~c"FAKE_PID_FILE", String.to_charlist(pid_file)}
@@ -178,9 +184,11 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
 
       os_pid = eventually(fn -> read_pid_file(pid_file) end)
 
-      eventually(fn ->
-        if Capturer.status(pid).mode == :degraded, do: {:ok, :degraded}, else: :retry
-      end)
+      # Not "running": an unacked wire is a handshake in progress, and /history
+      # status has to say so rather than claim capture is live.
+      assert Capturer.status(pid).mode == :handshaking
+      expire_handshake(pid)
+      assert Capturer.status(pid).mode == :degraded
 
       eventually(fn -> if os_process_alive?(os_pid), do: :retry, else: {:ok, :reaped} end)
     end
@@ -485,10 +493,6 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
           sidecar_env: [{~c"FAKE_SILENT", ~c"1"}]
         )
 
-      # Not "running": an unacked wire is a handshake in progress, and /history
-      # status has to say so rather than claim capture is live.
-      assert Capturer.status(pid).mode == :handshaking
-
       status =
         eventually(fn ->
           if Capturer.status(pid).mode == :degraded, do: {:ok, Capturer.status(pid)}, else: :retry
@@ -515,7 +519,6 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
 
       pid =
         start_capturer(ctx,
-          handshake_timeout_ms: 400,
           restart_backoff_ms: 15,
           sidecar_env: [
             {~c"FAKE_DIE_FIRST", ~c"1"},
@@ -529,16 +532,15 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
           if Capturer.status(pid).mode == :capturing, do: {:ok, :done}, else: :retry
         end)
 
-      # The stale timer firing IS the subject: wait for the capturer to report
-      # that it ignored one (an observable count, never a fixed sleep), then
-      # prove the healthy rail survived it.
-      _ =
-        eventually(fn ->
-          if Capturer.status(pid).stale_deadlines_ignored >= 1, do: {:ok, :done}, else: :retry
-        end)
-
+      # The stale deadline IS the subject: the capturer counts the one it
+      # ignored, and the healthy rail survived it.
+      expire_handshake(pid, 1)
+      assert Capturer.status(pid).stale_deadlines_ignored >= 1
       assert Capturer.status(pid).mode == :capturing
-      assert Enum.any?(stored(ctx.spool), &(&1.source_seq == 1))
+
+      eventually(fn ->
+        if Enum.any?(stored(ctx.spool), &(&1.source_seq == 1)), do: {:ok, :kept}, else: :retry
+      end)
     end
 
     test "a refused observe_start degrades", ctx do
@@ -734,7 +736,6 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
       holder =
         start_capturer(ctx,
           id: :capturer_holder,
-          handshake_timeout_ms: 300,
           sidecar_env: [{~c"FAKE_SILENT", ~c"1"}]
         )
 
@@ -748,14 +749,12 @@ defmodule FermixCore.ComputerHistory.CapturerTest do
         )
 
       assert Capturer.status(standee).mode == :standing_down
+      expire_handshake(holder)
 
       _ =
-        eventually(
-          fn ->
-            if Capturer.status(standee).mode == :capturing, do: {:ok, :done}, else: :retry
-          end,
-          5_000
-        )
+        eventually(fn ->
+          if Capturer.status(standee).mode == :capturing, do: {:ok, :done}, else: :retry
+        end)
 
       assert Capturer.status(holder).mode == :degraded
 

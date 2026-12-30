@@ -15,6 +15,8 @@ defmodule FermixCore.ComputerHistory.ConversationTaintTest do
 
   @key {"cli", "owner", :root}
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     name = :"ch_taint_store_#{System.unique_integer([:positive])}"
     start_supervised!({ConversationStore, name: name, max_messages: 10, repo: nil})

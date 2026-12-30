@@ -14,10 +14,12 @@ defmodule FermixChannels.Mobile.CallTest do
   alias FermixChannels.Mobile.Noise
   alias FermixChannels.Mobile.Protocol
   alias FermixChannels.Test.SessionDriver, as: Driver
+  alias FermixCore.Realtime.CallClient
   alias FermixCore.Realtime.CallLease
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.SessionGuard
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
 
   @phone_id "0d7f6a52-91c3-4b8e-a1f0-5e2d9c4b7a13"
   @desktop_id "6f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
@@ -39,8 +41,8 @@ defmodule FermixChannels.Mobile.CallTest do
     def audio_chunk(pid, audio), do: GenServer.cast(pid, {:verb, {:audio, audio}})
     def interrupt(pid, end_ms), do: GenServer.call(pid, {:verb, {:interrupt, end_ms}})
     def mute(pid, enabled?), do: GenServer.call(pid, {:verb, {:mute, enabled?}})
-    def camera(pid, on?), do: GenServer.call(pid, {:verb, {:camera, on?}})
-    def camera_frame(pid, frame), do: GenServer.cast(pid, {:verb, {:camera_frame, frame}})
+    def sharing(pid, source), do: GenServer.call(pid, {:verb, {:sharing, source}})
+    def frame(pid, frame), do: GenServer.cast(pid, {:verb, {:frame, frame}})
     def cancel_task(pid, id), do: GenServer.call(pid, {:verb, {:cancel_task, id}})
 
     def playback_progress(pid, id, played, drained?),
@@ -497,6 +499,68 @@ defmodule FermixChannels.Mobile.CallTest do
       :ok = :sys.resume(partition)
     end
 
+    # An app whose bridge died calls again without waiting for the close: its
+    # open and first lines reach the call that is ending.
+    test "a call opened while the last one is ending starts, its first lines with it", ctx do
+      %{call: call, voice: voice, relay: relay} = call_alone!(ctx, "openai_live")
+      call_opts = [calls: ctx.calls, call_supervisor: ctx.call_supervisor]
+      open_opts = Keyword.put(call_opts, :call_options, call_options(ctx, []))
+      line = &Jason.encode!/1
+      next = %{"call_id" => "c-2"}
+
+      :ok = :sys.suspend(call)
+      closing = %{"call_id" => @call}
+      assert Call.deliver(@phone_id, relay, "call_close", closing, <<>>, call_opts) == :ok
+      assert Call.open({:phone, @phone_id}, relay, "c-2", false, open_opts) == :ok
+      hello = line.(%{type: "client_hello", protocol_version: 3})
+      assert Call.deliver(@phone_id, relay, "call_line", next, hello, call_opts) == :ok
+      start = line.(%{type: "call_start"})
+      numbered = Map.put(next, "control_seq", 1)
+      assert Call.deliver(@phone_id, relay, "call_line", numbered, start, call_opts) == :ok
+      :ok = :sys.resume(call)
+
+      assert_receive {:voice, ^voice, :call_stop}
+      assert %{"call_id" => @call, "reason" => "ended"} = List.last(controls_until_close())
+      assert_receive {:from_call, :control, %{"t" => "call_attached", "call_id" => "c-2"}}
+      assert_receive {:voice_started, second, _opts}
+      refute second == voice
+    end
+
+    # The removal can reach the ending call after the open, before it, or be
+    # what ends the call.
+    for {order, first} <- [
+          {[:close, :open, :revoke], "ended"},
+          {[:close, :revoke, :open], "ended"},
+          {[:revoke, :open], "revoked"}
+        ] do
+      test "a device removed as its call ends keeps no call it opened meanwhile (#{inspect(order)})",
+           ctx do
+        %{call: call, relay: relay} = call_alone!(ctx, "openai_live")
+        call_opts = [calls: ctx.calls, call_supervisor: ctx.call_supervisor]
+        open_opts = Keyword.put(call_opts, :call_options, call_options(ctx, []))
+
+        send = fn
+          :close ->
+            Call.deliver(@phone_id, relay, "call_close", %{"call_id" => @call}, <<>>, call_opts)
+
+          :open ->
+            Call.open({:phone, @phone_id}, relay, "c-2", false, open_opts)
+
+          :revoke ->
+            Call.notify(ctx.calls, @phone_id, {:mobile_revoked, @phone_id})
+        end
+
+        :ok = :sys.suspend(call)
+        for word <- unquote(order), do: assert(send.(word) == :ok)
+        :ok = :sys.resume(call)
+
+        assert %{"call_id" => @call, "reason" => unquote(first)} =
+                 List.last(controls_until_close())
+
+        assert %{"call_id" => "c-2", "reason" => "revoked"} = List.last(controls_until_close())
+      end
+    end
+
     test "End pressed while away: the next session's first call frame closes the call", ctx do
       {driver, client} = ready_phone!(ctx)
       {_client, voice} = call_up!(driver, client, 2)
@@ -931,7 +995,7 @@ defmodule FermixChannels.Mobile.CallTest do
     test "a session ending the call on a goodbye is relayed, then the call closes ended", ctx do
       hello = %{type: "client_hello", protocol_version: 5}
       %{call: call, voice: voice} = call_alone!(ctx, "openai_live", hello: hello)
-      call_ref = Process.monitor(call)
+      call_ref = WatchedProcess.monitor!(call)
 
       send(voice, {:push, %{type: "call_ended", reason: "goodbye"}})
       :ok = GenServer.stop(voice, {:shutdown, :goodbye})
@@ -950,7 +1014,7 @@ defmodule FermixChannels.Mobile.CallTest do
 
       send(call, line_frame(relay, %{type: "client_hello", protocol_version: 3}, nil, 0))
       assert_receive {:from_call, :control, %{"t" => "call_line", "bytes" => hello}}
-      assert %{"type" => "server_hello", "max_version" => 5} = Jason.decode!(hello)
+      assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(hello)
 
       send(call, line_frame(relay, %{type: "mute", enabled: true}, 2, 0))
       assert_receive {:voice, ^voice, {:mute, true}}
@@ -1042,23 +1106,51 @@ defmodule FermixChannels.Mobile.CallTest do
       {[_listening], client} = Driver.client_receive(driver, client)
 
       client = send_line(driver, client, %{type: "camera", on: true}, 5, 2)
-      assert_receive {:voice, ^voice, {:camera, true}}
+      assert_receive {:voice, ^voice, {:sharing, :camera}}
 
       client = Driver.client_send(driver, client, "call_frame", frame_header(), 6, @jpeg)
-      assert_receive {:voice, ^voice, {:camera_frame, %{mime_type: "image/jpeg", data: @jpeg}}}
+
+      assert_receive {:voice, ^voice,
+                      {:frame, %{source: :camera, mime_type: "image/jpeg", data: @jpeg}}}
 
       hang_up!(driver, client, voice, 7)
+    end
+
+    # M117: a screen is the Mac's alone, and a phone's stills ride its own
+    # `call_frame`: either on a phone's call line is its bug, and ends the call.
+    test "a phone's screen, or a still on its call line, is refused", ctx do
+      for {line, seq} <- [
+            {%{type: "screen", on: true}, 2},
+            {%{type: "frame", source: "camera", jpeg: Base.encode64(@jpeg), width: 1, height: 1},
+             2}
+          ] do
+        %{call: call, voice: voice, relay: relay} =
+          camera_call!(ctx, "openai_live", camera: false)
+
+        ref = Process.monitor(call)
+        send(call, line_frame(relay, line, seq, 0))
+
+        assert_receive {:from_call, :control, %{"t" => "call_line", "bytes" => refusal}}
+
+        assert Jason.decode!(refusal) == %{
+                 "type" => "error",
+                 "reason" => "unsupported_by_endpoint"
+               }
+
+        assert_receive {:DOWN, ^ref, :process, ^call, _reason}
+        refute_received {:voice, ^voice, {:sharing, _source}}
+      end
     end
 
     test "frames are held to the call's bounds, each drop counted, the call going on", ctx do
       %{call: call, voice: voice, relay: relay, clock: clock} = camera_call!(ctx, "openai_live")
       # The suite logs warnings and up; the call's drop lines are info.
-      Logger.put_module_level(Call, :info)
-      on_exit(fn -> Logger.delete_module_level(Call) end)
+      Logger.put_module_level(CallClient, :info)
+      on_exit(fn -> Logger.delete_module_level(CallClient) end)
       now = fn -> Agent.get(clock, & &1) end
 
       send(call, frame(relay, @jpeg, now.()))
-      assert_receive {:voice, ^voice, {:camera_frame, %{data: @jpeg}}}
+      assert_receive {:voice, ^voice, {:frame, %{data: @jpeg}}}
 
       log =
         ExUnit.CaptureLog.capture_log([level: :info], fn ->
@@ -1069,16 +1161,16 @@ defmodule FermixChannels.Mobile.CallTest do
 
       assert log =~ "dropped a camera frame (too_soon); 1 so far"
 
+      # The same picture again keeps the held still current.
       Agent.update(clock, &(&1 + 1_000))
       send(call, frame(relay, @jpeg, now.()))
-      _ = :sys.get_state(call)
-      refute_received {:voice, ^voice, {:camera_frame, _frame}}
+      assert_receive {:voice, ^voice, {:frame, %{data: @jpeg}}}
 
       Agent.update(clock, &(&1 + 1_000))
       send(call, frame(relay, @jpeg <> "moved", now.()))
-      assert_receive {:voice, ^voice, {:camera_frame, %{data: @jpeg <> "moved"}}}
+      assert_receive {:voice, ^voice, {:frame, %{data: @jpeg <> "moved"}}}
 
-      assert %{too_soon: 1, unchanged: 1} = :sys.get_state(call).frames.dropped
+      assert :sys.get_state(call).client.frames.dropped == %{too_soon: 1}
       assert Process.alive?(call) and :sys.get_state(call).attached != nil
     end
 
@@ -1091,19 +1183,19 @@ defmodule FermixChannels.Mobile.CallTest do
       send(call, frame(stray, @jpeg, Agent.get(clock, & &1)))
       _ = :sys.get_state(call)
 
-      refute_received {:voice, ^voice, {:camera_frame, _frame}}
-      assert %{camera_off: 1, not_attached: 1} = :sys.get_state(call).frames.dropped
+      refute_received {:voice, ^voice, {:frame, _frame}}
+      assert %{camera_off: 1, not_attached: 1} = :sys.get_state(call).client.frames.dropped
       assert :sys.get_state(call).attached != nil
     end
 
     test "Camera off and a detach let the frame go; a resume says the camera's state", ctx do
       %{call: call, voice: voice, relay: relay, clock: clock} = camera_call!(ctx, "openai_live")
       send(call, frame(relay, @jpeg, Agent.get(clock, & &1)))
-      assert_receive {:voice, ^voice, {:camera_frame, %{data: @jpeg}}}
+      assert_receive {:voice, ^voice, {:frame, %{data: @jpeg}}}
 
       Process.unlink(relay)
       Process.exit(relay, :kill)
-      assert_receive {:voice, ^voice, {:camera_frame, nil}}
+      assert_receive {:voice, ^voice, {:frame, nil}}
       await(call, &(&1.attached == nil))
 
       test = self()
@@ -1114,11 +1206,11 @@ defmodule FermixChannels.Mobile.CallTest do
       # The same picture after the resume is the session's again.
       Agent.update(clock, &(&1 + 1_000))
       send(call, frame(relay, @jpeg, Agent.get(clock, & &1)))
-      assert_receive {:voice, ^voice, {:camera_frame, %{data: @jpeg}}}
+      assert_receive {:voice, ^voice, {:frame, %{data: @jpeg}}}
 
       send(call, line_frame(relay, %{type: "camera", on: false}, 3, 0))
-      assert_receive {:voice, ^voice, {:camera, false}}
-      assert :sys.get_state(call).camera? == false
+      assert_receive {:voice, ^voice, {:sharing, nil}}
+      assert :sys.get_state(call).client.sharing == nil
     end
 
     # camera_share can go off between the phone's hello_ack and its call: the
@@ -1136,10 +1228,13 @@ defmodule FermixChannels.Mobile.CallTest do
       send(call, frame(relay, @jpeg, Agent.get(clock, & &1)))
       state = :sys.get_state(call)
 
-      refute_received {:voice, ^voice, {:camera, true}}
-      refute_received {:voice, ^voice, {:camera_frame, _frame}}
+      refute_received {:voice, ^voice, {:sharing, :camera}}
+      refute_received {:voice, ^voice, {:frame, _frame}}
       refute_received {:voice, ^voice, :call_stop}
-      assert %{camera?: false, control_seq: 2, frames: %{dropped: %{camera_off: 1}}} = state
+
+      assert %{control_seq: 2, client: %{sharing: nil, frames: %{dropped: %{camera_off: 1}}}} =
+               state
+
       assert state.attached != nil
     end
 
@@ -1163,8 +1258,8 @@ defmodule FermixChannels.Mobile.CallTest do
       Agent.update(share, fn _share -> false end)
       send(call, line_frame(relay, %{type: "camera", on: true}, 2, 0))
 
-      assert_receive {:voice, ^voice, {:camera, true}}
-      assert :sys.get_state(call).camera?
+      assert_receive {:voice, ^voice, {:sharing, :camera}}
+      assert :sys.get_state(call).client.sharing == :camera
     end
 
     # A crash report prints the call's state and the message it was handling:
@@ -1212,7 +1307,7 @@ defmodule FermixChannels.Mobile.CallTest do
     if Keyword.get(opts, :camera, true) do
       send(up.call, line_frame(up.relay, %{type: "camera", on: true}, 2, 0))
       voice = up.voice
-      assert_receive {:voice, ^voice, {:camera, true}}
+      assert_receive {:voice, ^voice, {:sharing, :camera}}
     end
 
     up
@@ -1337,7 +1432,7 @@ defmodule FermixChannels.Mobile.CallTest do
     client = open_new!(driver, client, seq)
     client = send_line(driver, client, %{type: "client_hello", protocol_version: 3}, seq + 1, nil)
     {[{%{"t" => "call_line"}, hello}], client} = Driver.client_receive(driver, client)
-    assert %{"type" => "server_hello", "max_version" => 5} = Jason.decode!(hello)
+    assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(hello)
 
     client = send_line(driver, client, %{type: "call_start"}, seq + 2, 1)
     assert_receive {:voice_started, voice, opts}

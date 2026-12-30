@@ -42,6 +42,8 @@ defmodule FermixCore.Management.PrimaryPromotionTest do
     status: "ready"
   }
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup context do
     home = System.get_env("FERMIX_HOME")
     core = Map.new(@env_keys, fn key -> {key, Application.get_env(:fermix_core, key)} end)

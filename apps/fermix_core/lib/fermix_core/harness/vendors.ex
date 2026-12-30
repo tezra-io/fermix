@@ -21,12 +21,15 @@ defmodule FermixCore.Harness.Vendors do
   `:supervised`, and the config-dir overrides to stay hermetic.
   """
 
-  alias FermixCore.CommandRunner
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
   @vendors ~w(codex claude)
   @version_timeout_ms 5_000
+  # Where an administrator's files for each CLI are, from the system's root.
+  @claude_managed ["Library/Application Support/ClaudeCode", "etc/claude-code"]
+  @codex_machine ~w(config.toml managed_config.toml requirements.toml)
 
   @type auth_state :: :authenticated | :unverified | :absent
 
@@ -135,7 +138,7 @@ defmodule FermixCore.Harness.Vendors do
       vendor: vendor,
       binary: binary,
       available?: not is_nil(binary),
-      version: version(binary, opts),
+      version: version(vendor, binary, opts),
       auth: auth_state(vendor, opts)
     }
   end
@@ -172,15 +175,31 @@ defmodule FermixCore.Harness.Vendors do
   defp cli("codex"), do: "codex"
   defp cli("claude"), do: "claude"
 
-  defp version(nil, _opts), do: nil
+  @doc "One bounded version line from the resolved CLI in the execution profile."
+  @spec version(String.t(), String.t() | nil, keyword()) :: String.t() | nil
+  def version(vendor, nil, opts) when vendor in @vendors and is_list(opts), do: nil
 
-  defp version(binary, opts) do
-    supervised = Keyword.get(opts, :supervised, true)
+  def version(vendor, binary, opts)
+      when vendor in @vendors and is_binary(binary) and is_list(opts) do
+    case probe_version(vendor, binary, opts) do
+      {:ok, line} -> line
+      {:error, _reason} -> nil
+    end
+  end
+
+  @spec probe_version(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def probe_version(vendor, binary, opts)
+      when vendor in @vendors and is_binary(binary) and is_list(opts) do
     timeout = Keyword.get(opts, :version_timeout_ms, @version_timeout_ms)
 
-    case CommandRunner.run(binary, ["--version"], timeout_ms: timeout, supervised: supervised) do
-      {:ok, %{exit: 0, stdout: out}} -> first_line(out)
-      _probe_failed -> nil
+    with {:ok, spec} <-
+           Native.setup(vendor, binary, ["--version"], Keyword.put(opts, :timeout_ms, timeout)),
+         {:ok, %{exit: 0, stdout: out, truncated?: false}} <- Native.run(spec, opts),
+         line when is_binary(line) <- first_line(out) do
+      {:ok, line}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :unverified_cli}
     end
   end
 
@@ -233,6 +252,56 @@ defmodule FermixCore.Harness.Vendors do
 
     if File.regular?(file), do: file
   end
+
+  @doc """
+  The files `vendor`'s CLI reads its models, permission modes, effort and policy
+  from, besides its sign-in and the project's own (`Harness.VendorConfig`): the
+  owner's settings in its config dir, and what the machine's administrator set.
+  The paths of both macOS and Linux are named, whether or not a file is there,
+  so one that appears is a change; every `.json` in Claude Code's drop-in folder
+  is named too. Files the CLI rewrites in ordinary use (`.claude.json`, Codex's
+  model list) are not: they change with nothing chosen. Reads one directory.
+  Tests inject `:system_root`, the folder the machine's paths are under.
+  """
+  @spec settings_files(String.t(), keyword()) :: [Path.t()]
+  def settings_files("claude", opts) when is_list(opts) do
+    dir = claude_config_dir(opts)
+    machine = for at <- @claude_managed, do: system_path(at, opts)
+
+    [Path.join(dir, "settings.json"), Path.join(dir, "remote-settings.json")] ++
+      Enum.flat_map(machine, &[Path.join(&1, "managed-settings.json") | drop_ins(&1)]) ++
+      preferences("com.anthropic.claudecode.plist", opts)
+  end
+
+  def settings_files("codex", opts) when is_list(opts) do
+    [Path.join(codex_home(opts), "config.toml")] ++
+      for(name <- @codex_machine, do: system_path(Path.join("etc/codex", name), opts)) ++
+      preferences("com.openai.codex.plist", opts)
+  end
+
+  defp drop_ins(dir) do
+    folder = Path.join(dir, "managed-settings.d")
+
+    case File.ls(folder) do
+      {:ok, names} ->
+        for n <- Enum.sort(names), Path.extname(n) == ".json", do: Path.join(folder, n)
+
+      {:error, _none} ->
+        []
+    end
+  end
+
+  # A macOS configuration profile's settings, for every account and for this one.
+  defp preferences(name, opts) do
+    all = system_path("Library/Managed Preferences", opts)
+
+    case Keyword.get_lazy(opts, :user, &Identity.username/0) do
+      nil -> [Path.join(all, name)]
+      user -> [Path.join(all, name), Path.join([all, user, name])]
+    end
+  end
+
+  defp system_path(path, opts), do: Path.join(Keyword.get(opts, :system_root, "/"), path)
 
   @doc """
   The models the signed-in Codex account offers, read from the list Codex itself
@@ -294,17 +363,8 @@ defmodule FermixCore.Harness.Vendors do
   # use: an operator who exports `CODEX_HOME`/`CLAUDE_CONFIG_DIR` keeps credentials
   # somewhere Fermix's own config never names, and reporting on the default while
   # running against theirs is how readiness comes out green on a host that refuses.
-  defp codex_home(opts) do
-    Keyword.get(opts, :codex_home) || Identity.vendor_config_dir("codex") ||
-      Path.join(home(), ".codex")
-  end
-
-  defp claude_config_dir(opts) do
-    Keyword.get(opts, :claude_config_dir) || Identity.vendor_config_dir("claude") ||
-      Path.join(home(), ".claude")
-  end
-
-  defp home, do: System.user_home!()
+  defp codex_home(opts), do: Identity.profile_dir("codex", opts)
+  defp claude_config_dir(opts), do: Identity.profile_dir("claude", opts)
 
   defp find_executable(opts), do: Keyword.get(opts, :find_executable, &System.find_executable/1)
 end

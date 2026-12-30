@@ -23,14 +23,11 @@ defmodule FermixCore.Setup.ExternalChangeRefusalTest do
   primary = true
   """
 
+  # Every write that succeeds applies all of the settings.
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
-    providers = Application.get_env(:fermix_core, :providers)
-    personalization = Application.get_env(:fermix_core, :personalization)
-    plugins = Application.get_env(:fermix_core, :plugins)
-    secret_writer = Application.get_env(:fermix_core, :secret_writer)
-    # Every successful sandbox override applies its mode to app env.
-    sandbox = Application.get_env(:fermix_core, :sandbox)
 
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
     FermixTestSupport.SecretWriterStub.reset()
@@ -49,11 +46,6 @@ defmodule FermixCore.Setup.ExternalChangeRefusalTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      restore(:fermix_core, :providers, providers)
-      restore(:fermix_core, :personalization, personalization)
-      restore(:fermix_core, :plugins, plugins)
-      restore(:fermix_core, :secret_writer, secret_writer)
-      restore(:fermix_core, :sandbox, sandbox)
       FermixTestSupport.SecretWriterStub.reset()
 
       case home do
@@ -145,7 +137,4 @@ defmodule FermixCore.Setup.ExternalChangeRefusalTest do
     primary = true
     """)
   end
-
-  defp restore(app, key, nil), do: Application.delete_env(app, key)
-  defp restore(app, key, value), do: Application.put_env(app, key, value)
 end

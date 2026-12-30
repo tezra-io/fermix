@@ -34,6 +34,7 @@ defmodule FermixChannels.Test.TwoEngines do
   alias FermixCore.Computers.Computer
   alias FermixCore.Computers.Facts
   alias FermixCore.Computers.Registry
+  alias FermixCore.Computers.Store
   alias FermixCore.Computers.Switches
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Setup.ConfigStore
@@ -195,8 +196,15 @@ defmodule FermixChannels.Test.TwoEngines do
     server_home = SafeRm.make_tmp_dir!("two_engines_server")
     on_exit(fn -> SafeRm.rm_rf!(server_home) end)
 
+    test = self()
+
+    changed = fn ->
+      if Registry.live(names.registry) == %{}, do: send(test, {:primary_offline, names.registry})
+      :ok
+    end
+
     start_supervised!(
-      {Registry, name: names.registry, home: server_home, status_changed: fn -> :ok end}
+      {Registry, name: names.registry, home: server_home, status_changed: changed}
     )
 
     start_supervised!({Calls, name: names.calls})
@@ -214,7 +222,7 @@ defmodule FermixChannels.Test.TwoEngines do
     root = DesktopRail.desktop_home!(primary)
     :persistent_term.put({Probe, root}, self())
     on_exit(fn -> :persistent_term.erase({Probe, root}) end)
-    computer!(primary, root, names, opts)
+    primary |> computer!(root, names, opts) |> Map.put(:server_home, server_home)
   end
 
   @doc "The computer's sandbox config for `opts`' `:sandbox` (the moduledoc of `start!/1`)."
@@ -258,7 +266,7 @@ defmodule FermixChannels.Test.TwoEngines do
          capabilities: capabilities(),
          clock: &DateTime.utc_now/0,
          relay: names.relay
-       ] ++ Keyword.take(opts, [:send, :browser, :notifications])}
+       ] ++ Keyword.take(opts, [:send, :browser, :notifications, :coding])}
     )
 
     start_supervised!(
@@ -266,6 +274,7 @@ defmodule FermixChannels.Test.TwoEngines do
        name: names.offers,
        home: root,
        relay: names.relay,
+       coding: Keyword.get(opts, :coding, []),
        facts: fn -> Facts.read(Keyword.merge(mac(root), Keyword.get(opts, :facts, []))) end,
        switches: read_switches,
        timer: fn _message, _delay -> make_ref() end}
@@ -328,6 +337,7 @@ defmodule FermixChannels.Test.TwoEngines do
   @spec computer(map()) :: Computer.t()
   def computer(engines) do
     live = Registry.live(engines.registry)[engines.device_id]
+    {:ok, records} = Store.read_all(engines.server_home)
 
     %Computer{
       device_id: engines.device_id,
@@ -335,7 +345,8 @@ defmodule FermixChannels.Test.TwoEngines do
       platform: :macos,
       connected: live != nil,
       last_seen: ~U[2026-11-09 22:40:00Z],
-      offers: if(live, do: live.offers, else: [])
+      offers: if(live, do: live.offers, else: []),
+      executor_id: records[engines.device_id][:executor_id]
     }
   end
 
@@ -378,8 +389,8 @@ defmodule FermixChannels.Test.TwoEngines do
   end
 
   @doc """
-  Ends the computer's session as a lost connection does, and lets it come
-  back only when `reconnect!/1` is called.
+  Ends the session and waits for both the computer and the primary to
+  observe the loss. The computer can come back only when `reconnect!/1` is called.
   """
   @spec drop_session!(map()) :: :ok
   def drop_session!(engines) do
@@ -390,6 +401,10 @@ defmodule FermixChannels.Test.TwoEngines do
         do: :ok = DynamicSupervisor.terminate_child(connections, pid)
 
     assert_receive {:scheduled, {:relay_timer, :reconnect, _token} = timer, _delay}, 10_000
+    # The relay's retry and the primary removing the live offer are
+    # independent consequences of the disconnect.
+    registry = engines.registry
+    assert_receive {:primary_offline, ^registry}, 10_000
     Process.put({__MODULE__, :reconnect}, timer)
     :ok
   end

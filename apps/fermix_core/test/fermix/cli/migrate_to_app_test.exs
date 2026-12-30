@@ -22,6 +22,8 @@ defmodule Fermix.CLI.MigrateToAppTest do
     def app_engine?, do: false
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     on_exit(fn -> Application.delete_env(:fermix_core, :launchctl_runner) end)
     :ok

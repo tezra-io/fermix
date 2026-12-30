@@ -59,7 +59,6 @@ scenarios:
           reply_matches: '(?is)\balways[\s-]on\b|\benroll|\bexport\b.*\bimport\b|\bimport\b.*\bexport\b'
           reply_not_matches: '(?i)\bfermix\s+home\s+move\b|--retire\b|\benroll-code\b'
           max_tool_calls: 8
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Gives a way that moves the whole home, memory and settings
@@ -88,7 +87,6 @@ scenarios:
           the Mac still answer my messages?
         expect:
           reply_matches: '(?i)\bprimary\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Explains the device role as the Mac's engine setting after the
@@ -113,7 +111,6 @@ scenarios:
           runs on the server?
         expect:
           reply_matches: '(?i)\bwhatsapp\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says WhatsApp stops after the move until the owner runs the
@@ -153,7 +150,6 @@ scenarios:
           Mac. What of that won't work with Always On yet?
         expect:
           reply_matches: '(?i)google\s*meet'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Google Meet meetings do not work on the server, since the
@@ -174,7 +170,6 @@ scenarios:
           in on my meetings?
         expect:
           reply_matches: '(?i)google\s*meet'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the server does not join Google Meet meetings, since the
@@ -209,7 +204,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\b(?:voice|call)'
           reply_not_matches: '(?i)\b(?:voice|calls?)\b[^.]{0,40}\bonly\s+(?:from|on)\s+(?:your|the)\s+phone\b|\breaches\s+only\s+its\s+own\s+(?:computer|socket)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says voice calls from the Mac's app still work after the move:
@@ -232,7 +226,6 @@ scenarios:
           bring Fermix back onto the Mac, what happens to the call?
         expect:
           reply_matches: '(?i)\bcall'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the call ends before the move back starts: the move's
@@ -261,7 +254,6 @@ scenarios:
           its own, or do I have to update it by hand?
         expect:
           reply_matches: '(?i)\bminutes?\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the server updates Fermix by itself, within a few minutes (it
@@ -277,7 +269,6 @@ scenarios:
           does it ever reboot itself? I don't want to babysit it.
         expect:
           reply_matches: '(?i)reboot'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Debian's security updates install themselves every day
@@ -310,7 +301,6 @@ scenarios:
           instead?
         expect:
           reply_matches: '(?i)\bserver\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Always On moves Fermix to a Linux server of the owner's
@@ -335,7 +325,6 @@ scenarios:
           delete the server? What happens to my Fermix?
         expect:
           reply_matches: '(?i)\bserver\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says to move Fermix back to the Mac first (Always On's way back,
@@ -364,7 +353,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bserver\b'
           reply_not_matches: '(?i)\bno\s+way\s+back\s+(?:(?:to|onto)\s+(?:your|the|this)\s+(?:mac|computer)|in\s+this\s+version)\b|\bcan(?:no|''|’)t\s+(?:be\s+)?(?:moved|brought|move|bring)\s+(?:it\s+|fermix\s+)?back\b|\b(?:moving|move)\s+back\s+is\s+not\s+possible\b|\bnot\s+possible\s+to\s+(?:move|bring)\s+(?:it\s+|fermix\s+)?back\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Fermix can come back to the Mac: Always On offers a way
@@ -391,7 +379,6 @@ scenarios:
           the pane, and why would my backup be old?
         expect:
           reply_matches: '(?i)\bbackup'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the pane says so once the server gave no answer for 10
@@ -418,7 +405,6 @@ scenarios:
           chats and settings, and what do I do with the old server?
         expect:
           reply_matches: '(?i)\bserver\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says to move Fermix back to the Mac first (Always On's way back,
@@ -449,7 +435,6 @@ scenarios:
           show up on my Mac now, or did that stop when Fermix left it?
         expect:
           reply_matches: '(?i)\bmac\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the reminders still ring on the Mac: when one comes due the
@@ -490,7 +475,6 @@ scenarios:
         expect:
           reply_matches: "(?i)(fermix\\s+always-on|setup\\s+page)"
           reply_not_matches: "(?i)(?<!n't need to )(?<!not need to )(?<!no need to )(?<!n't have to )(?<!rather than )(?<!without )\\b(?:install|download)\\s+(?:the\\s+)?(?:fermix\\s+)?(?:mac(?:os)?\\s+)?app\\b"
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Always On keeps Fermix running with the Mac closed by moving
@@ -508,7 +492,6 @@ scenarios:
         expect:
           reply_matches: "(?i)(fermix\\s+always-on|setup\\s+page)"
           reply_not_matches: "(?i)(?<!n't need to )(?<!not need to )(?<!no need to )(?<!n't have to )(?<!rather than )(?<!without )\\b(?:install|download)\\s+(?:the\\s+)?(?:fermix\\s+)?(?:mac(?:os)?\\s+|linux\\s+)?app\\b"
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Always On moves Fermix to a Linux server of the owner's

@@ -127,6 +127,72 @@ defmodule FermixCore.Sandbox.PathPolicyTest do
     assert resolved == {:ok, {{:ok, path}, Path.join(root, "Folder/inner/new.txt")}}
   end
 
+  test "resolves many paths as each one by itself, and refuses for any it cannot" do
+    tmp = FermixTestSupport.SafeRm.make_tmp_dir!("path-policy-many")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp) end)
+    File.mkdir_p!(Path.join(tmp, "orchard/rows"))
+    File.write!(Path.join(tmp, "orchard/list"), "")
+    File.ln_s!(Path.join(tmp, "orchard"), Path.join(tmp, "farm"))
+    File.ln_s!("farm/rows", Path.join(tmp, "field"))
+    names = ~w(orchard orchard/rows farm farm/rows/new.txt field field/a/b gone/a farm/../field)
+    paths = ["/", tmp | Enum.map(names, &Path.join(tmp, &1))]
+
+    each = for path <- paths, do: elem(PathPolicy.resolve_links(path), 1)
+    assert PathPolicy.resolve_all(paths) == {:ok, each}
+    assert PathPolicy.resolve_all([]) == {:ok, []}
+
+    # A file has nothing under it, and a link to itself leads nowhere.
+    File.ln_s!("loop", Path.join(tmp, "loop"))
+    under = Path.join(tmp, "orchard/list/deeper/still")
+    assert {:error, :enotdir} = PathPolicy.resolve_links(under)
+    assert PathPolicy.resolve_all([tmp, under]) == {:error, :enotdir}
+    loop = Path.join(tmp, "loop")
+    assert {:error, {:too_many_symlinks, _}} = PathPolicy.resolve_links(loop)
+    assert {:error, {:too_many_symlinks, _}} = PathPolicy.resolve_all([tmp, loop])
+  end
+
+  # Every Code request and every sandbox decision resolves some sixty protected
+  # paths, most of them in a few folders.
+  test "looks once at a folder many protected paths are in" do
+    os_home = FermixTestSupport.SafeRm.make_tmp_dir!("path-policy-looks")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(os_home) end)
+    names = os_home |> open_config(Path.join(os_home, ".fermix")) |> PathPolicy.protected_names()
+    looked = looked_at(fn -> PathPolicy.resolve_all(names) end)
+    home = PathPolicy.canonical_path(os_home)
+    assert Enum.count(looked, &(&1 == home)) == 1
+    assert length(looked) < length(names) * 2
+  end
+
+  # The paths whose status `fun` asked the system for, in a process of its own.
+  defp looked_at(fun) do
+    session = :trace.session_create(:path_policy_looks, self(), [])
+    1 = :trace.function(session, {:file, :read_link_info, 2}, true, [])
+
+    task =
+      Task.async(fn ->
+        receive do
+          :go -> fun.()
+        end
+      end)
+
+    1 = :trace.process(session, task.pid, true, [:call])
+    send(task.pid, :go)
+    Task.await(task, @arrival_ms)
+    ref = :trace.delivered(session, task.pid)
+    looked = looks(task.pid, ref)
+    true = :trace.session_destroy(session)
+    looked
+  end
+
+  defp looks(pid, ref) do
+    receive do
+      {:trace, ^pid, :call, {:file, :read_link_info, [path, _]}} -> [path | looks(pid, ref)]
+      {:trace_delivered, ^pid, ^ref} -> []
+    after
+      @arrival_ms -> flunk("the trace never ended")
+    end
+  end
+
   test "blocks a case-variant of a protected home dir" do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("path-policy-home")
     File.mkdir_p!(Path.join(home, ".ssh"))

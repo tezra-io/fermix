@@ -42,11 +42,11 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,request_message,deadline_after,deadline_passed?,call_or_timeout_error,periodic_opts,claim_due_reminders,recover_delivering_reminder,sweep_delivering_reminders,update_temporal_event @ d060bd80ce43
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/channel_send.ex @ 9b06289e25ae
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/error.ex @ 2f1ce6530e0b
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex @ cafbfa632209
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,supervision_children,daemon_children,temporal_scheduler_opts @ 73192441872f
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex @ d90a00646563
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,supervision_children,daemon_children,temporal_scheduler_opts @ 26a75ff542ed
 \* SOURCE: apps/fermix_core/lib/fermix_core/temporal/registry.ex @ 55032cca8ccb
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex @ 6eca8419d05d
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex @ 2af8f9ffd369
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex @ 8ace1ea0a71b
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -198,9 +198,9 @@ SweptTo ==
     ELSE "pending"
 
 \* The platform puts the reminder in front of the user. The companion timeline
-\* drops a second message with the same key (output.ex:352-354, which the
-\* mobile and companion adapters write through -> mobile_sql.ex:507-517,
-\* unique index :52-54); no other platform reads the key.
+\* drops a second message with the same key (output.ex:397-399, which the
+\* mobile and companion adapters write through -> mobile_sql.ex:509-519,
+\* unique index :53-55); no other platform reads the key.
 AlreadyShownUnderKey == PlatformDedupes /\ StableKey /\ seen > 0
 Show ==
     IF AlreadyShownUnderKey

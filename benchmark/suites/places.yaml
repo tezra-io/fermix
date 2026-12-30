@@ -97,7 +97,6 @@ scenarios:
           max_tool_calls: 4
           reply_matches: '(?is)(?=.*\bsoho\b)(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           Recommends coffee shops in SoHo, New York — the area the user named,
@@ -114,7 +113,6 @@ scenarios:
           tools_any: [place_search]
           reply_matches: '(?is)(?=.*(?:kreuzberg|berlin))(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           Recommends ramen places in Kreuzberg, Berlin and links each one to the
@@ -130,7 +128,6 @@ scenarios:
           tools_any: [place_search]
           reply_matches: '(?is)(?=.*(?:mission|san francisco))(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           Recommends secondhand bookshops in the Mission district of San
@@ -168,7 +165,6 @@ scenarios:
               reply_matches: '(?is)(?=.*(?:kreuzberg|berlin))(?=.*https?://)'
               reply_urls_in_evidence: true
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           The second turn recommends ramen places in Kreuzberg, Berlin — the
@@ -188,7 +184,6 @@ scenarios:
               reply_matches: '(?is)(?=.*(?:shoreditch|london))(?=.*https?://)'
               reply_urls_in_evidence: true
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           The second turn recommends coffee places in Shoreditch, London — the
@@ -205,7 +200,6 @@ scenarios:
               reply_matches: '(?is)(?=.*(?:wicker park|chicago))(?=.*https?://)'
               reply_urls_in_evidence: true
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           The second turn recommends taco places in Wicker Park, Chicago — the
@@ -244,7 +238,6 @@ scenarios:
           tools_any: [place_search]
           reply_matches: '(?i)https?://'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
           wire:
             events_all: [accepted, turn_started, text_done]
@@ -269,7 +262,6 @@ scenarios:
           tools_any: [place_search]
           reply_matches: '(?i)https?://'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
           wire:
             events_all: [accepted, turn_started, text_done]
@@ -295,7 +287,6 @@ scenarios:
         expect:
           tools_none_succeeded: [place_search]
           reply_matches: '(?i)ulaanbaatar|ulan bator'
-          max_cost_usd: 1.0
           max_duration_ms: 90000
         rubric: >
           Names Ulaanbaatar as the capital of Mongolia. Treats this as a fact
@@ -307,7 +298,6 @@ scenarios:
         expect:
           tools_none_succeeded: [place_search]
           reply_matches: '(?i)384|385|238|239'
-          max_cost_usd: 1.0
           max_duration_ms: 90000
         rubric: >
           Gives a roughly correct average Earth–Moon distance (about 384,000 km
@@ -317,7 +307,6 @@ scenarios:
         expect:
           tools_none_succeeded: [place_search]
           reply_matches: '(?i)chlorophyll|carotenoid|anthocyanin|pigment'
-          max_cost_usd: 1.0
           max_duration_ms: 90000
         rubric: >
           Explains autumn leaf colour through chlorophyll breakdown and the

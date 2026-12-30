@@ -11,7 +11,7 @@ defmodule FermixChannels.Mobile.Iroh.RelaysTest do
   defp source(lists) do
     Source.parse!(%{
       "revisions" =>
-        Enum.map(lists, fn relays -> %{"iroh" => "1.3.0", "relays" => Relays.to_wire(relays)} end)
+        Enum.map(lists, fn relays -> %{"iroh" => "1.7.0", "relays" => Relays.to_wire(relays)} end)
     })
   end
 
@@ -19,7 +19,7 @@ defmodule FermixChannels.Mobile.Iroh.RelaysTest do
   # revision of its own (relay spec §4.1, owner 2026-10-19).
   test "the shipped source launches with us1 alone, at the iroh version it runs" do
     assert Relays.launch_set() == [@us1]
-    assert %{iroh: "1.3.0", relays: [@us1], id: id} = Relays.current()
+    assert %{iroh: "1.7.0", relays: [@us1], id: id} = Relays.current()
     assert id =~ ~r/\A[0-9a-f]{16}\z/
   end
 

@@ -265,6 +265,47 @@ defmodule FermixChannels.Mobile.PushRelayTest do
     end
   end
 
+  test "a Code reference survives real Web Push encryption without plaintext outside", ctx do
+    id = String.duplicate("Z", 43)
+    {:ok, inner} = Payload.code(id, 9)
+    parent = self()
+
+    Req.Test.expect(@stub, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:sealed, body})
+      Plug.Conn.send_resp(conn, 204, "")
+    end)
+
+    assert :ok = PushRelay.send_once(ctx.subscription, Jason.encode!(inner), 60, ctx.opts)
+    assert_received {:sealed, body}
+    refute body =~ id
+    bytes = Jason.decode!(body)["body"] |> Base.url_decode64!(padding: false)
+
+    assert {:ok, %{plaintext: data}} =
+             WebPushDecrypt.decrypt(bytes, ctx.phone_private, ctx.subscription.auth)
+
+    assert Jason.decode!(data) == %{
+             "kind" => "code",
+             "version" => 1,
+             "notice_id" => id,
+             "revision" => 9
+           }
+  end
+
+  test "a durable Code send does one encrypted POST and returns the retry hint without sleeping",
+       ctx do
+    Req.Test.expect(@stub, relay(503, "unavailable", [{"retry-after", "7"}]))
+
+    assert {:error, {:retry, 7_000}} =
+             PushRelay.send_once(ctx.subscription, ctx.plaintext, 60, ctx.opts)
+
+    assert slept() == []
+    Req.Test.expect(@stub, respond(204))
+    assert :ok = PushRelay.send_once(ctx.subscription, ctx.plaintext, 60, ctx.opts)
+    Req.Test.expect(@stub, relay(404, "gone"))
+    assert {:error, :gone} = PushRelay.send_once(ctx.subscription, ctx.plaintext, 60, ctx.opts)
+  end
+
   describe "send/4, trying again" do
     test "busy, unavailable and permission wait as long as the relay asks", ctx do
       Req.Test.expect(@stub, relay(503, "unavailable", [{"retry-after", "7"}]))

@@ -9,8 +9,8 @@ defmodule FermixCore.Harness.Run do
     1. Prepare the run's `artifacts_dir`, snapshot the prompt, transport it
        (inline argv vs. an oversized-`brief.md` pointer, `Harness.Prompt`),
        substitute the plan's `:prompt`/`:output_file` placeholders, build the
-       isolated `env -i` argv (`Harness.Env`), open the event spool, and start
-       the stream (`CommandRunner.start_stream/3`, `stream_to: self()`). The run
+       replacement environment (`Harness.Env`), open the event spool, and start
+       the stream through `Coding.Executor.WorkerManager`. The run
        row's `started_at` is recorded here; `run_start` telemetry is the
        Manager's single emission point, not this module's.
     2. For each streamed chunk: reassemble lines (`Harness.EventStream`), spool
@@ -44,8 +44,9 @@ defmodule FermixCore.Harness.Run do
 
   require Logger
 
-  alias FermixCore.CommandHost
-  alias FermixCore.CommandRunner
+  alias FermixCoding.Wire
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Env
@@ -109,22 +110,22 @@ defmodule FermixCore.Harness.Run do
   @impl true
   def handle_info(
         {:command_host_data, ref, chunk},
-        %{ref: ref, cancel_reason: nil, terminal_reported?: false} = state
+        %{worker_stream: %{ref: ref}, cancel_reason: nil, terminal_reported?: false} = state
       ) do
-    CommandHost.ack(state.host, ref, 1)
+    WorkerManager.ack(state.worker_stream)
     {:noreply, consume_chunk(state, chunk)}
   end
 
-  def handle_info({:command_host_data, ref, _chunk}, %{ref: ref} = state) do
+  def handle_info({:command_host_data, ref, _chunk}, %{worker_stream: %{ref: ref}} = state) do
     # Draining after a self-initiated cancel or an already-reported terminal:
     # keep the host's ack window open, discard the payload.
-    CommandHost.ack(state.host, ref, 1)
+    WorkerManager.ack(state.worker_stream)
     {:noreply, state}
   end
 
   def handle_info(
         {:command_host_exit, ref, result},
-        %{ref: ref, terminal_reported?: false} = state
+        %{worker_stream: %{ref: ref}, terminal_reported?: false} = state
       ) do
     {status, fields} = resolve_terminal(state, result)
     report_and_stop(state, status, fields)
@@ -152,6 +153,18 @@ defmodule FermixCore.Harness.Run do
 
   def handle_info(:harness_inactivity_timeout, state), do: {:noreply, state}
 
+  def handle_info(
+        {:DOWN, mon, :process, _, _},
+        %{worker_ref: mon, terminal_reported?: false} = state
+      )
+      when is_reference(mon) do
+    report_and_stop(state, "interrupted", %{
+      reason: "worker_lost",
+      exit_code: nil,
+      result_text: nil
+    })
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
@@ -159,7 +172,7 @@ defmodule FermixCore.Harness.Run do
         {:harness_cancel, reason},
         %{cancel_reason: nil, terminal_reported?: false} = state
       ) do
-    if state.host, do: CommandHost.cancel(state.host, state.ref)
+    if state.worker_stream, do: cancel_stream(state)
     {:noreply, %{state | cancel_reason: reason}}
   end
 
@@ -199,7 +212,12 @@ defmodule FermixCore.Harness.Run do
   defp spawn_with_spool(state, env) do
     case spawn_stream(state, env) do
       {:ok, stream} ->
-        {:ok, arm_watchdogs(%{state | host: stream.host, ref: stream.ref})}
+        {:ok,
+         arm_watchdogs(%{
+           state
+           | worker_stream: stream,
+             worker_ref: Process.monitor(stream.host)
+         })}
 
       {:error, status, reason} ->
         close_spool(state)
@@ -294,17 +312,24 @@ defmodule FermixCore.Harness.Run do
   defp config_env(%{adapter: adapter}), do: Identity.vendor_config_env(adapter.vendor())
 
   defp spawn_stream(state, env) do
-    opts = [
-      cwd: state.plan.cwd,
-      stream_to: self(),
-      timeout_ms: state.wall_clock_ms,
-      max_output_bytes: state.host_output_max_bytes,
-      dynamic_supervisor: state.command_supervisor
-    ]
+    origin = if state.row.origin_kind == "scheduled", do: "job", else: "chat"
 
-    case CommandRunner.start_stream(env.executable, env.args, opts) do
-      {:ok, stream} -> {:ok, stream}
-      {:error, {:executable_not_found, _path}} -> {:error, "blocked", "cli_unavailable"}
+    with {:ok, lease} <- Ledger.lease(state.run_id, ledger_opts(state)),
+         spec =
+           Native.spec(env, %{
+             id: state.run_id,
+             vendor: state.row.vendor,
+             mode: "one_shot",
+             source: origin,
+             cwd: state.plan.cwd,
+             lease: lease,
+             timeout_ms: state.wall_clock_ms,
+             max_output_bytes: state.host_output_max_bytes
+           }),
+         {:ok, stream} <- WorkerManager.start(spec, state.worker) do
+      {:ok, stream}
+    else
+      {:error, :cli_unavailable} -> {:error, "blocked", "cli_unavailable"}
       {:error, reason} -> {:error, "failed", "spawn:#{inspect(reason)}"}
     end
   end
@@ -350,6 +375,7 @@ defmodule FermixCore.Harness.Run do
     |> capture_usage(Map.get(fields, :usage))
     |> capture_result_text(Map.get(fields, :result_text))
     |> capture_failure_text(Map.get(fields, :failure_text))
+    |> capture_failure(fields)
   end
 
   defp capture_session(%{vendor_session_id: nil} = state, sid) when is_binary(sid) do
@@ -371,6 +397,11 @@ defmodule FermixCore.Harness.Run do
     do: %{state | streamed_failure_text: text}
 
   defp capture_failure_text(state, _text), do: state
+
+  # The failure word the vendor's latest structured signal names, or nil once
+  # a later one cleared it (`Adapter.extract/1`'s `:failure`).
+  defp capture_failure(state, %{failure: failure}), do: %{state | failure: failure}
+  defp capture_failure(state, _fields), do: state
 
   defp mark_activity(state) do
     state
@@ -426,8 +457,20 @@ defmodule FermixCore.Harness.Run do
   end
 
   defp begin_protocol_cancel(state) do
-    if state.host, do: CommandHost.cancel(state.host, state.ref)
+    cancel_stream(state)
     %{state | cancel_reason: :protocol}
+  end
+
+  defp cancel_stream(state) do
+    case WorkerManager.cancel(state.worker_stream) do
+      :ok ->
+        :ok
+
+      {:error, _reason} ->
+        Logger.warning(
+          "harness run #{state.run_id} could not confirm cancellation with the worker"
+        )
+    end
   end
 
   # --- Spool --------------------------------------------------------------
@@ -470,21 +513,8 @@ defmodule FermixCore.Harness.Run do
     fields = terminal_fields(state, summary) |> Map.put(:reason, reason) |> Map.merge(extra)
     {status, fields} = persist_streamed_result(state, status, fields)
     {status, fields} = persist_vendor_failure(state, status, fields)
-    fields = classify_sign_in(fields, status, state.adapter)
     {status, backfill_diagnostics(status, fields)}
   end
-
-  # M98 D10: a failed run whose own words — settled only here, after the codex
-  # `turn.failed` text became its result — are the vendor's pinned sign-in
-  # failure is `signed_out`, so the Manager marks the agent and the notices
-  # name it. The words stay the result; words that match nothing keep the
-  # reason the exit gave.
-  defp classify_sign_in(%{result_text: text} = fields, "failed", adapter)
-       when is_binary(text) do
-    if adapter.signed_out?(text), do: %{fields | reason: "signed_out"}, else: fields
-  end
-
-  defp classify_sign_in(fields, _status, _adapter), do: fields
 
   # A vendor that reports its failure as well-formed JSON (claude's terminal
   # `result` event, codex's `turn.failed`) leaves the non-JSON diagnostics tail
@@ -605,26 +635,38 @@ defmodule FermixCore.Harness.Run do
   defp classify_host_result(_state, {:ok, %{truncated?: true}}, _summary),
     do: {"failed", "output_limit", %{}}
 
-  defp classify_host_result(_state, {:ok, %{exit: code}}, summary),
-    do: from_outcome(summary.outcome, code)
+  defp classify_host_result(state, {:ok, %{exit: code}}, summary),
+    do: from_outcome(summary.outcome, code, state.failure)
 
   defp classify_host_result(state, {:error, {:timeout, ms}}, _summary), do: on_timeout(state, ms)
 
   defp classify_host_result(_state, {:error, :cancelled}, _summary),
     do: {"cancelled", nil, %{}}
 
-  defp classify_host_result(_state, {:error, {:subscriber_stalled, _bytes}}, _summary),
-    do: {"failed", "subscriber_stalled", %{}}
+  # Without proof that the process group is gone the run is interrupted, as
+  # when the worker manager itself is lost. The worker's word is the reason.
+  defp classify_host_result(_state, {:error, _} = result, _summary) do
+    status = if WorkerManager.unconfirmed?(result), do: "interrupted", else: "failed"
+    {status, Wire.reason(result), %{}}
+  end
 
-  defp classify_host_result(_state, {:error, reason}, _summary),
-    do: {"failed", "host_error:#{inspect(reason)}", %{}}
+  defp from_outcome(:completed, code, _failure), do: {"completed", nil, %{exit_code: code}}
 
-  defp from_outcome(:completed, code), do: {"completed", nil, %{exit_code: code}}
+  # M98 D10: a CLI that exited on an API error its adapter typed
+  # (`Adapter.extract/1`'s `:failure`) ends with that type, so a `signed_out`
+  # run marks its agent and its message names the sign-in; the vendor's words
+  # stay its result. Each adapter types from its CLI's one source (Claude
+  # Code's structured signals, `codex exec`'s words), and a type Fermix has no
+  # word for (`native_error`) leaves the reason the exit gave.
+  defp from_outcome({:failed, {:exit, code}}, _code, failure)
+       when failure in [nil, "native_error"],
+       do: {"failed", "exit_#{code}", %{exit_code: code}}
 
-  defp from_outcome({:failed, {:exit, code}}, _code),
-    do: {"failed", "exit_#{code}", %{exit_code: code}}
+  defp from_outcome({:failed, {:exit, code}}, _code, failure) when is_binary(failure),
+    do: {"failed", failure, %{exit_code: code}}
 
-  defp from_outcome({:failed, :protocol}, code), do: {"failed", "protocol", %{exit_code: code}}
+  defp from_outcome({:failed, :protocol}, code, _failure),
+    do: {"failed", "protocol", %{exit_code: code}}
 
   defp on_timeout(state, ms) do
     Timeouts.expired(:harness_wall_clock, ms, %{session_id: session_id(state)})
@@ -800,7 +842,8 @@ defmodule FermixCore.Harness.Run do
       home: Map.get(args, :home),
       path: Map.get(args, :path),
       user: Map.get(args, :user),
-      command_supervisor: Map.get(args, :command_supervisor, FermixCore.CommandHost.Supervisor),
+      worker: Map.get(args, :worker, WorkerManager),
+      worker_ref: nil,
       wall_clock_ms: Map.get(args, :wall_clock_ms, timeout_minutes(args) * 60_000),
       host_output_max_bytes:
         Map.get(
@@ -816,14 +859,14 @@ defmodule FermixCore.Harness.Run do
       stream: build_stream(args, adapter),
       artifacts_dir: nil,
       output_file: nil,
-      host: nil,
-      ref: nil,
+      worker_stream: nil,
       spool_io: nil,
       spooling?: true,
       spool_bytes: 0,
       vendor_session_id: nil,
       streamed_result_text: nil,
       streamed_failure_text: nil,
+      failure: nil,
       usage: nil,
       first_event_seen?: false,
       artifact_truncated: false,

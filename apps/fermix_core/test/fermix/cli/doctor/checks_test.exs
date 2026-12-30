@@ -2688,36 +2688,56 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
   end
 
   describe "opik_readiness/1" do
-    test "ok and off when the daemon reports disabled" do
+    test "ok and off when the daemon reports disabled, naming both switches" do
       client = fn "observability" ->
-        {:ok, %{"status" => "ok", "observability" => %{"status" => "disabled"}}}
+        {:ok,
+         %{
+           "status" => "ok",
+           "observability" => %{"status" => "disabled", "enabled" => false, "destinations" => []}
+         }}
       end
 
       result = Checks.opik_readiness(client: client)
 
-      assert result.name == "opik export"
+      assert result.name == "trace export"
       assert result.status == :ok
       assert result.detail =~ "off"
+      assert result.detail =~ "FERMIX_OPIK_ENABLED"
+      assert result.detail =~ "FERMIX_ARIZE_PHOENIX_ENABLED"
     end
 
-    test "ok with endpoint and project when enabled and ready" do
+    test "ok with each destination's endpoint and project when enabled and ready" do
       client = fn "observability" ->
         {:ok,
          %{
            "status" => "ok",
            "observability" => %{
              "status" => "enabled_ready",
-             "base_url" => "http://localhost:5173/api",
-             "project" => "fermix"
+             "enabled" => true,
+             "loaded" => true,
+             "attached" => true,
+             "destinations" => [
+               %{
+                 "name" => "opik",
+                 "base_url" => "http://localhost:5173/api",
+                 "project" => "fermix"
+               },
+               %{
+                 "name" => "arize_phoenix",
+                 "base_url" => "http://localhost:6006",
+                 "project" => "fermix-dev"
+               }
+             ]
            }
          }}
       end
 
       result = Checks.opik_readiness(client: client)
 
+      assert result.name == "trace export"
       assert result.status == :ok
-      assert result.detail =~ "http://localhost:5173/api"
-      assert result.detail =~ "fermix"
+      assert result.detail =~ "opik http://localhost:5173/api (project fermix)"
+      assert result.detail =~ "arize_phoenix http://localhost:6006 (project fermix-dev)"
     end
 
     test "fails when enabled but the exporter is missing from the build" do
@@ -2727,6 +2747,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
 
       result = Checks.opik_readiness(client: client)
 
+      assert result.name == "trace export"
       assert result.status == :fail
       assert result.detail =~ "not loaded"
     end
@@ -2742,11 +2763,27 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
       assert result.detail =~ "not attached"
     end
 
+    test "warns on a ready report that names no destination" do
+      client = fn "observability" ->
+        {:ok,
+         %{
+           "status" => "ok",
+           "observability" => %{"status" => "enabled_ready", "destinations" => []}
+         }}
+      end
+
+      result = Checks.opik_readiness(client: client)
+
+      assert result.status == :warn
+      assert result.detail =~ "unexpected observability report"
+    end
+
     test "warns when the daemon is not running" do
       client = fn "observability" -> {:error, :not_running} end
 
       result = Checks.opik_readiness(client: client)
 
+      assert result.name == "trace export"
       assert result.status == :warn
       assert result.detail =~ "not running"
     end
@@ -3400,6 +3437,21 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     defp verdict(store, state, sentence), do: %{store: store, state: state, sentence: sentence}
+
+    defmodule AskedWriter do
+      def probe(opts) do
+        send(self(), {:asked, opts})
+        %{store: :keyring, state: :available, sentence: "the keyring answers"}
+      end
+    end
+
+    # The packaged command starts no supervision tree, so a question to the
+    # keyring that asked for a supervised command would end the whole report.
+    test "asks the keyring without the supervisor the command does not have" do
+      assert %{status: :ok} = Checks.secret_store(store: :keyring, impl: AskedWriter)
+      assert_received {:asked, opts}
+      assert opts[:supervised] == false and opts[:store] == :keyring
+    end
 
     test "an unlocked keyring passes and says where the secrets are", %{home: home} do
       File.write!(Path.join(home, "config.toml"), """
@@ -4631,12 +4683,12 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
   # M38 §9.3, §11.3: one answer to package ownership, shared with `fermix
   # upgrade`, so the row and the refusal can never name different managers.
   describe "package_origin/1" do
-    test "a packaged engine is named before any filesystem query" do
+    test "a packaged engine is named with no ownership tool on the host" do
       result =
         Checks.package_origin(
           build_info: PackagedBuildInfo,
-          resolve_self: fn -> raise "the path must not be resolved" end,
-          cmd: fn _executable, _args -> raise "no ownership tool may be run" end
+          binary_path: "/usr/bin/fermix",
+          find_executable: fn _tool -> nil end
         )
 
       assert result.name == "package origin"
@@ -4644,6 +4696,23 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
       assert result.detail =~ "this machine's package manager"
       assert result.detail =~ "sudo apt update"
       refute result.detail =~ "linux_package"
+    end
+
+    test "an engine from the Linux app's package names the app's updates and no command" do
+      result =
+        Checks.package_origin(
+          build_info: PackagedBuildInfo,
+          binary_path: "/usr/bin/fermix",
+          find_executable: fn tool -> if tool == "dpkg", do: "/usr/bin/dpkg" end,
+          cmd: fn "/usr/bin/dpkg", ["-S", "/usr/bin/fermix"] ->
+            {"fermix-desktop: /usr/bin/fermix", 0}
+          end
+        )
+
+      assert result.status == :ok
+
+      assert result.detail ==
+               "the Fermix app's package owns this binary; update it in Settings > Updates in the Fermix app"
     end
 
     test "a host package database that owns the binary is reported with its command" do

@@ -237,8 +237,7 @@ defmodule FermixCore.ApplicationCommandTreeTest do
       assert McpSupervisor.restart_server(
                supervisor,
                @source,
-               configured_server(),
-               collaborators()
+               [{:servers, [configured_server()]} | collaborators()]
              ) ==
                {:error, :not_serving}
 

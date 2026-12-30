@@ -11,11 +11,10 @@ defmodule FermixCore.Computers.SwitchesTest do
   alias FermixCore.Setup.MachineFile
   alias FermixTestSupport.SafeRm
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = for app <- @apps, do: {app, Application.get_all_env(app)}
 
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
@@ -26,7 +25,6 @@ defmodule FermixCore.Computers.SwitchesTest do
     System.put_env("FERMIX_HOME", home)
 
     on_exit(fn ->
-      Enum.each(previous_env, &restore_env/1)
       FermixTestSupport.SecretWriterStub.reset()
 
       if previous_home,
@@ -60,13 +58,14 @@ defmodule FermixCore.Computers.SwitchesTest do
     # recorder's own setting) and none for what reaches the server from the
     # computer. A key an earlier engine wrote is read once, by the boot's
     # upgrade, and nowhere else.
-    test "the switches are the master, the review and five, and nothing else loads" do
+    test "the switches are the master, the review and six, and nothing else loads" do
       assert Switches.switches() == [
                :files_and_shell,
                :browser,
                :computer_use,
                :imessage,
-               :places
+               :places,
+               :coding
              ]
 
       for gone <- ~w(files shell history voice attachments accessory notifications camera) do
@@ -427,13 +426,5 @@ defmodule FermixCore.Computers.SwitchesTest do
     assert %{machine: machine, notice: {level, notice}} = Switches.upgrade(text, linked?)
     assert is_binary(machine) and is_binary(notice) and level in [:info, :warning]
     {ConfigText.value(machine, "fermix_core.computer", "files_and_shell"), machine, notice}
-  end
-
-  defp restore_env({app, entries}) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(entries, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- entries, do: Application.put_env(app, key, value)
   end
 end

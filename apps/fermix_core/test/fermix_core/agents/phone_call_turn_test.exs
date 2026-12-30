@@ -346,7 +346,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
     test "the backend context and the framed window, and nothing of the owner's", ctx do
       request = request(ctx)
 
-      assert {:ok, "A table at 7:30 is free.", 0} =
+      assert {:ok, "A table at 7:30 is free.", %{context_tokens: 0}} =
                run(ctx, request, [{:reply, "A table at 7:30 is free."}])
 
       assert_received {:provider_request, messages, _tools}
@@ -380,7 +380,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
 
       request = request(ctx, %{window: injected})
       script = [{:tools, [{"shell", %{"command" => "id"}}, {"memory_recall", %{"query" => "x"}}]}]
-      assert {:ok, "done", 0} = run(ctx, request, script)
+      assert {:ok, "done", %{context_tokens: 0}} = run(ctx, request, script)
 
       assert_received {:provider_request, [system, user], tools}
       assert system.content == Prompt.backend_context(request.brief, now: @now)
@@ -401,7 +401,10 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
         expected = Enum.map(Prompt.capabilities(brief), &capability_name/1)
 
         assert {:ok, ^expected} = PhoneCallTurn.tool_names(brief)
-        assert {:ok, _reply, 0} = run(ctx, request(ctx, %{brief: brief}), [{:reply, "ok"}])
+
+        assert {:ok, _reply, %{context_tokens: 0}} =
+                 run(ctx, request(ctx, %{brief: brief}), [{:reply, "ok"}])
+
         assert_received {:provider_request, _messages, tools}
         assert tools == expected
       end
@@ -412,7 +415,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
       others = ctx.names -- offered
       calls = Enum.map(others, &{&1, %{}})
 
-      assert {:ok, "done", 0} = run(ctx, request(ctx), [{:tools, calls}])
+      assert {:ok, "done", %{context_tokens: 0}} = run(ctx, request(ctx), [{:tools, calls}])
 
       assert_received {:provider_request, _messages, tools}
       assert Enum.sort(tools) == Enum.sort(offered)
@@ -428,7 +431,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
         {:reply, "Open until ten."}
       ]
 
-      assert {:ok, "Open until ten.", 0} = run(ctx, request(ctx), script)
+      assert {:ok, "Open until ten.", %{context_tokens: 0}} = run(ctx, request(ctx), script)
 
       assert_received {:executed, "web_search", _args, context}
       assert context.source_trust == :phone_call
@@ -451,7 +454,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
       ]
 
       call_id = ctx.call_id
-      assert {:ok, "Ended.", 0} = run(ctx, request(ctx), script)
+      assert {:ok, "Ended.", %{context_tokens: 0}} = run(ctx, request(ctx), script)
       assert_received {:pressed, ^call_id, "2"}
       assert_received {:finished, ^call_id, :voicemail, "machine"}
       # The registry's impostors of the same names never ran.
@@ -465,7 +468,9 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
         {:reply, "done"}
       ]
 
-      assert {:ok, "done", 0} = run(ctx, request(ctx, %{handle: "h-old"}), script)
+      assert {:ok, "done", %{context_tokens: 0}} =
+               run(ctx, request(ctx, %{handle: "h-old"}), script)
+
       refute_received {:pressed, _call, _keys}
       refute_received {:finished, _call, _reason, _note}
 
@@ -497,7 +502,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
 
   describe "the access gate" do
     test "refuses every gated capability the registry holds, and parks none", ctx do
-      assert {:ok, _reply, 0} =
+      assert {:ok, _reply, %{context_tokens: 0}} =
                run(ctx, request(ctx), [
                  {:tools, [{"web_search", %{"query" => "q"}}]},
                  {:reply, "ok"}
@@ -553,7 +558,10 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
             {:xai, "grok-invented-1", :max}
           ] do
         routes = [route(provider, model, reasoning_effort: configured)]
-        assert {:ok, "One moment.", 0} = effort_turn(ctx, %{ordered_routes: routes})
+
+        assert {:ok, "One moment.", %{context_tokens: 0}} =
+                 effort_turn(ctx, %{ordered_routes: routes})
+
         assert_received {:effort, effort}
         assert effort == ModelCatalog.clamp_effort(provider, model, :low)
         assert effort == :low, "#{provider} #{model}"
@@ -562,7 +570,10 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
 
     test "a provider with no effort levels is left as its route has it", ctx do
       routes = [route(:openrouter, "invented/model-1", [])]
-      assert {:ok, "One moment.", 0} = effort_turn(ctx, %{ordered_routes: routes})
+
+      assert {:ok, "One moment.", %{context_tokens: 0}} =
+               effort_turn(ctx, %{ordered_routes: routes})
+
       assert_received {:effort, nil}
     end
 
@@ -588,7 +599,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
 
       # Without a route key the loop runs it as its own `:mock` provider, which
       # has no effort levels.
-      assert {:ok, "One moment.", 0} =
+      assert {:ok, "One moment.", %{context_tokens: 0}} =
                effort_turn(ctx, %{adapter: EffortAdapter, adapter_opts: opts})
 
       assert_received {:effort, :high}
@@ -597,7 +608,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
 
   describe "the reply" do
     test "is told to the bridge with its usage", ctx do
-      assert {:ok, "Seven thirty is free.", 0} =
+      assert {:ok, "Seven thirty is free.", %{context_tokens: 0}} =
                run(ctx, request(ctx), [{:reply, "Seven thirty is free."}])
 
       assert_received {:told, {:phone_call_reply, "Seven thirty is free.", usage}}
@@ -649,7 +660,8 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
   describe "the commit" do
     test "writes nothing and starts no memory review", ctx do
       msg = PhoneCallTurn.message(request(ctx))
-      assert :ok = TurnRunner.commit(msg, turn_state(ctx, []), "reply", 120)
+      ran = %{context_tokens: 120, session_id: "phone_call_#{ctx.call_id}"}
+      assert :ok = TurnRunner.commit(msg, turn_state(ctx, []), "reply", ran)
 
       assert ConversationStore.get_history({"phone_call", ctx.call_id, :root}, server: ctx.store) ==
                []
@@ -667,7 +679,7 @@ defmodule FermixCore.Agents.PhoneCallTurnTest do
         {:reply, "ok"}
       ]
 
-      assert {:ok, "ok", 0} = run(ctx, request(ctx), script)
+      assert {:ok, "ok", %{context_tokens: 0}} = run(ctx, request(ctx), script)
 
       assert_received {:telemetry, [:fermix, :tool, :exec], _m,
                        %{tool: "phone_call_press_keys"} = keys}

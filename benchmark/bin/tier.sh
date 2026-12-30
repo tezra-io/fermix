@@ -4,7 +4,8 @@
 #
 # Why a script and not a Makefile recipe: the runners answer with distinct exit
 # codes and every caller classifies on them. run_capability.py: 0 valid+green ·
-# 2 refused selection · 3 preconditions/no route · 4 measurement invalid ·
+# 1 its own record or its invocation's could not be written (no verdict) ·
+# 2 refused selection · 3 preconditions · 4 measurement invalid or no route ·
 # 5 valid and recorded, release gate RED. run_eval.py: 0 green · 1 gates red ·
 # 4 measurement invalid. GNU make reports ANY recipe failure as exit 2, so a
 # tier invoked through make can never tell a red release gate from a missing
@@ -21,6 +22,23 @@
 #                                 never a second execution path. Judged tiers
 #                                 first print where the judge's ANTHROPIC_API_KEY
 #                                 comes from, never its value.
+#   bin/tier.sh <capability tier> --invocation-id ID --component NAME --run-id RUN
+#                                 the run as one component of an invocation its
+#                                 wrapper owns (`capability-daemon.sh run`), at the
+#                                 run id the wrapper reserved: passed through to the
+#                                 runner, which refuses (exit 2) a place that is not
+#                                 whole, well formed, reserved and started. Without
+#                                 them a capability run is a direct run, the one
+#                                 component of an invocation of its own, which the
+#                                 runner closes with its own exit code and exits
+#                                 with unchanged; exit 1 leaves it open.
+#   bin/tier.sh [--print] --check <capability tier>
+#                                 that tier's own command in its preconditions-only
+#                                 mode (the runner's --check), after the same judge
+#                                 key resolution and stderr line as its run, so the
+#                                 check sees what the run would: what the release
+#                                 wrapper's preflight runs for each component it will
+#                                 sweep. A planning command, it takes no place.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -28,7 +46,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 TIERS="regression|behavioral-isolated|capability|capability-judged|capability-readonly|capability-private"
 
 usage() {
-  printf 'usage: %s [--print] <%s>\n' "$(basename "${BASH_SOURCE[0]}")" "$TIERS" >&2
+  printf 'usage: %s [--print] [--check] <%s> [--invocation-id ID --component NAME --run-id RUN]\n' \
+    "$(basename "${BASH_SOURCE[0]}")" "$TIERS" >&2
 }
 
 # The Claude judge's credential (judge.backend in config.yaml and
@@ -80,10 +99,38 @@ if [ "${1:-}" = "--print" ]; then
   print_only=1
   shift
 fi
-[ $# -eq 1 ] || { usage; exit 2; }
+check_only=0
+if [ "${1:-}" = "--check" ]; then
+  check_only=1
+  shift
+fi
+[ $# -ge 1 ] || { usage; exit 2; }
+tier="$1"
+shift
+# A capability run's place in its invocation, and nothing else, may follow the tier.
+place=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --invocation-id | --component | --run-id)
+      [ $# -ge 2 ] || { usage; exit 2; }
+      place+=("$1" "$2")
+      shift 2 ;;
+    *)
+      usage; exit 2 ;;
+  esac
+done
+case "$tier" in
+  capability*) ;;
+  *) if [ ${#place[@]} -ne 0 ] || [ "$check_only" -eq 1 ]; then usage; exit 2; fi ;;
+esac
+if [ "$check_only" -eq 1 ] && [ ${#place[@]} -ne 0 ]; then
+  printf 'tier.sh: --check is a planning command and belongs to no invocation: %s\n' \
+    'it takes no --invocation-id, --component or --run-id' >&2
+  exit 2
+fi
 
 judged=0
-case "$1" in
+case "$tier" in
   regression)
     judged=1
     cmd=(uv run bin/run_eval.py --tag host-safe-core --judge --fail-retries 2) ;;
@@ -122,6 +169,8 @@ case "$1" in
   *)
     usage; exit 2 ;;
 esac
+cmd+=(${place[@]+"${place[@]}"})
+if [ "$check_only" -eq 1 ]; then cmd+=(--check); fi
 
 judge_source=""
 if [ "$judged" -eq 1 ]; then

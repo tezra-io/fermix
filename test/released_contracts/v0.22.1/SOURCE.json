@@ -1,0 +1,66 @@
+{
+  "tag": "v0.22.1",
+  "commit": "f7391b0fa96afc2dcf7fa0d3f90a90f8932e537f",
+  "files": [
+    {
+      "path": "companion/fixtures/client_events.jsonl",
+      "sha256": "8662c28bc7bcbd16983dab132984d3976b4be3b9622d7e1617f1fe7e695a86e8"
+    },
+    {
+      "path": "companion/fixtures/server_events.jsonl",
+      "sha256": "b6055546794c365ec3a8faa6a9cda09b430a5f5c725206d4fc515c67344df381"
+    },
+    {
+      "path": "companion/protocol.schema.json",
+      "sha256": "2d54e0d9f0e5da18ea8045d3106a540c582ed6fdc2047d664e1a2ba3323539ef"
+    },
+    {
+      "path": "management/fixtures/errors.jsonl",
+      "sha256": "9120e52b7031437478fb196006767ddfed8f9d4f81ba94452387255275065fb0"
+    },
+    {
+      "path": "management/fixtures/requests.jsonl",
+      "sha256": "6cd5646e5095098eed06aaae1593f90e22d18e5f6902cd0849d15a8b47bfe570"
+    },
+    {
+      "path": "management/fixtures/success.jsonl",
+      "sha256": "315230fadd187f805841146ef6200856e53ffbf86c7d310d33029929dd248ea3"
+    },
+    {
+      "path": "management/protocol.schema.json",
+      "sha256": "e42bc8e7e851aa5be6ab4b82079e26861cd63561cfb377b8eb469f1bc1b187ed"
+    },
+    {
+      "path": "mobile/fixtures/client_binary_frames.jsonl",
+      "sha256": "834cc11ff90b95c093dfed73cc732f22794549e17a00a14fe9e8e79949f83a6c"
+    },
+    {
+      "path": "mobile/fixtures/client_events.jsonl",
+      "sha256": "78bf930bd491a269b84b4222c2243077805a15ed55f39e2e4024fe6a4725ad0a"
+    },
+    {
+      "path": "mobile/fixtures/server_binary_frames.jsonl",
+      "sha256": "9997e812cefe9f896e19df80e1a946da12ad95a30a1f40b97b7a9683ab77f943"
+    },
+    {
+      "path": "mobile/fixtures/server_events.jsonl",
+      "sha256": "8dbf5a056c647d59772910335693a246181d4f69a1d726c766f39494c9960371"
+    },
+    {
+      "path": "mobile/protocol.schema.json",
+      "sha256": "ce21b692f2bdf8fc15d63f3325fca489a5bd764ea447e9fa8876d5c7bb62035a"
+    },
+    {
+      "path": "realtime/fixtures/client_events.jsonl",
+      "sha256": "ccfa6b4c9e34a2c3a72a43c8fae416ab11b8b0a380ef1355a5388c8642bfe7d3"
+    },
+    {
+      "path": "realtime/fixtures/server_events.jsonl",
+      "sha256": "974f59942c02b30836a9e07602e663d409ce2b0b28c08be3bd151309480d56a9"
+    },
+    {
+      "path": "realtime/protocol.schema.json",
+      "sha256": "88fc1a4aa357aece7da67c126d769a59271afc7e2a6c507a322edc5f391cbb78"
+    }
+  ]
+}

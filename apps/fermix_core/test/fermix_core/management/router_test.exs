@@ -1550,7 +1550,7 @@ defmodule FermixCore.Management.RouterTest do
   # M98 G1b-3: Check again, the owner's word that an agent is signed in again.
   describe "coding_agents.check" do
     setup do
-      home = FermixTestSupport.SafeRm.make_tmp_dir!("router-coding-agents")
+      home = FermixTestSupport.SafeRm.make_tmp_dir!("router-coding-harnesses")
       on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
 
       path = MachineStore.path(home)

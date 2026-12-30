@@ -39,6 +39,16 @@ defmodule FermixCore.Home.ServerRestartTest do
     %{name: name, pid: pid, clock: clock, hold: hold, tasks: tasks, world: world}
   end
 
+  test "an earlier restart request cannot time out a coding turn", ctx do
+    Agent.update(ctx.hold, fn _ -> work(540) end)
+    assert {:ok, %{"when" => "after_work"}} = ServerRestart.request(ctx.name, ctx.world)
+    Agent.update(ctx.clock, &(&1 + 999_999))
+    now = ~U[2031-05-04 12:00:00Z]
+    world = %{ctx.world | hold: fn -> RestartHold.view(nil, [], now, 1) end}
+    assert {:error, {:unavailable, _, _}} = ServerRestart.request(ctx.name, world)
+    refute_received :restarted
+  end
+
   test "with nothing holding it, the server restarts right after it answers", ctx do
     assert {:ok, %{"when" => "now", "wait_s" => 0, "sentence" => sentence}} =
              ServerRestart.request(ctx.name, ctx.world)

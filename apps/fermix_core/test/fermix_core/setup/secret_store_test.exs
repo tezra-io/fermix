@@ -36,6 +36,8 @@ defmodule FermixCore.Setup.SecretStoreTest do
     def command_source(_key, _opts \\ []), do: %{source: :command, command: "", args: []}
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     previous_writer = Application.get_env(:fermix_core, :secret_writer)
     FermixTestSupport.SecretWriterStub.reset()

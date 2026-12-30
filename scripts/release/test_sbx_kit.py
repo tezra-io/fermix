@@ -449,6 +449,19 @@ class ImageTest(unittest.TestCase):
         self.assertLess(install, unpack)
         self.assertEqual([line for line in steps[:unpack] if line.startswith("USER ")][-1], "USER agent")
 
+    def test_the_package_manager_has_what_the_package_needs_before_dpkg_installs_it(self) -> None:
+        # dpkg fetches nothing and reads its own records: a package that is not
+        # in them fails the build, also where the base has the program itself.
+        template = (KIT.parents[1] / "linux" / "nfpm-fermix.yaml.tmpl").read_text()
+        needs = re.search(r"^  deb:\n    depends:\n((?:      - .+\n)+)", template, re.M).group(1)
+        stage = (KIT / "fermix.dockerfile").read_text().split("\nFROM ")[-1]
+        runs = re.findall(r"^RUN (?:.*\\\n)*.*$", stage, re.M)
+        install = next(i for i, run in enumerate(runs) if "dpkg -i" in run)
+        brought = re.findall(r"apt-get install -y([^&]*)", " ".join(runs[:install]))
+        names = set(" ".join(brought).replace("\\", " ").split())
+
+        self.assertEqual(set(needs.replace("- ", " ").split()) - names, set())
+
     def test_the_image_carries_no_fermix_home(self) -> None:
         # Any fermix run writes a web secret_key_base into a new home; baked
         # into a public image, every sandbox would sign with the same key.

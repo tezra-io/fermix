@@ -1,4 +1,4 @@
-{"type":"server_hello","min_version":1,"max_version":5}
+{"type":"server_hello","min_version":1,"max_version":6}
 {"type":"state","state":"listening"}
 {"type":"audio_delta","audio":"AAAA"}
 {"type":"audio_delta","playback_id":"p17","audio":"AAAA"}
@@ -7,8 +7,8 @@
 {"type":"assistant_text_done","text":"hi"}
 {"type":"tool_event","status":"completed"}
 {"type":"usage","input_tokens":1,"output_tokens":2}
-{"type":"call_ready","engine":"openai_live","call_id":"voice_live:17","call_uuid":"3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b","conversation":"chat","tasks_outlive_call":true,"provider_session_id":"sess_live_01H9","expires_at":1788000000,"captions":true}
-{"type":"call_ready","engine":"xai_realtime","call_id":"voice_live:18","call_uuid":"8d4e2f6a-1b3c-4d5e-a6f7-0b1c2d3e4f5a","conversation":"private","tasks_outlive_call":false,"provider_session_id":"sess_grok_01HB","captions":true}
+{"type":"call_ready","engine":"openai_live","call_id":"voice_live:17","call_uuid":"3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b","conversation":"chat","tasks_outlive_call":true,"provider_session_id":"sess_live_01H9","expires_at":1788000000,"captions":true,"seen_by":"agent"}
+{"type":"call_ready","engine":"xai_realtime","call_id":"voice_live:18","call_uuid":"8d4e2f6a-1b3c-4d5e-a6f7-0b1c2d3e4f5a","conversation":"private","tasks_outlive_call":false,"provider_session_id":"sess_grok_01HB","captions":true,"seen_by":"agent"}
 {"type":"caption","speaker":"user","delta":"what is ","start_ms":1200,"end_ms":1640}
 {"type":"task","call_uuid":"3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b","delegation_id":"dg_01H9","revision":1,"status":"running","summary":"checking the calendar"}
 {"type":"task","call_uuid":"3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b","delegation_id":"dg_01H9","revision":1,"status":"completed","summary":"I found the sign-up form.","server_seq":16}
@@ -27,8 +27,10 @@
 {"type":"error","reason":"call_ids_exhausted"}
 {"type":"error","reason":"unsupported_by_endpoint"}
 {"type":"error","reason":"camera_off"}
-{"type":"error","reason":"unsupported_protocol_version","direction":"client_too_new","client_version":99,"min_version":1,"max_version":5}
-{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":1,"min_version":2,"max_version":5,"required_for":"openai_live"}
-{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":2,"min_version":3,"max_version":5,"required_for":"xai_realtime"}
+{"type":"error","reason":"screen_off"}
+{"type":"error","reason":"frame_too_large"}
+{"type":"error","reason":"unsupported_protocol_version","direction":"client_too_new","client_version":99,"min_version":1,"max_version":6}
+{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":1,"min_version":2,"max_version":6,"required_for":"openai_live"}
+{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":2,"min_version":3,"max_version":6,"required_for":"xai_realtime"}
 {"type":"playback_stop"}
 {"type":"call_ended","reason":"goodbye"}

@@ -53,6 +53,10 @@ class SnapshotTest(unittest.TestCase):
             self.assertEqual(data, self._contents(record["path"], "tagged"))
             self.assertEqual(record["sha256"], hashlib.sha256(data).hexdigest())
 
+    def test_includes_the_companion_channel_used_by_desktop_and_phone(self):
+        for path in ("protocol.schema.json", "fixtures/client_events.jsonl", "fixtures/server_events.jsonl"):
+            self.assertIn("companion/" + path, snap.FILES)
+
     def test_refuses_a_name_that_is_not_a_release_tag(self):
         self._commit_contracts("tagged")
         self._git("tag", "nightly")

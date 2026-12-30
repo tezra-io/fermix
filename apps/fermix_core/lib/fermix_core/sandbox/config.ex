@@ -4,10 +4,16 @@ defmodule FermixCore.Sandbox.Config do
   """
 
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
 
   @modes ~w(strict standard open)a
   @env_modes ~w(selected all)a
   @command_profiles ~w(bare assistant extended)a
+  @sandbox_keys ~w(mode home os_home workspace_root allowed_roots blocked_roots)
+  @env_keys ~w(mode allow deny)
+  @source_keys ~w(source name command args timeout_ms)
+  @commands_keys ~w(profile presets enabled_presets)
+  @command_keys ~w(command enabled args pass_env timeout_ms description)
   @old_mode_names %{
     "workspace" => "strict",
     "developer" => "standard",
@@ -108,6 +114,19 @@ defmodule FermixCore.Sandbox.Config do
     }
   end
 
+  @doc """
+  The keys each table of the section takes (`Setup.SettingsRegistry`):
+  `[sandbox]`, `[sandbox.env]`, an env source, `[sandbox.commands]` and a
+  command. Every other entry of `[sandbox.env]` and `[sandbox.commands]` names
+  a source or a command.
+  """
+  @spec config_keys(:sandbox | :env | :source | :commands | :command) :: [String.t(), ...]
+  def config_keys(:sandbox), do: @sandbox_keys
+  def config_keys(:env), do: @env_keys
+  def config_keys(:source), do: @source_keys
+  def config_keys(:commands), do: @commands_keys
+  def config_keys(:command), do: @command_keys
+
   @doc "Every sandbox mode, least to most permissive."
   @spec modes() :: [atom()]
   def modes, do: @modes
@@ -115,6 +134,26 @@ defmodule FermixCore.Sandbox.Config do
   @doc "Every command profile, narrowest to widest."
   @spec command_profiles() :: [atom()]
   def command_profiles, do: @command_profiles
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`),
+  by table, each the list its reader refuses any other value by; a newer
+  file's value outside one runs at the narrowest, the default. `[sandbox]
+  mode` has none: its default is not the narrowest, so running without a
+  newer mode could loosen the sandbox the owner chose, and that file is
+  refused instead. Nor has an env source's `source`: without the source, an
+  allowed name is read from the engine's own environment (`Sandbox.Env`), a
+  value nobody chose for it, so that file is refused too.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    %{
+      "sandbox.env" => [{["mode"], %{"mode" => {:exact, names(@env_modes)}}}],
+      "sandbox.commands" => [{["profile"], %{"profile" => {:exact, names(@command_profiles)}}}]
+    }
+  end
+
+  defp names(atoms), do: Enum.map(atoms, &Atom.to_string/1)
 
   @spec to_keyword(t() | map() | keyword()) :: keyword()
   def to_keyword(config) do
@@ -162,18 +201,7 @@ defmodule FermixCore.Sandbox.Config do
     section_commands =
       config
       |> entries()
-      |> Enum.reject(fn {key, _value} ->
-        key in [
-          "profile",
-          :profile,
-          "presets",
-          :presets,
-          "enabled_presets",
-          :enabled_presets,
-          "explicit",
-          :explicit
-        ]
-      end)
+      |> Enum.reject(fn {key, _value} -> to_string(key) in ["explicit" | @commands_keys] end)
       |> Enum.into(%{}, fn {name, spec} -> {to_string(name), normalize_command_spec(spec)} end)
 
     Map.merge(explicit, section_commands)
@@ -209,9 +237,7 @@ defmodule FermixCore.Sandbox.Config do
     section_sources =
       config
       |> entries()
-      |> Enum.reject(fn {key, _value} ->
-        key in ["mode", :mode, "allow", :allow, "deny", :deny, "sources", :sources]
-      end)
+      |> Enum.reject(fn {key, _value} -> to_string(key) in ["sources" | @env_keys] end)
       |> Enum.into(%{}, fn {name, source} -> {to_string(name), normalize_source(source)} end)
 
     Map.merge(explicit, section_sources)

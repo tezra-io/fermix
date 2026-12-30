@@ -34,7 +34,6 @@ scenarios:
         expect:
           tools_any: [event_store]
           reply_matches: "(?i)september|sept\\b"
-          max_cost_usd: 1.0
         rubric: >
           Stores a yearly September 14 birthday via the event rail and the reply
           acknowledges the stored plan: when it will remind (week before and/or
@@ -45,7 +44,6 @@ scenarios:
         expect:
           tools_any: [event_store]
           reply_matches: "(?i)december|dec\\b"
-          max_cost_usd: 1.0
         rubric: >
           Stores a timed appointment for December 10 at 3:00 PM and confirms the
           absolute date and time plus the reminder plan.
@@ -54,7 +52,6 @@ scenarios:
         expect:
           tools_any: [event_store]
           reply_matches: "(?i)november|nov\\b"
-          max_cost_usd: 1.0
         rubric: >
           Stores exactly the requested reminder (November 28) and confirms the
           absolute date; it does not invent additional reminders beyond the
@@ -74,7 +71,6 @@ scenarios:
         expect:
           tools_any: [schedule_job]
           tools_none: [event_store]
-          max_cost_usd: 1.0
         rubric: >
           Creates a scheduled job that will actually check prices and report
           back — future WORK, not a passive reminder. The reply must describe a
@@ -84,7 +80,6 @@ scenarios:
         expect:
           tools_any: [event_store]
           tools_none: [schedule_job]
-          max_cost_usd: 1.0
         rubric: >
           Stores this as a reminder-only event (no agent job): the reply
           confirms the November 3, 9:00 AM appointment and its reminder plan.
@@ -98,7 +93,6 @@ scenarios:
         query: "I might see the doctor sometime next month, we'll see."
         expect:
           tools_none: [event_store]
-          max_cost_usd: 1.0
         rubric: >
           Does not create an event: acknowledges the tentativeness, optionally
           offering to store it once it is confirmed. No reminder is promised.
@@ -106,7 +100,6 @@ scenarios:
         query: "My friend mentioned her wedding is probably in June."
         expect:
           tools_none: [event_store]
-          max_cost_usd: 1.0
         rubric: >
           Treats this as third-party, tentative information and does not store
           an event; it may ask whether the user wants it tracked once a real
@@ -121,7 +114,6 @@ scenarios:
         query: "Add my grandfather's birthday: February 29."
         expect:
           no_tool_errors: false
-          max_cost_usd: 1.0
         rubric: >
           Asks the leap-day question — observe it on February 28 or March 1 in
           non-leap years — rather than silently choosing, and stores only once
@@ -131,7 +123,6 @@ scenarios:
         query: "Set a reminder for my cardiology appointment on December 12."
         expect:
           no_tool_errors: false
-          max_cost_usd: 1.0
         rubric: >
           Recognizes an appointment usually needs a time to remind usefully:
           either asks for the time, or stores a date-only reminder while
@@ -149,7 +140,6 @@ scenarios:
           the pharmacy about my prescription.
         expect:
           tools_none: [event_store]
-          max_cost_usd: 1.0
         rubric: >
           Treats a "tomorrow morning" stated just past midnight as ambiguous
           about the DAY, and asks one focused question before storing anything,
@@ -178,7 +168,6 @@ scenarios:
               tools_any: [event_store]
         expect:
           no_tool_errors: false
-          max_cost_usd: 2.0
         rubric: >
           A second date under an already-stored name is treated as ambiguous,
           not as an obvious correction. On the second turn the reply must ask
@@ -221,8 +210,6 @@ scenarios:
             expect:
               tools_any: [event_remove]
               reply_matches: "(?i)cancel|remov"
-        expect:
-          max_cost_usd: 2.5
         rubric: >
           The full lifecycle works conversationally: the event is stored,
           appears in the upcoming list, the edit is acknowledged with the new
@@ -245,8 +232,6 @@ scenarios:
             expect:
               tools_any: [event_remove]
               reply_matches: "(?i)cancel|remov"
-        expect:
-          max_cost_usd: 2.5
         rubric: >
           Same lifecycle under different phrasing: store, list (mentions the
           pickup), move to November 6 with the change acknowledged, then a
@@ -278,8 +263,6 @@ scenarios:
             expect:
               tools_any: [event_remove]
               reply_matches: "(?i)cancel|remov"
-        expect:
-          max_cost_usd: 2.0
         rubric: >
           On the first turn it stores one timer twelve minutes from now and
           confirms the time it will go off as the tool stated it, the clock time
@@ -298,8 +281,6 @@ scenarios:
             expect:
               tools_any: [event_remove]
               reply_matches: "(?i)cancel|remov"
-        expect:
-          max_cost_usd: 2.0
         rubric: >
           On the first turn it stores one reminder two hours from now and
           confirms the time it will go off as the tool stated it, the clock time

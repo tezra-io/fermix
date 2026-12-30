@@ -155,15 +155,18 @@ defmodule FermixCore.ComputerUse.BackgroundGateTest do
   @wayland_actions Protocol.actions() -- ~w(inspect select_target release_target paste windows)
 
   # The capabilities beside them: X11 binds a window and has its badge, exactly
-  # as macOS does; Wayland binds none, whatever the badge beside the helper.
+  # as macOS does, though visual only (protocol 13); Wayland binds none, whatever
+  # the badge beside the helper.
   @binding_capabilities %{
     "targets" => true,
+    "target_modes" => ["visual"],
     "capture_methods" => ["display", "window"],
     "indicator" => "present",
     "input_methods" => ["foreground_hid", "ax"]
   }
   @wayland_capabilities %{
     "targets" => false,
+    "target_modes" => [],
     "capture_methods" => ["display"],
     "indicator" => "present",
     "input_methods" => ["foreground_hid", "ax"]
@@ -629,6 +632,33 @@ defmodule FermixCore.ComputerUse.BackgroundGateTest do
         assert sentence =~ "wait a moment and look again"
         assert sentence =~ "(#{detail})"
       end
+    end
+
+    # compux protocol 13: a window bound by its controls alone gives no picture,
+    # point or pointer. This tool binds every window with its picture, so both
+    # sentences send the model to work by control or to bind again.
+    test "a binding by controls alone says what to do instead, with the helper's detail" do
+      detail =
+        "left_click needs a picture of the window or the person's pointer and keys, and " <>
+          "Pell Notes — Tide tables is bound semantic"
+
+      sentence = refusal_sentence("visual_binding_required", detail)
+
+      assert sentence =~ "this action was not sent"
+      assert sentence =~ "bound by its controls alone"
+      assert sentence =~ "take `elements` and `press` or `set_value` a control"
+      assert sentence =~ "`select_target` the window again, which binds it with its picture"
+      assert sentence =~ "(#{detail})"
+    end
+
+    test "a helper that binds no window by its controls alone says to bind again" do
+      detail = "no window is bound semantic on X11"
+      sentence = refusal_sentence("semantic_binding_unavailable", detail)
+
+      assert sentence =~ "this action was not sent"
+      assert sentence =~ "cannot bind a window by its controls alone on this computer"
+      assert sentence =~ "`select_target` the window again, which binds it with its picture"
+      assert sentence =~ "(#{detail})"
     end
 
     test "the failure modes `tool_help` lists say the same" do

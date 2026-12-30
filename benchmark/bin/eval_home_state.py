@@ -31,6 +31,20 @@ since is not the world its daemon started from.
   eval_home_state.py restore HOME    put it back (daemon down)
   eval_home_state.py check HOME      refuse unless HOME is a disposable eval home
                                      holding a snapshot; reads nothing else
+  eval_home_state.py lockfile HOME   print <HOME>/owner.lock, the file whose lock
+                                     marks the home's one owner (the home is made
+                                     when absent)
+  eval_home_state.py own HOME FD     take that lock on descriptor FD, which the
+                                     calling shell opened on the file and keeps
+                                     open while it owns the home; exit 3 when
+                                     another owner holds it
+
+`capability-daemon.sh` owns the home this way for the whole of an `up`, `down` or
+`run`, so two of them never seed, snapshot, start or stop one home at once. The lock
+belongs to the shell's open file, not to this helper, so it lasts after the helper
+exits and is released when the shell's descriptor closes, on every path, a SIGKILL
+included. The seed, the snapshot and a restore remove only the entries they name, so
+the lock file outlives them.
 
 Every mode first refuses a home that is not disposable, with the seeder's own guard
 (`seed_capability_home.disposable_home`: the leaf names eval or e2e, the home is no
@@ -41,6 +55,7 @@ anything in it.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import secrets
 import shutil
@@ -54,6 +69,9 @@ from evallib import safe_rm  # noqa: E402
 SNAPSHOT_DIR = "eval-snapshot"
 PARTIAL_DIR = "eval-snapshot.partial"
 SNAPSHOT_ID = "snapshot_id"
+OWNER_LOCK = "owner.lock"
+# The exit of `own` when another owner holds the home: capability-daemon.sh's refusal.
+OWNED_ELSEWHERE = 3
 KEPT = seed.STATE_DIRS + seed.STATE_FILES + ("config.toml", seed.MACHINE_FILE)
 
 
@@ -145,12 +163,50 @@ def snapshot_path(home: str) -> str:
     return saved
 
 
+def owner_lock_path(home: str) -> str:
+    """`<home>/owner.lock`, refused unless the home is disposable and the file is no
+    symlink; the home is made when absent, so a fresh machine's first `up` has one."""
+    resolved = seed.disposable_home(home, "own")
+    os.makedirs(resolved, mode=0o700, exist_ok=True)
+    path = os.path.join(resolved, OWNER_LOCK)
+    if os.path.islink(path):
+        seed.die(f"refusing a symlinked owner lock: {path}")
+    return path
+
+
+def own(home: str, fd: int) -> str:
+    """Take the home's owner lock on `fd`, an open descriptor on owner_lock_path(home)
+    that the caller keeps; another owner's lock refuses (exit OWNED_ELSEWHERE)."""
+    path = owner_lock_path(home)
+    try:
+        same = os.path.samestat(os.fstat(fd), os.stat(path))
+    except OSError as exc:
+        seed.die(f"cannot compare descriptor {fd} with {path}: {exc}")
+    if not same:
+        seed.die(f"descriptor {fd} is not open on {path}")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"eval_home_state: another `capability-daemon.sh up`, `down` or `run` owns "
+              f"{os.path.dirname(path)} ({path} is locked); wait for it to end, then run "
+              "this again", file=sys.stderr)
+        raise SystemExit(OWNED_ELSEWHERE)
+    return path
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("mode", choices=("snapshot", "restore", "check"))
+    parser.add_argument("mode", choices=("snapshot", "restore", "check", "lockfile", "own"))
     parser.add_argument("home")
+    parser.add_argument("fd", nargs="?", type=int)
     args = parser.parse_args(argv)
-    if args.mode == "snapshot":
+    if (args.fd is None) != (args.mode != "own"):
+        parser.error("own takes the descriptor FD, and only own does")
+    if args.mode == "lockfile":
+        print(owner_lock_path(args.home))
+    elif args.mode == "own":
+        own(args.home, args.fd)
+    elif args.mode == "snapshot":
         print(f"snapshot of the seeded state: {snapshot(args.home)}")
     elif args.mode == "restore":
         restore(args.home)

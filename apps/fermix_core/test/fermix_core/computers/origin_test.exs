@@ -43,9 +43,13 @@ defmodule FermixCore.Computers.OriginTest do
              :cue,
              :worker,
              :background,
-             :computer
+             :computer,
+             :code
            ]
 
+    assert Origin.from_wire("code") == {:ok, :code}
+    refute Origin.turn?(:code)
+    refute Origin.of(%{origin: :code, computer_use_origin: :code}) == :code
     assert Origin.from_wire("computer") == {:ok, :computer}
     assert Origin.from_wire("attended") == :error
 

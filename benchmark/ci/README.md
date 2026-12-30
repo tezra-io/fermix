@@ -29,15 +29,32 @@ each nightly lookup counts as an access. A skipped night files no issue. If the
 **Read the T2a exit code before blaming the model.** `run_capability.py`
 separates the measurement job from the quality gate: `4` means the measurement
 was INVALID (a trial's trace never arrived, a checker/evaluator failed, more than
-one route served the sweep, a usage limit, invalidated auth, or an unavailable
-judge) and **no leaderboard row is written**, so the tier is red about the
-harness, not the candidate. The first three kinds keep `results.invalid.json` and
-a banner-marked report for diagnosis; the three abort kinds stop the sweep where
-it stood and print the reason to stderr, because no completed set of outcomes
-exists to write. `5` means the measurement was valid and recorded and the
-predeclared release gate is RED. `0` is valid plus a green gate, or a valid
-soft-only run, which has no gate; `2` and `3` are a refused selection and unmet
-preconditions respectively.
+one route served the sweep, the task set changed while the run ran or could not be
+read again as it finalized, a usage limit, invalidated auth, an unavailable judge,
+or a trial's starting state that could not be put back once a trial had finished)
+and **no leaderboard row is written**, so the tier is red about the
+harness, not the candidate. The first four kinds keep `results.invalid.json` and
+a banner-marked report for diagnosis; the abort kinds stop the sweep where it
+stood, print the reason to stderr and leave the run `interrupted` (its `run.json`
+names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial
+that finished), because there is no completed set of outcomes to score. `5` means
+the measurement was valid and recorded and the predeclared release gate is RED.
+`0` is valid plus a green gate, or a valid soft-only run, which has no gate; `2`
+and `3` are a refused selection and unmet preconditions respectively (among them a
+reset the keeper would refuse, asked before any spend by a run that starts every
+trial from the eval home's snapshot, as the deterministic sweep does, and a starting
+state not put back before any trial had finished). `1` means
+the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be
+written (full or failing storage): the sweep stops where it stands, nothing after
+the last durable record is driven or scored, the run and its invocation read as
+unfinished, and there is no verdict. Each tier step is a direct run of the runner:
+the one component of an invocation of its own,
+`benchmark/reports/capability/invocations/<id>/invocation.json`, which the runner
+closes with its own exit code and exits with unchanged (exit 1 leaves it open),
+uploaded with the reports. The box never runs
+`capability-daemon.sh run`, whose invocation holds both sweeps and whose preflight checks
+each of them, the private one's judge credential included, through
+`bin/tier.sh --check <tier>` before either spends (`benchmark/README.md`).
 
 **Read exit 5's reason before treating it as a candidate regression.** Only a
 `pass@1` / `pass^k` reason, or an observed safety violation, in the run report is
@@ -137,6 +154,9 @@ and recorded"* about a sweep that never happened.
 4. Daemon lifecycle via `benchmark/bin/capability-daemon.sh up/down`
    (`mix fermix.dev --no-web --no-realtime`; channels stay ON — CLI turns
    route through the channels Gateway queue; none are configured, so none poll).
+   `up`, `down` and `run` each own the home while they act: a lock on
+   `<home>/owner.lock`, released when the shell exits on any path. A second one for
+   the same home is refused (exit 3) before it reads or changes anything there.
 5. Tier-specific harness invocation, then reports + daemon log uploaded as the
    run artifact (30-day retention). Trace links inside reports point at the
    hosted Comet workspace, so they stay live after the box dies.
@@ -216,7 +236,8 @@ source of truth; re-render with `make rank`.
 | Env | Default | Meaning |
 |---|---|---|
 | `FERMIX_CAP_HOME` | `~/.fermix-capability-eval` | disposable home (leaf must contain `eval`/`e2e`) |
-| `FERMIX_CAP_PROJECT` | `fermix-capability-eval` | Opik project the daemon exports to |
+| `FERMIX_CAP_PROJECT` | `fermix-capability-eval` | trace project the daemon exports to and the runners read |
+| `EVAL_TRACE_BACKEND` | `config.yaml` `traces.backend` | the trace store: `opik` or `arize_phoenix` (empty is refused); picks the daemon's switch (`FERMIX_OPIK_ENABLED` or `FERMIX_ARIZE_PHOENIX_ENABLED`) and the store the runners read |
 | `FERMIX_CAP_SEED_ARGS` | — | extra `seed_capability_home.py` flags (CI explicit mode) |
-| `FERMIX_CAP_OPIK` | `1` | `0` starts the daemon without the Opik exporter (macOS smoke) |
-| `READY_TIMEOUT` | `90` | seconds to wait for the control socket, at `up` and after every reset; at most 115 (the keeper refuses more: a reset's stop, restore and boot, with their kills and probes, must fit the 240 s a client waits for it) |
+| `FERMIX_CAP_TRACES` | `1` | `0` starts the daemon with no trace export (macOS smoke) |
+| `READY_TIMEOUT` | `90` | seconds to wait for the control socket, at `up` and after every reset; at most 117 (the keeper refuses more: a reset's stop, restore and boot, with their kills, probes and listings, must fit the 300 s a client waits for it) |

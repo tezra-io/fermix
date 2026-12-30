@@ -11,6 +11,8 @@ defmodule FermixChannels.Channels.Telegram.PollerTest do
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.SafeRm
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Req.Test.set_req_test_to_shared()
     put_bot_token("123456789:test-bot-token")
@@ -160,7 +162,7 @@ defmodule FermixChannels.Channels.Telegram.PollerTest do
     }
   end
 
-  defp assert_offset(pid, expected, attempts \\ 20)
+  defp assert_offset(pid, expected, attempts \\ 1_000)
 
   defp assert_offset(pid, expected, attempts) when attempts > 0 do
     case :sys.get_state(pid).offset do

@@ -67,7 +67,7 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
     binary = Path.join(dir, "target/release/fermix-iroh")
     assert File.regular?(binary), "#{binary} is not built"
 
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
     Logger.put_module_level(Helper, :info)
     on_exit(fn -> Logger.delete_module_level(Helper) end)
     %{binary: binary, revisions: revisions}
@@ -90,7 +90,7 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
         HomeMove.start_opts()
       )
 
-    dialer = start_helper(ctx, :dial, short_root("fx-e2e-s"), [])
+    dialer = start_helper(ctx, :dial, short_root("fxs"), [])
 
     # The server enrolled with its hint, at the port it was told to bind.
     assert candidate.port == candidate.bind_port
@@ -117,7 +117,7 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
   # -- the primary ------------------------------------------------------------
 
   defp start_primary(ctx) do
-    root = short_root("fx-e2e-p")
+    root = short_root("fxp")
     :ok = Epoch.write(root, 4)
     {:ok, _identity} = Identity.ensure(root: root)
     # A keychain profile of its own: the move stores this computer's key there.
@@ -154,7 +154,7 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
   # -- the candidate ----------------------------------------------------------
 
   defp start_candidate(ctx, code, primary) do
-    home = Path.join(short_root("fx-e2e-c"), "h")
+    home = Path.join(short_root("fxc"), "h")
     {:ok, _code} = Candidate.enroll(home, code, now: HomeMove.now())
     name = :"e2e_move_candidate_#{System.unique_integer([:positive])}"
 
@@ -281,8 +281,11 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
     port
   end
 
+  # A unix socket address holds 103 bytes on macOS, so a prefix is three letters
+  # and the number is the VM's monotonic one, which counts up from one.
   defp short_root(prefix) do
-    root = Path.join(System.tmp_dir!(), "#{prefix}-#{System.unique_integer([:positive])}")
+    number = System.unique_integer([:positive, :monotonic])
+    root = Path.join(System.tmp_dir!(), "#{prefix}-#{number}")
     File.mkdir_p!(root)
     File.chmod!(root, 0o700)
     SafeRm.mark!(root)

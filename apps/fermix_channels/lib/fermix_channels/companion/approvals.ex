@@ -38,6 +38,12 @@ defmodule FermixChannels.Companion.Approvals do
   (`SkillCuration.AppCard`, `skill_cards/2`, `skill_card_ended/3`), each
   offer living as long as one curation cycle.
 
+  Every kind of card ends here, whichever command took its answer, so the
+  store also remembers how the last cards ended, at most `max_ends/0`, and
+  which answer ended each where its command said so (`ended/2`): the request
+  that answered one asks once its command is done, and its row keeps the card
+  and that end.
+
   Right after a phone's `hello_ack` and a Mac client's `server_hello`, the
   transport sends its cards again (`pending/3`), each with the time it has
   left as its `ttl_s`.
@@ -53,6 +59,7 @@ defmodule FermixChannels.Companion.Approvals do
   alias FermixCore.SkillCuration.AppCard
 
   @max_pending 64
+  @max_ends 64
 
   @typedoc "An `approval` event as `Companion.Output.approval/1` builds it."
   @type card :: %{required(String.t()) => term()}
@@ -62,6 +69,14 @@ defmodule FermixChannels.Companion.Approvals do
   card asked in the app with no turn.
   """
   @type audience :: Fanout.transport() | :all
+
+  @typedoc """
+  How a card ended: the `outcome` its `approval_resolved` carried, the
+  `answer` that ended it as `resolve/5` was told, `nil` when it was not (its
+  ttl, or a card resolved from its record), and its `order` among the ends of
+  this store, which tells one end of a card offered again from the next.
+  """
+  @type ending :: %{outcome: String.t(), answer: term() | nil, order: pos_integer()}
 
   @typedoc """
   Where a heal's proposals are read again after a hello: a function of the
@@ -79,6 +94,10 @@ defmodule FermixChannels.Companion.Approvals do
   @doc "How many cards are kept at once."
   @spec max_pending() :: pos_integer()
   def max_pending, do: @max_pending
+
+  @doc "How many ends are remembered at once."
+  @spec max_ends() :: pos_integer()
+  def max_ends, do: @max_ends
 
   @doc """
   The store the channel adapters and transports use: the one the companion
@@ -148,17 +167,19 @@ defmodule FermixChannels.Companion.Approvals do
   own audience when the store kept it (a card a turn raised: its transport,
   which, a token being bound to its origin, is the one that resolved it; a
   card asked in the app: both), else to `audience`. A card the store never
-  kept is no error: its resolution is still announced.
+  kept is no error: its resolution is still announced. `answer` names the
+  answer that ended the card, for `ended/2`.
   """
-  @spec resolve(GenServer.server(), String.t(), map(), audience()) :: :ok
+  @spec resolve(GenServer.server(), String.t(), map(), audience(), term() | nil) :: :ok
   def resolve(
         server,
         profile_id,
         %{"t" => "approval_resolved", "approval_id" => id} = resolved,
-        audience
+        audience,
+        answer \\ nil
       )
       when is_binary(profile_id) and is_binary(id) and audience in @audiences do
-    GenServer.call(server, {:resolve, profile_id, resolved, audience})
+    GenServer.call(server, {:resolve, profile_id, resolved, audience, answer})
   end
 
   @doc """
@@ -196,6 +217,14 @@ defmodule FermixChannels.Companion.Approvals do
       |> waiting_answer()
     end
   end
+
+  @doc """
+  How the card `approval_id` last ended, or `nil` when it is not among the
+  last ends the store remembers.
+  """
+  @spec ended(GenServer.server(), String.t()) :: ending() | nil
+  def ended(server, approval_id) when is_binary(approval_id) and approval_id != "",
+    do: GenServer.call(server, {:ended, approval_id})
 
   @doc """
   The heal proposals waiting in `profile_id`'s app chat, as the approval
@@ -271,6 +300,8 @@ defmodule FermixChannels.Companion.Approvals do
     {:ok,
      %{
        cards: %{},
+       ends: [],
+       ended: 0,
        order: 0,
        clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end),
        schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
@@ -290,13 +321,18 @@ defmodule FermixChannels.Companion.Approvals do
     do: {:reply, state.announce.(profile_id, card, :all), state}
 
   def handle_call(
-        {:resolve, profile_id, %{"approval_id" => id} = resolved, audience},
+        {:resolve, profile_id, %{"approval_id" => id} = resolved, audience, answer},
         _from,
         state
       ) do
     {kept, cards} = Map.pop(state.cards, id)
     audience = if kept, do: kept.audience, else: audience
-    {:reply, state.announce.(profile_id, resolved, audience), %{state | cards: cards}}
+    state = note_end(%{state | cards: cards}, resolved, answer)
+    {:reply, state.announce.(profile_id, resolved, audience), state}
+  end
+
+  def handle_call({:ended, id}, _from, state) do
+    {:reply, Enum.find_value(state.ends, fn {ended, ending} -> ended == id && ending end), state}
   end
 
   def handle_call({:pending, profile_id, transport}, _from, state) do
@@ -407,13 +443,16 @@ defmodule FermixChannels.Companion.Approvals do
   end
 
   defp expire(state, id, kept) do
-    :ok =
-      state.announce.(
-        kept.profile_id,
-        %{"t" => "approval_resolved", "approval_id" => id, "outcome" => "expired"},
-        kept.audience
-      )
+    resolved = %{"t" => "approval_resolved", "approval_id" => id, "outcome" => "expired"}
+    :ok = state.announce.(kept.profile_id, resolved, kept.audience)
 
-    %{state | cards: Map.delete(state.cards, id)}
+    note_end(%{state | cards: Map.delete(state.cards, id)}, resolved, nil)
+  end
+
+  # Newest first, so a card offered again and ended again reads its last end.
+  defp note_end(state, %{"approval_id" => id, "outcome" => outcome}, answer) do
+    order = state.ended + 1
+    ending = %{outcome: outcome, answer: answer, order: order}
+    %{state | ends: Enum.take([{id, ending} | state.ends], @max_ends), ended: order}
   end
 end

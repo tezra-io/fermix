@@ -207,7 +207,18 @@ defmodule FermixCore.ComputersTest do
     test "a name is unique in the home without case, and not the server's" do
       rows = [row(@studio, "studio Mac", "macos"), row(@loft, "loft Linux", "linux")]
 
-      assert {:ok, %{name: "attic Linux"}} = Computers.rename(@loft, "  attic Linux ", opts(rows))
+      told = [renamed: fn -> send(self(), :renamed) && :ok end]
+
+      assert {:ok, %{name: "attic Linux"}} =
+               Computers.rename(@loft, "  attic Linux ", told ++ opts(rows))
+
+      # The Code apps show the name, and hear of it once it is kept.
+      assert_received :renamed
+
+      assert {:error, {:name_taken, _}} =
+               Computers.rename(@loft, "STUDIO mac", told ++ opts(Process.get(:fake_rows)))
+
+      refute_received :renamed
 
       assert {:error, {:name_taken, "Another computer of yours is already called STUDIO mac."}} =
                Computers.rename(@loft, "STUDIO mac", opts(Process.get(:fake_rows)))

@@ -32,7 +32,10 @@ Always On is set up and watched from the computer, never from a phone. So are
 the owner's files (version 7): `attach_file` and `attach_status` hand the
 daemon a file by path on the same machine, where the phone's `attach_begin`,
 `attach_chunk` and `attach_end` stream its bytes; both land in the same media
-store, and the `msg` that names them is the shared one.
+store, and the `msg` that names them is the shared one. Live dictation
+(version 9), and the connection it can have opened ahead of time (version 10),
+are this wire's alone too: a phone has them over the channel that carries its
+lists (the mobile protocol's *Dictation on a phone*).
 
 ## Transport
 
@@ -67,15 +70,17 @@ store, and the `msg` that names them is the shared one.
 ## Versioning
 
 The protocol is versioned by a single integer, `protocol_version`. The daemon
-advertises the inclusive range `{min_version, max_version}` it accepts, an
-**N/N-1 window**: `max_version` is the current version and `min_version` the
-previous one (or the same value while only one version exists).
+advertises the inclusive range `{min_version, max_version}` it accepts:
+`max_version` is the current version and `min_version` the oldest still
+served. That is never newer than the version before the current one, and stays
+older for as long as a released engine's contract names an older one, so a
+client built against any of them connects.
 
 | Field | Value |
 |---|---|
-| `protocol_version` (companion declares) | `8` |
+| `protocol_version` (companion declares) | `10` |
 | daemon `min_version` | `7` |
-| daemon `max_version` | `8` |
+| daemon `max_version` | `10` |
 
 **The window runs both ways** (M97: the server leads). After a move a
 computer's chat is carried to its server, which updates on its own and may
@@ -352,8 +357,46 @@ in `client_hello.draws`, a field that moves no version (see *Which blocks a
 client draws*).
 
 Every version 7 event, field and rule holds unchanged on version 8. Since
-version 8 the window is {7, 8}, so a version 6 client is refused with
+version 8 a version 6 client is refused with
 `error: unsupported_protocol_version` (`client_too_old`).
+
+### Version 9: live dictation
+
+Version 9 lets an app write what the owner says into the message box while
+they say it. It adds:
+
+- four client events: `dictation_start { dictation_id }`, `dictation_audio {
+  dictation_id, audio }`, `dictation_finish { dictation_id }` and
+  `dictation_cancel { dictation_id }`;
+- three server events: `dictation_started { dictation_id, provider }`,
+  `dictation_text { dictation_id, text }` and `dictation_ended {
+  dictation_id, reason, message?, action? }` (see *Dictation*).
+
+Each of the seven names version 9 as its `x-since-version`. The daemon takes
+them from, and sends them to, only a connection on version 9 placed as the
+owner's (see *Transport*), a phone's list channel among them, and never a
+connection in the Code scope. A version 7 or 8 connection that sends one is
+refused with `error: unknown_event` and closed, and is never sent one.
+
+Every version 8 event, field and rule holds unchanged on version 9, and the
+window is {7, 9}: versions 7 and 8 are served as before.
+
+### Version 10: a dictation that starts at once
+
+The first words of a dictation wait for the daemon to connect to its provider.
+Version 10 lets a client have that connection opened before the owner clicks.
+It adds two client events, `dictation_prepare {}` and `dictation_release {}`
+(see *Dictation*, *Before the click*), and no server event: neither is ever
+answered.
+
+Both name version 10 as their `x-since-version`. The daemon takes them only
+from a connection on version 10 placed as the owner's, a phone's list channel
+among them, and never from a connection in the Code scope. A version 7, 8 or 9
+connection that sends one is refused with `error: unknown_event` and closed.
+
+Every version 9 event, field and rule holds unchanged on version 10, and the
+window is {7, 10}: versions 7 to 9 are served as before. A client that never
+sends either dictates as it did on version 9.
 
 ## Handshake state machine
 
@@ -422,7 +465,9 @@ is retired, it refuses every event that would write it (`msg`, `command`,
 with `error: request_failed` and the `message` `This engine runs in the device
 role; the primary is <host>.`, writing nothing, and serves the reads
 (`history_pull`, `history_search`, `media_fetch`, `checklists_pull`,
-`checklist_pull`) as before.
+`checklist_pull`) as before. A `dictation_start` is answered there too, by
+`dictation_ended` (`failed`) with that sentence: the key it would use is the
+primary's.
 
 A client keeps the highest `primary_epoch` it has seen from a `primary` only,
 and sends it as `client_hello.primary_epoch`. A `device` engine's epoch is
@@ -475,6 +520,12 @@ in a fixed order:
 | `trip_pull` | `profile_id`, `trip_id` (`tr_` id); `removed?` (boolean) | Version 8. Asks for one whole trip, answered `trip`; the connection then holds it (at most 16) and is sent it again after every change. `removed: true` adds the days and stops removed in the last 30 days. Owner's connection only; see *Trips*. |
 | `trip_edit` | `client_msg_id` (at most 128 characters), `profile_id`, `op`; `trip_id?` (`tr_` id, for every op but `create`) | Version 8. One op on the owner's trips, by row id. Answered `accepted` once applied, `duplicate: true` when the `client_msg_id` was already applied; a refusal is `error: request_failed` with the engine's sentence and `client_msg_id`, and changes nothing. Owner's connection only; see *Trips*. |
 | `trip_share` | `client_msg_id` (at most 128 characters), `profile_id`, `trip_id` (`tr_` id) | Version 8. Asks for the trip in its shared form, answered `trip_shared`; a refusal is `error: request_failed` with the engine's sentence and `client_msg_id`. Changes nothing. Owner's connection only; see *Trips*. |
+| `dictation_start` | `dictation_id` (1–64 of `A–Z a–z 0–9 _ -`) | Version 9. Starts live dictation, under an id the client makes. Answered `dictation_started`, or `dictation_ended` with why not. Owner's connection only; see *Dictation*. |
+| `dictation_audio` | `dictation_id`, `audio` | Version 9. The next sound: base64 of PCM16 little-endian mono at 16 kHz, 2 to 32,000 bytes decoded, whole samples. Never answered; ignored for a dictation that is not running. Owner's connection only; see *Dictation*. |
+| `dictation_finish` | `dictation_id` | Version 9. There is no more sound: the last words follow, then `dictation_ended`. Owner's connection only; see *Dictation*. |
+| `dictation_cancel` | `dictation_id` | Version 9. Stop now. Never answered: nothing more is sent for this id. Owner's connection only; see *Dictation*. |
+| `dictation_prepare` | — | Version 10. A dictation may be near: have the provider's connection ready for it. Never answered; ignored while a dictation runs. Owner's connection only; see *Dictation*. |
+| `dictation_release` | — | Version 10. None is near any more: close what `dictation_prepare` had opened. Never answered; a dictation that runs goes on. Owner's connection only; see *Dictation*. |
 
 `profile_id` is `main`, the one profile; any other is refused with
 `error: unsupported_profile`, and the connection stays open.
@@ -493,7 +544,7 @@ in a fixed order:
 | `turn_error` | `turn_id`, `code`, `message` | The turn's terminal failure: `code` is `cancelled` after a `cancel`, `interrupted` when the daemon lost the turn, `uncertain_after_restart` when the request may have run before the daemon restarted (see *Delivery and the outbox*). `message` is at most 512 bytes. |
 | `turn_done` | `turn_id` | Version 2. The turn completed and wrote no reply: it ends the turn, and nothing of its draft is kept. Sent only to a connection on version 2 or later; see *Version 2*. |
 | `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `client_msg_id?`, `kind?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `echoes_approval?` | A timeline row this socket did not stream, announced to every connection as it is written: the sender's own message (with its `client_msg_id`, to match the outbox), a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, and a Live call's row. `kind`, `metadata`, `media_refs`, `link_previews`, `blocks` and `echoes_approval` are the history message's, as a `history_page` carries them (see *Timeline shapes*); a Live call's row carries `metadata.call` (see *A Live call's rows*), a message a scheduled job's or a cue's run sent carries `metadata.origin` (see *Where a message came from*), and an answer that only repeats how an approval card ended carries `echoes_approval` (see *Approvals*). |
-| `row_updated` | `profile_id`, `server_seq` | Version 3. A row already written changed: its text, its media refs or its link previews. Carries no content; see *When a row changes*. Sent only to a connection on version 3 or later. |
+| `row_updated` | `profile_id`, `server_seq` | Version 3. A row already written changed: its text, its media refs, its link previews or the card it answered. Carries no content; see *When a row changes*. Sent only to a connection on version 3 or later. |
 | `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?`, `always_command?` | An owner-approval card raised by a turn on this socket, or asked in the Fermix app with no turn. The token is submitted, never rendered. Routes are nonempty and at most 1,024 characters; `always_command` is sent only on a card that offers Always allow. Sent again after `server_hello` while it waits; see *Approvals*. |
 | `approval_resolved` | `approval_id`, `outcome` | `approved` or `denied` when the owner answered, `expired` when its `ttl_s` ran out. |
 | `read_state` | `profile_id`, `read_up_to_seq` | The read frontier, sent to every connection, whichever client (the Mac or a phone) moved it. |
@@ -510,6 +561,9 @@ in a fixed order:
 | `trips` | `profile_id`, `trips[]` | Version 8. The index: every live trip as `{trip_id, title, days, stops, rev, starts_on?, ends_on?, past?}`, in picker order. The answer to `trips_pull`, and pushed again, whole, after any change and within minutes of a local midnight that starts or ends a trip. Sent only to a connection on version 8 placed as the owner's that pulled the index; see *Trips*. |
 | `trip` | `profile_id`, `trip`; `made?` | Version 8. One whole trip, `{trip_id, title, rev, starts_on?, timezone?, rows[], removed[]?, removed_at?}`. The answer to `trip_pull`, and pushed again, whole, after every committed change to it, at most once per 100 ms. Sent only to a connection on version 8 placed as the owner's that holds the trip; see *Trips*. |
 | `trip_shared` | `profile_id`, `client_msg_id`, `trip_id`, `rev`, `text` | Version 8. The answer to `trip_share`: the trip in its shared form, as plain text the engine writes, at the `rev` it shows. Sent only to the owner's connection that asked; see *Trips*. |
+| `dictation_started` | `dictation_id`, `provider` | Version 9. The dictation is running; `provider` is the name a person reads for the provider writing it (`OpenAI`). Sent only to the version 9 owner's connection that started it, as are the two below; see *Dictation*. |
+| `dictation_text` | `dictation_id`, `text` | Version 9. Every word heard so far, whole, at most 24,576 bytes: it replaces what the last one said, and its last words may still change. |
+| `dictation_ended` | `dictation_id`, `reason`; `message?`, `action?` | Version 9. The dictation's last event. Every `reason` but `done` carries `message`, the engine's sentence; `action` is `voice_settings` when that is where it is put right. |
 | `error` | `reason`; `message?`, `field?`, `event?`, `client_msg_id?`, `ref?`, `attach_id?`, `direction?`, `client_version?`, `min_version?`, `max_version?` | A refusal; see *Errors*. |
 
 ### Timeline shapes
@@ -517,9 +571,10 @@ in a fixed order:
 A `history_page` message is the exported timeline row and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind`, `client_msg_id`, `in_reply_to`, `metadata`,
-`link_previews[]`, `blocks[]` (see *Blocks under a reply*) and
+`link_previews[]`, `blocks[]` (see *Blocks under a reply*),
 `echoes_approval`, the `approval_id` of the card an answer only repeats the
-end of (see *Approvals*), which never sits inside `metadata`. A
+end of, and `answers_approval`, the card the user's row answered and how it
+ended (see *Approvals* for both), which never sit inside `metadata`. A
 `media_refs[]` entry carries `ref`, `kind`, `mime`, and
 `size_bytes`, plus optional `sha256`, `filename`, and `caption`. A
 `link_previews[]` entry is a link preview stored on the row once it was
@@ -738,7 +793,9 @@ watching the profile:
 - when a phone's voice note's transcript replaces its user row's text, and
   only when the stored text did change: a Mac message, which has nothing to
   transcribe, passes through the same step unchanged and sends none;
-- when a link preview is stored on a row, after it is stored.
+- when a link preview is stored on a row, after it is stored;
+- when the user's row that answered an approval card keeps that card
+  (`answers_approval`, see *Approvals*), after the card's `approval_resolved`.
 
 The phones are not sent it: their wire has `link_preview`, which reaches them
 as before. A notice sent while a client was disconnected is lost, so a client
@@ -1305,6 +1362,27 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
   `search_results` hit carries no `echoes_approval`: a client hides a hit only
   through the row it holds at the hit's `server_seq`. `echoes_approval` needs
   no version: a client that does not read it draws the row, as before.
+- The user's row that answered a card, typed or tapped, on this wire or the
+  other, holds only the command that carried the answer (`/confirm TOKEN`,
+  `/skills approve TOKEN`), and the card is gone once it has ended. So the
+  daemon keeps the card on the row: its `history_page` message carries
+  `answers_approval`, `{approval_id, kind, text, outcome}` with optional
+  `detail` and `always`. `approval_id`, `kind`, `text` and `detail` are what
+  the `approval` event carried, `text` without the last paragraph that said
+  how to answer or until when, `text` and `detail` cut to 8,192 bytes each;
+  `outcome` is what its `approval_resolved` carried; `always` is `true` when
+  the answer was Always allow and absent otherwise. The token is not in it. A
+  client may draw the row as the card it answered, with what was asked and how
+  it ended, in place of the command, and may then hide the row that echoes that
+  card: `always` says what that reply says. The daemon writes it once the card
+  has ended, after the row's own `row` event, which never carries it, and says
+  so with a `row_updated`, sent after the card's `approval_resolved`. An answer
+  that ended no card (its token was unknown or spent, or nothing waited)
+  carries none, and no other row does. A row written before the daemon kept its
+  card carries one only when its card was a skill proposal's, whose record
+  outlives its answer. `history_search` finds no row that carries it: its text
+  is a command. `answers_approval` needs no version: a client that does not
+  read it draws the command, as before.
 
 ## Proposals
 
@@ -1631,6 +1709,139 @@ The ops, the model's by row id, with `restore`:
 | `dates` | `starts_on` | Sets the first day's date, `YYYY-MM-DD`, or `""` for none; every day's date follows. |
 | `remove_trip` | — | Removes the trip; it can be restored for 30 days. |
 
+## Dictation
+
+Version 9. The owner speaks, and the words fill the message box as they do.
+The client captures the sound, decides when it is over and holds the text;
+the daemon has the provider's key and turns the sound into words. What is
+dictated is a draft: nothing is stored, nothing starts a turn, and the owner
+sends the message like any other.
+
+```
+companion -> daemon:  dictation_start  { dictation_id: "d1" }
+daemon -> companion:  dictation_started { dictation_id: "d1", provider: "OpenAI" }
+companion -> daemon:  dictation_audio  { dictation_id: "d1", audio }     (again and again)
+daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna" }
+daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna I'm late" }
+companion -> daemon:  dictation_finish { dictation_id: "d1" }
+daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna I'm late." }
+daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
+```
+
+- **Starting.** `dictation_started` says the provider chosen for dictation is
+  set up, not that it has answered: the daemon connects to it after that, and
+  holds the sound that arrives meanwhile. So a client records from the click
+  and sends as it goes.
+- **Before the click.** Version 10. `dictation_prepare` says a dictation may be
+  near, as when the app comes to the front, and the daemon connects to the
+  provider then; the next `dictation_start` on this connection takes what it
+  finds open, or still being opened, and its words come sooner by the time
+  that takes. Nothing else about the dictation differs: its silence, its ten
+  minutes and its events are the same, and count from the start. Until the
+  start no sound goes to the provider and none is asked of the client; all it
+  is sent is what the connection is for.
+  - Only OpenAI's connection can wait. With another provider chosen, or no key,
+    a `dictation_prepare` does nothing, and the start connects as it always
+    did.
+  - The daemon keeps the connection for five minutes after the last
+    `dictation_prepare`, so a client that still wants it says so again before
+    that, every four minutes or so. It lets it go at `dictation_release`, when
+    the client's own connection ends, and at 45 minutes of age.
+  - It opens one again only at the next `dictation_prepare`, whatever ended the
+    last: too old, lost, or used by a dictation. So a client sends it again
+    after `dictation_ended`; one sent while a dictation runs is ignored.
+  - A connection is taken only if it was opened with the provider, address and
+    key now chosen, and answered within the last 20 seconds by the clock on the
+    wall, so none is taken that a sleeping computer lost. Otherwise the start
+    connects afresh, and the client need not know. So does one that took a
+    connection still being opened, if it then cannot be: once, with the sound
+    held meanwhile. A dictation is never worse off for a `dictation_prepare`.
+  - So a choice or a key that changes is noticed at the next
+    `dictation_prepare` or at the start, not at the moment it changes: the
+    connection made with the old one may stand until then, with no sound sent
+    on it.
+  - There is at most one on each client connection, and nothing says whether it
+    is there: a `dictation_prepare` that fails is the daemon's to log, and what
+    is wrong is said by the dictation, if one starts.
+- **The choice.** It is **Dictate with** in the Dictation section of Voice
+  settings: a provider of dictation's own, or the same as Voice notes, which
+  is what it is until somebody chooses. A provider's key is asked for in the
+  section of the one that uses it.
+- **Words.** `dictation_text` is always the whole text, so a client replaces
+  what the last one gave and never adds to it. Words not settled yet are in
+  it and may change with the next. It can be empty: a guess the provider took
+  back. A client that reads slowly may be sent fewer of them, never an older
+  one after a newer.
+- **When the owner goes quiet.** The client decides, and sends
+  `dictation_finish`; the numbers here are advice, and the daemon holds nobody
+  to them. The microphone tells first: end after two quiet seconds, or after
+  eight when nobody has spoken yet. The words come later than the voice, so a
+  client that has only them to go by, or whose microphone never goes quiet in
+  a noisy place, ends the dictation when `dictation_text` has not changed for
+  4 seconds, or when no word has come within 8. A client may use both. A guess
+  that comes again unchanged is no change. Four seconds without a new word
+  allow about the pause two quiet ones do: measured with OpenAI and SpaceXAI,
+  on an engine on the same machine, the text stood still for 1.3 seconds at
+  most in speech without a pause, and for up to 1.6 seconds longer than a
+  pause itself. Deepgram and a phone's link are not measured. Other people
+  talking, or a television, keep a client that goes by the words listening, so
+  its stop button always works. Whichever ends it, the last words still follow
+  the finish, those said while the provider was still being connected among
+  them.
+- **Waiting for the last words.** On an ordinary connection they follow the
+  finish within a second or two. On one slower than speech they take as long as
+  the sound still needs to reach the provider, and the daemon waits while
+  anything moves. When nothing has for ten seconds, or two minutes after the
+  finish whatever moves, it gives up and `dictation_ended` says
+  `provider_unreachable`. Both count from when the provider was connected if
+  that is later, which is twenty-five seconds more at most, or fifty when a
+  connection begun before the click could not be made and the dictation makes
+  its own. A client lets the owner stop waiting (`dictation_cancel`; the text it
+  has stands), and gives up by itself no sooner than the daemon does.
+- **The end.** `dictation_ended` is always the last event of a dictation, and
+  text already sent stands after any end:
+
+  | `reason` | When | `action` |
+  |---|---|---|
+  | `done` | After `dictation_finish`, once the last words are in. The only end with no `message`. | |
+  | `not_configured` | No provider is chosen, or the one chosen has no key. Nothing was connected. | `voice_settings` |
+  | `not_live` | The provider chosen cannot write words as they are spoken (on-device). | `voice_settings` |
+  | `provider_refused` | The provider did not accept the key, or its account is out of credit, at its spending limit, or may not use the model. | `voice_settings` |
+  | `provider_unreachable` | The provider could not be reached, or the connection to it was lost, or it stopped taking the sound, of which the daemon holds 30 seconds at most. | |
+  | `limit` | Ten minutes of sound, whose last words are still sent first; or the text would pass 24,576 bytes, and the last text that fitted stands. | |
+  | `busy` | A `dictation_start` while another runs on this connection. That other one goes on. | |
+  | `interrupted` | 15 seconds with no sound and no `dictation_finish`. | |
+  | `failed` | Anything else: the provider ended it, or this engine is not the primary. | |
+
+- **Crossing.** An event for a `dictation_id` that is not running is ignored,
+  since it may have crossed that dictation's end. So is a second
+  `dictation_start` of the one that is running. `dictation_cancel` is never
+  answered, and another dictation may start at once. An id is not kept after
+  its dictation, so a client makes a new one each time.
+- **The connection.** A dictation is its connection's: at most one at a time
+  on each, and it ends when the connection does. It needs nothing of the chat
+  but the hello, so a client may open a second connection for dictation alone
+  (it counts toward the 4). On the chat's own connection the chat never
+  waits for the provider, which is dealt with apart from the connection. The
+  connection passes the sound on and the words back in turn with the chat's
+  own lines, so either can wait for a long page to be written.
+- **A phone's list channel.** A paired phone dictates over the companion
+  connection that carries its lists (the mobile protocol's *Dictation on a
+  phone*), placed as the owner's, the pairing being the proof. Its `hello_ack`
+  says `caps.dictation: true` when the daemon takes it there. What is said here
+  holds on it but for the two things that section names: a phone that reads
+  slowly is sent every text, and it has no second connection.
+- **Another provider.** When the one chosen has no key or cannot dictate, and
+  another has a key the daemon could dictate with, the `message` names that
+  one. It is an offer: the daemon never switches.
+- **The provider.** OpenAI writes with `gpt-live-transcribe` whatever model
+  voice notes use; SpaceXAI and Deepgram with the models they have. Voice
+  notes and meetings are not affected.
+- **Private.** No sound, no word and nothing the provider said about either is
+  in a log or a trace.
+- **After a move** the dictation is the primary's, like the rest of the chat:
+  its key, its settings, its provider.
+
 ## Errors
 
 | `reason` | Context | Connection |
@@ -1739,3 +1950,2021 @@ companion -> daemon:  proposal_answer { client_msg_id: "mac-10", profile_id: "ma
 daemon -> companion:  accepted { client_msg_id: "mac-10", duplicate: false }
 daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cpr_…", state: "confirmed", result_status: "ok", sentence: "Confirmed. github_create_issue ran.", result_text: "{\"number\":42}" }
 ```
+
+## First-party Code scope
+
+Both apps use the same companion 8 scope and Code revision 2, negotiated
+separately from the chat and list vocabularies. On the normal desktop
+`client_hello` offer `caps.coding.version = 2` and optionally
+`caps.coding.notices_v = 1`. A primary that can serve Code echoes the
+supported selection on `server_hello`. A phone offers the same capability
+on the paired mobile 3 hello and reads its `hello_ack`. Omission means
+the client keeps its existing channels and sends no Code operations.
+This exchange starts no scan or provider. Open a separate Code stream
+on the same authenticated connection. See `coding.schema.json` and
+`fixtures/coding_requests.jsonl`. Each request names one advertised
+execution computer and binding revision. The connection supplies the owner,
+profile, origin and device identity. Apps send opaque folder handles.
+They cannot select an arbitrary path or vendor command.
+
+A new task uses revision zero. Continuing a task keeps its original
+provider. Retrying an identical request that carries `action_window` and
+`expected_rev` retrieves the recorded receipt, which keeps only these of the
+first reply's fields: `upload_id`, `login_id`, `callback`, `received`,
+`cancelled`, `executor_id`,
+`revision`, `task_id`, `thread_id`, `turn_id`, `status`, `accepted`,
+`folder_id`, `approved`, `armed`, `forgotten`, `notice_id`, `presented`,
+`project_id`, `spec_digest`, `decision_id`, `source_revision`, `spec_id`,
+`pinned`, `archived`, `backend` and `processing`.
+Any other is missing, one the reply's schema requires included, such as a
+grant's `name`. `coding_continue`,
+`coding_read`, `coding_presented` and `coding_rule_preview` run again and
+answer in full, as a request without both fields does, and a repeated
+`coding_dictation_finish` is refused `already_consumed`.
+Reuse with different input is a conflict. On an uncertain reply the app
+queries the original ID. Closing the scope detaches the reader.
+
+Begin a fresh stream with `client_hello`, `protocol_version = 8`,
+`scope = "code"` and `coding_v = 2`, which every Code request and frame on
+the stream repeats; no other revision is served. The home adds frame types while
+`coding_v` stays `2`, so an app skips a Code frame whose `type` it does not know
+and keeps the connection. A successful `coding_hello` carries
+the primary epoch, an expiring action window, the default agent and the
+targets. Only a home on Always On includes `always_on_executor_id`.
+It also carries `unavailable`, each computer Code cannot reach now with its
+`reason`, the saved `preference`, `dictation` and `coding_v`; `default_agent`
+is null when no default agent is set. Its shape is `coding_hello` in
+`coding.schema.json`.
+A desktop app finds the computer it runs on as the target that says
+`this_computer: true`. No other target has the field, and a phone gets none.
+An `unavailable` entry is a computer that is still there. Match it with one
+held by `executor_id`, which the entry has once the home heard an offer of
+Code from that computer, and by `name` only where it has none. It is the same
+computer under a new `name`; a new `binding_revision` in `targets` still ends
+what was open. Keep its drafts, rows, cursors and open session through every
+`reason`, ask nothing of it meanwhile, and open its sessions again once
+`targets` names it. Only a computer in neither list is gone.
+A computer `targets` names is reached, whatever an entry here says of it, and
+no entry carries the `executor_id` of one.
+`executor_unavailable` comes at each reconnect, before the computer said what
+it offers, and passes, or stays while that computer cannot read its own store
+of Code. `ambiguous_binding`, two computers under one executor
+or a store of the home that did not answer, can pass. `link_denied` (coding
+agents are switched off there), `update_required` (its Fermix is too old) and
+`unsupported` (it offers no Code, or Code of another `coding_v`: one of the two
+needs an update) last until someone changes that.
+`computers_unavailable` is one entry with neither `name` nor `online`: the home
+could not read its list of linked computers, so that frame names none of them
+and says nothing of any. Any other reason names a store the home or that
+computer could not read.
+A request to such a computer answers that same `reason`, or
+`executor_unavailable` where there is no one reason to give: it was offered
+again meanwhile, two computers go by that `executor_id`, or the home has yet to
+hear one computer's. So does a read whose answer comes just as its computer
+drops out; a request that does work answers `outcome_unknown` then, since it
+may have run. None of these says anything of access. Nor does `wrong_executor`, for an `executor_id` that is no
+computer's of this home.
+The client suggests that target for an unbound draft only when ready.
+An explicit choice, a project destination or a saved preference wins.
+Never retarget work automatically.
+
+What Code can reach changes while an app is connected. Each change comes as
+one `coding_targets` frame, which carries `targets` and `unavailable` as the
+hello does and replaces both: a computer that came or went, its name, its
+binding, whether this device may use Code there (`continued`, so an app's
+own first `coding_continue` brings one too), or its `projects_rev`. No frame
+comes while nothing changed. What was open on a linked computer ended with its
+link, and a request that was running there is answered as for any computer
+that cannot be reached: once the computer is online again, open its sessions
+again. A frame that repeats the last one says that a linked computer went
+and came back between the two: open again what is open on linked computers.
+
+Use `coding_continue` after the first-use disclosure for that computer.
+It authorizes discovery for this pairing, separately from any folder
+approval. Its reply (`coding_continue_result`) carries `continued: true`,
+the computer's `executor_id`, its `total_memory_bytes` and
+`code_session_limit` or, when its memory cannot be read,
+`code_capacity_error`, and each agent as the computer checked it:
+`vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
+`checked_at` in Unix seconds, with, when known, `version`, and once signed
+in `billing` and, when known, `account_label` and `expires_at`.
+`recovery` says how an account is signed in on that computer, from the app
+(`device_code`) or there (`host`), and never that it has to be: a `ready`
+agent carries it too. Offer a sign-in by `state`: for `missing_login`,
+`signed_out`, `expired` and `expiring`. `coding_hello` and `coding_targets`
+only read whether a login is there, so on `login_found` nobody has asked the
+provider yet, and on `unverified` nobody can tell: offer `coding_check`.
+
+`coding_list` returns the rows asked for, 50 unless `limit` says fewer, and
+an opaque cursor. Only rows too long for one Code line end a page early:
+page while `next_cursor` is there, never by a count.
+The `filter` `active` lists each session whose `activity` is not `idle`:
+one only open in another app is not among them.
+Give `automated` as `false` to leave out the sessions a program started, as
+`claude -p`, the SDK and `codex exec` do, and as `true` to get only those;
+without it every session comes. Every row says which it is in its own
+`automated`, so a changed row finds its place with no read, and one without
+the field is `false`. A session stops being one once the owner takes it up
+(they send something in it from Fermix, pin it or rename it) and is none
+while a request in it waits for them. Take the row's word and work it out
+from nothing else.
+Keep the filters while paging. A page's `next_cursor` names its last
+row's place in the list's order, not a revision, so paging goes on while
+sessions change: a row that moved since comes in the changes from the
+first page's `change_cursor`, and a row that comes twice keeps its higher
+revision. Both cursors hold over a reconnect of this device and a restart
+of the engine. On `stale_page`, which a cursor from another list or filter
+gets, restart the list.
+`coding_changed` invalidates the named executor. Open a row with
+`history: true`, which answers its newest page of history with it, and
+fetch older pages with `coding_history`. A restricted row requires its folder's
+current revision on `coding_grant`. A terminal-owned session is watch-only.
+A malformed frame closes the stream. An operation error carries the
+original `request_id`. Limit each stream to eight outstanding calls: a
+ninth answers `busy`.
+The example exchange in `fixtures/coding_session.jsonl` uses fictitious
+identifiers. An app can receive changes between any two replies. Every frame
+in the `fixtures/coding_*.jsonl` exchanges, every reply among them, holds to
+the schema `coding.schema.json` gives its kind.
+
+For an existing session, show the access question in the selected session.
+Rows in `coding_list`, `coding_changes` and `coding_rows`, granted or not, and
+the `coding_open` reply include `folder_name`, the final component of the
+working directory on the executor, whenever that name is safe to show; a row
+offering `grant` always has it. It can differ from the project name. Where no
+`project_label` applies, show it as the session's place rather than the agent.
+Show it with the computer and session title in the access question. Never
+infer a folder from a title, browse for it, or send its name as authority.
+If the name is missing or unsafe, withhold the inline action.
+
+Explain that access covers Code sessions in this folder and every folder
+inside it, on that computer for this owner and home, until revoked. A row
+or `coding_folders` entry such a grant covers is already approved, including
+one found later. Removing a grant takes back every folder no other grant
+still covers. `coding_ungrant` on a folder covered by a grant on a folder
+around it answers `access_inherited`: remove access on that folder instead. Only explicit confirmation sends
+`coding_grant` with that row's `folder_id` and `folder_revision` as
+`expected_rev`. The executor rechecks the directory and revision. Only
+after a matching approved reply with the next revision may the app open
+the still-selected task on the same binding. Open it at once: the grant ends
+the list's cursors, and no changed row tells of it (*List changes*). Never
+replay an uncertain
+grant, create a new task or send a turn. A stale grant requires fresh
+metadata and a new decision. In both `coding_grant` and `coding_destination`
+replies (`coding_grant_result`), `approved` is true, `folder_id` and
+`folder_revision` name the folder as approved, `project_id` is its project,
+null outside a Git checkout, and `name` identifies the approved working
+folder. When it sits below the checkout root, `worktree_name` supplies the
+suggested project label.
+The project label never identifies the scope of an approval.
+
+A linked computer can reconnect before its current permissions arrive.
+On `executor_unavailable`, preserve the draft and any outstanding receipt.
+After the computer advertises Code again, check `coding_status` with the
+original request ID of a start or a Stop, the only requests it knows the
+outcome of. For an approval that arrived it answers `not_found`: read a fresh
+view to see whether it took.
+Its `status` is the turn's outcome once it ends; before that it is
+`reserved`, `dispatching`, `running`, `needs_input` or `stopping`, and a
+Stop the home has yet to deliver reads `stop_pending`.
+Never resend a start or approval automatically.
+
+List and open rows identify the execution `folder_id` and `folder_revision`,
+task `revision`, `project_id`, `project_label` and `project_revision`,
+`agent`, `holder`, `activity`, `observed_at`, `updated_at`,
+`selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
+`needs_input`, `last_result`, `unread_count` and `children`. The home
+attaches the current project label and unread count.
+List and open rows, and the rows of `coding_rows`, carry `git`, the
+session folder's Git state as the computer that runs the session last read
+it: `branch` (null when HEAD is detached), `commit` (HEAD's short id, null
+before the first commit), `changed` (the number of files
+`coding_changed_files` lists, null when it lists none: before the first
+commit, past its limits or on its fault) and `worktree` (a linked
+worktree's folder name, as `worktree_name` gives it, null in the main
+one). `git` is null for a folder outside Git and until the computer first
+reads it. The computer reads it once a turn Fermix runs has ended and that
+end is announced, when `coding_open` asks and on each
+`coding_changed_files` read, and only in a folder the owner approved; work
+another app does there shows at the next of those. Neither a list nor an
+open waits for Git: both show the value the computer kept, and the read an
+open asks for arrives later as a row change. A computer reads one
+session's folder once at a time, also while Fermix runs a turn there, and
+every request made while a read runs shares the next one. A changed value
+reaches `coding_rows` and `coding_changes` as a row change. Show it as
+`fix/x · 2 changed`.
+A row change keeps the session's `revision` when only what the row shows
+changed: its `git`, a model's label (`model_label` and the others), its
+`activity`, `restriction` or `allowed_actions` a minute after another app's
+last write, as a Stop reaches the turn or while a settings change waits for
+its review, the title the agent gives a session whose latest turn is
+Fermix's, or a first prompt's title in place of a stand-in (below).
+Adopt its fields as any row change's. The revision is what an action
+carries and the computer checks (a Send, a Stop, an answer or a steer),
+and only what such an action depends on moves it, so a revision read
+before a display change still holds, and pages read after it answer
+the same one.
+A session Fermix starts is titled from the first line of its first prompt
+until the agent's own title or the owner's rename replaces it. Claude Code
+makes that title itself: beside the first message the engine asks it to
+title the session from the opening of the prompt, as it titles a session
+started at its terminal. The turn never waits for the title, which can
+land while it runs, after it ended or in a later one. The row takes it once
+Claude Code has written it to the session's transcript, as a change that
+shows no other app at work and moves no `updated_at`, unless another app
+holds the session by then. When Claude Code makes none, or the session
+unloads before it has, the prompt's title stays.
+Codex makes none, so a new thread takes the prompt's title as its own name,
+and a build or a fork takes the title it starts with as its name in either
+CLI: the engine sends the name beside the first message and never waits for
+the answer either. A title or a name the CLI refuses changes nothing in
+Code; the engine logs it and the turn runs on.
+A listed session its CLI named none is titled from its first prompt too,
+until the CLI names it. A title from a prompt shows a marker such as
+`[REDACTED:env]` in place of what the engine recognises as a secret, and so
+does the name a new Codex thread takes from it.
+A title only stands in for a name when the computer
+reads no prompt with anything to show: `New session` for one Fermix starts,
+`Codex session` or `Claude Code session` for a listed one, which takes its
+prompt's title once the computer reads one. A stand-in is never sent to the
+CLI as a name. A session takes the agent's latest title until the owner
+renames it; an owner's title stays, also when Claude Code's lands after it.
+Pinning, archiving or grouping a session leaves its title to the agent.
+A row no longer carries `source`, the agent's own word for where a session
+came from (`automated` says whether a program started it); a helper's row
+from `coding_children` keeps it. `holder` is one of `managed`, `external`,
+`idle` and `unknown`. `external` means another app holds the session,
+whether it works there or sits at its prompt: `activity` beside it says which
+(below). Render controls from `allowed_actions`, never from `holder` alone. An app that keys its composer
+on `holder` keys it on `turn` in `allowed_actions` first. `coding.schema.json`
+holds the shape of a row (`coding_row`), an item (`coding_item`, its
+`kind` one of `coding_item_kind`, each kind with fields of its own and no
+others), coverage and the list, rows, open, history, live and details
+replies, each closed at its top as at every level below it, with a golden
+reply for each in `fixtures/coding_replies.jsonl`;
+the history reply is the page the engine gives for a Claude Code
+transcript, and the open reply has one more for each way it answers
+`history: true`. The same file has a golden, each the engine's own reply with
+its handles renamed, for the `coding_hello`, `coding_targets`,
+`coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
+for the status, children, options (one for each agent), files, changed files,
+preview, blob, projects, folders, inbox (a page, the changes after a cursor and
+one to reload), continue, grant, Send
+(`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
+replies and the decision card, and for the reply to every other request
+(`coding_login_begin` and `coding_login_status` have one more for a sign-in in
+the browser, and the status has another for the agent once signed in), each held to a closed schema of its own
+(`coding_status_result` and so on, `coding_decision_card` for the card,
+`coding_notice_row` for a `coding_notice` reply and `coding_grant_result` for
+a `coding_destination` one).
+Every history item, a `gap` included, carries an `item_id`. A
+live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
+is an item as history gives it, with its `seq`; a `progress` or `usage`
+item, a reply still streaming, or the `user` item of the message that
+started the turn or of an accepted steer, has no `item_id`, and neither has
+a `gap` in place of one of these.
+Beside the row's fields, all but `restricted`, `pinned`, `archived` and
+`automated`, the `coding_open` reply carries `mode`, the agent's permission
+mode or sandbox; `effective`, the permissions the agent confirmed when Fermix last launched
+it (the values `coding_options` reports as `effective`); `observed_policy`,
+where another app ran the newest turn (below); `observed_model`,
+`started_at`, `last_activity` and `ended_at` of the latest turn, in Unix
+seconds; `notify_when_finished`; `source_task` and `source_revision`, the
+session it was forked or built from; `spec_id` for a build; `purpose`, the
+intent that started it (`start`, `build` or `fork`); and the live view's
+`seq`, `items`, `pending` and `resync`, with `turn_id` while a Fermix turn
+runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
+runs, and, while one does, `observed_at`, when it last reported, in Unix
+seconds. Either reply carries `unconfirmed` where the owner's answer to a request of
+a terminal is not confirmed yet (*Requests that wait in a terminal*).
+`observed_policy`, on a `coding_open` and a `coding_live` reply, is what
+another app, such as a terminal, runs the session with, as the session's own
+file says: what its newest turn there began with. A Codex access is `Custom`
+where the owner made the profile, or where it can write to more places than its
+short name tells, a folder added to the session among them. The `network` field
+is left out where the file says more of it than on or off. It holds words to
+show as they are: `label` in short, such as `Workspace write · Auto-review`,
+and `fields`, each with its `id` (`sandbox`, `approval`, `reviewer` or
+`network` for Codex, `mode` for Claude Code), its `label` and its `value`. They
+are the words of `coding_options` for the same thing, and the agent's own word
+where that has none, so an app keeps no table of them. It is there only while
+the newest turn is that app's: show it then in place of `mode` and `effective`,
+which go on naming what Fermix last launched the session with. Its `label` is
+`Not known`, and `fields` is empty, where the newest turn is that app's and the
+file does not say what it runs with, or where Claude Code wrote another mode
+there since that turn began. It is never null. A message from Code that failed
+`external_writer`, `held_elsewhere` or `resume_unconfirmed` never ran, so the
+newest turn stays the other app's. Each reply says it anew, so take it from the
+last one. The next reply after a message from Code has started a turn comes
+without it, so an app never works out for itself when to drop it. A new turn or
+item there is announced as any change is. Permissions changed there with
+neither are not: an app shows them from the next reply it asks for. It is
+absent where Fermix ran the newest turn, and from an earlier engine. It is for
+showing only: preselect nothing from it. What a message from Code starts on is
+`coding_options`' `selected_permission_id`.
+Asked with `history: true`, the open answers in one request what an app
+draws first: `history` is the session's newest page, shaped as a
+`coding_history` reply, and holds at most the request's `limit` items. The
+engine finds where the live view or the tail begins before it reads the page,
+so what is written meanwhile is on the page, in what follows it, or in both:
+join the two by `item_id`. A page that cannot be read never refuses the
+open. `history` is then null and `history_error` holds the code a
+`coding_history` request would have been refused with. A row that does not
+offer `history` answers it null without `history_error`. A session, its live
+view and its page can be longer together than one line holds, when a very
+long message is in both: `history` is null then too, with `history_error`
+`frame_too_large`, and `coding_history` answers the page on its own. Leave
+`history` out to open a session again only to learn its state: the reply then
+has neither field.
+A row, on a list, a list change or an open, carries `waiting_for` while the
+session waits for the answer of another one it wrote to (*Messages between
+sessions*): each such session by its `task_id` and `title`, the one written to
+first ahead, at most 20. Without it the session waits for none. Its `activity`
+says what the session itself is doing, which is often `idle`.
+Unknown observations and handles are null. Pages carry `coverage` for
+each source with its agent, state and last observation in Unix seconds. An
+`incomplete` source also carries `reason`: `agent_unavailable` when its
+CLI could not run, `list_failed` when its list could not be read,
+`agent_list_unavailable` when Claude Code's list of running sessions could
+not be read, so who holds each session is unknown until it is,
+`events_missed` when the computer missed file events and reads the folder
+again, `scan_stopped` when a read stopped before its end, or
+`watch_stopped` when the computer's watch on the agent's session files
+stopped. A failed read is tried again after 30 seconds, 2 minutes and 10
+minutes, then on Refresh. A stopped watch starts again after 5 seconds, 30
+seconds and 2 minutes, then on Refresh, and reads the folder again once it
+does; `observation` is `refresh_only` meanwhile. A session file the computer cannot read yet leaves the rest of
+the list complete. A session whose transcript the agent deleted leaves
+the list, in `removed`, once a complete read finds the file gone, unless
+Fermix ran a turn there; a transcript put back is listed again. A page can end
+early at the byte limit. Follow `next_cursor` until null.
+
+`activity` is the session's one state. While Fermix runs a turn it is
+`running`, `stopping` or `needs_answer`; otherwise it is `needs_answer` while a
+request of the owner's own terminal waits for an answer (*Requests that wait in
+a terminal*), `open_elsewhere`
+while another app works in the session or wrote to it in the last minute,
+else `idle`. A write counts when the session's native file grew more than
+five seconds after Fermix's own last turn there ended, since the agent
+writes a few rows after its own result, and the row changes again when
+that minute ends, at the revision it had, so what an app composed meanwhile
+still goes: take a row at the revision you hold as you take a newer one. What
+another app wrote by the end of a turn the computer saw end there (below) opens
+no such minute, and one already open ends with it: the session is `idle` as soon
+as the computer sees that app at rest in it, whichever agent it is. A session
+that keeps growing changes its row only when what the row shows changes: its
+activity, hold, model, title or turns. `updated_at`
+is when the session's work last started or ended, and the list's order:
+sessions with `needs_input` first, then pinned ones, then the latest
+`updated_at`, then the lowest `task_id`. It holds still while the work goes on,
+in Fermix or in another app, so sessions at work do not change places with each
+write. It moves to the start of new work, and as the work ends to the last
+write, or for a turn of Fermix's to that turn's end. With `activity` `idle` it
+is therefore the time of the last activity. With any other it is when the work
+was first seen: say it began then, or show no time. A name
+Fermix gives a session ends and starts work the same way. Opening or
+closing a Claude Code session in a terminal, with nothing asked in it, is no
+write and moves no time, and neither is a command nobody answers or what Claude
+Code writes there by itself, such as its own recap for an owner who is away:
+that session's time is that of the last record a turn wrote at the end of its
+transcript, or the file's own where that end holds no date, such as inside one
+very long reply. A session another app keeps idle at its prompt
+writes nothing and works in nothing, so it reads `idle`, with `holder`
+`external` while that app holds it (below). An outcome
+is never an activity: `last_result` reports it. A turn's outcome, in
+`last_result`, a `coding_details` entry's `status`, the `status` of a
+`coding_status` or `coding_cancel` answer and a result notice's `kind`, is
+`completed`, `failed`, `stopped` (the owner stopped it, the engine stopped
+or restarted while it ran, revoked access ended it or it stopped before it
+was sent) or `unknown`, when the computer lost track of how it ended, as
+after a crash. A turn whose agent gave its result keeps that
+outcome, and with a failure the agent's words, even when the computer cannot
+confirm that the agent's process ended: the row's `holder` is then `unknown`
+and the session takes no turn until the computer proves that process gone.
+A session another app has open, such as a terminal, takes no turn from Fermix,
+whichever agent it is: only a fork, or following along. That app would show
+nothing of the turn and go on from its own conversation. While it works in the
+session, the session is `open_elsewhere` with `restriction` `external_writer`
+and offers `notify` and `fork`; a turn sent there is refused `external_writer`.
+While it has the session open at its prompt, for however many days, the session
+is `idle` with `holder` `external` and `restriction` `held_elsewhere`, and offers
+`fork`, `update` and `forget`, no `turn` and no `notify`; a turn sent there is
+refused `held_elsewhere`. That shows before anyone sends there. In place of the
+message field say why, such as "This session is open in a terminal. Fork it, or
+close it there to continue here. That can take up to a minute." Where that app
+wrote there and the computer has yet to see whether it still works, which takes
+it about half a minute at most, the session reads `open_elsewhere` with
+`held_elsewhere`. A turn sent just as another app took the session fails with one
+of the two, and never ran.
+Who has a Claude session open is what Claude Code's own list of its live sessions
+says: at work is a process it reports busy, or a background session that has not
+finished. The computer reads that list within a few seconds of a terminal opening
+or closing a session, whether or not an app has the session open. It reads it at
+most every five seconds then, and at most every thirty where a session that stays
+open only started or ended work. It also reads it every five seconds while an app
+has a session open, that is until `coding_close` or ten minutes after its last
+`coding_open`, `coding_live` or `coding_history`, and once before it refuses a
+turn: where that finds the session free, the turn goes in at the revision the app
+showed. A change arrives as a row change. Fermix's own process is no other app: a
+session Fermix keeps loaded after a turn takes the next one, and unloads as soon
+as another app opens it too.
+Who has a Codex session open follows the lock Codex keeps on each session a
+process has open and that session's newest turn, which the computer looks at every
+five seconds, whether or not an app has the session open. Codex keeps its lock for
+about a minute after the last app leaves the session, and `turn` is offered once
+the computer has seen it let go. A `codex exec` run shows no hold. Where a
+process was killed in the middle of a turn while the engine was off, and another
+has the session open since, that turn can read as running until the session's
+next one.
+No session locks its folder, whether Fermix or another app runs it: a turn on any
+other session there, and a run, start beside it. A computer on an older engine can
+still answer `workspace_locked`, while a Fermix turn or run writes there.
+So an app tells what another app does in a session by `activity` and `holder`
+together, in a list and in the session, for a row with any `restriction`:
+
+- `open_elsewhere` with `holder` `external`: another app is at work there. Show it
+  as running.
+- `needs_answer` with `holder` `external`: that work waits for an answer.
+- `idle` with `holder` `external`: another app has it open and rests. Mark it as
+  open in a terminal.
+- `open_elsewhere` with any other `holder`: another app wrote there in the last
+  minute, and none is known to have it open. Show neither.
+
+Never read `allowed_actions` for a word or a mark: it says only what the owner
+can do now.
+A Claude turn that hands work to a helper in the background stays
+`running` until Claude has answered the helper's report, which it does in
+a turn of its own that Fermix counts as part of the same one; a stop ends it
+without waiting. Claude may also report on a helper when a session reopens,
+before the owner's message reaches it: that report shows in the owner's turn,
+and the message goes in once Claude has answered it. A helper's own steps
+are not the agent's: they never come on `coding_live`, and the report Claude Code writes to the agent in the
+owner's voice is not a `user` item in `coding_history`. A helper's own
+question or approval, from either agent, comes as the turn's, and the
+turn waits on it as on the agent's.
+A computer whose engine publishes no `activity` leaves it out.
+
+A `coding_open` answer carries `tail: true` when the computer follows the
+session's new items for this app: a Claude session whose transcript or a
+Codex session whose rollout it can read, while Fermix runs no turn on it.
+Until `coding_close`, or ten minutes
+after this app's last `coding_open`, `coding_live` or `coding_history`,
+each item another app such as a terminal writes there comes on
+`coding_live`, with `turn_id` null, shaped as `coding_history` gives it,
+with the same `item_id` and `turn_ref`; a progress signal wakes the
+reader. Codex writes a step once it has finished, so a Codex step comes
+when it ends, and again whole when it changes. An item can come both from
+history and on `coding_live` near the moment of opening: keep the one
+history gave, and lay a `subagent` end over its start as in history. A
+command typed in Claude Code comes as it is run, without a `turn_ref`, and
+comes again with one once Claude answers it: the later form replaces it.
+With `tail`, take a row
+change for the open session as a row update and a `coding_live` pull, and
+read history again on `resync` or when a Fermix turn starts or ends, after
+which the tail starts again after that turn. Every `coding_live` answer
+carries `tail`, true while this app's tail runs, also while it waits on a
+Fermix turn. A tail that ends other than by `coding_close`, at its lease or
+on a read the computer cannot make, sends a row change for the session
+(`coding_changed` with `status` `tail_ended`) once it is gone, so the pull
+answers `tail: false`: open the session again, which starts a new tail.
+A tail belongs to one connection: two apps, or two connections of one app,
+that have the same session open each follow it with positions of their
+own, and a tail's progress signal and its `tail_ended` reach only the
+connection whose tail it is, on a linked computer as here.
+Without `tail`, read history again on a change. A connection that ends
+closes every session it had open, as `coding_close` would: an app that
+connects again opens the session again.
+
+Use `allowed_actions` to render the current controls. `restriction` explains
+blocked actions. Opening or following a row grants no launch authority.
+`verification_required` means another app wrote to a Claude session
+since the computer last read Claude Code's live list, so who holds it is
+not known. The computer reads that list while the session is open, as a terminal
+opens or closes a session and on `coding_refresh`, and the row then changes to a
+hold or a free session;
+`coding_options` checks nothing. `outcome_unknown` means the computer lost
+track of a turn and cannot yet prove that its agent's process is gone: only
+`open` and `history` are offered. The computer checks on its own, within
+seconds and then at least once a minute, and the row changes once that
+process is gone. Its `last_result` is still `unknown`, with the `failure`
+beside it, and `turn` and `fork` are offered again: the owner's next message
+continues the session. Nobody was there to compare the project's startup
+settings as that turn ended, so the computer compares them before the next
+options page, Send or chat run in the folder: left alone they ask nothing,
+and only a change answers `vendor_config_changed`. `folder_unavailable` means the working
+directory is gone from that computer or is one Code never opens, such as the
+home folder itself, so no grant can cover it, not even one on a folder around
+it: only `forget` is offered, and opening it answers `folder_unavailable`.
+`folder_unreadable` means the computer could not read the working
+directory, or the Git repository around it, the last time it looked,
+such as behind a permission error; it offers only `forget` and opening it
+answers `folder_unreadable`. Both change to the folder once a later look
+at the session finds it, such as a volume mounted again, with every
+session in that folder.
+A live request still requires its
+current card and exact allowed choice. `coding_children` uses the task ID
+and an optional cursor and limit to page opaque `thread_id` references with
+role, agent, source, model, holder and observation.
+A thread a Codex session ran for itself with no parent named, such as its
+approval reviewer, is neither a row nor a child. Each child comes once,
+and the page's `next_cursor` names the last child listed, so a change to
+the session does not end the paging. Do not create sidebar sessions from
+these rows.
+
+### List changes
+
+Each coverage row reports `observation` as `starting`, `live`,
+`refresh_only` or `paused`. A local listener watches only session
+directories. When no live listener is available, show the most recent
+observation and provide Refresh. The maintenance pass is independent of
+the app. An overflow marks coverage incomplete until reconciliation.
+
+The scope registers before the initial page. Save its `change_cursor`
+separately from the filter's `next_cursor` and the inbox cursor. An
+observed list receives `coding_rows` with `executor_id`, `from_cursor`,
+`change_cursor`, `revision`, `rows`, `removed`, `coverage` and `more`.
+Apply a frame only at its starting cursor. Merge by executor and task
+ID and revision, reapplying local filters: a row at the revision already
+held replaces it too, since a change to what the row only shows, such as
+`git` or a model label, keeps the revision. A removal (`coding_removed`)
+contains the task ID, a later revision and `removed: true`. A metadata
+change can update more than one view of a task. No command output travels
+on this stream.
+
+Use `coding_changes` with the last applied change cursor on reconnect,
+a missed frame or `more`. Its reply has the fields of a `coding_rows` frame
+without `type`, `coding_v` and `from_cursor`. Continue until `more` is false.
+Once it is, every row held that no answer named is what a page of
+`coding_list` would show now, so an app that kept its rows and its change
+cursor shows them and reads no page. Two fields stand outside that rule.
+`unread_count` follows the inbox (*Code inbox and delivery receipts*).
+`observed_at`, the time of the last write seen, moves with each write of
+another app and is told only with a change to something else: never show it
+as the time of the last activity, which `updated_at` is while a session is
+idle.
+A change cursor holds over a reconnect of the same device and a restart of
+the engine. Keep it as it came, with the rows it belongs to.
+On `stale_page`, or a `coding_changed` with `resync: true`, that computer's
+cursors are at an end: drop them, read `coding_list` again and put its rows in
+place of the old ones once they are there. No `coding_rows` of that computer
+comes until that read. Keep the old ones on show until then and ask no agent
+again, since neither says that access was lost: that is
+`not_authorized`, a target that is no longer `continued`, or an ended
+connection. `resync: true` comes when a folder's access or a project
+changed, when changed startup settings were accepted, or when the row changes
+could not be sent, on every connection of the owner that reads that list.
+A `coding_grant`, a `coding_ungrant`, a `coding_acknowledge`, an agent set up,
+removed, gone or found again on the computer, or a change to the projects the
+home keeps answers `stale_page` on purpose, since it can move any row. No
+changed row follows one of them, so never wait for a row to go on: open the
+session from the reply (`fixtures/coding_grant.jsonl`). The connection that
+asked can have the `resync` before the reply or after it, and a
+`coding_changes` on its way meanwhile answers `stale_page`. `coding_forget` differs:
+it comes as that session's removal, and the cursor goes on. `stale_page` also
+answers a cursor more than 1,024 row changes old, the most the executor keeps,
+one read before the computer's clock was set back, or one from an engine whose
+rows had other fields. An app that starts to read a field the engine sent
+before it drops its rows and cursors itself: nothing here knows what an app
+reads. Read and withdrawal changes have their own durable notice cursor.
+
+### Owner turns and recovery
+
+`coding_folders` pages the executing account's visible directories. Use
+`parent_id` to descend and only the returned handle and revision to grant
+or revoke access. The account home and protected folders cannot be granted.
+`coding_default` saves an explicit destination for this home or clears the
+preference. Its revision starts at zero. A suggestion never updates it.
+
+Every projected Code line is at most 1,048,576 bytes, including JSON
+escaping and the final newline. Most are far smaller: only a long message,
+a page of entries with very long names or a step of a file on a computer
+(*Scoped previews*) makes one longer than about 60,000 bytes. A reader
+takes a line of that size and leaves at most 4 MiB unread on the
+daemon's socket. A stalled connection
+can be closed without stopping the work. Recover using receipts, the
+last row cursor and the notice cursor. A `detached` reply means Close
+arrived while a detail request was in flight. It carries no content.
+For `coding_error`, use `code` to choose recovery and `message` to
+explain it. A `stale_revision` also returns the current `revision`.
+`not_authorized` means only that this device's Code access is gone. A
+session, sign-in or recording the device cannot reach answers a code of
+its own: `not_found`, `agent_not_set_up` for a session whose coding CLI
+Code is not set up for on that computer (never checked there, or one that
+may not run there), which a Send to it answers too, or `upload_closed`. A
+session whose agent's CLI is signed out stays listed and readable; only
+what runs the CLI, such as a Send or an options read, answers
+`signed_out`.
+`stale_spec` means the approved specification changed. A store, git or
+file fault keeps its own code, such as
+`store_unavailable` or `invalid_git_directory`; `no_commit` means only
+that the checkout has no commit to compare with (a repository with none,
+or a folder outside Git). A computer without Git answers
+`git_unavailable`, a Git or `diff` call past its ten seconds
+`executor_timeout`, and `diff_unavailable` means only that the comparison
+itself failed. A folder the computer may not read, such as behind a
+permission error, answers `folder_unreadable` wherever Code reads it:
+browsing or choosing it, listing it, or opening a file inside it. A later
+request finds it once the folder may be read. A file the computer may not
+read itself answers `operation_failed`. Every code arrives with a `message`
+of its own; a failure the computer has no sentence for arrives as
+`operation_failed`. coding.schema.json lists every code in
+`coding_error_code` and closes the reply as `coding_error`.
+
+On Send use the `coding_turn` variant for the intent. Store the receipt's
+`executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`. It also
+carries `project_id`, null outside a project; its shape is
+`coding_turn_result`.
+`intent: "fork"` names a session whose `allowed_actions` include `fork`,
+with its `task_id` and current revision as `expected_rev`, and the
+settings `coding_options` gives for it, which it answers for a session
+another app holds as well. Its turn starts a new session on
+the same computer, folder and agent from a copy of that session's native
+history, and leaves the source as it was, even while another app holds
+it. Never while Fermix runs a turn there: that is `turn_active`. The
+receipt names the new session, whose row carries the source's title and
+whose `coding_open` answer carries `purpose: "fork"` and `source_task`.
+`coding_status` names the original request. An unknown result must be
+reconciled on that same computer. No transport retry can launch a new turn.
+Three of its errors say what became of a request.
+`outcome_unknown`: a Send is still being prepared, or this stream still owes
+the request its reply, so ask again after a few seconds. `never_started`:
+nothing with that request ID ever ran and nothing will. The ID was made void
+before the answer, so a request that still arrives with it is refused and
+runs nothing. After a lost reply only this word lets an app send the same
+words again, under a new ID: they cannot run twice. `not_found` promises
+nothing of the kind: the request was no Send, it went to another computer or
+came from another pairing of the app, its session was forgotten since, or the
+computer runs an older engine. Ask only for a request whose repeat retrieves
+a recorded receipt, such as a `coding_turn`, `coding_steer`, `coding_answer`
+or `coding_cancel`: the home keeps no record of any other, and the word means
+nothing for one of those.
+Losing the link or dismissing the composer does not stop work.
+
+`coding_open` attaches a reader. `coding_changed` names a task when known.
+Pull `coding_live` with `after_seq`. On `resync`, reopen the native history
+and current live view. There are at most eight followed tasks per stream.
+A progress signal is a hint and carries no tool output. The phone never
+receives public reasoning summaries or usage events. An accepted steering
+message appears in the live view as a `user` item at the point it was sent,
+with no `item_id`: the agent names the message only later, so history's `user`
+item for it, which has one, replaces it when the app reads history again,
+and two steers are two items.
+A running turn of either agent takes a steer, and more before the agent has
+read the first: it holds eight at once, another session's message among them
+(*Messages between sessions*), and refuses the next with
+`steering_unavailable`. Earlier engines took one at a time. The reply to
+`coding_steer` waits for the CLI: `accepted` alone means the agent has the
+message, and `steering_unavailable` means it never reads it, so the live view
+shows no `user` item for it. `queued: true` beside `accepted` means that the
+CLI holds the message: Claude Code gives it to the agent after the step it is
+on, which can take minutes. Say that it was sent, and draw its `user` item
+when the live view brings it, as the agent reads it. Earlier engines never sent
+`queued`. A turn that ends first never read it: history then has a `warning`
+item with `failure` `message_unread` after what it holds of that turn, for
+thirty days, whose `text` is the owner's message, so that the words are not
+lost: one item for each. Offer them to be sent again. A message the CLI gives
+back while its turn runs on is that item in the live view too, under the same
+`item_id`.
+
+A `coding_changed` (its shape is `coding_changed` in coding.schema.json)
+takes one of four forms. With only `executor_id`, that computer's list
+changed. With `resync: true`, read that list again (*List changes*). With `task_id` and
+`status`, the session changed: `running`; `needs_input` when a question
+waits, sent again as each of several is settled except the last;
+`resolved` when it no longer waits on one; `stopping` while a Stop
+takes effect; the turn's outcome, `completed`, `failed`, `stopped` or
+`unknown`, the words every other reply uses; or `tail_ended` when this
+connection's tail ended. With `status` `progress` it also carries `seq`,
+the newest position of the session's live view. `needs_input` and `resolved`
+also say what came of a request of a terminal, on the one change that ends it
+(*Requests that wait in a terminal*).
+
+Every status but `progress` is followed by `coding_rows` on a connection that
+has read that computer's list (`coding_list` or `coding_changes`), so ask for
+no row then: only for what *List changes* names. Statuses close together can
+share one frame, and one with no row, as after `tail_ended`, can end at the
+cursor it starts at. A change that comes while such a read is unanswered, the
+first of a connection too, is in its reply or in a frame before or after it.
+Where the reply's own `revision`, the one beside `rows`, is lower than that of
+a frame already applied, the frame's rows stand.
+
+`pending`, in the `coding_live` and `coding_open` replies, holds the
+session's waiting cards, the oldest first, each a whole card
+(`coding_decision_card` in coding.schema.json). Keep that order, so a new
+card never takes the place of the one the owner is about to answer. When
+together they pass 10,000 bytes, each is its
+header instead (`coding_decision_header`): `decision_id`, `turn_id`,
+`task_id`, `kind` and `must_open: true`, and nothing else. For a header,
+fetch `coding_decision` using its ID before offering a response. A card that a
+terminal asks as well, and its header, carry `asked_in: "terminal"`, and other
+rules hold for it (*Requests that wait in a terminal*). A card's
+`item_id` is the `item_id` of the step it gates, live and in history, or
+null when that step is unknown, as it always is on a card that a terminal asks
+as well; a request from inside a helper names the
+helper's step, since a helper's own steps never come on `coding_live`.
+Show that step as waiting, not running, while the card is open. A card
+names a path inside the session's folder from it (the folder itself as
+`.`) and any other path in full, the owner's home as `~`. Use only the
+displayed actions and field options. `coding_answer` must identify the
+exact turn, task revision, decision, digest, and selected choice. A taken
+answer replies `accepted: true` (`coding_answer_result`). Question
+answers are a list of `field_id` and `value` pairs. Never reconstruct a
+choice from history. A stale or already answered question requires a new
+view. A plan Claude asks to start is a `plan` card titled "Review the
+plan" whose `detail` is the plan's own markdown, which an app may render
+as markdown, offering only Approve plan (`allow_once`), Deny and Deny and
+stop. See `fixtures/coding_plan.jsonl`.
+
+`queued`, in the `coding_live` and `coding_open` replies, holds the owner's
+messages to the running turn that its CLI still holds (the `queued: true` of
+a `coding_steer`), all of them each time and the oldest first, so every app
+shows them, not only the one that sent them. An entry is `text`, cut at 4,096
+bytes with `truncated: true`. Draw them after the live items as sent and not
+read yet. An entry leaves in the same reply that brings its `user` item, or
+its `message_unread` warning. As the turn ends all leave with its live view,
+and history has the warnings. Take the list from each reply as it is. With
+none held the field is absent. A change of it moves `seq` even when `items` is
+empty.
+
+`coding_cancel` requests Stop for exactly one turn at its displayed
+revision. Keep the request ID. When a linked computer is offline or its
+reply is lost, the home returns `stop_pending`. The computer answers a Stop
+with `status` alone: `stopping` while it takes effect, or the turn's outcome
+when the turn had already ended. A `stop_pending` receipt also names the
+`task_id`, `turn_id` and `executor_id` it is kept for. Its shape is
+`coding_cancel_result`. It delivers the original
+Stop first on a verified reconnect, even if the app has closed. The
+executor checks the same turn and revision. Revocation invalidates the
+queued request. A stale Stop requires a fresh view and owner action.
+The home never queues a start, a steering message or an answer for
+delivery on reconnect.
+
+Ask `coding_status` with the Stop request ID on the initiating device.
+`stopping` withdraws the decision cards. Wait for the final result before
+showing that work ended. A turn that completed first keeps its actual
+outcome. See `fixtures/coding_stop.jsonl`. Use the original Send request
+ID to recover a lost start reply. A confirmed lookup repairs the home
+receipt without starting another turn.
+
+A choice marked `requires_confirmation` is persistent. Fetch
+`coding_rule_preview` with the same computer, binding, action window,
+task, turn, revision, decision, choice and digest. Its reply
+(`coding_rule_preview_result`) carries the `rule`, a `confirmation_id`
+and the decision, choice and digest it is for. Display `rule.match`. `rule.destination` (where the rule is saved), `impact` and
+`revoke` are plain words to show as given; none names a computer, so show
+which computer beside them. Require an explicit second confirmation. Only then send `coding_answer` with
+`confirmation_id` and a fresh request ID. This proof works only on that
+device, in that window for that exact action. Never submit a new rule,
+store the proof or interpret it as a session-wide grant. Dismissal sends
+nothing. A new device or action window requires another preview.
+A card with `blocked_reason = "action_too_large"` cannot offer approval.
+Show the provider's available denial or cancellation choices and Stop.
+A request with no usable answer ends visibly as unsupported.
+
+`coding_inbox` reads what the owner has not seen on one target and
+`coding_read` marks its results as seen (*Code inbox and delivery receipts*).
+The primary acknowledges linked changes only after committing the whole
+contiguous prefix. An app cannot acknowledge that internal exchange.
+
+### Requests that wait in a terminal
+
+A session that the owner runs in a terminal can ask Fermix for an approval as
+well as the terminal, where that computer is set to. Nothing here comes from one
+that is not, and every field here is an addition: an app that knows none of them
+reads past it. Only the home's own computer carries these yet: a request in a
+terminal of a linked computer does not reach the home's apps this way. A run with
+no terminal, such as `claude -p` in a script, has no card, and neither has a session
+inside the Claude desktop app or an editor's extension. The turn stays the
+terminal's, so no turn, steer or Stop of Fermix's touches it.
+`fixtures/coding_terminal.jsonl` shows one request answered from an app and one
+whose answer is not confirmed, then a question answered, a plan approved, and a
+rule read and saved.
+
+*The row.* While at least one request waits for an answer, four fields differ
+from those of any other session a terminal works in: `activity` is
+`needs_answer`, `needs_input` is true, `active_turn_id` is the ID of the
+terminal's turn as the computer observed it, and `allowed_actions` are `open`,
+`history`, `answer` and `fork`. `holder` stays `external`, `restriction` stays
+`external_writer`, and `started_at`, `ended_at` and the rest stay as they were.
+The row stands first in the list with the others that need an answer. Once none
+waits, `active_turn_id` is null again, and `activity` is `open_elsewhere` while an
+answered one has yet to end. After that the computer's own look at who works there
+decides again, as for any session: `open_elsewhere` once it has seen the terminal
+at work and `idle` until then, though the terminal's turn goes on. While a request
+waits, a turn sent there is refused `external_writer`, a rename `turn_active`, and
+a Stop or a steer `operation_failed`.
+
+*The cards.* `pending` carries them, the oldest first, and two asked in the same
+instant in an order that every read has the same. Each has
+`asked_in: "terminal"`, a field that no card of a turn Fermix runs has, and a
+`turn_id` that equals the row's `active_turn_id`: all that wait in one session
+are under one turn, until the last of them has ended. `item_id` is there and null:
+the step mostly comes into the session only once the request is answered, so do not
+look for one to mark as waiting. The reply itself names no
+turn: `turn_id` is null on `coding_live` and absent on `coding_open`. `tail` stays
+true, so an app goes on following the terminal's own steps, and `seq` does not
+move with the cards. The terminal asks the same question all the while, and
+whichever is answered first counts.
+
+Each is the card that a turn Fermix runs has for the same request, its `kind`
+one of `command`, `edit`, `tool`, `question` and `plan`, so an app draws it as
+it draws those. Only Deny and stop (`cancel`) is never there, since there is no
+turn of Fermix's to stop. A question has its `fields`, and the choices Answer
+(`submit`) and Deny (`deny`). A plan has Approve plan (`allow_once`) and Deny,
+and an approved one gives the session back the mode it had before it planned.
+Any other has Allow once (`allow_once`), then what Claude Code itself suggests
+with the request, if anything: to allow such calls for this session
+(`allow_session`), or to save a rule (`save_rule`), and Deny last. It can suggest
+several, so a card can carry more than one `allow_session` and more than one
+`save_rule` choice, each with its own `id`: tell choices apart by `id`, never by
+`kind`. With more than eight suggestions none is offered. As on every card,
+`requires_confirmation` is true on `save_rule` and on nothing else, there are at
+most 16 choices and 12 fields, and a field has at most 24 options.
+`detail` is never blank and no `blocked_reason` comes: a request that a card
+could not show whole has none, and the terminal alone asks.
+
+*The answer.* `coding_answer` has its usual shape, with `answers` for a question
+and, for a rule to save, the `confirmation_id` of its `coding_rule_preview`. The
+card, its `digest` and its `turn_id` are checked. `expected_rev` is not, on
+either of the two requests: the terminal's own steps can move the row while the
+card waits, so a preview and the answer after it can name different revisions.
+The proof works as ever only on that device, in that window, for that card and
+choice, and `coding_rule_preview` is refused `already_resolved` once the card
+takes no answer. Its other refusals are `changed_action` for another `digest`,
+`invalid_choice` for a choice that is not the card's or saves no rule,
+`wrong_turn` for another `turn_id`, `expired_decision` for a terminal's card while
+nothing on the computer holds it, and `operation_failed` for an ID that is no card
+of the session, or when what holds the card gave no reply. An answer that is
+refused for what it holds, as with `answer_required`, `invalid_answer` or
+`confirmation_required`, never reaches Claude Code, and the card still waits. A
+terminal's card is answered from Fermix once: after one `coding_answer` was sent
+on to Claude Code, a second, from this device or another, gets `already_resolved`
+and never reaches Claude Code. The cards of one session can be answered in any
+order. The reply waits for the session's own file to say what came of the answer,
+ten seconds and a little more at most:
+
+- `accepted: true`: the answer was taken. For a rule to save, or one for the
+  session, it says that the call ran on an allow, not that Claude Code kept the
+  rule: an answer in the terminal that crossed it can leave no rule.
+- `already_resolved`: the terminal, or another answer, was first, or the request
+  has ended. Its `message` is "This request is no longer waiting for an answer."
+- `outcome_unknown`: the answer was sent, and nothing has confirmed it within
+  ten seconds, or the request ended meanwhile with nothing said of it. Its
+  `message` is made with the harness's name, as in "Claude Code has not confirmed
+  your answer yet. Look in the terminal." That is usual for a slow call that only
+  reads, such as the fetch of a page, of which Claude Code writes nothing until it
+  has its result.
+
+Show the `message` of these two as it is. A repeat of the request itself, with
+the same `request_id`, is answered from its receipt and never reaches the card.
+After `accepted: true` it is accepted again. After `outcome_unknown` it stays
+`outcome_unknown`, with the general `message` of that code, even once the card has
+ended: the session says what came of it. After a refusal, such as
+`already_resolved`, it is `previously_rejected`.
+
+*Not confirmed yet.* `unconfirmed`, beside `pending` and absent when empty, holds
+each card that was answered and that nothing has confirmed, the oldest first in
+the same order. An entry has `decision_id`, `turn_id` and `title` of the card,
+the `answer` that was given, by the `kind` of its choice (`allow_once`,
+`allow_session`, `save_rule`, `submit` or `deny`), `answered_at`, in Unix
+seconds, and `message`, the sentence of `outcome_unknown`. Show the sentence for
+as long as the entry is there and keep nothing of it: a second device and an app
+that connects again read the same. It offers no answer, and does not say which
+of the owner's devices gave the one it has. Such a card does not make the row
+need an answer. It stays in the list until its one ending, which comes about ten
+minutes after the answer at the latest.
+
+From the moment an app's answer is sent on until it is confirmed or in
+`unconfirmed`, ten seconds and a little more at most, the card is in neither
+list. Show nothing for it: the app that answered waits for its reply, and any
+other shows the session as the terminal's turn, or its other cards.
+`coding_decision` for a card answers it whole only while it is in `pending`:
+after an answer it is refused `already_resolved`, and once it has ended
+`expired_decision`. One that the terminal is just seen to decide stays in
+`pending` a moment longer, until its ending, and is refused `already_resolved`
+the same way.
+
+*The changes.* Each change of either list moves the row's revision and sends a
+`coding_changed` with the `task_id`, followed by `coding_rows` as ever: when a
+request comes, when an answer to it is sent on, when that answer enters
+`unconfirmed`, and when the request ends. `status` is `needs_input` while another
+card of the session still waits in `pending` and `resolved` when none does. A
+request ends once, and the change that tells it carries three fields more:
+`decision_id`; `outcome`, `allowed`, `denied` or `unanswered`; and `by`, `app`
+for an answer from a Fermix app or `terminal` for one given in the terminal's own
+session, absent when `unanswered`. `unanswered` says that nobody's answer is
+known: the terminal's turn ended or was stopped first, the request timed out,
+the ten minutes ran out, or the computer no longer asks Fermix. No list keeps
+what has ended: an app that was away reads the session again, and the step in its
+history says what became of it. A line that the terminal's turn writes while a
+card waits moves the row only when what the row shows changes, as ever.
+
+*Inbox and alerts.* A request makes its entry in the inbox and its alert as any
+card does, and both are withdrawn as soon as it can no longer be answered from
+an app: with an answer from one, confirmed or not, with one in the terminal, or
+unanswered.
+
+### Files with a message
+
+While the home's media store runs, the target for the home's own computer
+carries `attachments` with `max_files` (8) and `max_bytes`, the bound
+`server_hello.attachments` names. A linked computer never offers it.
+Hand each file to the home on the owner's chat stream (`attach_file`) and
+wait for `present`. Then list up to `max_files` distinct attach IDs in
+`attach_ids` on a `start`, `build`, `continue` or `fork` turn. `text`
+stays required. The attach IDs are part of the request's identity.
+Steering carries text only.
+
+The executor copies and checks every file before the turn starts, and a
+refusal starts nothing. `attachments_unsupported`: this target or its
+store cannot take files. `attachment_missing`: the home
+no longer holds a named file, so attach it again. `attachment_invalid`:
+too many files, a repeat, or a file the chosen agent cannot take, named
+in `message`. Send again with a new request ID.
+
+A PNG, JPEG, GIF or WebP, recognized by its bytes, reaches the agent as
+a picture. Codex takes still pictures. Claude takes pictures of up to
+7.5 MB and 8,000 pixels a side, 20 MB in one message. Any other file is
+named after the message text with the path of the executor's copy, which
+keeps the name the app gave the file and which the agent reads without
+asking. The copies last as long as the turn. An attach ID stays usable while the home
+keeps the file, so a later message can name it again.
+
+### Changed project startup settings
+
+When a row has `configuration_pending` or an operation returns
+`vendor_config_changed`, call `coding_configuration` with its approved
+`folder_id`. The executor returns `revision`, `pending`, `changes` and a
+`digest`. Each change names a project-relative file or group, its source
+and whether it was created, modified or removed. No settings contents,
+credentials or machine paths are returned. For a folder in a linked git
+worktree the personal settings of the repository's main checkout count too,
+since Claude Code reads them in every worktree. That one file is named
+`.claude/settings.local.json (main checkout)`. Review the named files on
+the computer. An exact revert clears the warning on inspection.
+For `config_unverifiable` or `config_too_large`, resolve unreadable files,
+out-of-project links, or an incomplete scan on the host, then inspect again.
+The app cannot accept an incomplete fingerprint.
+What a turn, or a chat's or job's run, still at work has made of these files
+counts too: until the review, nothing new starts in the folder, and its
+running turns take no steer or answer.
+
+For a change the owner trusts, send `coding_acknowledge` with the same
+folder and digest, the returned revision as `expected_rev`, a fresh
+request ID and the current action window. A change to the files, grant,
+actor or computer requires a fresh review. A review waits for no session or
+run: those at work in the folder go on from what was accepted, and a later
+change is a new one. Acceptance never answers a permission card,
+marks a notice read, changes the chat approval or launches another turn.
+Fetch fresh options before the next explicit Send.
+
+### Agent choices and login
+
+Read `coding_options` with the displayed folder and vendor, adding the
+task ID for a continuation. Return the exact `policy_revision`
+on a native Send. Use only the offered model, effort and permission IDs.
+An effort's `name` is the word to show, such as `Extra high`; its `id` is
+what to send.
+Every model row in `coding_options` names one model. At most one row is
+`default`: the one that runs the model the agent itself runs when a launch
+names none, as its own settings say, so an app starts a new session on that
+row and shows which model it is. Where Codex's settings name no model, it is
+the row Codex marks as its default. Claude Code also lists a row called
+Default, which names no model and is not offered. With no row `default`, no
+row runs the agent's own model: an app selects none, and a new session's Send
+without a `model_id` runs that model.
+Every row also carries `overflow`. A row whose
+`overflow` is true goes under a "More models" submenu and every other row
+stays on top, in the order given; an app reads every page before it
+decides, and leaves the submenu out when no
+row has it. The `default` row and a session's model are never `overflow`.
+Claude Code's `overflow` is the CLI's own; for Codex, the newest version of
+each model line stays on top.
+For a session, `effective_model_id` is the `id` of the row it runs, absent
+when no row runs its model, and `effective_effort_id` the `id` of that
+row's effort its latest Fermix turn was sent, absent when it was sent none
+or the session has changed model in the terminal since:
+an app checks that row and effort in its menu, and draws nothing checked
+for an absent one. They are the same on every device. To change only the
+effort send the new `effort_id` with that `model_id`. A Send without a
+`model_id` keeps the session's model and effort; one with a `model_id` and
+no `effort_id` runs at that model's own default effort.
+`ultracode` is Claude Code's own Ultracode switch for one session, on or
+off at any effort; it is not an effort. `coding_options` carries it only
+while the computer's Claude Code offers the switch, so an app draws the
+switch exactly when the field is there. Codex has none, and neither does a
+computer whose engine or Claude Code is too old for it. Its value is the
+switch's position now: what the session's latest Fermix turn was sent, the
+same on every device, and before one, what Claude Code itself has in
+effect, which the owner's own Claude settings can turn on. On a `start`,
+`build`, `continue` or `fork` turn, send `ultracode` only when the options
+for it carried the field, with the position the owner chose. A Send without
+it runs at the position the options show; a fork starts from its source's.
+A Send that names it where it is not offered, on or off, starts nothing and
+answers `ultracode_unavailable`.
+A session Fermix keeps loaded after its turn answers from the settings it
+runs its next turn with, while its CLI stays signed in to the account it
+loaded under; after a switch the next Send loads it afresh, and so does one
+after another app ran a turn in a Claude Code session meanwhile, so the
+answer knows that turn. When the computer cannot read the agent's
+settings, the read answers `unverified_cli` for a fault of the CLI's own,
+such as an exit, a refusal or no answer, and the worker's own word, such
+as `worker_unavailable`, only for the coding worker; the computer's log
+names the step and the reason.
+A stale option requires a fresh preview.
+
+The computer keeps what an agent said of its models, permissions and
+settings in a folder, so neither reading the options again nor a Send waits
+for the agent to say it again. It asks again once anything that answer came
+from has changed: the program, the settings of the owner, the project or an
+administrator, the folder or the account. An answer more than ten minutes old
+is still given, and the agent is asked again behind it.
+The computer also keeps the account it last found the agent signed in to. A
+read of the options goes by that account at once and has it checked behind
+the answer; with none kept, as after Fermix starts or the program changes, the
+read waits for the check. A Send and a `coding_permission` always wait for a
+check of their own, except where Codex's sign-in file shows that nothing
+changed. A check behind a read that could not finish changes nothing and tells
+nobody, so a Send can be refused where the menu showed its choices.
+When the agent then says something else, or the check behind a read finds
+another account or none, `coding_options_changed` names the `executor_id`, the
+`agent` and the `folder_id`: read `coding_options` again for that agent in that
+folder, for a session there too, before the menu is used. That read answers
+for the account signed in now, or with the error a Send would get, such as
+`signed_out`. Missing the frame is safe: a
+choice from the old menu answers `stale_options`. A turn that fails with
+`model_unavailable` or `incompatible` shows the answer was wrong, so the
+computer drops it: read the options again after one.
+
+Saving `coding_permission` updates only that agent's future default on that
+host.
+An existing session keeps its effective policy. A question that permits
+multiple selections accepts an array of unique option IDs. Where a field has
+`free_text`, a reply that the owner typed goes as one string, in place of an
+option's ID or of that array.
+
+The `binding` in `coding_options` includes computer and binding revision,
+agent, folder and grant revision and, on resume, task and revision. Show a single Permissions control. Each `permission_fields`
+entry supplies `id`, `label`, `applicability`, `editable`, `reason`,
+`choices`, `reported` (host), `requested` and `effective` (verified
+session). Unknown values are null. Show the Bash sandbox and network
+state as reports only. Each choice names the `permission_ids` of complete
+compatible combinations. Intersect them with the selected model's
+`permission_ids`. Send one offered combination, never field text or flags.
+At Send the host checks the choice against the options as they are then, and
+the agent holds the turn to its own policy and models when it starts.
+In a session, `selected_permission_id` names what Fermix last ran it with. One
+Fermix has yet to run starts on what another app, such as a terminal, ran its
+newest turn with, where that is one of the choices offered; the owner can pick
+another, and once Fermix has run the session their choice stands. When that app
+changes it first, the options are `stale_options` at Send.
+A null `selected_permission_id` requires a deliberate choice. This can
+happen when what the session ran with is not known or not offered, as full
+access never is, or a restriction invalidated an existing preference. Never
+assume a terminal's mode from the default for new drafts.
+
+`coding_options` accepts the last page's `next_cursor` as `cursor`. A
+changed policy or model list invalidates it. On a task, `model_state` is
+`pending`, `confirmed` or `unknown`. A selected alias and a resolved model
+can differ. Only the provider's observed model establishes confirmation.
+Each model id an app may show comes with `<field>_label` beside it
+(`model_label`, `selected_model_label`, `effective_model_label`,
+`observed_model_label`, `requested_model_label`): the vendor's own name
+for that model as the computer's CLI last listed it, or the id itself
+when it never listed it, and null with a null id. Draw the label and keep
+the id for matching. A session's row changes, at its revision, when the
+CLI first names one of its models or changes that name, so a page read
+before the CLI listed its models catches up.
+
+An explicit `coding_check` reports the installed version and, when
+known, a workspace or masked account label. Fermix sets no version
+limit: any installed release is offered, and a reply Fermix cannot take
+fails its turn on the word for what went wrong: `incompatible` when the
+CLI does not confirm the model or permissions asked, `binding_mismatch`
+when it opens another session or folder, and `unexpected_turn` when it does
+anything else Fermix does not expect, such as a turn of its own. Code
+follows whatever account the CLI is signed in to; switching accounts
+never pauses Code or hides a session. A sign-out between two accounts
+keeps every session listed, readable and watched, and the next sign-in
+goes on with no app action. A sign-in check that cannot finish changes
+nothing and runs again at the next sign-in change or Check. Fermix never
+switches the CLI's account itself.
+
+Codex asks OpenAI for its account over the network, which can take many
+seconds. An options read and a Send take its last ready answer
+while the sign-in file and the Codex program on that computer are unchanged,
+and ask again once either changed, once a turn or a check found Codex signed
+out, or when no file holds the sign-in. `coding_check`, `coding_refresh`
+and `coding_continue` always ask, and Claude Code is always asked.
+`coding_refresh` and `coding_continue` ask both agents at the same time.
+What one finds counts at once, whatever the other does: its sessions reach
+the list as row changes while the other is still asked. The reply names
+both. An agent whose check did not finish, or whose answer the computer
+could not take in, reads `worker_unavailable` there, which says nothing of
+its sign-in, and only a request that took in no answer at all is an error.
+So send `coding_list` beside `coding_refresh`, never after it.
+When Codex is asked, its account and
+each page of its models may take up to 30 seconds. A request that may ask
+an agent (`coding_continue`, `coding_check`, `coding_refresh`,
+`coding_options`, `coding_permission`, `coding_turn`) can take up to 330
+seconds on a linked computer. A rename there can take up to 60 (*Projects*)
+and any other request 30. The home waits two seconds beyond each, so keep a
+request pending that long before calling it lost. One takes longer:
+`coding_dictation_finish`, up to 15 minutes for the transcript.
+
+The executor compares known issuer deadlines during ordinary metadata
+repair. It emits one attention item in the final seven days or on confirmed
+sign-out, for the account the CLI is signed in to now; signing in to
+another account withdraws the old one's. Every check that asks the CLI,
+an options read's and a Send's included, records what it
+found, so a switch no sign-in file shows, such
+as Claude Code's in the macOS keychain, moves the alert too. Every warning is tied to one
+current incident. A verified
+recovery withdraws that incident. A sign-in alert directs the owner to the
+provider on the named computer even if it has no associated task. A
+missing deadline conveys no assurance of uninterrupted service.
+
+On `coding_open` and in each `coding_details` entry, `failure` is the
+stable reason, one of the words in *How a turn failed*, and
+`failure_message` is safe to show beside the computer
+name. `vendor_message`, null when the provider gave none, is the provider's
+own words for that failure, one line of at most 500 bytes: the type is
+Fermix's, the words are the vendor's. Choose the icon and the alert from
+`failure`, never from the words, and show the words as the provider's.
+No notice and no push carries them. A Claude Code turn whose login is
+missing or expired fails `signed_out` like a Codex one, and a missing
+cloud credential `authentication_required`.
+Treat `signed_out` and `authentication_required` as account issues.
+`forbidden`, `rate_limited` and `quota` have separate recovery steps.
+A retry or native authentication recovery progress item does not mean
+the turn failed. Show sign-in alerts only for
+the current incident. Checking the account never resends a prompt or
+changes the outcome of an earlier turn.
+
+`recovery = "device_code"` says that the app can begin the agent's sign-in, by
+either method below, which a computer the owner runs does for Codex. It takes
+`coding_login_begin`, `coding_login_status` and `coding_login_cancel` in one
+action window. Only the status request returns a challenge. Keep it in
+volatile memory and cancel on revocation.
+
+- **With a code**: `coding_login_begin` without `method`. The status gives a
+  `url` and a `code` that the owner enters there, on any device.
+- **In the browser**: `method: "browser"`, for a desktop app. A phone is
+  refused `login_unavailable`. The status gives `method: "browser"` and a `url`
+  of `https://auth.openai.com/oauth/authorize`, with no code: check it and open
+  it in the owner's browser. OpenAI then sends the browser to the `redirect_uri`
+  in that `url`, an address on the browser's own computer
+  (`http://127.0.0.1:1455/auth/callback`; port 1457 and the host `localhost`
+  are the others it can be). The begin's `callback` says who listens there.
+  `cli`: Codex does, on this same computer, and the app only opens the page.
+  `app`: Codex runs on another computer, so the app listens at that port on
+  127.0.0.1 before it opens the page, and hands the answer over.
+
+`coding_login_callback` hands it over: `query` is the raw query string the
+browser asked for, without the `?`, with the `login_id` and the revision of the
+begin. Take only a `GET` of that path whose `state` begins with the `state` in
+the `url`, since any page can make a browser ask for it: answer another with an
+error and listen on. An answer that carries `error` goes the same way. It is
+`received: true` once it is on its way to Codex, which alone can redeem it; a
+second one is `received` too and goes nowhere. Hand it over as it came: a stray
+byte in `query`, which no URL may hold, is percent-encoded on its way to Codex
+and never refused. `login_mismatch` says that it
+answers another sign-in, and this one waits on. `not_found` says that the
+sign-in is over. On any other error, or none, send the same `query` again
+under a new `request_id`, after a reconnect once `coding_login_begin` has
+answered: the browser asks only once. What Codex makes of the answer comes by
+the status: `login_failed`, or the agent signed in. Where that port is taken on
+the app's computer, cancel the sign-in and say so before any page opens.
+`fixtures/coding_sign_in.jsonl` is such a sign-in.
+
+The owner leaves the app for the vendor's page, which can end its connection:
+the sign-in waits on for ten minutes. Back in the app, ask
+`coding_check` first: a ready agent needs no more. An answer of `unverified`
+or `worker_unavailable`, whose `recovery` is null, says nothing about the
+sign-in that waits: keep it and ask again. Otherwise `coding_login_begin` from
+the same device by the same method in a new window answers that same `login_id`,
+and the window before it no longer finds it. Its status gives the
+same code or page with the seconds it has left, or the signed-in agent if the
+owner finished meanwhile. A sign-in that failed, or whose end a status told,
+makes way for a new one. Another device is refused `login_pending` while a
+sign-in waits, and so is the same one by the other method, and until the CLI has
+given its code or page or let go of one. A
+`coding_login_cancel` is answered once the CLI has let go, which can take
+seconds, with `not_found` where the sign-in ended by itself first. Revoking a
+device cancels the sign-in it began, also on a linked computer if that is
+reached then.
+When recovery is `host`, direct the owner to the named computer and
+the vendor CLI. Never ask for credentials in a draft or chat. On the target
+that says `this_computer`, a desktop app can open a terminal with Claude Code's
+own sign-in: it asks its own computer's engine for the command
+(`computer.sign_in_command` in the management protocol) and then
+`coding_check` until the agent is signed in.
+
+### How a turn failed
+
+A turn that did not complete names why in `failure`, on `coding_open`, in
+each `coding_details` entry and on a `warning` item: one of the words
+below (`coding_failure` in `coding.schema.json`), with `failure_message`,
+its sentence, beside it. Earlier engines sent no sentence on a `warning`
+item. `message_unread` is no turn's: it is only ever on a `warning` item, for
+a steer. A stopped turn says who stopped it (`owner_stop`, `access_revoked`, or `engine_stopped` when Fermix stopped or
+restarted on that computer while the turn ran or waited to start), or
+`start_failed` when the computer lost it before the agent started, and an
+`unknown` one what the computer lost (`worker_lost`, `cleanup_unconfirmed`,
+`stop_unconfirmed`): an engine that was killed leaves `worker_lost`. A turn
+whose access the computer's coding database could not check fails
+`store_unavailable`, never `access_changed`. The computer checks access
+again as a turn starts, before it sends the prompt, and before each steer,
+rule preview or answer: `access_changed` means the folder moved, went or became one
+Code never opens, or its grant was withdrawn or changed, and for a turn that
+starts or sends its prompt also that the project startup settings changed. A
+steer, preview or answer says `vendor_config_changed` for that one: review the
+settings, then send it again. A persistent rule the owner confirmed in a turn
+of that folder, saved by the agent exactly as previewed, is not a settings
+change for any session there, nor at the end of a turn. A folder it may not read there, such as behind a
+permission error, fails the turn `folder_unreadable`. Any other fault, such
+as project startup settings it cannot verify, fails it `launch_failed` as
+it starts and `input_failed` at the prompt, and the computer's log names
+the fault; a steer or an answer refused there answers the fault's own
+code, such as `folder_unreadable` or `config_unverifiable`. No other word is sent: a reason the computer has no word for arrives as
+`operation_failed`, and the computer's log names it. That holds for a turn
+recorded before this list too: a stored word the list does not name is
+read as `operation_failed`. Choose the icon and
+the alert from `failure`, and draw a word this table does not list, from
+a later engine, as a failure with no recovery of its own. An account issue
+also raises a sign-in notice.
+
+| `failure` | `failure_message` | Account issue |
+|---|---|---|
+| `signed_out` | Sign in to the coding CLI on the selected computer, then check again. | yes |
+| `authentication_required` | Check the CLI account on the selected computer before resuming. | yes |
+| `forbidden` | The provider denied access. Check account and workspace permissions. |  |
+| `quota` | The provider’s usage or spending limit was reached. Check the plan before sending again. |  |
+| `rate_limited` | The provider is rate limiting this request. Check usage before trying again. |  |
+| `provider_busy` | The provider could not serve the request. Check the last result before retrying. |  |
+| `context_full` | The provider’s context is full. Review the last result before continuing. |  |
+| `model_unavailable` | The model is unavailable. Review the choices for this session. |  |
+| `sandbox_unavailable` | The provider reported a sandbox error. Check its setup on the execution computer. |  |
+| `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
+| `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing. |  |
+| `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
+| `held_elsewhere` | This session is open in a terminal. Fork it, or close it there to continue here. That can take up to a minute. |  |
+| `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
+| `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
+| `native_error` | The harness reported an error. Check its history on the execution computer. |  |
+| `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
+| `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
+| `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |
+| `access_changed` | The project, its settings or its access changed, so Fermix did not send this. |  |
+| `folder_unreadable` | That computer could not read this folder when it last looked. Refresh to check again. |  |
+| `stale_spec` | The approved specification changed. Review the current file before building. |  |
+| `binding_mismatch` | The CLI opened a different session. Check the original session before resuming. |  |
+| `cli_unavailable` | Install the coding CLI on the selected computer and check again. |  |
+| `launch_failed` | The harness could not start. Check the CLI and project access. |  |
+| `invalid_launch` | Fermix could not prepare the harness’s launch. Check the CLI and project on the execution computer. |  |
+| `start_failed` | The harness did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer. |  |
+| `unsupported_platform` | This computer’s system cannot run harnesses for Fermix. Use a Mac or a Linux computer. |  |
+| `open_failed` | Fermix could not ask the CLI to open the session, so your message was not sent. Send it again. |  |
+| `handshake_timeout` | The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer. |  |
+| `resume_unconfirmed` | The CLI could not verify this saved session. Check its account, folder and active terminal. |  |
+| `invalid_event` | The CLI returned an unreadable event. Check its version on the execution computer. |  |
+| `incomplete_result` | The CLI closed without a final result. Check for partial changes. |  |
+| `output_limit` | The harness’s output passed its limit, so the turn was stopped. Check for partial changes. |  |
+| `subscriber_stalled` | Fermix fell behind the harness’s output and stopped the turn. Check for partial changes. |  |
+| `input_stalled` | The CLI stopped reading what Fermix sent, so the turn was stopped. Check for partial changes. |  |
+| `port_closed` | The CLI closed its input before the turn ended. Check for partial changes. |  |
+| `invalid_input` | Fermix could not pass its input to the CLI and stopped the turn. Check for partial changes. |  |
+| `timeout` | The harness ran past its time limit, so it was stopped. Check for partial changes. |  |
+| `cancelled` | The work was cancelled before it finished. Check the execution computer before trying again. |  |
+| `worker_lost` | Fermix was interrupted while this ran. Check for partial changes before continuing. |  |
+| `worker_unavailable` | Fermix cannot run harnesses on this computer right now. Restart Fermix there and try again. |  |
+| `store_unavailable` | The coding database is unavailable on this computer. Check the engine before continuing. |  |
+| `transport_timeout` | Fermix lost contact with the harness. Check for partial changes before continuing. |  |
+| `cleanup_unconfirmed` | Fermix could not confirm that the harness stopped. Check the execution computer before continuing. |  |
+| `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |
+| `answer_unconfirmed` | Fermix could not confirm that the harness got your answer, so the turn was stopped. Check for partial changes before continuing. |  |
+| `pending_decision` | The harness stopped with a request still unanswered. Check for partial changes before continuing. |  |
+| `message_unread` | The harness did not read this message before its turn ended. Send it again if it is still needed. |  |
+| `too_many_decisions` | The harness asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing. |  |
+| `operation_failed` | Code could not complete this request. Check the session status. |  |
+
+### Projects
+
+Page `coding_projects` separately for each authorized executor. Merge rows
+by project ID inside the home. `coding_project_create` requires a name,
+its `label`, and an approved folder. Approving a folder of a Git checkout
+makes a project named after it; creating one there while the owner has
+changed nothing of it names that project and answers its ID, so approving a
+folder and creating its project makes one. Creating one there after that
+project was removed answers the same ID again, so the folder's sessions are
+in it. Attach or detach additional destinations, select
+one as default, rename or remove a project at its current revision.
+Changing a name preserves its identity. Project membership grants no
+folder access. A row also says whether the project keeps recaps (`recaps`,
+*Recaps*).
+
+`projects_rev` is in each `coding_projects` reply and in each target of
+`coding_hello` and `coding_targets`. It is opaque, and the same exactly while
+every page of the projects for that computer reads the same: page them again
+when it changes, and only then.
+
+Pass the project ID and `project_revision` on first Send from the
+project. The home checks the destination and the executor checks the
+folder grant. The receipt preserves the project ID at creation.
+`coding_update` can change title, pin, archive or grouping on an idle
+task. Set `ungrouped` to true to clear its explicit assignment. Use
+the same task ID for filtered lists and All. A `title` reaches the CLI's
+own session first: Codex's thread list shows the same name, and Claude
+Code keeps it as the session's title, though its interactive `/resume`
+picker lists only sessions first started at its terminal, never one Code
+started. The task's title changes only once the CLI has taken it; an
+update without a `title` starts no CLI. The revision and
+any turn are checked before the CLI is asked: once the CLI has the name,
+the update is written with it whatever changed the task meanwhile, and
+the CLI's own write of the name shows no other app at work and moves no
+`updated_at`. A refused rename changes nothing in the update, its pin,
+archive or grouping included. `stale_revision` means the task changed,
+and `stale_or_active`, for a task whose CLI holds no session yet, that it
+changed or a turn began; `turn_active` that a turn or another rename runs
+or starts there, or that a request of a terminal waits there; `not_found` or a
+folder's word (`folder_unavailable`,
+`folder_unreadable`, `folder_changed`, `protected_root`,
+`invalid_folder`, `folder_too_deep`, `invalid_git_directory`) that the
+task or its folder cannot be used; and `driver_unavailable` that the
+rename could not hold the session. For a Claude Code session, which the
+CLI resumes in its folder, `external_writer` means another app works in
+it (one holding it at its prompt does not refuse), and
+`vendor_config_changed` refuses it as it refuses a Send. `rename_refused` means the CLI answered the name with an error,
+and `cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
+`worker_unavailable` that the CLI could not be asked. While a Claude Code
+session's rename runs, a Send to it is refused `turn_active`; a Codex
+rename names the thread outside its folder and refuses nothing beside it.
+A session whose CLI has not yet named a session of its own is renamed in
+Code alone. A rename on a linked computer can take up to 60 seconds
+(*Agent choices and login* has the other waits).
+
+### Stream positions and usage
+
+`coding_changed` with a progress position wakes an open reader. Pull
+`coding_live` after the last applied position. Positions belong to one
+turn and one display class. Never share them between phone and desktop.
+Replace a partial item with the same item ID, then replace it by its final
+form. An item from a Fermix turn carries `phase`: `started` when a call, a
+helper or a Codex item begins, `partial` while a reply, plan or summary
+streams, and `final` once it is whole; an item a tail read carries none.
+A `progress` item's `phase` says what the turn is doing instead:
+`thinking`, `retry` when the agent's request to its provider failed and it
+tries again, or `auth_recovery_started` and then `auth_recovery_completed`
+while Codex renews its sign-in. A reply Claude streams is a partial `reply` with no `item_id`, which
+the reply's final form, with its `item_id`, replaces; an item that comes
+after the owner's accepted steer is a new one.
+
+A streamed text is sent once. A `reply`, `plan` or `summary` item that
+grew since `after_seq` carries `text_offset`, how many bytes of its text,
+as UTF-8, the reader at that position already holds, and `text` is the
+rest: append it to the text held. Without `text_offset`, `text` is the
+whole text and replaces the one held. Pull after the `seq` of the last view
+applied, not the `seq` of an item or of a wake: a text goes on from where a
+view left it, however much came since, and from anywhere else it comes whole. The final form can carry it too: it
+then goes on from the partial item it replaces, and its `text` is empty
+when nothing came after. A reader that does not hold exactly
+`text_offset` bytes of that item pulls again with `after_seq` 0. Only
+`coding_live` sends `text_offset`; history and `coding_open` never do.
+
+Items come in the order they first appeared: a step updated later
+keeps its place and takes a new `seq`, its latest change, so draw items in
+the order they come, never sorted by `seq`. `usage` and `progress` say how
+the turn stands now and move to the end when they change. On a gap, use
+the current view and an explicit history page. Only
+the desktop receives public summaries or live usage. No raw reasoning
+content or signature is forwarded.
+
+`coding_details` returns up to 25 settled turns and observed intervals,
+newest first. Its first page holds the newest, and `before_seq`, the lowest
+`seq` of a page, reads the ones before. A turn that ends, or an entry that
+changes, after a page was read is on the first page read again, in its place
+by `seq`. It is for a session's turn history: a `coding_history` page names
+the turns of its own items (below). An entry includes the source,
+requested and observed models, outcome, timestamps and the last reported
+usage snapshot, where available. Group `coding_history` items with the
+matching opaque `turn_ref`. An entry can carry `previous_ref` for the
+previous boundary on that thread. Neither is an execution handle.
+An external entry marked `observed` records activity on the computer.
+Its times describe observation, and it conveys no result, usage or right
+to answer. A file-only interval has no known turn reference. Preserve
+observation order even if a vendor clock moves backward. A later verified
+outcome updates the matching entry. Keep gaps visible when history is
+missing.
+The first page of `coding_history` holds the session's newest items, and
+each `next_cursor` reads the ones before, so an app puts each page above
+the one it holds. Items inside a page are in the order they ran. The rule
+is the same for Claude Code, for Codex and for a helper's own history. A page
+costs the same however long the session is, and it can be short, or empty,
+and still have a `next_cursor`: read on when the view is not filled. The
+oldest page has none.
+A page carries `turns`, one entry for each turn with an item on it, in the
+order they ran: `turn_ref`, `model_label`, `status`, `failure`, `started_at`
+and `ended_at`, as `coding_details` gives them, which is all an answer's
+heading and a turn's end need. `status` and `ended_at` are null for a turn
+that runs. A turn worked in a terminal that this computer never saw as the
+latest has no record: every field but `turn_ref` and `model_label` is null,
+`started_at` too, which a running turn has. `model_label` is null when
+nothing read so far names the model, such as on a page that ends before a
+Claude turn's first reply: keep what another page of the same turn gave. A
+helper's page has no turns.
+An item has its `turn_ref` also when its turn's message is on an older page.
+An item without one is in no turn, or in one that cannot be told: a `gap`,
+what follows a `gap` until the next message, or an item more than 64 MiB of
+transcript after its turn's message.
+A result can come before its call. Hold a `tool_result`, or a `subagent`
+end, whose start is not held yet, and join them by `item_id` when an older
+page brings it. Never draw it as a step of its own, and drop it when the
+last page came without its call.
+Read one more page when the owner scrolls near the top. Only after a turn's
+end, a reconnect or `tail_ended` read on without being asked: from the newest
+page back until a page holds an item already held, at most 8 pages, and past
+that replace what is held.
+Use `next_cursor` from the same device, display
+class and folder grant. A cursor names a place in the session's history,
+not a revision: a session another app is writing pages on from where it
+was, and its new items are on the first page read again. A page can contain a
+`gap` for a damaged or oversized record, with `reason` `invalid_record` or
+`item_too_large`. Continue while a cursor is present,
+including after a gap or an empty page. Reload on `stale_page`, which a
+cursor gets once its history is no longer the one it was read from: a
+Claude transcript written anew or cut shorter, or a Codex turn newer turns
+have pushed past reach.
+`history_unavailable` means the original history cannot be verified.
+The first page ends before a line the agent is still writing, and the live
+tail shows that line once it is whole; a session Fermix started whose agent
+has yet to write its history
+likewise answers an empty page with no `next_cursor`, and its running
+turn's live view shows what follows. An earlier engine answered
+`partial_history` for a line still being written instead, which
+asks the client to refresh after the next native write.
+A `user` item can carry `attachments`, the files its message carried in
+order, each `{kind: "picture" | "file", name}`: pictures first and without
+a name, then files by the name the app gave them, or `File 2` for one sent
+nameless. The block Fermix added after the words to name its copies is
+taken out of `text`, and no path is sent. A message of pictures alone is a
+`user` item with empty `text`.
+A command the owner typed in Claude Code is a `user` item as it was typed,
+`/name` with its arguments or `! ` with a shell command; what the command
+printed, and what Claude Code itself puts before the owner's words, are not
+shown. A command Claude answers opens a turn as any message does. One it does
+not answer, such as `/model`, is in no turn: it carries no `turn_ref`.
+The `text` of a `user`, `reply`, `plan` or `summary` item is the whole
+message, live and in history. Only one past 262,144 bytes is cut, at a
+whole character, and carries `truncated: true`; no request returns the
+rest. One made mostly of control characters, which JSON writes as six
+bytes each, is cut sooner, so an item always fits a line. A page of
+history holds at most 28,000 bytes of items, but one item longer than that
+comes whole on a page of its own.
+Every history item carries an `item_id`: a call keeps its own, a Codex
+item the ID Codex gave it, and any other item an opaque ID that is the
+same on every read. That opaque ID changed once with this engine for every
+Claude item that is not a call: an app that kept one from an earlier
+engine drops it and keys the item anew. Key an item by `kind` and `item_id`; only a helper's
+start and end share both (see `subagent` below).
+An item on `coding_live`, from a Fermix turn or from the tail, is the
+item `coding_history` gives for the same record: the same `kind`,
+`item_id`, `turn_ref` and fields, so an app can keep what it followed live
+once the turn ends. A live item can also carry `phase` and `seq`, a Claude
+call its `status` (below) and a Codex helper its `calls`, which history
+does not keep. Only history, and a tail, which reads it, carry the
+handles: an `output_id`, to a step's output, on a Codex `command` and on
+the `tool_result` that answers a Claude call, and the `file_id` of a file
+in a step's `change` (*What an edit changed*). History
+shows each of the owner's messages as a `user` item. On `coding_live`, a
+Fermix turn's view shows the message that started the turn and each accepted
+steer as one, without an `item_id` (*Reading a session at work*), and a tail shows a message the owner
+typed in the other app as history does, with history's `item_id`. A line
+the agent wrote too long to read at
+all is a live `gap` with an `item_id` of its own, which history names by
+its place in the transcript.
+
+**Messages between sessions.** A session's agent can write to another session
+of the same computer, whichever agent runs either, with two tools Fermix gives
+it (`list_sessions` and `message_session`). The message reaches the other
+session inside its running turn or as the first message of its next one, under
+that session's own model and permissions, and the answer comes back the same
+way: the final reply of a turn the message started, or what a turn at work
+sends back, which can come while that turn still runs. A session its owner
+stopped takes none until they write there again. An app sends none: it shows
+them. Such a message is a `user` item with
+`from`, who sent it, and only the sender's words as `text`: draw it as that
+session's, never as the owner's. `from` holds the sender's `title` and `agent`,
+its `project` where it is in one, and `kind`: `message`; `answer`, the answer to
+one this session sent; or `notice`, Fermix's own word that no answer comes, or
+that a message was not read. `task_id` opens the sender; it is absent for a
+message that came by Claude Code's own messaging, from a session Fermix cannot
+name, and such an item has an `item_id` on `coding_live` too. A `task_id` can
+name a session that was forgotten since. A turn that a message started raises
+the same notices as any other. Earlier engines never sent `from`.
+
+**Reading a session at work.** Every app shows the same session, whichever
+one sent the message. A row offers `history` while a Fermix turn runs, waits
+on an answer or stops, as it does at rest: an app that opens a session at
+work reads the earlier turns there. The running turn's own message is the
+first item of its live view, a `user` item with the turn's `turn_ref`, the
+`text` and `attachments` history gives it and, like a steer, no `item_id`.
+It comes when the agent starts the turn, stays first however long the turn
+runs, and every `coding_open` of the turn carries it. History holds the
+same message, and each accepted steer, once the agent has written it
+down, and what else it has written of the turn, each item with the
+`item_id` the live view gives it. Pair the owner's messages within one
+`turn_ref` by `text`, from the last one back: each live `user` item is the
+last of history's not yet paired with the same `text`. The turn's first
+message, the live view's first item, pairs with history's first `user` item of
+that turn: once an item of an older turn is held, once history has no
+`next_cursor`, or when the oldest `user` item held of that turn is not yet
+paired and has the same `text`. Until then the oldest one held can be a later
+message to the same turn. While the turn runs draw the live one of each pair; a steer in one of the
+two only is drawn too, since the agent may not have written a new one down
+and a long turn's view can have dropped an old one. Once the turn has ended
+draw only history's. Any other live item takes
+the place of history's with the same `kind` and `item_id`. The app that sent
+the message shows its own copy until the live one comes. Merge a history
+page read during a turn into the pages already held, by `kind` and `item_id`,
+never in place of them.
+Earlier engines offered no `history` while a turn ran and left its message
+out of the live view: when a running row offers no `history`, the live
+view's first `user` item is a steer.
+
+A call item (`command`, `files` or `tool`), in `coding_history` and on
+`coding_live` alike, carries
+`category`, what kind of step it was: `run`,
+`edit`, `read`, `search`, `web`, `mcp`, `plan`, `subagent` or `other`.
+Count by it and treat any other value as `other`. Its `status` is
+`running`, `completed`, `failed`, `declined` or `stopped`, and is absent
+while the step's result is not known, such as a Claude call in history
+before its result. That result is a `tool_result` item of its own in
+Claude history, under the call's `item_id`, with `status` `completed`,
+`failed`, `declined` or `stopped`: draw it as the call's status. A step the
+owner denied, alone or with its turn, is `declined`. One that a stop ended,
+before or while it ran, or that was cut off when Claude Code itself ended, is
+`stopped`, and it may have done part of its work.
+One that a rule, a hook or auto mode refused is `failed`, as is any other
+error. A step of a terminal's that the owner denied from a Fermix app is
+`declined` too, though Claude Code records that a hook refused it: the computer
+knows which step the request was for as the request ends, and history says
+`declined` from then on. A read in the moment between the two has `failed`. A
+step that `coding_live` itself brought as `failed` comes again as `declined`
+as soon as Claude Code writes anything more to the session; where it writes
+nothing more, the step stays `failed` until the session is opened again. One that
+a `coding_history` page had stays `failed` until history is read again. A step is
+`failed` for good where the request ended and nothing said which step it was for.
+A request that no app answered changes nothing in history. A step denied in
+a terminal, or before this engine, can say `stopped`, since Claude Code did not
+always record which it was. Earlier engines sent every one of a Claude session's as
+`failed`. On `coding_live` a Claude call
+starts with `status` `running`, and its result comes as the same
+`tool_result` item, after which the call's own item carries the result's
+`status`; a Codex call changes in place. Earlier engines sent a file
+change on `coding_live` as an `edit` item and a Claude call's result as a
+new form of the call; both now come as history gives them. On the desktop
+a command carries `command`, what it ran, at most 2,048 bytes (earlier
+engines sent it on `coding_live` as `text`, at most 256), a file change
+`files`, the names of up to 32 of the files it changed, and a step that
+names one file, such as an edit or a read, that file's name in `files`
+and `count` 1. A phone receives `count` and neither `command` nor
+`files`. A Codex command that only reads files carries `count` too, on
+every client: how many files it read. Every live item of a turn carries the turn's `turn_ref`. A `gap`
+comes on `coding_live` as in history, in the place of an item too large
+to keep, with `reason` `item_too_large` and that item's `item_id` and
+`turn_ref`. An API error during a Claude turn is a `warning` item with
+`status` `failed`, live as in history, with `failure`, the type Fermix reads
+from Claude Code's own tag, with its sentence in `failure_message`, and
+`vendor_message`, Claude Code's own words for it (one line of at most 500
+bytes), each only where Claude Code gave one. A warning read from history or a tail raises no notice and no push. A `warning`
+with `failure` `message_unread` is a steer its turn ended without reading, and
+alone carries `text`, the owner's words (see `coding_steer`). A helper whose call fails, is
+declined or is stopped before the helper reports ends there, with a
+`tool_result` and no `subagent` end. A Claude call also
+carries `name`, Claude Code's own name for the tool (such as `Bash`,
+`Edit` or an MCP tool's full name), at most 128 bytes; a Codex `tool`
+carries the kind of Codex item it is (`mcpToolCall`, `dynamicToolCall`,
+`collabAgentToolCall`, `webSearch`, `imageView` or `imageGeneration`).
+Count by `category`, not by `name`. An MCP call carries
+`server`, the tool's server. The desktop also receives `summary`, at most
+160 bytes: the agent's own short phrase for the step where it gave one,
+otherwise the step's subject (a search pattern or query, a web host, a
+command's first line, or the files it touched), or Fermix's words for a
+step with neither (`Proposed a plan`, `Waited for helpers`). A file is
+named relative
+to the session's folder, or by its name alone when it lies outside, so no
+folder above the session's is named for it. The phone receives no
+`summary`. A compaction of the agent's context is a `compaction` item,
+live and in history, from either agent, and is not a call. It stands for
+the summary the agent carries forward, which Claude Code writes in the
+owner's voice: that summary is never a `user` item and never opens a turn.
+
+**What an edit changed.** The step that ends an edit well carries
+`change`, live and in history alike, on a phone as on a desktop: a Claude
+edit's `tool_result`, and a Codex `files` item once it is `completed`.
+
+```json
+{"file_count":2,"files":[
+  {"file_id":"…","name":"lib/orders.ex","change":"modified","added":4,"removed":1,"more":true,
+   "lines":[{"k":"same","old":41,"new":41,"text":"def total(order) do"},
+            {"k":"removed","old":42,"text":"  sum(order.lines)"},
+            {"k":"added","new":42,"text":"  order.lines"}]},
+  {"name":".env","change":"modified","added":1,"removed":1,"withheld":true}]}
+```
+
+`file_count` counts the step's files, and `files` holds the first 8. A
+file's `name` is from the session's folder, or its own name alone when it
+lies outside. `change` is `added`, `modified`, `deleted` or `renamed` (with
+`from`, its old name), as `coding_changed_files` says them: draw another as
+`modified`. `added` and `removed` count the lines of its whole change, and
+are absent for a file with no text.
+
+`lines` are the first lines of the change, for the first file that has any:
+at most 5, starting with the unchanged line before the first change. `k` is
+`same`, `removed`, `added`, or `gap` where lines between two places are left
+out; draw another as `same`. `old` and `new` number the line before and
+after the edit. `text` is at most 120 bytes, with `cut` when the line is
+longer.
+
+`more` is true when the file has changed lines that `lines` lacks, or one
+is cut. Its `file_id`, which only history and a tail give, opens the file's
+whole change: `coding_preview` with `view` `diff`, as for a file of the
+Changes list. A step followed live says `more` before it can be opened, so
+offer it once the item comes with its `file_id`. A change past 1 MiB has none.
+
+`withheld` marks a file whose lines stay on its computer: one of a name that
+`coding_files` never lists, such as `.env`, or under a folder of one,
+whether in the session's folder or outside it. Say so; nothing opens them.
+An edit that failed or was declined, a file changed by a shell command and an
+edit neither agent recorded lines for carry no `change`. It is what the step
+did, read from the agent's own record, so later edits leave it as it was.
+
+The agent's own checklist for a turn (Claude Code's todo list, Codex's
+turn plan) is a `checklist` item with `steps`, each `{text, state}` with
+`state` `pending`, `running` or `completed`, and `count`, the number of steps;
+`steps` holds at most the first 40, each `text` at most 160 bytes. Its
+`item_id` is always `checklist`, and its turn scopes it: on `coding_live`
+each rewrite replaces its turn's checklist where it was first written, a
+tail keeping each turn's own, and in
+`coding_history` key it by `turn_ref` and `item_id` and draw the newest
+at the place of the first. A Claude checklist follows the todo call,
+whose `category` is `plan`, in history and live. Codex keeps no copy of
+its checklist, so it appears only on `coding_live`. Both apps receive
+it. `plan` stays Codex's written plan, with `text`. The call by which
+Claude asks to start its plan (`ExitPlanMode`) also has `category` `plan`,
+and on the desktop the `summary` "Proposed a plan"; the call by which it
+asks the owner something (`AskUserQuestion`) has `category` `other` and the
+`summary` "Asked a question"; a Claude `Skill` call
+has `category` `other` and the `summary` "Used the <skill> skill", never
+its arguments.
+
+A helper agent the agent starts (a Claude Code `Agent` call, a Codex
+subagent) is a `subagent` item, live and in history, from either agent.
+It carries `category` `subagent`; `role`, the helper's type or name where
+the agent gave one, at most 64 characters; `started_at` and, once it ends,
+`ended_at`, both in Unix seconds; and `calls`, the steps the helper took,
+where known. The desktop also receives `summary`, the agent's own phrase
+for the helper's task. On `coding_live` it is one item from start to end,
+each update laid over it as history's end over its start: `status` is
+`running` while it works (absent on a tail, which shapes it as history
+does), then `completed`, `failed`, `stopped` or, when the owner denied the
+call that would start it, `declined`. When a turn ends with a helper or another step still working, as
+after a stop, its live item gets no last update; history has the rest. In
+`coding_history` a helper is two `subagent` items with one `item_id`,
+which can fall in different turns: its start, without `status`, where the
+agent called it, and its end, with `status`, `ended_at` and, where known,
+`calls` and `role`, where its result or report came. Key them by
+`item_id`, draw them as one at the start's place with the end's fields
+over the start's, and show a start with no end without a status. The end can
+come first, on a newer page: hold it until the start comes. Codex
+reports a helper's end only as completed or interrupted, so a Codex helper
+never ends `failed`, and its own steps only while it runs, so in history
+it has no `calls`.
+
+`coding_history` with `subagent`, the `item_id` of a `subagent` item,
+reads that helper's own steps and words, from either agent and in the
+same items: a Claude Code helper's own transcript, a Codex helper's own
+thread. They carry no `turn_ref` and page as a session's do, its newest
+items first, so the first `user` item of the last page is what its agent
+asked of it. Its `next_cursor` reads on only in that helper's history. A helper this computer cannot find, such as one whose
+agent kept no history for it, is `history_unavailable`.
+
+A `usage` item, which only the desktop receives, carries `scope`, which
+identifies a whole thread (`thread`) or a turn (`turn`), and the token
+counts `input`, `output`, `cached`, `reasoning` and `total`, each null
+where the agent gave none; Claude Code gives no `total`. Reasoning counts are part of
+the output count when included by the provider. Do not add them again.
+
+### Code dictation
+
+Use the `dictation` capability of this Code hello. Display its processing
+location and backend before recording. The current limit is ten minutes
+and 20,000,000 bytes. Accepted files are mono Ogg Opus or canonical mono
+16-bit PCM WAV at 16, 24 or 48 kHz. Honor any shorter local recording limit.
+
+`coding_dictation_begin` names a draft and revision, optionally an
+authorized task and the revision the app shows of it, byte count and
+SHA-256. The text changes nothing in that task, so one that moved since
+never refuses the recording or its text. The answer to the begin names the
+`backend` and `processing` that take this recording, with the hello's
+meaning, since the owner may have changed the provider after the hello.
+Where either differs from what the app showed, show the new one and send no
+chunk until the owner agrees. Cancel when they do not, or leave: a device
+has one recording open at a time. A home from before the two fields sends
+neither, so read them as optional and keep to the hello's. No other provider
+hears the recording: if the owner changes it again before the finish, the
+finish is refused `upload_closed`, and a new recording goes to the new one.
+Use `coding_dictation_chunk` with the returned ID, original action window,
+contiguous offset and up to 18,432 bytes encoded in Base64. Send one
+chunk per acknowledgement. `coding_dictation_finish` returns only to
+that editor. Finish and Cancel take revision one. Remove pending text on
+revocation or a binding change. Never attach the recording to a turn.
+An expired or consumed transfer needs a new deliberate recording request.
+
+### Scoped previews
+
+`coding_files` lists one directory of an approved task. Descend using a
+returned handle. A page holds the entries asked for, 50 unless `limit` says
+fewer. Entries come in Finder's order, case and accents aside
+and a run of digits by its value ("file2" before "file10"), a folder in
+its place by name; draw them as sent, since `next_cursor` follows that
+order. A file carries `changed`, true when its bytes differ
+from the commit's as its diff against HEAD compares them, a file the
+commit lacks included; a directory, and every entry of a folder outside
+Git or of a repository with no commit, carries none. A `directory_id`
+that names no folder Code may list (a file's handle, a page cursor, or a
+folder since gone) answers `invalid_directory`, and a page cursor sent as
+a `file_id` answers `invalid_reference`. Each entry carries `directory`
+and `size`; a directory's `size` is the computer's own figure for it, not
+its contents. `coding_preview` opens the named file, its unified diff
+against HEAD, a history row’s `output_id` with `view = "output"`, or a file
+of a step’s `change` with `view = "diff"`, as that step changed it; the last
+two answer `output_changed` once the agent's record is no longer the one
+that was shown. A
+PNG or JPEG comes as its image, any text file as `text/plain`, an SVG
+included: show its source, never draw it. Any other file answers
+`unsupported_format`.
+The opaque reference is valid only for this device, task, computer and
+current grant. No absolute path is accepted.
+
+`coding_changed_files` lists the session folder's changed files against
+HEAD, compared as `changed` compares a file: the raw working bytes against
+the committed blob, with none of the checkout's filters, diff drivers or
+hooks run. Each entry carries `file_id`, `name` from the session's folder
+(never absolute), `change` (`added` for a file staged but not committed,
+`modified`, `deleted`, `renamed` or `untracked`), `from` (a rename's old
+name, else null) and its `added` and `removed` lines, null for a binary
+file, one past 4 MiB, one written while it was read, one the computer may
+not read, or one past the read's counting limits. A rename is exact: a
+deleted file whose bytes are back, unchanged, under another name, also one
+that changes only its case on a folder that ignores case; a file renamed
+and edited lists as deleted and as added or untracked. The list leaves out
+what `coding_files` never lists (dot names, secrets, excluded folders such
+as `node_modules`, links, and a name HEAD has as a link or submodule) and
+the files Git ignores, which `coding_files` still marks `changed`. `total`
+has the list's `files` and, once the computer counted every file in the
+read (at most 100 files and 32 MiB compared), their `added` and `removed`,
+null otherwise; a binary file adds none. A page holds 50 files: follow
+`next_cursor`, and on `stale_page` start again from the first page. A folder outside Git or with
+no commit answers `no_commit`; one with more than 10,000 files to compare
+or 256 MiB to read answers `directory_too_large`, and a committed file the
+computer may not read `folder_unreadable`, since it may or may not have
+changed. A new file is listed past those bytes or unread, as no rename. A
+page waits for a read that starts after it, so it never lists the folder
+as it was before; each read ends within ten seconds and a page within 25,
+and one that cannot answers `executor_timeout`. A page counts lines only
+within its ten seconds; the counts the computer read stay with the list
+until it changes, so a later page or a page read again does not count them
+again (a new file written in the last two seconds aside). Each `file_id`
+opens in `coding_preview`. A deleted file's diff
+removes every line of the committed file the list named, even once HEAD
+moved on; it has no `file` view (`invalid_reference`), and its steps end
+as `file_changed` once a file is back at its name; a rename's diff
+compares the committed bytes it was renamed from.
+
+A `coding_preview` reply names the file's `sha256` and `size`, so an app that
+still holds that file sends `coding_release` and pulls nothing. Otherwise
+pull it with `coding_blob`, its blob ID and digest, in steps of
+`chunk_bytes`: each holds that many bytes, the last one what is left. Take
+the number from each reply: a phone's step is smaller than a computer's, so
+that it fits one part of the phone's connection and live text and a call's
+audio pass between two of them. Every multiple of `chunk_bytes` below `size`
+is an `offset`, zero alone for an empty file, and any other answers
+`invalid_offset`. Up to four steps of one preview may be asked at once, in
+any order, and one may be asked again. `next_offset` is the offset after
+this step, null on the step that ends the file, which carries `done`. Bytes
+are Base64. The preview ends with the reply that serves the last step not
+served yet.
+
+Put the steps together by offset, show nothing before all are there, and
+validate the MIME, size and SHA-256. A mismatch, revoked grant or expiry
+discards the entire partial preview. Each step comes only from the file the
+preview opened: once that file changed, `coding_blob` answers
+`file_changed`, at the latest with the last step asked; when the computer
+could not check it, the fault's own code (`store_unavailable`,
+`invalid_git_directory`, `folder_unreadable` for a folder it may not read,
+or `operation_failed` for any other file fault), and the file may be
+unchanged. Either ends the preview. A viewer can release early
+with `coding_release`. Opening another preview on this device and executor
+or closing the task releases the prior snapshot. Fetching never changes
+the worktree or drives the agent.
+
+### Build from an approved spec
+
+In a design session pick a text file from `coding_files` and inspect its
+current digest. For an outside spec use `coding_spec_files` and
+`coding_spec_read` on an approved folder. Require the complete selected
+content before approving. `coding_approve_spec` confirms SHA-256 and
+the current project, folder and source revisions; a named task from
+another project is refused `wrong_project`. The source revision
+is the task revision when a task is named, or the grant revision for an
+outside spec.
+
+Use `intent = "build"` with the returned spec ID, digest, source revision,
+current project destination and a new instruction. A spec approved in
+another project is refused `wrong_project`. The executor checks
+the approved bytes at admission and again before sending input. The new
+numbered task has a fresh provider conversation. The source stays in its
+original project and its conversation is never forwarded.
+
+### Recaps
+
+A recap is what a session's own agent says of its work. It is for the owner's
+own agent and the jobs they set up: no request reads one, and an app shows only
+the switch.
+
+Four minutes after a session's last turn, with nobody at work in it, the
+computer that runs it has the session's own agent asked. A temporary copy of
+the session is asked: it may run nothing, neither CLI keeps it, and the session
+never shows it. A new turn starts the four minutes again. The answer is a recap
+of the whole session, which takes the place of the one before, and what was
+settled since then, a line each. Those lines are only added to, each with its
+time. What the engine recognises as a secret is taken out before anything
+leaves the computer.
+
+Every project with an approved folder keeps recaps from the start.
+`coding_project_recaps` with `on` and the project's `expected_rev` switches
+them off or on, and `recaps` on its row says which. `projects_rev` moves with
+it. Off deletes all the project has, recaps and settled lines, on the home and
+on each of its computers, and takes in none that is still on its way. Switched
+on again it starts afresh: a session has a recap once it worked after that.
+Forgetting a session, or taking back access to its folder, deletes its recap
+and its lines as well.
+
+### Code inbox and delivery receipts
+
+The inbox is what the owner has not seen, one entry a session: a session with
+three finished turns, or a question and a result, stands once. A reply is
+complete, so an app draws its list and its badge from it alone. Each request
+names one computer, and each inbox has a cursor of its own that no other
+computer's changes move. An app shows the entries of all its computers as
+one list, newest `at` first, and the sum of their `sessions` as the badge.
+
+`coding_inbox` returns up to 50 `entries` (`coding_inbox_entry`), or as many
+as its `limit`, newest `at` first. `next_before`, null on the last page, is a
+place in that order, not a revision: send it back as `before` for the next
+page, which stays right while entries change above it. The reply also carries
+`sessions`, how many entries there are, `waiting`, how many of them wait for
+an answer or a sign-in, `notice_cursor`, and `delayed`, true while the
+computer is away or has more than the home holds yet, all for that computer
+alone. The inbox stays readable while the computer is away.
+
+- `kind` is `request`, a question that waits, `login`, a sign-in the computer
+  needs, or `result`. A question shows before a sign-in and both before a
+  result. Once it is settled, the session's next one shows, with its own `at`.
+  A sign-in that stopped no session's turn is an entry of its own, one for
+  each agent on that computer: its `task_id` is `login.claude` or
+  `login.codex`, which names no session, and its `title` is null.
+- `status` is `needs_input` for the first two, and `completed`, `failed`,
+  `stopped` or `unknown` for a result.
+- `at`, in Unix seconds, and `agent` come from the computer that ran the turn:
+  when the turn ended, the question came or the sign-in was found missing. A
+  result that is corrected later is unseen again under a higher `revision`,
+  and keeps its turn's end. A time ahead of the home's own clock counts as when
+  the home heard of it, so a computer whose clock runs ahead leads no list.
+- `unread` counts the session's results the owner has not seen, zero while
+  only a question or a sign-in waits. It equals the `unread_count` of the
+  session's row.
+- `title`, `folder_name` and `project_label` are read as the reply is made.
+  The home asks a linked computer for them once, waits four seconds at most
+  and keeps none of them, so all three are null while it cannot reach that
+  computer: show the computer's name then. Each can also be null alone.
+- `turn_id`, `notice_id`, `revision` and `subject` name what the entry shows:
+  the decision ID of a `request`, the agent a `login` is for (`login.codex`).
+- `presented` and `alert` are this device's own (*alerts*, below).
+
+Once an app has read a first page, each change of that inbox comes as
+`coding_inbox_changed`: `from_cursor`, the cursor the app held, the new
+`notice_cursor`, `entries`, those that changed, `removed`, the `task_id` of
+each session with nothing left, and the new `sessions`, `waiting` and
+`delayed`. One also comes, without entries, when only `delayed` changed. Apply
+it in one step: put each entry in its session's place, drop the removed
+sessions, and sort. The same step sets a held row's `unread_count`, to the
+entry's `unread` or, for a removed session, to zero: a notice sends no
+`coding_rows` frame.
+
+The cursor holds over a restart of the app and of the engine. Keep it on disk
+with the hello's `primary_epoch`, and after a start or a reconnect send
+`coding_inbox` with it as `after`: the reply has the fields of the frame, and
+frames follow from there. Under another epoch, read the first page. A frame or
+reply with `reload: true` names no changes, because more than a page of them
+came or the home cannot say what changed since that cursor: read the first
+page again, and no frame comes for that inbox until then. Only a first page,
+an `after` reply and a frame move the cursor, never a page read with `before`.
+One request takes `before` or `after`, not both (`invalid_field`).
+
+`coding_read` marks results as seen, on every device: all up to `through`, the
+`notice_cursor` of what the app shows, in the session `task_id` names or,
+without one, in the whole inbox. It answers `through` and `read`, how many
+results it marked. A result that came later stays unseen, a question and a
+sign-in wait until they are settled, and the same read again marks none. A
+`through` past the inbox's own cursor answers `invalid_cursor` and marks
+nothing. Send it for a session once its newest messages are drawn, while its
+page is in front in a window in use, the screen is unlocked and the owner used
+the device in the last two minutes; on a phone, open, unlocked and with its
+screen on is enough. Send it again for each new result while that holds, and
+leave that session's entry out of the app's own list and count meanwhile.
+"Mark as read" sends an entry's session, "Mark all as read" no `task_id`.
+Nothing else marks a result as seen: not a list, an alert or a tap on one.
+
+An unseen result leaves the inbox 7 days after the home recorded it, which
+for a computer that was away is later than its `at`, and is announced in
+`removed`. What was seen, settled or left that way is deleted 14 days later, so
+an alert tapped late still finds its session. A question or a sign-in that
+still waits never ages out.
+
+For alerts, advertise `notices_v = 1` in the Code hello. The server echoes the
+negotiated version. A phone also negotiates it on the mobile transport. A
+`coding_notice` frame, an executor, an opaque ID and a revision, asks this
+device for one alert. A connected app alerts for that frame alone, once for
+each `notice_id` and `revision`, however often it comes, a push included, and
+never for a `coding_inbox_changed`. After a start or a reconnect it alerts for
+each entry that is not yet `presented`, except one whose `alert` is `held`. It
+can show the first few of them only, what waits before the newest results, and
+send `coding_presented` for the others once its list and its count show them,
+so a device that was away for long is not met by one alert for each session.
+
+While an app has a session open (`coding_open`), the alerts of that session
+wait five seconds on every device, the push too, and `alert` is `held` for each
+of them. A read, an answer or a withdrawal in that time ends them; otherwise
+they come then, also when the engine restarted meanwhile. Every other alert
+comes at once.
+
+`coding_presented` says that this device showed this exact `expected_rev`: as
+an alert, in its inbox among the others after a start (above), or because the
+question's own card was in front of the owner, for which an app posts no alert. It counts for this device alone, settles no
+question and marks no result as seen. Its reply is `presented: true` with the
+notice's `notice_id` and `revision` (`coding_presented_result`). The exchange
+in `fixtures/coding_notices.jsonl` shows an alert, its receipt, the read and
+what each sends.
+
+`coding_notice` resolves an alert's opaque reference after authentication, also
+once it was seen or settled (`withdrawn`): its reply is a `coding_notice_row`
+with the same three names as an entry and `unread_count`, its session's
+`unread`. A `request` names its decision ID in `subject`: check the current
+decision before showing its controls. A `login` carries no challenge data. A
+result names the task, turn and outcome. A notice since withdrawn answers
+`stale_notice` to `coding_presented`, and one the home does not hold any more
+answers `notice_unavailable`. The Code transcript and the ordinary conversation
+keep cursors of their own.
+
+`accepted` says only that a transport accepted a send. `presented` is the
+device's receipt. `alert` names where the alert's delivery stands: `held`,
+`sending`, `retrying`, `delayed`, `exhausted` once retries ran out, or why it
+was not sent (`disabled`, `offline`, `revoked`, `rejected`, `unavailable`,
+`withdrawn`). An exhausted push leaves the result unseen in the inbox.
+
+### External turn notifications and recovery
+
+`coding_open` includes `notify_when_finished`. On an externally owned
+session send `coding_notify` with the task ID, current task revision and
+that boolean. Bind the watch to one verifiable, in-progress native turn.
+`allowed_actions` offers `notify` only while another app works in the
+session, which reads `open_elsewhere` with `restriction` `external_writer`.
+`no_live_external_turn` means there is no turn running in the other app
+to follow: that app holds the session at its prompt, or this provider has
+no supported live turn there. Disarming affects only the alert. No Code slot, permission
+response, takeover or Stop is involved. A verified outcome appears as
+one `external` item in `coding_details` for the same task.
+
+An engine that stops in order (a restart, "Restart now" included, an update,
+the computer's own shutdown) first stops the turns it runs, as the owner's
+Stop does, and records them: each is `stopped` with `failure`
+`engine_stopped`, and its session can continue once the engine is back. New
+work is refused `restart_pending` meanwhile. The engine waits up to 10
+seconds for them.
+
+An engine that was killed records nothing. The coding worker it leaves asks
+each agent to end, which ends the commands that agent runs, and ends with
+them; the turn is `unknown` with `failure` `worker_lost` once the engine is
+back. An interrupted engine cannot use a previously saved process ID to stop
+a process. Check group presence without signalling it. If the old group
+could still exist, the session takes no turn. Once it is gone the
+outcome can still be `unknown`. Only a matching current sign-in, session,
+checkout and positive native terminal record can correct that result. A turn
+the agent itself recorded as interrupted is then `stopped`, and its `failure`
+stays `worker_lost`, or `transport_timeout` when Fermix lost contact with the
+agent first, which is why it ended.
+A correction advances the existing notice revision. A truncated log
+or ambiguous turn leaves the result uncertain. Continuing requires a
+fresh instruction from the owner.

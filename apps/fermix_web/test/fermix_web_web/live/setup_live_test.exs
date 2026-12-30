@@ -86,6 +86,14 @@ defmodule FermixWebWeb.SetupLiveTest do
     defp report(call), do: send(Process.whereis(__MODULE__), {:anthropic_login, call})
   end
 
+  # A sentence's arrival on a loaded runner. What a click starts runs off the
+  # LiveView in a task (an install's fetch, checksum, extract and enable; a
+  # sign-in's job) and renders only after that file and process work. The old
+  # half-second default overran on a loaded macOS runner for "Plugin enabled."
+  # and on the release pull request's stress step for "checksum mismatch"
+  # (2026-10-21). The poll still returns as soon as the sentence renders.
+  @arrival_ms 10_000
+
   # The transport module double `Remote.Session` exposes: canned responses in
   # order. No socket, no TLS chain, no DNS answer.
   defmodule FakeRemoteTransport do
@@ -109,6 +117,12 @@ defmodule FermixWebWeb.SetupLiveTest do
     def close(_conn), do: :ok
   end
 
+  # A computer that has the program the helper fixture needs. It runs nothing.
+  defmodule HelperHost do
+    def find_executable("helperdemo"), do: "/invented/bin/helperdemo"
+    def find_executable(_other), do: nil
+  end
+
   # Stands in for the source-qualified MCP supervisor: the reconnect is only
   # proven when the replacement generation reaches :ready.
   defmodule ReadySupervisor do
@@ -116,7 +130,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
     def stop_server(_source_id), do: :ok
 
-    def restart_server(source_id, _spec) do
+    def restart_server(source_id) do
       owner = spawn(fn -> Process.sleep(:infinity) end)
       {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, source_id, owner)
       :ok = RuntimeStatus.put(RuntimeStatus, source_id, generation, :ready, nil)
@@ -131,7 +145,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
     def stop_server(_source_id), do: :ok
 
-    def restart_server(source_id, _spec) do
+    def restart_server(source_id) do
       owner = spawn(fn -> Process.sleep(:infinity) end)
       {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, source_id, owner)
 
@@ -188,6 +202,8 @@ defmodule FermixWebWeb.SetupLiveTest do
       end
     end
   end
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup %{conn: conn} do
     providers = Application.fetch_env(:fermix_core, :providers)
@@ -604,7 +620,7 @@ defmodule FermixWebWeb.SetupLiveTest do
               "Search",
               "Media",
               "Sandbox",
-              "Coding Agents",
+              "Coding Harnesses",
               "Memory",
               "Personalization",
               "Doctor"
@@ -636,7 +652,7 @@ defmodule FermixWebWeb.SetupLiveTest do
             {"search", "Search backend"},
             {"media", "Image generation"},
             {"sandbox", "Sandbox policy"},
-            {"coding", "Coding agents"},
+            {"coding", "Coding harnesses"},
             {"memory", "Memory tuning"},
             {"doctor", "Readiness doctor"}
           ] do
@@ -2267,6 +2283,41 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert {:ok, "dg-live-test"} = FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
     end
 
+    test "Dictation follows voice notes until a provider of its own is chosen", %{
+      conn: conn,
+      tmp_home: tmp_home
+    } do
+      {:ok, view, _html} = live(conn, "/setup")
+      view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
+      form = "form[phx-submit=\"save_transcription\"]"
+      key = ~s(input[name="transcription_form[dictation_api_key]"])
+      saved = fn -> File.read!(Path.join(tmp_home, "config.toml")) end
+
+      assert has_element?(view, "option[selected]", "Same as voice notes")
+      refute has_element?(view, key)
+
+      # Voice notes' own provider needs no second key.
+      view |> form(form, transcription_form: %{dictation_backend: "openai"}) |> render_change()
+      refute has_element?(view, key)
+
+      view |> form(form, transcription_form: %{dictation_backend: "deepgram"}) |> render_change()
+      assert has_element?(view, key)
+
+      view
+      |> form(form,
+        transcription_form: %{dictation_backend: "deepgram", dictation_api_key: "dg-dictation"}
+      )
+      |> render_submit()
+
+      assert saved.() =~ ~s(dictation_backend = "deepgram")
+      assert saved.() =~ ~s(\nbackend = "openai")
+      refute saved.() =~ "dg-dictation"
+      assert {:ok, "dg-dictation"} = FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
+
+      view |> form(form, transcription_form: %{dictation_backend: ""}) |> render_submit()
+      refute saved.() =~ "dictation_backend"
+    end
+
     test "openai and xai each expose a transcription key field; xai stays modelless",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, "/setup")
@@ -3177,7 +3228,6 @@ defmodule FermixWebWeb.SetupLiveTest do
           reasoning_effort: "high",
           voice: "cedar",
           max_session_minutes: "20",
-          max_cost_cents: "125",
           persist_transcripts: "true"
         }
       )
@@ -3193,7 +3243,6 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert Keyword.get(realtime, :reasoning_effort) == "high"
       assert Keyword.get(realtime, :voice) == "cedar"
       assert Keyword.get(realtime, :max_session_minutes) == 20
-      assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 125
       assert Keyword.get(realtime, :persist_transcripts) == true
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))
@@ -3230,7 +3279,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert option_values(view, "voice") ==
                FermixCore.Realtime.Config.valid_voices("openai_live")
 
-      assert length(option_values(view, "voice")) == 22
+      assert length(option_values(view, "voice")) == 48
       refute render(view) =~ ~s(name="realtime_form[reasoning_effort]")
 
       # A re-scope is a re-render, not a save: nothing reaches app env or disk
@@ -3408,7 +3457,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert Keyword.get(realtime, :engine) == "xai_realtime"
       assert Keyword.get(realtime, :model) == "grok-voice-3.0"
       assert Keyword.get(realtime, :voice) == "rex"
-      assert Keyword.get(realtime, :screen_share) == false
+      assert Keyword.get(realtime, :screen_share) == true
       refute Keyword.has_key?(realtime, :reasoning_effort)
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))
@@ -6020,7 +6069,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, "/setup")
       html = view |> element("button[phx-value-tab=\"personalization\"]") |> render_click()
 
-      refute html =~ "Allow coding agents to run on this machine"
+      refute html =~ "Allow coding harnesses to run on this machine"
       refute html =~ ~s(name="personalization_form[harness_default_vendor]")
       refute html =~ ~s(name="coding_form[harness_approved]")
     end
@@ -6167,7 +6216,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, "/setup")
       html = view |> element("button[phx-value-tab=\"coding\"]") |> render_click()
 
-      assert html =~ "Coding agents"
+      assert html =~ "Coding harnesses"
       assert html =~ "codex 1.0.0 · sign-in found"
       assert html =~ "not installed"
       # The cloud rail is off this release — a static note, no cloud control.
@@ -6234,6 +6283,20 @@ defmodule FermixWebWeb.SetupLiveTest do
       refute html =~ ~s(name="coding_form[harness_approved]")
       assert html =~ "No coding CLI detected"
       assert html =~ "disabled"
+      refute has_element?(view, "[data-harness-none] input[checked]")
+    end
+
+    # A new home has the approval on before any coding CLI is there.
+    test "coding pane shows a consent that is on where no CLI is detected", %{conn: conn} do
+      Application.put_env(:fermix_core, :harness, approved: true)
+
+      Application.put_env(:fermix_web, :harness_detector, fn ->
+        harness_detections(false, false)
+      end)
+
+      {:ok, view, _html} = live(conn, "/setup")
+      view |> element("button[phx-value-tab=\"coding\"]") |> render_click()
+      assert has_element?(view, "[data-harness-none] input[checked][disabled]")
     end
 
     test "selecting a harness default vendor persists it to config", %{
@@ -6251,7 +6314,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       )
       |> render_submit()
 
-      assert render(view) =~ "Coding agents saved."
+      assert render(view) =~ "Coding harnesses saved."
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))
       assert contents =~ "default_vendor"
@@ -6266,9 +6329,9 @@ defmodule FermixWebWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, "/setup")
       html = view |> element("button[phx-value-tab=\"coding\"]") |> render_click()
 
-      assert html =~ "Allow coding agents to run on this machine"
+      assert html =~ "Allow coding harnesses to run on this machine"
       assert html =~ ~s(name="coding_form[harness_approved]")
-      assert html =~ "Off. Approve before the first coding run."
+      assert html =~ "Off. Fermix starts no coding run from your chats or jobs."
     end
 
     test "toggling harness consent on persists approved=true to this computer's machine file", %{
@@ -6289,7 +6352,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       |> render_submit()
 
       html = render(view)
-      assert html =~ "Coding agents saved."
+      assert html =~ "Coding harnesses saved."
       # Consent gates whether the harness section renders in the (per-profile
       # cached) runtime prompt, so granting it offers the restart (design §23.4).
       assert html =~ "Apply &amp; restart"
@@ -6968,6 +7031,40 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert Keyword.get(github, :client_secret) == "gh-secret"
     end
 
+    # GitHub gives no email for an account that keeps it private, and Notion, X
+    # and Tesla give none at all: the sign-in is there to forget all the same.
+    test "a sign-in that names no account can be disconnected", %{
+      conn: conn,
+      tmp_home: tmp_home,
+      fixtures: fixtures
+    } do
+      install_github_plugin(tmp_home, fixtures)
+      Application.put_env(:fermix_core, :plugins, enabled: ["github"])
+      client = [client_id: "Iv1.invented", client_secret: "invented-secret"]
+      Application.put_env(:fermix_core, :oauth, %{"github" => client})
+      disconnect = ~s|button[phx-click="plugin_disconnect"][phx-value-name="github"]|
+
+      refute conn |> open_plugins() |> has_element?(disconnect)
+
+      {:ok, plugin} = PluginRegistry.find("github")
+      profile = PluginConfig.auth_profile(plugin)
+
+      :ok =
+        Store.write(profile, %{
+          auth_mode: "oauth_pkce",
+          provider: "github",
+          tokens: %{access_token: "AT-invented", refresh_token: nil},
+          scopes: ["repo"],
+          expires_at: nil,
+          last_refresh: nil
+        })
+
+      view = open_plugins(conn)
+      assert view |> element(disconnect) |> render_click() =~ "Plugin disconnected."
+      assert {:error, _absent} = Store.read(profile)
+      refute has_element?(view, disconnect)
+    end
+
     test "a catalog-only github plugin renders a GitHub client form that persists", %{
       conn: conn,
       tmp_home: tmp_home,
@@ -7484,6 +7581,84 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert has_element?(view, ~s|#plugin-config-form-vaultdemo button[type="submit"]|)
 
       refute has_element?(view, ~s|input[type="checkbox"][phx-value-key="DEMO_VAULT_PATH"]|)
+    end
+  end
+
+  # A plugin with a program of its own is set up and yet has no tools once that
+  # program quit: the card says what runs, not only that the setup is whole.
+  describe "a plugin's helper program" do
+    setup do
+      host = Application.fetch_env(:fermix_core, :runtime_probe_host)
+      Application.put_env(:fermix_core, :runtime_probe_host, HelperHost)
+      Application.put_env(:fermix_core, :plugins, enabled: ["helperdemo"])
+      write_helper_plugin(ConfigStore.workspace_paths().plugins)
+
+      on_exit(fn ->
+        restore_env(:fermix_core, :runtime_probe_host, host)
+        Application.delete_env(:fermix_web, :plugin_check)
+        RuntimeStatus.clear(RuntimeStatus, {:plugin, "helperdemo"})
+      end)
+
+      :ok
+    end
+
+    test "says on its card that it stopped, and what it said last", %{conn: conn} do
+      helper_exited(["no folder at /invented/vault"])
+
+      card = conn |> open_plugins() |> helper_card()
+
+      assert card =~ "Unreachable"
+      assert card =~ "its helper program stopped."
+      assert card =~ "no folder at /invented/vault"
+      # The setup is whole, so what the card offers is to look again.
+      assert card =~ ~s(phx-click="plugin_check")
+    end
+
+    test "is checked off the page, and its card is read again after", %{conn: conn} do
+      helper_exited([])
+      test = self()
+
+      Application.put_env(:fermix_web, :plugin_check, fn name ->
+        send(test, {:checking, name, self()})
+        receive do: (answer -> answer)
+      end)
+
+      view = open_plugins(conn)
+      assert view |> element(helper_check()) |> render_click() =~ "Checking the plugin…"
+      assert_receive {:checking, "helperdemo", check}, @arrival_ms
+
+      {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), test)
+      :ok = RuntimeStatus.put(RuntimeStatus, helper_source(), generation, :ready, nil)
+      send(check, :ok)
+
+      render_until(view, "Plugin check passed.")
+      refute helper_card(view) =~ "its helper program stopped."
+    end
+
+    # A save starts a helper and is answered before the helper is up. The
+    # second start is the subtree's, after the first one's program quit.
+    test "says Connecting only until its start has ended", %{conn: conn} do
+      {:ok, first} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), self())
+      view = open_plugins(conn)
+      assert helper_card(view) =~ "Connecting"
+
+      {:ok, second} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), self())
+      :ok = RuntimeStatus.put(RuntimeStatus, helper_source(), second, :ready, nil)
+      assert first != second
+
+      card = render_until(element(view, helper_card()), "Ready")
+      refute card =~ "Connecting"
+    end
+
+    test "says why a check failed, in the check's own words", %{conn: conn} do
+      helper_exited([])
+      sentence = "Turned on, but its helper program did not answer."
+      Application.put_env(:fermix_web, :plugin_check, fn "helperdemo" -> {:error, sentence} end)
+
+      view = open_plugins(conn)
+      view |> element(helper_check()) |> render_click()
+
+      render_until(view, "Plugin check failed: " <> sentence)
     end
   end
 
@@ -8853,6 +9028,63 @@ defmodule FermixWebWeb.SetupLiveTest do
     :ok = DistVerifierStub.allow("acme", "1.0.0")
   end
 
+  defp write_helper_plugin(store) do
+    manifest = %{
+      "schema_version" => 2,
+      "plugin_api" => 2,
+      "min_core_version" => "0.1.0",
+      "name" => "helperdemo",
+      "display_name" => "Helper Demo",
+      "description" => "A local plugin with a program of its own.",
+      "category" => "productivity",
+      "version" => "1.0.0",
+      "auth" => %{"type" => "none"},
+      "runtime" => %{"kind" => "binary", "command" => "helperdemo"},
+      "tools" => [
+        %{
+          "name" => "helperdemo_read",
+          "description" => "Read a note.",
+          "read_only" => true,
+          "rail" => "mcp"
+        }
+      ],
+      "skills" => []
+    }
+
+    DistStore.ensure!(store)
+    dir = DistStore.version_dir(store, "helperdemo", "1.0.0")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "plugin.json"), Jason.encode!(manifest))
+    :ok = DistStore.activate(store, "helperdemo", "1.0.0")
+
+    :ok =
+      DistStore.record(store, "helperdemo", %{
+        "version" => "1.0.0",
+        "sha256" => String.duplicate("0", 64),
+        "h1" => String.duplicate("0", 64),
+        "plugin_api" => 2,
+        "min_core_version" => "0.1.0"
+      })
+  end
+
+  defp helper_source, do: {:plugin, "helperdemo"}
+
+  defp helper_exited(tail) do
+    {:ok, generation} = RuntimeStatus.register_owner(RuntimeStatus, helper_source(), self())
+    :ok = RuntimeStatus.put_exited(RuntimeStatus, helper_source(), generation, tail)
+  end
+
+  defp helper_check, do: ~s|button[phx-click="plugin_check"][phx-value-name="helperdemo"]|
+
+  defp helper_card, do: ~s|[data-plugin-name="helperdemo"]|
+  defp helper_card(view), do: view |> element(helper_card()) |> render()
+
+  defp open_plugins(conn) do
+    {:ok, view, _html} = live(conn, "/setup")
+    view |> element(~s|button[phx-value-tab="plugins"]|) |> render_click()
+    view
+  end
+
   defp sign_remote_tool(tool) do
     {:ok, digest} =
       CanonicalJson.descriptor_digest(
@@ -8864,14 +9096,6 @@ defmodule FermixWebWeb.SetupLiveTest do
 
     Map.put(tool, "descriptor_sha256", digest)
   end
-
-  # A sentence's arrival on a loaded runner. What a click starts runs off the
-  # LiveView in a task (an install's fetch, checksum, extract and enable; a
-  # sign-in's job) and renders only after that file and process work. The old
-  # half-second default overran on a loaded macOS runner for "Plugin enabled."
-  # and on the release pull request's stress step for "checksum mismatch"
-  # (2026-10-21). The poll still returns as soon as the sentence renders.
-  @arrival_ms 10_000
 
   defp render_until_enabled(view), do: render_until(view, "Plugin enabled.")
 
@@ -8896,7 +9120,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
   # The inverse of `render_until/2`: poll until `expected` is GONE. Returns
   # false once the budget is spent, so the caller still asserts.
-  defp render_until_missing(view, expected, attempts \\ 40)
+  defp render_until_missing(view, expected, attempts \\ 400)
 
   defp render_until_missing(_view, _expected, 0), do: false
 

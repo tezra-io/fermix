@@ -16,6 +16,12 @@ defmodule FermixCore.Memory.CompactionConfig do
   @default_threshold 0.85
   @default_reasoning_effort :medium
 
+  @config_keys ~w(threshold enabled reasoning_effort)
+
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @config_keys
+
   @spec normalize(nil | map() | keyword()) :: t()
   def normalize(nil), do: []
 

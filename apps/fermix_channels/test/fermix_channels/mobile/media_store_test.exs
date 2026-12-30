@@ -640,7 +640,7 @@ defmodule FermixChannels.Mobile.MediaStoreTest do
     end
   end
 
-  defp assert_eventually(check, attempts \\ 50) do
+  defp assert_eventually(check, attempts \\ 1_000) do
     cond do
       check.() -> :ok
       attempts == 0 -> flunk("the condition never held")

@@ -19,11 +19,10 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = for app <- @apps, do: {app, Application.get_all_env(app)}
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
     SecretWriterStub.reset()
     tmp = SafeRm.make_tmp_dir!("settings-coding-machine")
@@ -31,7 +30,6 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(previous_env, &restore_env/1)
       SecretWriterStub.reset()
 
       if previous_home,
@@ -67,14 +65,47 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
              Settings.get("harness_machine", macos?: true, computer?: true)
   end
 
-  test "its one row names this machine, and the home's section keeps the preferred tool" do
+  test "only an explicitly versioned Code client sees the chat control in its own words", ctx do
+    params = %{"section" => "harness_machine", "coding_v" => 1}
+
+    req = %{
+      request_id: "settings_code",
+      protocol_version: 2,
+      method: "settings.get",
+      params: params
+    }
+
+    opts = [computer?: false, macos?: true, snapshot: with_harness(approved: false)]
+    assert {:ok, %{"rows" => [chat, _terminal]}} = Router.route(req, opts)
+    assert %{"label" => "Allow coding from chat and jobs", "value" => false} = chat
+
+    assert {:error, :invalid_params, _} =
+             Router.route(put_in(req, [:params, "coding_v"], 2), opts)
+
+    assert {:ok, %{"rows" => [%{"label" => "Default coding harness"}]}} =
+             Router.route(put_in(req, [:params, "section"], "harness"), opts)
+
+    change = %{
+      req
+      | method: "settings.apply",
+        params: Map.put(params, "values", %{"harness_approved" => true})
+    }
+
+    assert {:ok, %{"applied" => ["harness_approved"]}} = Router.route(change, opts)
+    assert File.read!(MachineFile.path(ctx.home)) =~ "approved = true"
+    # The switch of the summaries a model wrote is no row any more.
+    old = put_in(change, [:params, "values"], %{"harness_code_briefs" => true})
+    assert {:error, _, _} = Router.route(old, opts)
+  end
+
+  test "its approval names this machine, and the home's section keeps the preferred tool" do
     snapshot = with_harness(approved: true, default_vendor: "codex")
 
     for {macos?, label} <- [
-          {true, "Allow coding agents to run on this Mac"},
-          {false, "Allow coding agents to run on this computer"}
+          {true, "Allow coding harnesses to run on this Mac"},
+          {false, "Allow coding harnesses to run on this computer"}
         ] do
-      assert {:ok, %{"id" => "harness_machine", "rows" => [row]}} =
+      assert {:ok, %{"id" => "harness_machine", "rows" => [row, _terminal]}} =
                Settings.get("harness_machine",
                  macos?: macos?,
                  computer?: false,
@@ -118,7 +149,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     assert [%{id: "harness_machine", title: "This server"}] =
              CodingMachine.sections(macos?: false, computer?: false, server_primary?: true)
 
-    assert [%{"label" => "Allow coding agents to run on this server"}] =
+    assert [%{"label" => "Allow coding harnesses to run on this server"}, _terminal] =
              CodingMachine.rows("harness_machine", %{}, macos?: false, server_primary?: true)
   end
 
@@ -155,9 +186,9 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
                if(takes?,
                  do: [
                    %{"id" => "harness_machine", "pane" => "coding", "title" => "garden server"},
-                   %{"id" => "harness", "pane" => "coding", "title" => "Coding agents"}
+                   %{"id" => "harness", "pane" => "coding", "title" => "Coding harnesses"}
                  ],
-                 else: [%{"id" => "harness", "pane" => "coding", "title" => "Coding agents"}]
+                 else: [%{"id" => "harness", "pane" => "coding", "title" => "Coding harnesses"}]
                )
 
       refute Enum.any?(composed, &(&1["id"] == "computer.harness_machine"))
@@ -171,12 +202,4 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
         :fermix_core,
         &Keyword.put(&1, :harness, harness)
       )
-
-  defp restore_env({app, entries}) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(entries, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- entries, do: Application.put_env(app, key, value)
-  end
 end

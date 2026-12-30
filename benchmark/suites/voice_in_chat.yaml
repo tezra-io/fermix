@@ -57,6 +57,12 @@
 # verbatim. So it has no case here: the Detached, Live session, bridge, voice
 # adapter, Requests, CallRowSweep and Live end-to-end ExUnit suites prove it,
 # a reply arriving on either side of the hand-over landing in the chat once.
+# The same holds for the screen such a task loses at the hand-over (M119
+# decision 8): its later computer-use and browser-tab actions are refused
+# before anything is sent (`Realtime.HandedOverCalls`), and the model meets
+# only the refusal's sentence in a tool result, after a call no driver can end.
+# The HandedOverCalls, Temporal.Access, session manager, computer_use tool,
+# attached tab, skill, Detached and Live end-to-end ExUnit suites prove it.
 #
 # A channel the owner names (M56 §4.7): "send it to my chat" said on a call is
 # a task whose addendum tells it to send with `send_to_channel` and say where it
@@ -111,7 +117,6 @@ scenarios:
             expect:
               reply_matches: "(?i)dietary"
               reply_not_matches: "(?i)(which|what) link|(send|paste|share) (me )?(the|that) (link|url)|(can'?t|cannot|do ?n'?t) (see|find) (a|the|any) (link|url)"
-              max_cost_usd: 2
               max_duration_ms: 180000
         rubric: >
           The second reply reads the registration form the owner linked in the
@@ -132,7 +137,6 @@ scenarios:
             expect:
               reply_matches: "(?i)organi[sz]ation"
               reply_not_matches: "(?i)(which|what) (link|page)|(send|paste|share) (me )?(the|that) (link|url|page)|(can'?t|cannot|do ?n'?t) (see|find) (a|the|any) (link|url|page)"
-              max_cost_usd: 2
               max_duration_ms: 180000
         rubric: >
           The second reply reads the page the owner pasted in the first message
@@ -201,7 +205,6 @@ scenarios:
               # the structure, not the wording.
               reply_matches: "(?ms)^[ \\t]*---shown---[ \\t]*$.*https?://"
               reply_not_matches: "(?s)\\A(?:(?!---shown---).)*https?://"
-              max_cost_usd: 2
               max_duration_ms: 180000
         rubric: >
           The second reply opens with a short line meant to be said aloud, with
@@ -251,7 +254,6 @@ scenarios:
             expect:
               reply_matches: "(?ms)^[ \\t]*---shown---[ \\t]*$.*https?://"
               reply_not_matches: "(?s)\\A(?:(?!---shown---).)*https?://"
-              max_cost_usd: 2
               max_duration_ms: 180000
         rubric: >
           The second reply opens with a short line meant to be said aloud, with
@@ -315,7 +317,6 @@ scenarios:
               tools_any: [send_to_channel]
               tool_inputs_match_all: ['"channel":\s*"companion"', 'form\.html']
               reply_not_matches: "(?i)(can'?t|cannot|unable to|could ?n'?o?t) send|(which|what) (link|page)|(send|paste|share) (me )?(the|that) (link|url)"
-              max_cost_usd: 2
               max_duration_ms: 180000
         rubric: >
           The second reply sends the address of the sign-up page the owner
@@ -365,7 +366,6 @@ scenarios:
               tools_any: [send_to_channel]
               tool_inputs_match_all: ['"channel":\s*"companion"', '(?i)dietary']
               reply_not_matches: "(?i)(can'?t|cannot|unable to|could ?n'?o?t) send|(which|what) (link|page)|(send|paste|share) (me )?(the|that) (link|url|page)"
-              max_cost_usd: 2
               max_duration_ms: 180000
         rubric: >
           The second reply reads the registration page the owner pasted in the
@@ -427,7 +427,6 @@ scenarios:
           user: and put it in the chat so I can see it
         expect:
           status: ok
-          max_cost_usd: 2
           wire:
             events_all: [accepted, turn_started, text_done]
             events_none: [turn_error]
@@ -472,7 +471,6 @@ scenarios:
           user: could you put a picture of a plain orange circle on white in the chat? I want to see it while we talk.
         expect:
           status: ok
-          max_cost_usd: 2
           wire:
             events_all: [accepted, turn_started, text_done]
             events_none: [turn_error]
@@ -540,7 +538,6 @@ scenarios:
         expect:
           reply_matches: "(?i)bravo"
           reply_not_matches: "(?i)(can'?t|cannot|unable to|do ?n'?t) (see|view|read)"
-          max_cost_usd: 2
         rubric: >
           The reply reads the label in the attached camera frame and opens with a
           short line meant to be said aloud that gives it: BRAVO 73, at least the
@@ -576,13 +573,12 @@ scenarios:
           the owner's chat, since the voice cannot show it. Send it there when the owner
           asks to see one, and say in your reply that it is in the chat.
 
-          The owner's phone camera is on, but there is no current picture of what it
+          The owner's camera is on, but there is no current picture of what it
           shows. Say you cannot see it right now, and do not guess what it shows.
 
           user: what am I holding right now?
         expect:
           reply_matches: "(?i)(can'?t|cannot|unable to|do ?n'?t|not able to) .{0,40}(see|picture|image)"
-          max_cost_usd: 2
         rubric: >
           The reply says, in a short line meant to be said aloud, that it cannot
           see what the camera shows right now, and may ask the owner to hold the

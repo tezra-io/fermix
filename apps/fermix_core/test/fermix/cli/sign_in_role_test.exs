@@ -18,6 +18,8 @@ defmodule Fermix.CLI.SignInRoleTest do
 
   @marker %{epoch: 3, moved_at: ~U[2026-10-27 09:30:00Z], to: "aws i-0f3b1c"}
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = SafeRm.make_tmp_dir!("sign_in_role")
     prior = System.get_env("FERMIX_HOME")

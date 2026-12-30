@@ -6,9 +6,10 @@
 # ///
 """Fermix E2E eval runner.
 
-Drives realistic queries into the Opik-enabled dev daemon, grades each turn's Opik
-trace against YAML-declared structural gates and declared judge rubrics, and writes
-MD/HTML/JSON reports. See SKILL.md and suites/SCHEMA.md.
+Drives realistic queries into the trace-exporting dev daemon, grades each turn's trace
+(read from Opik or Arize Phoenix, config `traces.backend`) against YAML-declared
+structural gates and declared judge rubrics, and writes MD/HTML/JSON reports. See
+SKILL.md and suites/SCHEMA.md.
 
 Exit codes: 0 = PASS · 1 = FAIL · 2 = usage/selection error · 3 = preconditions
 not met · 4 = INCOMPLETE evidence or required cases skipped.
@@ -51,16 +52,15 @@ from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PHONE_ENGINES, PHON
                                     case_uses_pages, case_uses_phone, check_state,
                                     home_phone_engine, home_port, phone_script_problems)
 from evallib import phone_sim
-from evallib.opik import OpikClient, OpikError, parse_ts, text_of, valid_run_id
+from evallib.traces import (BACKENDS, TraceStoreError, open_store, parse_ts, text_of,
+                            valid_run_id)
 from evallib.phone_sim import PHONE_SCRIPTS_DIR
+from evallib import session_ids
 from evallib.session_ids import eval_marker, sess
 from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
-                            STICKY_GATE_KEYS, SuiteError, load_all, platform_of)
+                            STICKY_GATE_KEYS, VOICE_BLIND, VOICE_SEES, SuiteError, load_all,
+                            platform_of)
 
-_PROVIDER_LIMIT_RE = re.compile(
-    r"usage limit\b.*?\btry again in ~|rate-limited this request|quota or credits are exhausted",
-    re.IGNORECASE | re.DOTALL,
-)
 _DEFAULT_PROFILES = {"host_readonly"}
 _ISOLATED_PROFILES = {"isolated_mutation", "external_write", "desktop_input", "destructive"}
 FIXTURE_PAGES_DIR = os.path.join(SKILL_DIR, "suites", "fixtures", "browser")
@@ -109,7 +109,7 @@ def iso(dt: datetime) -> str:
 
 def new_run_id() -> str:
     """UTC-sortable run id with enough entropy for concurrent harness processes."""
-    return now_utc().strftime("%Y%m%dT%H%M%SZ") + secrets.token_hex(4)
+    return session_ids.new_run_id(now_utc(), secrets.token_hex(4))
 
 
 def _placeholders(run_id: str, trial: int, fixture_url: str | None = None) -> dict[str, str]:
@@ -210,13 +210,9 @@ def _fixture_state(fixture) -> dict | None:
     return fixture.state()
 
 
-def _provider_limit_reply(reply: str | None) -> bool:
-    return isinstance(reply, str) and _PROVIDER_LIMIT_RE.search(reply) is not None
-
-
 def _view_incomplete(view) -> bool:
     return (not view.trace_complete or not view.telemetry_complete
-            or _provider_limit_reply(view.reply))
+            or driver.is_usage_limit_reply(view.reply))
 
 
 def failed_gates(turns, keys) -> list[dict]:
@@ -375,6 +371,60 @@ def gmail_ready_problem(registered: set[str] | str | None) -> str | None:
     return None
 
 
+# Where this checkout's development daemon finds the WebRTC helper a GPT-Live 1.2
+# call's voice sees through (`OpenAILiveRtc.default_binary_path/0`, priv linked
+# into the dev build). No release ships it; a local build is placed there by hand.
+VOICE_HELPER = os.path.join(REPO_ROOT, "apps", "fermix_core", "priv", "webrtc_helper", "bin",
+                            "fermix-webrtc")
+VOICE_SEES_MODEL = "gpt-live-1.2"
+
+
+def home_voice_model(home: str) -> tuple[str | None, str | None]:
+    """The eval home's voice model (`[fermix_core.realtime] model`), and why it
+    could not be read, one of the two None."""
+    path = os.path.join(os.path.expanduser(home), "config.toml")
+    try:
+        with open(path, "rb") as handle:
+            realtime = tomllib.load(handle).get("fermix_core", {}).get("realtime", {})
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return None, f"the eval home's voice model could not be read ({exc})"
+    return realtime.get("model"), None
+
+
+def voice_sees_problem(home: str, helper: str = VOICE_HELPER,
+                       platform: str = sys.platform) -> str | None:
+    """Why a call on `home` would not have a voice that sees what it shows, or
+    None (M117 Stage 3): the daemon picks the WebRTC connection only for a
+    GPT-Live 1.2 call, on macOS, with the helper in its build."""
+    if platform != "darwin":
+        return "a voice that sees runs on macOS only, where the WebRTC helper runs"
+    model, unreadable = home_voice_model(home)
+    if unreadable:
+        return (f"{unreadable}: seed it with "
+                f"--voice --voice-engine openai_live --voice-model {VOICE_SEES_MODEL}")
+    if model != VOICE_SEES_MODEL:
+        return (f"the eval home's voice model is {model!r}, not {VOICE_SEES_MODEL}: seed it with "
+                f"--voice --voice-engine openai_live --voice-model {VOICE_SEES_MODEL}")
+    if not (os.path.isfile(helper) and os.access(helper, os.X_OK)):
+        return (f"this checkout carries no fermix-webrtc helper at {helper}; no release ships "
+                "it, so a local build is placed there by hand")
+    return None
+
+
+def voice_blind_problem(home: str, helper: str = VOICE_HELPER,
+                        platform: str = sys.platform) -> str | None:
+    """Why a call on `home` would not have a voice that cannot see, or None:
+    the home is not a voice home, or its voice sees, and answers about the
+    picture itself the cases a blind voice hands off."""
+    _model, unreadable = home_voice_model(home)
+    if unreadable:
+        return f"{unreadable}: seed it with --voice"
+    if voice_sees_problem(home, helper, platform) is None:
+        return ("the eval home's voice sees what the call shows (GPT-Live 1.2 with the "
+                "WebRTC helper), so it answers about the picture without handing it off")
+    return None
+
+
 # The mail plugins `email_draft` can name a mailbox from (EmailDraft's @mail_plugins).
 MAIL_PLUGINS = ("gmail", "agentmail")
 
@@ -409,6 +459,16 @@ def requirement_problem(need: str, home: str, reset_home: bool = False,
         marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "computers.json")
         return None if os.path.isfile(marker) else (
             "the eval home was not seeded with --computers (seed_capability_home.py)")
+    if need == "coding_projects":
+        marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "coding-projects.json")
+        try:
+            with open(marker, encoding="utf-8") as fh:
+                if json.load(fh) == {"ready": True}:
+                    return None
+        except (OSError, ValueError) as exc:
+            return f"reseed with --coding-projects (its projects are not there: {exc})"
+        return ("reseed with --coding-projects and run seed_coding_projects.exs before the "
+                "daemon starts")
     if need == "coding_signed_out":
         # seed_capability_home.CLAUDE_STUB: the stub `claude` capability-daemon.sh
         # puts first on the daemon's PATH.
@@ -440,6 +500,10 @@ def requirement_problem(need: str, home: str, reset_home: bool = False,
         return gmail_ready_problem(registered)
     if need == NO_MAIL_PLUGIN:
         return no_mail_plugin_problem(registered)
+    if need == VOICE_SEES:
+        return voice_sees_problem(home)
+    if need == VOICE_BLIND:
+        return voice_blind_problem(home)
     raise ValueError(f"unknown requirement {need!r}")
 
 
@@ -795,14 +859,14 @@ def eval_home_error(fermix_home: str, require_isolated: bool = False) -> str | N
 
 def eval_project_error(project: str, require_isolated: bool = False) -> str | None:
     if not isinstance(project, str) or not project.strip():
-        return "Opik project must be a non-empty name"
+        return "trace project must be a non-empty name"
     name = project.strip().lower()
     if name == "fermix-dev":
         if require_isolated:
-            return "isolated behavioral runs require an eval/e2e Opik project, not fermix-dev"
+            return "isolated behavioral runs require an eval/e2e trace project, not fermix-dev"
         return None
     if "eval" not in name and "e2e" not in name:
-        return f"refusing production or unknown Opik project: {project!r}"
+        return f"refusing production or unknown trace project: {project!r}"
     return None
 
 
@@ -1030,7 +1094,7 @@ def check(cfg, require_isolated: bool = False, require_strict: bool = False) -> 
         revision_error = workspace_revision_error(workspace, cfg.skill_dir)
     local_problems = [
         eval_home_error(cfg.daemon.fermix_home, require_isolated),
-        eval_project_error(cfg.opik.project, require_isolated),
+        eval_project_error(cfg.traces.project, require_isolated),
         sandbox_error,
         revision_error,
     ]
@@ -1041,28 +1105,28 @@ def check(cfg, require_isolated: bool = False, require_strict: bool = False) -> 
         return 3
     environment = "isolated eval" if require_isolated else "development"
     print(f"  [static] configured {environment} home: {cfg.daemon.fermix_home}")
-    print(f"  [static] configured Opik project: {cfg.opik.project}")
+    store = open_store(cfg.traces)
+    print(f"  [static] configured {store.label} project: {cfg.traces.project}")
     if require_isolated:
         suffix = " in strict mode" if require_strict else ""
         print(f"  [static] config declares eval-scoped sandbox roots{suffix}; "
               "running daemon state is unverified")
     ok = True
-    client = OpikClient(cfg.opik.base_url, cfg.opik.project,
-                        api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
     try:
-        client.ping()
-        print(f"  [ok] Opik reachable at {cfg.opik.base_url}")
-    except OpikError as exc:
-        print(f"  [FAIL] Opik unreachable: {exc}")
+        store.ping()
+        print(f"  [ok] {store.label} reachable at {cfg.traces.base_url}")
+    except TraceStoreError as exc:
+        print(f"  [FAIL] {store.label} unreachable: {exc}")
         ok = False
     try:
-        if client.project_exists():
-            print(f"  [ok] Opik project '{cfg.opik.project}' exists")
+        if store.project_exists():
+            print(f"  [ok] {store.label} project '{cfg.traces.project}' exists")
         else:
-            print(f"  [warn] Opik project '{cfg.opik.project}' not found yet "
-                  "(it appears after the first exported trace)")
-    except OpikError as exc:
-        print(f"  [FAIL] Opik project query failed: {exc}")
+            print(f"  [warn] {store.label} project '{cfg.traces.project}' not found yet "
+                  f"(it appears after the first trace the daemon exports, which it does "
+                  f"only with {store.daemon_switch}=1)")
+    except TraceStoreError as exc:
+        print(f"  [FAIL] {store.label} project query failed: {exc}")
         ok = False
     reachable, detail = driver.daemon_reachable(cfg)
     if reachable:
@@ -1070,8 +1134,9 @@ def check(cfg, require_isolated: bool = False, require_strict: bool = False) -> 
     else:
         print(f"  [FAIL] benchmark daemon not reachable "
               f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}")
-        print("         start the dev daemon with FERMIX_OPIK_ENABLED=1 before running; "
-              "isolated profiles also override FERMIX_EVAL_HOME and OPIK_PROJECT.")
+        print(f"         start the dev daemon with {store.daemon_switch}=1 before running; "
+              f"isolated profiles also override FERMIX_EVAL_HOME and "
+              f"{BACKENDS[cfg.traces.backend].harness_project}.")
         ok = False
     import glob as _glob
     n_yaml = len(_glob.glob(os.path.join(SKILL_DIR, "suites", "*.yaml")))
@@ -1082,7 +1147,7 @@ def check(cfg, require_isolated: bool = False, require_strict: bool = False) -> 
 def purge(cfg, run_id: str, confirmed: bool) -> int:
     """Preview or delete traces carrying one exact eval run id."""
     target_problem = eval_home_error(
-        cfg.daemon.fermix_home, False) or eval_project_error(cfg.opik.project, False)
+        cfg.daemon.fermix_home, False) or eval_project_error(cfg.traces.project, False)
     if target_problem:
         print(f"purge refused: {target_problem}", file=sys.stderr)
         return 2
@@ -1090,27 +1155,27 @@ def purge(cfg, run_id: str, confirmed: bool) -> int:
         print("--purge-run must be an eval run id like 20260715T151102Z01234567",
               file=sys.stderr)
         return 2
-    client = OpikClient(cfg.opik.base_url, cfg.opik.project,
-                        api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
+    store = open_store(cfg.traces)
+    where = f"{store.label} project '{cfg.traces.project}'"
     try:
-        ids = client.eval_trace_ids_for_run(run_id)
-    except OpikError as exc:
-        print(f"Opik unreachable: {exc}", file=sys.stderr)
+        ids = store.eval_trace_ids_for_run(run_id)
+    except TraceStoreError as exc:
+        print(f"{store.label} unreachable: {exc}", file=sys.stderr)
         return 3
     if not ids:
-        print(f"no eval traces for run {run_id!r} in project '{cfg.opik.project}'.")
+        print(f"no eval traces for run {run_id!r} in {where}.")
         return 0
     if not confirmed:
-        print(f"preview: {len(ids)} trace(s) belong to run {run_id} in project "
-              f"'{cfg.opik.project}'. Rerun with --confirm-purge to delete them.")
+        print(f"preview: {len(ids)} trace(s) belong to run {run_id} in {where}. "
+              "Rerun with --confirm-purge to delete them.")
         return 0
     try:
-        client.delete_traces(ids)
-    except OpikError as exc:
+        store.delete_traces(ids)
+    except TraceStoreError as exc:
         print(f"purge failed and may be partial; re-preview run {run_id} before retrying: {exc}",
               file=sys.stderr)
         return 3
-    print(f"purged {len(ids)} trace(s) for run {run_id} from project '{cfg.opik.project}'.")
+    print(f"purged {len(ids)} trace(s) for run {run_id} from {where}.")
     return 0
 
 
@@ -1176,10 +1241,10 @@ def operator_outcome(gate_ok: bool, evidence_incomplete: bool, rubric: dict | No
     return "pass"
 
 
-def _record_opik_error(rec: dict, exc: OpikError) -> None:
+def _record_trace_error(rec: dict, exc: TraceStoreError) -> None:
     rec.update({
         "status": "error",
-        "drive_error": f"Opik evidence unavailable after preflight: {exc}",
+        "drive_error": f"{exc.store} evidence unavailable after preflight: {exc}",
         "note": "turn cannot be graded without trace evidence",
         "correlation": "error",
     })
@@ -1199,10 +1264,9 @@ def run_operator_case(cfg, client, suite, scn, case, run_id, trial, judge_on,
     query = _render_query(case.turns[0].query, run_id, trial,
                           fixture.url if fixture else None)
     message = f"{query} (eval:{marker})"
-    # Human response time makes a CLI-equivalent wall clock unavailable. Keep
-    # cost/trace gates, but do not invent latency from Opik or the operator wait.
-    eff = {"max_cost_usd": cfg.budgets.max_cost_usd}
-    eff.update(_render_expect(case.expect, run_id, trial))
+    # Human response time makes a CLI-equivalent wall clock unavailable. Keep the
+    # trace gates, but do not invent latency from the trace store or the operator wait.
+    eff = _render_expect(case.expect, run_id, trial)
     wait_s = (case.timeout_ms or 300_000) / 1000.0
 
     rec = {"index": 0, "query": message, "session": marker, "status": "error",
@@ -1232,9 +1296,9 @@ def run_operator_case(cfg, client, suite, scn, case, run_id, trial, judge_on,
     after = now_utc() - timedelta(seconds=10)
     try:
         found = client.poll_for_marker("telegram:", marker, after, set(),
-                                       wait_s, cfg.opik.poll_interval_s)
-    except OpikError as exc:
-        _record_opik_error(rec, exc)
+                                       wait_s, cfg.traces.poll_interval_s)
+    except TraceStoreError as exc:
+        _record_trace_error(rec, exc)
         return {"id": case.id, "trial": trial, "outcome": "incomplete", "passed": False,
                 "incomplete": True, "gate_passed": False,
                 "turns": [rec], "rubric": None}
@@ -1247,8 +1311,8 @@ def run_operator_case(cfg, client, suite, scn, case, run_id, trial, judge_on,
 
     try:
         trace, spans = client.await_complete(found)
-    except OpikError as exc:
-        _record_opik_error(rec, exc)
+    except TraceStoreError as exc:
+        _record_trace_error(rec, exc)
         return {"id": case.id, "trial": trial, "outcome": "incomplete", "passed": False,
                 "incomplete": True, "gate_passed": False,
                 "turns": [rec], "rubric": None}
@@ -1273,14 +1337,14 @@ def run_operator_case(cfg, client, suite, scn, case, run_id, trial, judge_on,
         "subagent_spawns": view.subagent_spawns,
         "trace_id": trace["id"],
         "started_at": trace.get("start_time"),
-        "trace_url": f"{cfg.opik.ui_base}/api/v1/private/traces/{trace['id']}",
+        "trace_url": client.trace_url(trace["id"]),
         "main_models": view.main_models,
         "main_providers": view.main_providers,
         "main_efforts": view.main_efforts,
     })
     gate_ok = all(g.passed for g in gates)
     incomplete = _view_incomplete(view)
-    if _provider_limit_reply(view.reply):
+    if driver.is_usage_limit_reply(view.reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     transcript = [
@@ -1307,7 +1371,7 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     The runner is the socket's client (evallib/companion.py): it sends the
     marked message with the case's choreography around it and records what the
     wire said, which becomes the `wire.*` gates. A turn that completed is also
-    found in Opik on the `companion:main` thread by the marker and graded like
+    found in the trace store on the `companion:main` thread by the marker and graded like
     an `ask` turn, against the elapsed time until the turn ended on the wire. A
     cancelled message is graded on the wire alone: it completed nothing, and
     one cancelled while it waited never ran. An `offline_wait_s` case grades
@@ -1348,20 +1412,19 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         return {"id": case.id, "trial": trial, "outcome": outcome, "passed": gate_ok,
                 "incomplete": False, "gate_passed": gate_ok, "turns": [rec], "rubric": None}
 
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     expect = dict(budget, **eff)
     after = evidence.sent_at - timedelta(seconds=10)
-    poll_s = max(cfg.opik.poll_timeout_s, timeout_s + 60)
+    poll_s = max(cfg.traces.poll_timeout_s, timeout_s + 60)
     try:
         found = client.poll_for_marker("companion:", marker, after, set(), poll_s,
-                                       cfg.opik.poll_interval_s)
+                                       cfg.traces.poll_interval_s)
         if found is None:
             return incomplete(f"no companion trace containing '{marker}' appeared within "
                               f"{int(poll_s)}s", "missing")
         trace, spans = client.await_complete(found)
-    except OpikError as exc:
-        _record_opik_error(rec, exc)
+    except TraceStoreError as exc:
+        _record_trace_error(rec, exc)
         return incomplete()
     wait_s = case.companion.get("offline_wait_s")
     if wait_s is not None:
@@ -1377,11 +1440,11 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     gates = grade.grade(trace, spans, expect, elapsed_ms=evidence.elapsed_ms,
                         reply=sent) + wire_gates
     view = grade.TurnView.build(trace, spans, elapsed_ms=evidence.elapsed_ms)
-    _record_graded_turn(rec, cfg, trace, gates, view, None)
+    _record_graded_turn(rec, client, trace, gates, view, None)
     reply = view.reply or evidence.target.reply()
     if drawn:
         reply = rec["reply"] = sent
-    if _provider_limit_reply((sent or view.reply) if drawn else reply):
+    if driver.is_usage_limit_reply((sent or view.reply) if drawn else reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     evidence_incomplete = _view_incomplete(view)
@@ -1407,7 +1470,7 @@ def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixtu
     it connects to the daemon's phone listener, says `hello` naming the case's
     `phone.draws`, sends `/new`, then each turn's marked message in one conversation,
     each once the one before ended on the wire, and keeps every event it was sent.
-    Each turn's trace is found in Opik on the `mobile:main` thread by its marker and
+    Each turn's trace is found in the trace store on the `mobile:main` thread by its marker and
     graded like an `ask` turn, against the time until it ended on the wire, with two
     differences: the reply the gates and the judge read is the text the phone was sent
     in the turn's `text_done`, and the judge reads under it the blocks the phone was
@@ -1417,7 +1480,7 @@ def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixtu
     server reads the page this attempt was bound (`fixture`).
     """
     timeout_s = (case.timeout_ms or cfg.daemon.default_timeout_ms) / 1000.0
-    poll_s = max(cfg.opik.poll_timeout_s, timeout_s + 60)
+    poll_s = max(cfg.traces.poll_timeout_s, timeout_s + 60)
     markers = [eval_marker(run_id) for _turn in case.turns]
     fixture_url = fixture.url if fixture else None
     queries = [_render_query(turn.query, run_id, trial, fixture_url) for turn in case.turns]
@@ -1459,7 +1522,7 @@ def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixtu
 def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
                 expect: dict, poll_s: float) -> tuple[dict, object]:
     """One phone turn's record, graded from its trace and the wire: (record, its
-    view), or (record, None) when the wire or Opik left it ungradable."""
+    view), or (record, None) when the wire or the trace store left it ungradable."""
     wire = evidence.turns[index]
     rec = _bare_record(index, message, marker, None)
     rec.update({"duration_ms": wire.elapsed_ms, "reply": wire.reply(), "phone": wire.summary()})
@@ -1467,30 +1530,29 @@ def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
         why = wire.refusal() or evidence.error or "the attempt ended before this turn was sent"
         rec["drive_error"] = f"phone wire: {why}"
         return rec, None
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     expect = dict(budget, **expect)
     blocks = {key: expect.pop(key) for key in phone_drive.WIRE_KEYS if key in expect}
     try:
         found = client.poll_for_marker(phone_drive.TRACE_THREAD_PREFIX, marker,
                                        wire.sent_at - timedelta(seconds=10), set(), poll_s,
-                                       cfg.opik.poll_interval_s)
+                                       cfg.traces.poll_interval_s)
         if found is None:
             rec.update({"correlation": "missing",
                         "drive_error": f"no {phone_drive.TRACE_THREAD_PREFIX} trace containing "
                                        f"'{marker}' appeared within {int(poll_s)}s"})
             return rec, None
         trace, spans = client.await_complete(found)
-    except OpikError as exc:
-        _record_opik_error(rec, exc)
+    except TraceStoreError as exc:
+        _record_trace_error(rec, exc)
         return rec, None
     view = grade.TurnView.build(trace, spans, elapsed_ms=wire.elapsed_ms)
     gates = grade.grade(trace, spans, expect, elapsed_ms=wire.elapsed_ms,
                         reply=wire.reply()) + phone_drive.block_gates(wire, blocks,
                                                                       view.tool_spans)
-    _record_graded_turn(rec, cfg, trace, gates, view, None)
+    _record_graded_turn(rec, client, trace, gates, view, None)
     rec.update({"reply": wire.reply(), "phone": wire.summary()})
-    if _provider_limit_reply(wire.reply() or view.reply):
+    if driver.is_usage_limit_reply(wire.reply() or view.reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     return rec, view
@@ -1502,7 +1564,7 @@ def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     The runner is the call's client (evallib/voice.py): it streams the case's
     clips as microphone audio at real-time pace, plays the voice's audio on a
     simulated speaker that acknowledges it, and ends the call once it settled.
-    What the socket said becomes the `wire.*` gates. The call's Opik trace, its
+    What the socket said becomes the `wire.*` gates. The call's trace, its
     root named for the call id and every backend task turn nested in it, is
     graded by the ordinary gates; a call carries no reply text of its own, so
     the reply those gates and the judge read is what the voice said aloud, its
@@ -1544,11 +1606,11 @@ def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         rec.update({"status": "ok", "note": note, "gates": _gate_records(wire_gates)})
         return finish("fail")
 
-    poll_s = max(cfg.opik.poll_timeout_s, 60)
+    poll_s = max(cfg.traces.poll_timeout_s, 60)
     try:
         found = voice.poll_call_trace(client, evidence.call_id(), evidence.provider_session_id(),
                                       voice.trace_window_start(evidence), poll_s,
-                                      cfg.opik.poll_interval_s)
+                                      cfg.traces.poll_interval_s)
         if found is None:
             if wire_failed:
                 return wire_only(f"no trace named {evidence.call_id()!r}; graded on the wire")
@@ -1557,14 +1619,13 @@ def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
                         f"{int(poll_s)}s"})
             return finish("incomplete")
         trace, spans = client.await_complete(found)
-    except OpikError as exc:
+    except TraceStoreError as exc:
         if wire_failed:
-            return wire_only(f"Opik unavailable ({exc}); graded on the wire")
-        _record_opik_error(rec, exc)
+            return wire_only(f"{exc.store} unavailable ({exc}); graded on the wire")
+        _record_trace_error(rec, exc)
         return finish("incomplete")
     trace = dict(trace, output={"text": evidence.spoken()})
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     # A call that handed Fermix no task has no token usage: its own voice
     # accounting is what shows its trace whole.
     require_tokens = not voice.accounted_without_tasks(trace)
@@ -1572,7 +1633,7 @@ def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
                         require_tokens=require_tokens) + wire_gates
     view = grade.TurnView.build(trace, spans, elapsed_ms=evidence.elapsed_ms,
                                 require_tokens=require_tokens)
-    _record_graded_turn(rec, cfg, trace, gates, view, None)
+    _record_graded_turn(rec, client, trace, gates, view, None)
     evidence_incomplete = _view_incomplete(view)
     said = spoken_request.split("\n")           # one clip's fixture text per line
     facts = ("The owner's audio said, in order: "
@@ -1701,7 +1762,7 @@ def _tool_evidence(view, turn_index: int) -> dict:
             "omitted_tool_spans": len(view.tool_spans) - len(tools)}
 
 
-def _record_graded_turn(rec, cfg, trace, gates, view, note) -> None:
+def _record_graded_turn(rec, store, trace, gates, view, note) -> None:
     rec.update({
         "status": "ok", "note": note, "correlation": "ok",
         "gates": [{"key": gate.key, "passed": gate.passed, "detail": gate.detail,
@@ -1711,7 +1772,7 @@ def _record_graded_turn(rec, cfg, trace, gates, view, note) -> None:
         "duration_ms": view.duration_ms, "tokens": view.tokens,
         "iterations": view.iterations, "subagent_spawns": view.subagent_spawns,
         "trace_id": trace["id"], "started_at": trace.get("start_time"),
-        "trace_url": f"{cfg.opik.ui_base}/api/v1/private/traces/{trace['id']}",
+        "trace_url": store.trace_url(trace["id"]),
         "main_models": view.main_models, "main_providers": view.main_providers,
         "main_efforts": view.main_efforts,
     })
@@ -1847,13 +1908,13 @@ def _report_turn(cfg, client, session, index, began, seen, poll_s, expect, fixtu
                  asked) -> tuple[dict, object, str]:
     """Find and grade the call's own report: the turn Fermix starts in this
     conversation once the call has ended and its result was read, which no
-    runner query started (`OpikClient.find_unprompted_turn_trace`). Graded like
+    runner query started (`TraceStore.find_unprompted_turn_trace`). Graded like
     any turn but for latency, which nothing here measures. (record, view or
     None, the report text it was given)."""
     rec = _bare_record(index, REPORT_TURN_QUERY, session, None)
     try:
         found = client.poll_for_unprompted_turn(session, began, seen, asked, poll_s,
-                                                cfg.opik.poll_interval_s)
+                                                cfg.traces.poll_interval_s)
         if found is None:
             rec["correlation"] = "missing"
             rec["drive_error"] = (f"no report turn for the call appeared on this conversation "
@@ -1861,27 +1922,26 @@ def _report_turn(cfg, client, session, index, began, seen, poll_s, expect, fixtu
             return rec, None, ""
         seen.add(found["id"])
         trace, spans = client.await_complete(found)
-    except OpikError as exc:
-        _record_opik_error(rec, exc)
+    except TraceStoreError as exc:
+        _record_trace_error(rec, exc)
         return rec, None, ""
     gates = grade.grade(trace, spans, expect, elapsed_ms=None, require_duration=False,
                         fixture_state=_fixture_state(fixture))
     view = grade.TurnView.build(trace, spans, elapsed_ms=None, require_duration=False)
-    _record_graded_turn(rec, cfg, trace, gates, view,
+    _record_graded_turn(rec, client, trace, gates, view,
                         "the call's own report, started by Fermix: no latency gate")
-    if _provider_limit_reply(view.reply):
+    if driver.is_usage_limit_reply(view.reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     return rec, view, text_of(trace.get("input"))
 
 
 def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=None):
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     fixture_url = fixture.url if fixture else None
     session = sess("e2e", run_id, suite.name, scn.id, case.id, str(trial))
     timeout_ms = case.timeout_ms or cfg.daemon.default_timeout_ms
-    poll_s = max(cfg.opik.poll_timeout_s, timeout_ms / 1000.0 + 60)
+    poll_s = max(cfg.traces.poll_timeout_s, timeout_ms / 1000.0 + 60)
     seen: set[str] = set()
     records, transcript, evidence = [], [], []
     gate_ok, incomplete = True, False
@@ -1901,8 +1961,7 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
                 incomplete = True
                 break
         if turn.awaits is not None:
-            expect = {"max_cost_usd": cfg.budgets.max_cost_usd}
-            expect.update(_render_expect(turn.expect, run_id, trial))
+            expect = _render_expect(turn.expect, run_id, trial)
             rec, view, notice = _report_turn(cfg, client, session, index, began, seen,
                                              poll_s, expect, fixture, asked)
             records.append(rec)
@@ -1930,7 +1989,7 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
         rec = _turn_record(index, query, session, result)
         ungraded = (rec, expect, workspace_before)
         began = began or result.sent_at - timedelta(seconds=10)
-        if _provider_limit_reply(result.response):
+        if driver.is_usage_limit_reply(result.response):
             rec["status"] = "provider_limited"
             rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
             records.append(rec)
@@ -1944,9 +2003,9 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
         settle_started = time.monotonic()
         try:
             found = client.poll_for_turn(session, query, after, seen,
-                                         poll_s, cfg.opik.poll_interval_s)
-        except OpikError as exc:
-            _record_opik_error(rec, exc)
+                                         poll_s, cfg.traces.poll_interval_s)
+        except TraceStoreError as exc:
+            _record_trace_error(rec, exc)
             records.append(rec)
             incomplete = True
             break
@@ -1958,8 +2017,8 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
         seen.add(found["id"])
         try:
             trace, spans = client.await_complete(found)
-        except OpikError as exc:
-            _record_opik_error(rec, exc)
+        except TraceStoreError as exc:
+            _record_trace_error(rec, exc)
             records.append(rec)
             incomplete = True
             break
@@ -1984,8 +2043,8 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
             note = "; ".join(filter(None, [note, (
                 f"workspace path(s) {leftovers} were there before the turn, so this home "
                 "cannot measure the case: clear them from the eval workspace and rerun")]))
-        _record_graded_turn(rec, cfg, trace, gates, view, note)
-        if _provider_limit_reply(reply):
+        _record_graded_turn(rec, client, trace, gates, view, note)
+        if driver.is_usage_limit_reply(reply):
             rec["status"] = "provider_limited"
             rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
         records.append(rec)
@@ -2216,7 +2275,10 @@ def aggregate(cfg, run_id, started, finished, suite_results,
         "selection": {"planned_cases": planned_cases, "skipped_required": skipped_required,
                       "not_evaluated": [{"suite": suite, "case": case, "reason": reason}
                                         for suite, case, reason in not_evaluated]},
-        "config": {"daemon_home": cfg.daemon.fermix_home, "opik_project": cfg.opik.project,
+        # `opik_project` is the project the run read, in whichever store: records written
+        # before Arize Phoenix all read Opik, and `trace_backend` names the store since.
+        "config": {"daemon_home": cfg.daemon.fermix_home, "opik_project": cfg.traces.project,
+                   "trace_backend": cfg.traces.backend,
                    "judge_backend": cfg.judge.backend, "judge_enabled": tot.get("_judge_on", False)},
         "accounting": {"cost_scope": "candidate traces only; judge cost is not available",
                        "judge_usage_scope": "API-reported token usage only"},
@@ -2279,7 +2341,7 @@ def suite_totals(scenario_results) -> dict:
 # --- main -------------------------------------------------------------------
 
 def _build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Fermix E2E eval (Opik trace-based)")
+    ap = argparse.ArgumentParser(description="Fermix E2E eval (trace-based)")
     ap.add_argument("--suite", action="append", help="suite name (repeatable)")
     ap.add_argument("--scenario", action="append", help="scenario id (repeatable)")
     ap.add_argument("--case", action="append", help="case id (repeatable)")
@@ -2534,10 +2596,10 @@ def _suite_result(entry: dict) -> dict:
             "totals": suite_totals(scenarios)}
 
 
-def _opik_incomplete_result(suite, scenario, case, run_id: str, trial: int,
-                            exc: OpikError, fixture=None) -> dict:
+def _trace_incomplete_result(suite, scenario, case, run_id: str, trial: int,
+                             exc: TraceStoreError, fixture=None) -> dict:
     return _ungraded_result(suite, scenario, case, run_id, trial,
-                            f"Opik evidence unavailable after preflight: {exc}",
+                            f"{exc.store} evidence unavailable after preflight: {exc}",
                             "turn cannot be graded without trace evidence", fixture)
 
 
@@ -2578,8 +2640,8 @@ def _drive_case(cfg, client, suite, scenario, case, run_id: str, trial: int,
                                   fixture)
         return run_case(cfg, client, suite, scenario, case, run_id, trial, judge_on,
                         fixture)
-    except OpikError as exc:
-        return _opik_incomplete_result(
+    except TraceStoreError as exc:
+        return _trace_incomplete_result(
             suite, scenario, case, run_id, trial, exc, fixture)
 
 
@@ -2979,8 +3041,7 @@ def _run_selected(cfg, args, chosen, profiles, judge_on: bool,
           f"{len(platform_skips or [])} platform skip(s), ~{nt + njudge} real turns "
           f"({nt} eval + {njudge} judge). These are real model calls and may be billed. "
           "Driving now...\n")
-    client = OpikClient(cfg.opik.base_url, cfg.opik.project,
-                        api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
+    client = open_store(cfg.traces)
     run_id = new_run_id()
     started = now_utc()
     try:

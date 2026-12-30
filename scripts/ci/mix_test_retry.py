@@ -31,11 +31,13 @@ import argparse
 import json
 import os
 import re
+import select
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import IO, Callable, Iterator
 
 MAX_FLAKY_DEFAULT = 5
 ANNOTATION_TITLE = "Flaky test"
@@ -226,22 +228,55 @@ def summary_markdown(failures: list[Failure], seed: str) -> str:
 Runner = Callable[[list[str], Path], int]
 
 
-def run_teed(command: list[str], log: Path, on_line: Callable[[str], None] | None = None) -> int:
+class LimitReached(Exception):
+    """A command was still running at its time limit, and was killed."""
+
+
+def output_lines(out: IO[bytes], limit_s: float | None, clock: Callable[[], float]) -> Iterator[str]:
+    """The lines of `out` as they arrive, or `LimitReached` once `limit_s` is over.
+
+    It waits for output, never for the end of it past the limit: a process the
+    command left behind can hold the pipe open long after the command is dead.
+    An unfinished line is yielded before the limit's error: ExUnit prints a dot
+    per test on one line, so it is what shows how far a cut run came.
+    """
+    deadline = None if limit_s is None else clock() + limit_s
+    held = b""
+    while True:
+        left = None if deadline is None else deadline - clock()
+        if left is not None and (left <= 0 or not select.select([out], [], [], left)[0]):
+            if held:
+                yield held.decode("utf-8", "replace") + "\n"
+            raise LimitReached(f"still running after {limit_s:.0f} s")
+        chunk = os.read(out.fileno(), 65536)
+        *lines, held = (held + chunk).split(b"\n")
+        yield from (line.decode("utf-8", "replace") + "\n" for line in lines)
+        if not chunk:
+            break
+    if held:
+        yield held.decode("utf-8", "replace")
+
+
+def run_teed(
+    command: list[str],
+    log: Path,
+    on_line: Callable[[str], None] | None = None,
+    limit_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
     """Run `command` with MIX_ENV=test, streaming its output to stdout and `log`.
 
     Each line is flushed to both as it arrives: under Actions both are block
     buffered, and a step killed by its timeout would lose every line still held.
-    `on_line` sees each line once it is in the log; if it raises, the command
-    is killed before the error propagates.
+    `on_line` sees each line once it is in the log. If it raises, or the command
+    runs for `limit_s`, the command is killed before the error propagates.
     """
     env = {**os.environ, "MIX_ENV": "test"}
     with log.open("w", encoding="utf-8", buffering=1) as sink:
-        proc = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True, errors="replace"
-        )
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         assert proc.stdout is not None
         try:
-            for line in proc.stdout:
+            for line in output_lines(proc.stdout, limit_s, clock):
                 sys.stdout.write(line)
                 sys.stdout.flush()
                 sink.write(line)
@@ -251,6 +286,8 @@ def run_teed(command: list[str], log: Path, on_line: Callable[[str], None] | Non
             proc.kill()
             proc.wait()
             raise
+        finally:
+            proc.stdout.close()
         return proc.wait()
 
 

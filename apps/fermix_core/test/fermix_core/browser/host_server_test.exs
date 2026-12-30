@@ -12,6 +12,7 @@ defmodule FermixCore.Browser.HostServerTest do
   alias FermixCore.Browser.TurnMarker
   alias FermixCore.BrowserHost.Link
   alias FermixTestSupport.FakeBrowserHostConnection
+  alias FermixTestSupport.WatchedProcess
 
   # A backend whose runtime always comes up and whose every operation answers,
   # so what the server refuses on its own is visible: it never reaches here.
@@ -380,7 +381,7 @@ defmodule FermixCore.Browser.HostServerTest do
       })
 
     pid = start_server(host_availability: host)
-    ref = Process.monitor(pid)
+    ref = WatchedProcess.monitor!(pid)
 
     assert {:ok, _} = req(pid, "open", %{"url" => "about:blank", "observe" => false})
 
@@ -579,7 +580,7 @@ defmodule FermixCore.Browser.HostServerTest do
   test "a turn cancelled after a handover ends its task at once" do
     {host, connection} = handover_host()
     pid = start_server(host_availability: host)
-    ref = Process.monitor(pid)
+    ref = WatchedProcess.monitor!(pid)
     turn = start_turn()
 
     open_and_hand_over(turn, pid)
@@ -626,7 +627,7 @@ defmodule FermixCore.Browser.HostServerTest do
   test "a pane that goes away while a handed-over task waits reaps it" do
     {host, connection} = handover_host()
     pid = start_server(host_availability: host)
-    ref = Process.monitor(pid)
+    ref = WatchedProcess.monitor!(pid)
     turn = start_turn()
 
     open_and_hand_over(turn, pid)

@@ -9,11 +9,15 @@
     "apps/fermix_core/test/fermix/cli/service_command_test.exs" => 6,
     "apps/fermix_core/test/fermix/cli/setup_test.exs" => 6
   },
+  clock_limit: %{},
   empty_monitors_assert: %{
     "apps/fermix_core/test/fermix_core/capabilities/mcp/remote/proxy_test.exs" => 1
   },
   hand_registered_test: %{},
   hand_started_named_agent: %{},
+  settings_left_changed: %{
+    "apps/fermix_channels/test/fermix_channels/home/candidate_tree_test.exs" => 1
+  },
   short_assert_receive: %{
     "apps/fermix_channels/test/fermix_channels/channels/voice_test.exs" => 8,
     "apps/fermix_channels/test/fermix_channels/companion/turns_test.exs" => 1,
@@ -28,7 +32,7 @@
     "apps/fermix_core/test/fermix_core/computer_use/check_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/computer_use/operator_stop_test.exs" => 3,
     "apps/fermix_core/test/fermix_core/computer_use/session_manager_test.exs" => 1,
-    "apps/fermix_core/test/fermix_core/realtime/live_session_server_test.exs" => 6,
+    "apps/fermix_core/test/fermix_core/realtime/live_session_server_test.exs" => 2,
     "apps/fermix_core/test/fermix_core/temporal/telemetry_test.exs" => 1
   },
   short_wait_helper_default: %{
@@ -50,7 +54,6 @@
     "apps/fermix_core/test/fermix_core/capabilities/mcp/remote/budget_test.exs" => 2,
     "apps/fermix_core/test/fermix_core/capabilities/mcp/runtime_status_test.exs" => 3,
     "apps/fermix_core/test/fermix_core/capabilities/skill_test.exs" => 1,
-    "apps/fermix_core/test/fermix_core/computer_use/port_driver_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/meetings/session_test.exs" => 3
   },
   unpinned_telemetry_attach: %{

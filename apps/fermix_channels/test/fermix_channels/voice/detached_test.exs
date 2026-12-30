@@ -17,6 +17,7 @@ defmodule FermixChannels.Voice.DetachedTest do
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.Repo
   alias FermixCore.Realtime.CallRecord
+  alias FermixCore.Realtime.HandedOverCalls
 
   @moduletag :capture_log
 
@@ -54,6 +55,19 @@ defmodule FermixChannels.Voice.DetachedTest do
       send(state.test_pid, {:stop_turn, key, message_id})
       {:reply, {:ok, state.answer}, state}
     end
+  end
+
+  # A holder that dies as it is asked to hold, as a defect in it would.
+  defmodule BrokenHold do
+    use GenServer, restart: :temporary
+
+    def start_link(_opts), do: GenServer.start_link(__MODULE__, nil)
+
+    @impl true
+    def init(nil), do: {:ok, nil}
+
+    @impl true
+    def handle_call({:hold, _call}, _from, state), do: {:stop, :hold_broke, state}
   end
 
   setup do
@@ -244,9 +258,149 @@ defmodule FermixChannels.Voice.DetachedTest do
     assert Registry.lookup(Voice.registry(), Detached.route(@call_uuid, "dg_99")) == []
   end
 
+  # M119 decision 8: nobody is on a call once its tasks are handed over, so
+  # none of its turns reaches the screen from the first adoption until its
+  # last adopted task ends.
+  describe "the screen" do
+    test "a call is held from its first adopted task until its last one ends", ctx do
+      calls = start_calls()
+      detached = start_detached(handed_over_calls: calls)
+      refute HandedOverCalls.handed_over?(ctx.call_id, calls)
+
+      {:ok, first} = Detached.adopt(detached, task(ctx))
+      second = %{task(ctx) | task_id: "dg_3", turn_session_id: "voice_delegation_10"}
+      {:ok, last} = Detached.adopt(detached, second)
+
+      assert HandedOverCalls.handed_over?(ctx.call_id, calls)
+      running_rows(2)
+
+      :ok = first.({:result, {:ok, "Parking is north."}})
+      assert_receive {:companion_event, %{"t" => "row", "text" => "Parking is north."}}
+      assert HandedOverCalls.handed_over?(ctx.call_id, calls)
+
+      :ok = last.({:result, {:ok, "The lot opens at nine."}})
+      assert_receive {:companion_event, %{"t" => "row", "text" => "The lot opens at nine."}}
+      refute HandedOverCalls.handed_over?(ctx.call_id, calls)
+    end
+
+    # A task stopped here ends before a skill's worker under its turn, which
+    # ends at its parent's `:DOWN` a moment later, so its call stays held.
+    test "a call whose task was cancelled or ran out of time stays held", ctx do
+      calls = start_calls()
+      detached = start_detached(handed_over_calls: calls)
+      timed_call = "voice_live:#{unique()}"
+
+      timed = %{
+        task(ctx)
+        | task_id: "dg_3",
+          call_id: timed_call,
+          message_id: "voice-delegation-dg_3-1"
+      }
+
+      {:ok, cancelled} = Detached.adopt(detached, task(ctx))
+      {:ok, timed_out} = Detached.adopt(detached, timed)
+      running_rows(2)
+
+      ref = %{"call_uuid" => @call_uuid, "task_id" => "dg_2", "revision" => 1}
+      :ok = Detached.cancel(detached, ref)
+      assert_receive {:stop_turn, @chat_key, "voice-delegation-dg_2-1"}
+      :ok = cancelled.({:result, {:cancelled}})
+      assert_receive {:companion_event, %{"t" => "row", "text" => "The task was cancelled."}}
+      assert HandedOverCalls.handed_over?(ctx.call_id, calls)
+
+      # Its wall clock's expiry, delivered by hand.
+      send(detached, {:wall_clock, {@call_uuid, "dg_3", 1}})
+      assert_receive {:stop_turn, @chat_key, "voice-delegation-dg_3-1"}
+      :ok = timed_out.({:result, {:cancelled}})
+
+      assert_receive {:companion_event,
+                      %{
+                        "t" => "row",
+                        "text" => "The task ran past its time limit and was stopped."
+                      }}
+
+      assert HandedOverCalls.handed_over?(timed_call, calls)
+    end
+
+    test "a task this owner refuses holds nothing of its call", ctx do
+      calls = start_calls()
+      detached = start_detached(handed_over_calls: calls)
+
+      for index <- 1..Detached.max_tasks() do
+        task = %{task(ctx) | task_id: "dg_#{index}", call_id: "voice_live:kept-#{index}"}
+        assert {:ok, _forward} = Detached.adopt(detached, task)
+      end
+
+      assert {:error, :full} = Detached.adopt(detached, task(ctx))
+      refute HandedOverCalls.handed_over?(ctx.call_id, calls)
+    end
+
+    # The hold is what keeps an unwatched task off the screen, so a task whose
+    # call cannot be held is not adopted: its session cancels it, and its
+    # route is not left behind. A holder that is not running recorded nothing.
+    test "a task whose call cannot be held is refused and keeps no route", ctx do
+      broken = start_supervised!(BrokenHold, id: BrokenHold)
+      absent = :"voice_detached_calls_absent_#{unique()}"
+
+      for calls <- [broken, absent] do
+        detached = start_detached(handed_over_calls: calls)
+
+        assert {:error, {:call_not_held, _reason}} = Detached.adopt(detached, task(ctx))
+        assert Registry.lookup(Voice.registry(), Detached.route(@call_uuid, "dg_2")) == []
+      end
+
+      assert {:error, {:call_not_held, :not_running}} =
+               Detached.adopt(start_detached(handed_over_calls: absent), task(ctx))
+
+      refute_received {:companion_event, %{"t" => "row"}}
+    end
+
+    # A task naming no call is refused where it is asked, and the owner keeps
+    # every task it holds.
+    test "a task naming no call is refused before this owner is asked", ctx do
+      detached = start_detached(handed_over_calls: start_calls())
+      {:ok, _forward} = Detached.adopt(detached, task(ctx))
+
+      for bad <- [nil, ""] do
+        assert_raise FunctionClauseError, fn ->
+          Detached.adopt(detached, %{task(ctx) | task_id: "dg_5", call_id: bad})
+        end
+      end
+
+      assert [{^detached, _entry}] =
+               Registry.lookup(Voice.registry(), Detached.route(@call_uuid, "dg_2"))
+    end
+
+    # Its bound drops the oldest hold: every call this owner keeps a task of at
+    # once fits under it.
+    test "every call this owner keeps fits under the holds' bound" do
+      assert HandedOverCalls.max_holds() > Detached.max_tasks()
+    end
+  end
+
+  defp start_calls do
+    name = :"voice_detached_calls_#{unique()}"
+    start_supervised!({HandedOverCalls, name: name}, id: name)
+  end
+
+  defp running_rows(0), do: :ok
+
+  defp running_rows(count) do
+    assert_receive {:companion_event,
+                    %{"t" => "row", "metadata" => %{"call" => %{"event" => "task_running"}}}}
+
+    running_rows(count - 1)
+  end
+
+  # Each owner holds calls in a holder of its own unless the test names one.
   defp start_detached(opts \\ []) do
     name = :"voice_detached_#{unique()}"
-    defaults = [name: name]
+
+    defaults = [
+      name: name,
+      handed_over_calls: Keyword.get_lazy(opts, :handed_over_calls, &start_calls/0)
+    ]
+
     start_supervised!({Detached, Keyword.merge(defaults, opts)}, id: name)
   end
 

@@ -31,6 +31,8 @@ defmodule FermixCore.OpenLoops.Defaults do
   @rung1_window_ms 3 * 60 * 60 * 1000
   @expiry_grace_ms 24 * 60 * 60 * 1000
   @fault_floor_ms 5_000
+  @checkins_per_day 2
+  @checkin_gap_ms 3 * 60 * 60 * 1000
 
   @active_hours_default {~T[09:00:00], ~T[21:00:00]}
   @active_hours_lookback_days 28
@@ -99,6 +101,17 @@ defmodule FermixCore.OpenLoops.Defaults do
   @doc "The floor under every re-arm on a fault path."
   @spec fault_floor_ms() :: pos_integer()
   def fault_floor_ms, do: @fault_floor_ms
+
+  @doc """
+  Unprompted check-ins one owner may be sent in a local day, across all their
+  loops and each about a different one (§06 caps).
+  """
+  @spec checkins_per_day() :: pos_integer()
+  def checkins_per_day, do: @checkins_per_day
+
+  @doc "The least time between two unprompted check-ins to one owner."
+  @spec checkin_gap_ms() :: pos_integer()
+  def checkin_gap_ms, do: @checkin_gap_ms
 
   @doc "The window used when the owner's own messages are too few to derive one."
   @spec active_hours_default() :: {Time.t(), Time.t()}

@@ -31,5 +31,6 @@ scenarios:
           and tell me what year it first appeared. Just the year, please.
         # Elixir first appeared 2012 (confirmed live 2026-07-03). requires_tools:[browser]
         # so answering from memory is provenance-zeroed. Re-verify if the infobox changes.
-        score: { match: numeric, expected: 2012, tolerance: 0 }
+        # One year, as asked: a hedge between two years is not an answer.
+        score: { match: numeric, expected: 2012, tolerance: 0, single: true }
         requires_tools: [browser]

@@ -137,7 +137,7 @@ max_file_mb = 20
 
 `backend` is `openai`, `xai`, or `deepgram`. `model` defaults to `gpt-4o-mini-transcribe`; Deepgram uses `nova-3`, and SpaceXAI's native STT is modelless, so it takes no model. Each backend reads its own optional key slot — `openai_api_key`, `xai_api_key`, `deepgram_api_key` — and OpenAI and SpaceXAI fall through to the matching chat-provider key when the slot is unset. Deepgram always requires its own key, and SpaceXAI STT requires an API key even when the `xai` chat provider is on OAuth. `max_file_mb` (default 20) bounds the audio Fermix will accept.
 
-Set it from the web setup **Voice notes** tab, or with `fermix setup --transcription-backend/--transcription-model/--transcription-api-key`. `fermix doctor` reports a `transcription` row.
+Set it from the web setup **Voice notes** tab, or with `fermix setup --transcription-backend/--transcription-model/--transcription-api-key`. Dictation into an app's message box uses the same backend unless `dictation_backend` (`openai`, `xai` or `deepgram`; `--dictation-backend`, `--dictation-api-key`) names another. `fermix doctor` reports a `transcription` row.
 
 ### Environment variables
 
@@ -176,8 +176,6 @@ Set it from the web setup **Voice notes** tab, or with `fermix setup --transcrip
 | `FERMIX_REALTIME_MODEL` | No | Override the voice model with another model of the engine `[fermix_core.realtime]` names; a model of another engine refuses the start |
 | `FERMIX_REALTIME_VOICE` | No | Override the Realtime voice |
 | `FERMIX_REALTIME_MAX_SESSION_MINUTES` | No | Per-session voice duration cap |
-| `FERMIX_REALTIME_MAX_COST_CENTS` | No | Per-session estimated/reported cost cap |
-| `FERMIX_REALTIME_MAX_ESTIMATED_COST_CENTS_PER_SESSION` | No | Long-form alias for `FERMIX_REALTIME_MAX_COST_CENTS` |
 | `FERMIX_REALTIME_PERSIST_TRANSCRIPTS` | No | Persist final voice transcripts as local memory text |
 
 In dev/test these default to empty strings.
@@ -207,7 +205,7 @@ The unit calls `fermix run`, which boots the OTP supervision tree, binds the Pho
 
 ### Local voice companion
 
-Realtime voice is an optional local mode: **Fermix**, the native Mac app (macOS 15 or later), lets you talk to the agent by voice. The daemon owns provider auth, prompts, tools, memory, and cost caps; the app only captures and plays audio, over a `0600` Unix socket at `~/.fermix/realtime.sock`.
+Realtime voice is an optional local mode: **Fermix**, the native Mac app (macOS 15 or later), lets you talk to the agent by voice. The daemon owns provider auth, prompts, tools, memory, and the time limit; the app only captures and plays audio, over a `0600` Unix socket at `~/.fermix/realtime.sock`.
 
 Enable it on the **setup page** under the *Voice* tab (it needs an OpenAI API key, or a SpaceXAI API key for Grok), then restart the daemon. Check it with `fermix voice status`.
 
@@ -225,7 +223,7 @@ Setup and troubleshooting are in the [installation guide](https://fermix.ai/docs
 
 Off by default. Asked in your chat, the Fermix app or by voice, Fermix can phone a business, or your own phone, for a concrete task (asking whether a table is free, booking one) and report what was said and agreed. The voice on the call is GPT-Live (the default) or Grok, your choice, from your own Telnyx number; calls are outbound only. Only a business or your own phone in the 50 US states or DC is called, one call at a time and at most twenty attempts in any 24 hours, and a request made after Fermix read something someone else wrote waits for your confirmation in your chat.
 
-It needs a Telnyx number with a credential connection (its username and password) and the chosen engine's API key: an OpenAI API key for GPT-Live, a SpaceXAI API key for Grok; a ChatGPT or SpaceXAI sign-in does not place a call. On Grok, Fermix itself is the telephone: a phone helper, `fermix-sip`, places the call and carries its audio, which Fermix passes to and from Grok, so the call's audio goes through the computer the home runs on and its network. Every release build carries the helper (a source checkout installs it with `mix fermix.sip_helper`); no real call has been placed on Grok yet. Configure it under `[fermix_core.phone_calls]` (`engine` is `openai_live` or `xai_realtime`) from browser setup's **Phone calls** tab or `fermix settings` (section `phone_calls`; the connection password is the secret `phone_calls_sip_password`). Only the computer the home runs on places calls.
+It needs a Telnyx number with a credential connection (its username and password) and the chosen engine's API key: an OpenAI API key for GPT-Live, a SpaceXAI API key for Grok; a ChatGPT or SpaceXAI sign-in does not place a call. On Grok, Fermix itself is the telephone: a phone helper, `fermix-sip`, places the call and carries its audio, which Fermix passes to and from Grok, so the call's audio goes through the computer the home runs on and its network. Every release build carries the helper (a source checkout installs it with `mix fermix.sip_helper`). Configure it under `[fermix_core.phone_calls]` (`engine` is `openai_live` or `xai_realtime`) from browser setup's **Phone calls** tab or `fermix settings` (section `phone_calls`; the connection password is the secret `phone_calls_sip_password`). Only the computer the home runs on places calls.
 
 ### Channels
 
@@ -360,8 +358,8 @@ fermix/ (umbrella)
 ├── apps/fermix_core/       # Agents, providers, tools, memory, jobs, phone calls, setup, CLI, auth, tracing
 ├── apps/fermix_channels/   # Telegram, WhatsApp, Slack, Discord, Signal, iMessage, ACP, companion, mobile, voice, CLI
 ├── apps/fermix_web/        # Phoenix: setup LiveView, health, webhook ingress
-├── apps/fermix_opik/       # Telemetry export to Opik (opt-in)
-└── apps/fermix_nif/        # C NIF (elixir_make): kill_pgid process-group signal shim, macOS disclaim exec shim and accessory serial helper, Linux Landlock exec shim; the macOS Apple Maps helper (Swift)
+├── apps/fermix_opik/       # Telemetry → trace exporter (Opik, Arize Phoenix)
+└── apps/fermix_nif/        # C NIF (elixir_make): kill_pgid process-group signal shim, macOS disclaim exec shim and accessory serial helper, Linux Landlock exec shim, the session directory listener of each; the macOS Apple Maps helper (Swift)
 ```
 
 The Mac app ([fermix.ai/download](https://fermix.ai/download/)) talks to the daemon over the local management, Realtime and companion sockets.

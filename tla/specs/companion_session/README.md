@@ -421,8 +421,8 @@ the checks that show a rule needs it):
   (`Queue.stop_turn`, `stop_named_in`, `queue.ex:185`, `:1048-1085`). `FALSE`
   is the conversation stop.
 - `CancelMarksRequest`: a cancel is recorded on its request first
-  (`Requests.cancel`, `requests.ex:192-208`; `cancel_request`,
-  `mobile_sql.ex:978-997`). `Turns` reads the mark and enqueues in one step
+  (`Requests.cancel`, `requests.ex:197-213`; `cancel_request`,
+  `mobile_sql.ex:1061-1080`). `Turns` reads the mark and enqueues in one step
   (`hand_off`, `turns.ex:394-408`), and sends every stop of a turn it handed
   off itself, after the enqueue (`turns.ex:309-312`, `stop_in_queue`,
   `:525-536`). `FALSE` is the code before 431d5663: the Connection called
@@ -431,7 +431,7 @@ the checks that show a rule needs it):
   `Turns`; the cancel writes nothing.
 - `SettleAfterIngest`: once ingest returned, the request worker casts the
   request's settlement to `Turns` (`settle_after_ingest`,
-  `requests.ex:346-350`). `FALSE` is the code before: a message the gateway
+  `requests.ex:488-492`). `FALSE` is the code before: a message the gateway
   answered without a turn stayed `running`, and the next boot ran it again.
 - `SettleUnlessHandedOff`: `Turns` settles that request only if no turn was
   handed off for it (`handle_cast({:settle_unless_handed_off, ...})`,
@@ -441,13 +441,13 @@ the checks that show a rule needs it):
 - `FailsUnsettled`: a settlement that fails is followed by one failure write
   for the attempt and by `error{request_failed, client_msg_id}` to the client
   that sent the request (`settle_inline`, `run_settle`, `turns.ex:435-470`;
-  `fail_attempt`, `report_failure`, `requests.ex:383-403`), through the
+  `fail_attempt`, `report_failure`, `requests.ex:525-545`), through the
   transport's `report_failure`, which the connection writes as a failed
   worker's error (`connection.ex:1383-1390`, `:392-393`). `FALSE` only logs the
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
-  transaction (`append_in_tx`, `mobile_sql.ex:1213-1220`). `FALSE`: a writer
+  transaction (`append_in_tx`, `mobile_sql.ex:1296-1303`). `FALSE`: a writer
   reads the counter, then inserts in a second call.
 - `SilenceGate`: a turn may end with no reply only if every client joined
   when it started declared version 2 (`MainAgent.live_call`,
@@ -1283,3 +1283,171 @@ The spec's comment on the job's row names `Mobile.push_row/3`, and the
 citations moved with the code and name the same lines: `announce_written`
 is `:501-504` (it was `:492-495`, in the spec and in `AnnouncesEveryRow`
 above), and `write_call_row` `:409-430` (`:409-428`).
+
+## Re-read for what a turn hands its commit (2026-12-15)
+
+`1ce9c27e8` staled `turn_runner.ex#run_normal,tell_silent`, in `run_normal`
+alone: a run that answers returns, third, its peak context tokens together
+with the session it ran under (`ran_of/2`, `t:TurnRunner.ran/0`), where it
+returned the count. `tell_silent` is as it was and is called at the same
+point, before the outcome is returned.
+
+No step, variable or check changed: nothing here reads what a run returns
+beyond its reply.
+
+## Re-read for live dictation (2026-12-24)
+
+Companion protocol 9 staled `PROTOCOL.md` (pinned whole) and
+`connection.ex#handle_info,dispatch,...`. Function by function:
+- **`PROTOCOL.md`.** The window is {7, 9}: version 7 stays served because a
+  released engine's contract names it. A section on dictation is new. *Keeping
+  a client's timeline*, *Delivery and the outbox* and *Approvals*, which the
+  clients here follow, are as they were.
+- **`dispatch`** refuses the four dictation events, as unknown, from a
+  connection not placed as the owner's, in the `cond` that refuses an event
+  newer than the hello's version.
+- **`handle_info`** has three clauses more: an event of the dictation that
+  runs is written (`write_event`), one of a dictation that was cancelled is
+  dropped, and the dictation's own `:DOWN` writes its end. They stand before
+  the request worker's `:DOWN` and match a monitor of their own, so a request's
+  failure is reported as before.
+
+No step, variable or check changed: a dictation has no seq, request, turn or
+row, the Connection waits for nothing of it (`Companion.Dictation` and the
+stream session behind it are processes of their own), and every rule here
+reads the same writes in the same order. The spec's header says so under *Not
+modelled*.
+
+`PROTOCOL.md` was read again after two sentences of that section changed. The
+row for `provider_refused` now names an account that is out of credit, and the
+note on the connection says that the sound and the words take their turn with
+the chat's own lines. That turn is the Connection's own mailbox, which is what
+the steps here are, so nothing else changed.
+
+`PROTOCOL.md` was read again after *Code dictation* changed: the answer to
+`coding_dictation_begin` names the provider that takes the recording, a change
+of provider ends it, and a repeated request's receipt keeps the two fields. All
+of it is said of a connection with the `code` scope. The clients here follow
+the chat's timeline, its outbox and its approvals, and none of those sections
+changed.
+
+`PROTOCOL.md` was read again when live dictation opened to a phone's list
+channel. The four dictation events and the three answers are the ones a
+computer already had, taken on one more kind of connection, and none of them
+writes the timeline, the outbox or an approval. The words on a project's page
+changed in the same reading: which sessions it lists, said of the `code` scope
+alone. The clients here keep to the timeline, the outbox and the approvals, so
+nothing in the spec changed.
+
+`PROTOCOL.md` was read again when a project's recaps stopped being shown in an
+app. The section on them is shorter, and `coding_project_status` and the
+`coding_project_changed` frame are gone. Both were said of the `code` scope
+alone. The clients here keep to the timeline, the outbox and the approvals, so
+nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *Dictation* came to say how long the last
+words can take after `dictation_finish`: ten seconds with nothing moving, two
+minutes at most. That wait is in the `Companion.Dictation` process and its
+stream. The Connection waits for neither, and serves the chat meanwhile as it
+did, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *Projects* gained a sentence: a project made
+on a folder whose own was removed answers the same ID again. It is said of the
+`code` scope alone. The clients here keep to the timeline, the outbox and the
+approvals, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for one number in *Waiting for the last words*:
+connecting to the provider can add twenty-five seconds to that wait, not ten.
+Nothing in the spec changed.
+
+Companion protocol 10 staled `PROTOCOL.md` (pinned whole) and
+`connection.ex`:
+
+- **`PROTOCOL.md`.** The window is {7, 10}, and *Dictation* says how a client
+  has its provider's connection made before the start. The sections the clients
+  here follow are as they were.
+- **`dispatch`** counts `dictation_prepare` and `dictation_release` among the
+  dictation events, so they are refused where those are.
+- **`handle_info`** has one clause more: the `:DOWN` of the process that awaits
+  a dictation clears it and writes nothing. It stands before the request
+  worker's `:DOWN` and matches a monitor of its own.
+
+No step, variable or check changed: neither event is answered, and that process
+sends the Connection nothing before it has a dictation, which is then the one
+read here already. The spec's header says so under *Not modelled*.
+
+`PROTOCOL.md` was read again for the review of that change. The versioning table
+says 10 where it still said 9; a dictation that took a connection still being
+opened makes its own when that one cannot be made; and waiting for the last
+words can so take fifty seconds more, not twenty-five. All of it is between the
+dictation's process and its provider, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *First-party Code scope* came to say that a
+Codex session another program works in is open elsewhere, as its lock and its
+newest turn show, that it takes no turn meanwhile, and when that ends. It is
+said of the `code` scope alone. The clients here keep to the timeline, the
+outbox and the approvals, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for one sentence more there: a turn whose process
+was killed while the engine was off can read as running until the next one.
+Nothing in the spec changed.
+
+`PROTOCOL.md` was read again for `observed_policy` (`a9409fb0a`), the words an
+app shows for the permissions a terminal's session runs with. It is said of the
+`code` scope's replies alone, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for when a Code app need not ask for a changed row
+(`6b686b44c`). It is said of the `code` scope's list alone, so nothing in the
+spec changed.
+
+`PROTOCOL.md` was read again when *First-party Code scope* came to say that a
+session another app works in locks no folder, so a turn or a run there starts
+beside it, and lost the error code for the refusal. It is said of the `code`
+scope alone, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for `held_elsewhere`, what a Codex session only
+open in another app says and why it takes no turn, and for a row that changes at
+the revision it had as another app's last minute ends. Both are said of the
+`code` scope alone, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for what the card of a Claude Code session in a
+terminal can be answered with: a question with its fields, a plan, and a rule
+that Claude Code suggests; for which requests have no such card; and for what a
+`coding_rule_preview` of one is refused with. All of it is said of the `code`
+scope's cards, which are none of the chat's approvals here, so nothing in the
+spec changed.
+
+`PROTOCOL.md` was read again for one sentence more on a question's answer: a
+reply that the owner typed goes as one string, also where the question takes
+several choices. It is said of the `code` scope's cards, so nothing in the spec
+changed.
+
+`PROTOCOL.md` was read again for a terminal's card that names no step: its
+`item_id` is always null, and a step that the owner denied from an app reads
+`declined` once the request has ended, and `failed` for the moment before. It is
+said of the `code` scope's cards and its history, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *First-party Code scope* came to say that a
+session another app has open takes no turn, whichever agent it is, that an app
+tells work elsewhere from a session only open there by `activity` and `holder`,
+and that a list can leave out what a program started. All of it is said of the
+`code` scope's list and sessions, so nothing in the spec changed.
+
+Re-read on 2026-12-29 for an answered approval that keeps its card
+(`b4a7f2ae6`), which staled `PROTOCOL.md`, `approvals.ex` and the `requests.ex`
+and `output.ex` pins. `ingest_span` hands its ingest to `ingest_answer`, which
+reads the waiting cards first (`Approvals.pending` and `ended/2`, reads) and,
+when the row's text is one's route and this answer ended it, writes that card and
+its end into the row's metadata: once when ingest returns, and once more when a
+deferred command reports, after that command's own finish. `resolve/5` takes the
+name of the answer that ended the card, so of two answers only the first one's
+row keeps it; which answer ends the card is decided where it was. The settlement is cast by `settle_after_ingest` after
+ingest as before, with the same result, so no step the spec orders moved. The
+approvals store notes each end in the call that forgets the card and in the
+expiry's own step, and answers `ended/2` from it; no card lives longer and no
+answer is applied twice for it. The write assigns no `server_seq`, moves no
+cursor and is announced as `row_updated`, which *Not modelled* already leaves
+out, and a read or a write that fails is logged and changes nothing the request
+does. The spec's account of what it leaves out says so, and its line citations of
+`requests.ex`, `approvals.ex`, `sandbox.ex` and `mobile_sql.ex` name the
+functions' lines as they are now. No step, variable or check changed.

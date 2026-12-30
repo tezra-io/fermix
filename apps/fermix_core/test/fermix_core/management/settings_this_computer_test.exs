@@ -119,6 +119,41 @@ defmodule FermixCore.Management.SettingsThisComputerTest do
     Enum.find(rows, &(&1["key"] == "computer_places"))
   end
 
+  test "a local linked computer alone can opt in to Code on either system", ctx do
+    Application.put_env(:fermix_core, :computer, enabled: true, reviewed: true)
+
+    for mac <- [true, false] do
+      opts = [computer?: true, macos?: mac, coding_v: 1]
+      assert {:ok, %{"rows" => rows}} = Settings.get("computer", opts)
+
+      assert %{"value" => false, "restart" => false} =
+               Enum.find(rows, &(&1["key"] == "computer_coding"))
+
+      for value <- [true, false] do
+        assert {:ok, %{"applied" => ["computer_coding"]}} =
+                 Settings.apply("computer", %{"computer_coding" => value}, opts)
+
+        assert {:ok, saved} = Switches.read(ctx.home)
+        assert Switches.on?(saved, :coding) == value
+        refute Switches.on?(Keyword.put(saved, :enabled, false), :coding)
+      end
+
+      assert {:error, _} =
+               Settings.apply(
+                 "computer",
+                 %{"computer_coding" => true},
+                 Keyword.delete(opts, :coding_v)
+               )
+
+      assert {:error, _} =
+               Settings.apply(
+                 "computer",
+                 %{"computer_coding" => true},
+                 Keyword.put(opts, :computer?, false)
+               )
+    end
+  end
+
   test "a review in wait is said under the master, and any change here is the review" do
     Application.put_env(
       :fermix_core,

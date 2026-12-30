@@ -25,6 +25,13 @@ defmodule FermixCore.Harness.VendorsTest do
   end
 
   describe "detect/2 — binary + version on a temp PATH" do
+    test "a missing worker never launches the version command in the engine", %{bin: bin} do
+      worker = {:global, {:missing_worker, make_ref()}}
+      result = Vendors.detect("codex", worker: worker, supervised: true, codex_home: bin)
+      assert result.available?
+      assert is_nil(result.version)
+    end
+
     test "codex resolves to the fake binary and its version line", %{bin: bin} do
       codex_home = home_with_auth("harness-vendors-codex")
 
@@ -135,6 +142,44 @@ defmodule FermixCore.Harness.VendorsTest do
         Vendors.detect("claude", find_executable: fn _ -> nil end, claude_config_dir: missing)
 
       assert detection.auth == :absent
+    end
+  end
+
+  describe "settings_files/2" do
+    # Named whether or not they are there, so one that appears is a change.
+    test "names the owner's and the administrator's settings files of each agent" do
+      root = FermixTestSupport.SafeRm.make_tmp_dir!("vendors-settings")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(root) end)
+      managed = Path.join(root, "etc/claude-code/managed-settings.d")
+      File.mkdir_p!(managed)
+      for name <- ~w(20-b.json 10-a.json notes.txt), do: File.write!(Path.join(managed, name), "")
+      opts = [system_root: root, user: "wren", codex_home: "/state", claude_config_dir: "/config"]
+      under = fn files -> Enum.map(files, &Path.join(root, &1)) end
+
+      assert Vendors.settings_files("codex", opts) ==
+               ["/state/config.toml"] ++
+                 under.([
+                   "etc/codex/config.toml",
+                   "etc/codex/managed_config.toml",
+                   "etc/codex/requirements.toml",
+                   "Library/Managed Preferences/com.openai.codex.plist",
+                   "Library/Managed Preferences/wren/com.openai.codex.plist"
+                 ])
+
+      assert Vendors.settings_files("claude", opts) ==
+               ["/config/settings.json", "/config/remote-settings.json"] ++
+                 under.([
+                   "Library/Application Support/ClaudeCode/managed-settings.json",
+                   "etc/claude-code/managed-settings.json",
+                   "etc/claude-code/managed-settings.d/10-a.json",
+                   "etc/claude-code/managed-settings.d/20-b.json",
+                   "Library/Managed Preferences/com.anthropic.claudecode.plist",
+                   "Library/Managed Preferences/wren/com.anthropic.claudecode.plist"
+                 ])
+
+      assert "/etc/codex/requirements.toml" in Vendors.settings_files("codex",
+               codex_home: "/state"
+             )
     end
   end
 

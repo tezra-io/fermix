@@ -196,7 +196,7 @@ before its `session.updated`. This rests on `ResetsOnlyWhenConfirmed` (check
 23). Before the fix (84670433) the count reset when a
 socket opened, so an upstream that kept closing before `session.updated`
 reconnected until the max-session timer, or, if the call's first socket was
-never confirmed (the timer is armed only by a `session.updated`), until the
+never confirmed (the timer was then armed only by a `session.updated`), until the
 operator hung up; check 23 reaches three attempts against a budget of two.
 
 **Checks 12 to 15** take the setups of the old RT-2 and RT-3 checks and
@@ -269,9 +269,9 @@ as well. All still hold:
 
 ## Not modelled
 
-- Audio, transcripts other than the owner's yes, usage and cost limits, the
-  max-session timer, the screen feed, and `screen_share`, which is answered
-  inline with no task. What `start_timers` does to the reconnect timer is
+- Audio, transcripts other than the owner's yes, usage and what a call cost,
+  the max-session timer, the screen feed, and `screen_share`, which is answered
+  inline with no task. What a `session.updated` does to the reconnect timer is
   modelled.
 - `interrupt`. Its `response.cancel` only ends the active response early,
   which `RespDone` already allows at any time.
@@ -346,6 +346,31 @@ the event already built, with no read. `kept_read` and `kept_unread` are two
 more keys no step reads, `session_updated`'s trace gains them, and the tool
 context gains `trips_told`. No modelled step changed. The comments' line
 numbers into `session_server.ex` point at the committed code.
+
+## Re-read for the owner's coding projects on a call (M125, 2026-12-25)
+
+`fa038733c` and `bef9b9824` staled the `session_server.ex` pin: the
+`session.update` a call sends carries a line naming the owner's coding
+projects, from one more store read. It runs in a linked task of its own after
+the lists' and trips', bounded at 1.5 s again (`read_projects/3`, `in_time/1`),
+and not at all when those did not answer. A read that is late or fails leaves
+out its own lines or, on a refresh, keeps the last ones. Each task's `EXIT`
+lands in the catch-all clause as before, and both still run only where the
+event is built, in `call_start` and `reload_runtime`, neither modelled. No
+modelled step changed. The comments' line numbers into `session_server.ex` in
+`RealtimeSession.tla` point at the committed code.
+
+## Re-read for a call's one limit (2026-12-25)
+
+The limit on what a call may cost is gone, and with it every check of it after
+usage or audio was counted. The max-session timer, which this model leaves out,
+is now armed once, by `call_start`: before, the first `session.updated` armed
+it and each reconnect's armed it again. So a `session.updated` cancels and
+forgets the reconnect timer and touches no other (`forget_reconnect_timer`,
+before `start_timers`), which is what the model has it do. Starting a screen
+share also asks whether its feed has reached its bound, and that verb is not
+modelled. No modelled step changed. The comments' line numbers into
+`session_server.ex` in `RealtimeSession.tla` point at the committed code.
 
 ## Findings
 

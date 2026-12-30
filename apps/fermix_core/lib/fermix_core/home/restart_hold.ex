@@ -7,7 +7,7 @@ defmodule FermixCore.Home.RestartHold do
   `restart_hold`, and the server's update (`fermix-update`) restarts the
   engine only once it is null or its `wait_s` is 0: work still running then
   ends as a receipt or unknown (§6.3), and never holds the server back for
-  longer.
+  longer. A local coding operation keeps a separate hold until it finishes.
 
   Pure: `view/3` takes the move's phase (one the move code treats as
   pending, or nil), the work in progress (each a map with its
@@ -21,7 +21,7 @@ defmodule FermixCore.Home.RestartHold do
   @move_phases ~w(requested streaming committing aborting enrolling receiving staged activating)
 
   @type hold :: %{
-          reason: :move | :computer_work,
+          reason: :move | :computer_work | :coding_work,
           count: non_neg_integer(),
           wait_s: 0..600,
           sentence: String.t()
@@ -37,18 +37,33 @@ defmodule FermixCore.Home.RestartHold do
   it until #{600} seconds after the oldest started, then `wait_s` is 0.
   """
   @spec view(String.t() | nil, [map()], DateTime.t()) :: hold() | nil
-  def view(phase, running, %DateTime{} = now)
-      when (is_nil(phase) or is_binary(phase)) and is_list(running) do
-    cond do
-      phase in @move_phases -> move_hold()
-      running == [] -> nil
-      true -> work_hold(running, now)
-    end
+  def view(phase, running, %DateTime{} = now), do: view(phase, running, now, 0)
+
+  @doc "For local coding work the interval schedules a recheck. No elapsed time ends the hold."
+  @spec view(String.t() | nil, [map()], DateTime.t(), non_neg_integer() | :unknown) ::
+          hold() | nil
+  def view(phase, running, %DateTime{} = now, n)
+      when (is_nil(phase) or is_binary(phase)) and is_list(running) and
+             (n == :unknown or (is_integer(n) and n >= 0)) do
+    if phase in @move_phases, do: move_hold(), else: operations(n, running, now)
   end
+
+  defp operations(:unknown, _running, _now),
+    do: %{reason: :coding_work, count: 0, wait_s: @max_wait_s, sentence: unknown_sentence()}
+
+  defp operations(0, [], _now), do: nil
+  defp operations(0, running, now), do: work_hold(running, now)
+
+  defp operations(n, _running, _now),
+    do: %{reason: :coding_work, count: n, wait_s: @max_wait_s, sentence: coding_sentence()}
 
   @doc "The hold as `home.status` answers it, or nil."
   @spec to_map(hold() | nil) :: map() | nil
   def to_map(nil), do: nil
+
+  # The released management schema has a closed enum. Its updater re-reads
+  # positive intervals, including this one, before it restarts.
+  def to_map(%{reason: :coding_work} = hold), do: to_map(%{hold | reason: :computer_work})
 
   def to_map(%{reason: reason, count: count, wait_s: wait_s, sentence: sentence}),
     do: %{
@@ -60,7 +75,14 @@ defmodule FermixCore.Home.RestartHold do
 
   @doc "Every sentence a hold says, for the copy rules."
   @spec sentences() :: [String.t()]
-  def sentences, do: [move_sentence(), work_sentence(1), work_sentence(3)]
+  def sentences,
+    do: [
+      unknown_sentence(),
+      coding_sentence(),
+      move_sentence(),
+      work_sentence(1),
+      work_sentence(3)
+    ]
 
   defp move_hold,
     do: %{reason: :move, count: 0, wait_s: @max_wait_s, sentence: move_sentence()}
@@ -82,6 +104,12 @@ defmodule FermixCore.Home.RestartHold do
 
   defp started_at!(other),
     do: raise(ArgumentError, "work in progress needs its started_at: #{inspect(other)}")
+
+  defp unknown_sentence, do: "Coding status is unavailable. Check the computer before restarting."
+
+  defp coding_sentence,
+    do:
+      "Coding is in progress on this computer. Wait for it to finish or stop the work before restarting."
 
   defp move_sentence,
     do: "A move is under way, so Fermix on your server restarts once it is done."

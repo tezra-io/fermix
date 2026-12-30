@@ -1,15 +1,17 @@
 defmodule FermixCore.Harness.Consent do
   @moduledoc """
-  The first-use consent gate for the coding harness (owner decision 2026-07-21,
-  simplified to a setup decision 2026-07-25, design §23.3).
+  The consent gate for the coding harness (owner decision 2026-07-21, simplified to
+  a setup decision 2026-07-25, design §23.3, and given to a new home from its start
+  by the owner's decision of 2026-12-29).
 
   Consent protects **first-use awareness** ("this spends your subscription and
   lets an autonomous agent edit your repo"), not a security boundary — guests,
   sub-agent workers, and unauthorized cron are refused by
   `Harness.Authorization` regardless. Awareness is served by an explicit setup
-  toggle, so this module is a config read plus actionable guidance: consent is
-  granted in this computer's own settings (Setup → Coding Agents) or by setting
-  `[fermix_core.harness] approved` (default `false`) in its `machine.toml`, since
+  toggle, on in a new home (`Harness.Config.new_home/0`) and as it was in one that
+  was set up before, so this module is a config read plus actionable guidance:
+  consent is given and taken away in this computer's own settings (Setup → Coding
+  Harnesses) or by `[fermix_core.harness] approved` in its `machine.toml`, since
   the approval is this machine's and never travels with the home (M98 D5). Two
   knobs, two jobs — `enabled` says the feature exists, `approved` says the owner
   consented on this machine; a permanent "never" is `enabled = false`, there is
@@ -17,7 +19,7 @@ defmodule FermixCore.Harness.Consent do
 
   There is no mid-conversation consent prompt: the removed interactive path was
   the harness's only *stall* state (a pending token nothing could answer). And
-  Fermix never grants consent itself — a self-grantable gate is decorative.
+  Fermix never turns it on again itself where it is off.
 
   `ensure_approved/0` is called by each run tool's `execute/2` AFTER
   authorization and BEFORE any ledger/manager work. Unapproved returns
@@ -48,8 +50,8 @@ defmodule FermixCore.Harness.Consent do
   """
   @spec scheduled_guidance() :: String.t()
   def scheduled_guidance do
-    "Coding agents are not yet approved on this computer. Approve them in this " <>
-      "computer's own settings (Setup → Coding Agents), or set " <>
+    "Coding harnesses are not yet approved on this computer. Approve them in this " <>
+      "computer's own settings (Setup → Coding Harnesses), or set " <>
       "[fermix_core.harness] approved = true in its machine.toml."
   end
 end

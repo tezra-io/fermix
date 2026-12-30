@@ -15,6 +15,12 @@ defmodule FermixCore.Transcription.OpenAI do
   non-`api_key` auth mode is refused loudly (`{:unsupported_auth_mode, _}`), never
   silently degraded. The HTTP round-trip is wrapped in `[:fermix, :provider,
   :call]` telemetry via `Transcription.Support`.
+
+  `open_live/2` is the one thing here that streams: a
+  `FermixCore.Transcription.OpenAILive` session on the live model, whatever
+  model files use. `streaming?` stays `false`, so a meeting is transcribed file
+  by file with the model it always had. The session can also be opened ahead of
+  the words (`waits?`).
   """
 
   @behaviour FermixCore.Transcription.Backend
@@ -23,6 +29,7 @@ defmodule FermixCore.Transcription.OpenAI do
 
   alias FermixCore.Net.HttpClient
   alias FermixCore.Net.TimeoutPolicy
+  alias FermixCore.Transcription.OpenAILive
   alias FermixCore.Transcription.Support
 
   @base_url "https://api.openai.com/v1"
@@ -35,7 +42,7 @@ defmodule FermixCore.Transcription.OpenAI do
 
   @impl true
   @spec capabilities() :: FermixCore.Transcription.Backend.capabilities()
-  def capabilities, do: %{streaming?: false, local?: false}
+  def capabilities, do: %{streaming?: false, local?: false, live?: true, waits?: true}
 
   @impl true
   @spec configured?(keyword()) :: :ok | {:error, term()}
@@ -60,6 +67,22 @@ defmodule FermixCore.Transcription.OpenAI do
       {:error, reason} ->
         Support.provider_call_error(@provider, model, opts, reason)
     end
+  end
+
+  @impl true
+  @spec open_live(pid(), keyword()) :: {:ok, pid()} | {:error, term()}
+  def open_live(consumer, opts) when is_pid(consumer) and is_list(opts) do
+    case resolve_token(opts) do
+      {:ok, token} -> OpenAILive.open(consumer, base_url(), token, opts)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  @spec live_settings(keyword()) :: {:ok, binary()} | {:error, term()}
+  def live_settings(opts) when is_list(opts) do
+    with {:ok, token} <- resolve_token(opts),
+         do: {:ok, :crypto.hash(:sha256, [OpenAILive.url(base_url()), 0, token])}
   end
 
   defp post_transcription(path, model, token, opts) do

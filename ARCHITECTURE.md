@@ -13,7 +13,7 @@ live in `AGENTS.md`.
 
 Fermix is an Elixir umbrella application for a self-hosted AI assistant.
 Messaging channels, the Phoenix web app, the local companion sockets, and the
-agent runtime run in one BEAM VM. There are no HTTP bridges between Fermix
+agent runtime run in one BEAM VM. The engine can start a private coding worker in a second VM from the same package. There are no HTTP bridges between Fermix
 applications.
 
 A chat turn:
@@ -836,7 +836,11 @@ starts and every hour, after closing the files of earlier days, it removes whole
 day folders older than 14 days, then the oldest until the rest fit in 1 GiB, at
 most 32 a pass, never today's or a later day's, and nothing but a folder named as
 a date that holds only `.jsonl` files (and hidden ones).
-The bounds are constants, not settings. On an Always On server (M75 L20;
+The bounds are constants, not settings; what the owner sets is whether they hold:
+with `[fermix_core.trace_retention] keep_all = true` (`Trace.RetentionConfig`,
+the memory pane's Traces section) each pass still closes earlier days' files and
+plans the next, and removes nothing, bodies included. `Trace` reads it through an
+injected reader at every pass, so it needs no restart. On an Always On server (M75 L20;
 `Home.AlwaysOn`: the primary of a home that moved or was restored onto a host
 running the Linux package with no Fermix app, decided at boot) `Trace` starts
 with `separate_bodies: true` and writes a record that carries a body
@@ -1348,9 +1352,9 @@ own 100 ms window, so lists add no process, timer service or poll.
 What is mechanism and not list (M89 §07) is shared by every kind of thing
 Fermix keeps: in core `Kept.Ids` (ids), `Kept.Positions` (position gaps),
 `Kept.Access` (who may call, by tool prefix, and the outside-content frame),
-`Kept.Notify` (the notifier) and `Memory.Repo.KeptSql` (the transaction, the
-30-day cutoff and a device edit's receipt, applied once by its kind and
-`client_msg_id`); in channels `Companion.Kept` (what a connection holds and
+`Kept.Notify` (the notifier), `StoreSql` (the transaction, which both
+stores use) and `Memory.Repo.KeptSql` (the 30-day cutoff and a device edit's
+receipt, applied once by its kind and `client_msg_id`); in channels `Companion.Kept` (what a connection holds and
 owes of a kind) and the connection's one pull, edit and flush plumbing over a
 `Companion.KeptKind` module, which `Companion.Checklists` is for the lists.
 A kind's ops and their sentences, its SQL, rendering, tools and wire shapes
@@ -1570,20 +1574,432 @@ output cap, owner death, or shutdown), it signals the whole process group.
 
 ### `FermixCore.Harness`
 
-The coding harness runs vendor coding CLIs as background runs: Codex
-(`Adapters.CodexExec`), Claude Code (`ClaudeHeadless`), and Codex cloud
-(`CodexCloud`). `Harness.Supervisor` is always started and supervises
-`Manager`, `RunSupervisor`, and `DeliveryWorker`. `Manager` admits a run
-(worktree lock, artifact quota, `harness_runs` ledger row) before it starts; the
-run streams the CLI under a sanitized environment (`Harness.Env`,
+The coding harness runs Codex (`Adapters.CodexExec`), Claude Code
+(`ClaudeHeadless`), and Codex cloud (`CodexCloud`). The daemon supervises
+`Manager`, `RunSupervisor` and `DeliveryWorker`. `Harness.Ledger` claims
+the home route, reserves the machine and publishes the admitted run before
+the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
-`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5). Outcomes come back through
+`machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a new home
+has it on, `Harness.Config.new_home/0`). Outcomes come back through
 `Continuation` or `Harness.Delivery`.
 
-Architecture Invariant: run state is ledgered before any OS process starts, and
-`Manager` is the only writer of terminal status.
+`Harness.MachineStore` owns `device/coding.db`. Its single writer checks
+the receipt, a run's physical write roots and the appropriate capacity in one
+transaction. Interactive and one-shot work have separate limits. One-shot runs
+keep out of each other's checkout; a Code session locks none. `Memory.Repo` keeps the home route, continuation and
+delivery projection. `Coding.Home.Cutover` freezes the legacy inventory and
+verifies the machine commit before enabling admission. Rollback goes back
+only to a floor-aware release, and the first of those is the one that brought Code:
+a release refuses a `coding.db` holding a floor it lacks, admits no one-shot run
+while it does, and keeps the settings it does not know (`docs/RELEASING.md`,
+*Rollback* and *First floor-aware release*). New work verifies the executor and its import marker against this home's
+epoch. For an admitted run, the home looks up its original executor and the
+machine checks that identity inside its writer before recording the session,
+progress or outcome. This path needs no new admission or epoch file read.
+The first use of Code narrows chat resume to an exact, untransferred thread
+in the originating chat or scheduled job.
+
+### Coding worker
+
+The coding modules are split by where they run, one namespace each.
+`Coding.Home.*` runs on the home: the Code channel's entry (`Service`),
+routes, request claims, queued Stops, notices, projects, dictation and the
+sign-ins its devices began on linked computers, which reach their records
+through `Memory.Repo`. `Coding.Executor.*` runs on the
+computer that runs the CLI: discovery, sessions, turns, the worker and its
+CLIs, which reach `device/coding.db` through `Harness.MachineStore`;
+`Coding.Executor` itself is the entry both routes reach. The home computer
+runs its own executor in the same VM, and there the two halves meet
+directly: `Home.Service` opens that executor's store, `Home.Sync` names its
+sessions in an inbox and drains its journal into `memory.db`,
+`Home.Cutover` moves the old ledger into `device/coding.db` once, and
+`Executor.Activity`, `Executor.Index`, `Executor.Preset`, `Executor.Grant` and
+`Executor.SessionTools` reach the home back on that same local path. Each of these serves this computer only,
+never a linked one: `Sync.names/2` asks the computer of a scope with a
+`:peer`, and
+`Activity.publish/3` drains to the home only for a scope that carries the
+home's `:repo`. `Coding.Store.*` is the in-store code a store runs in its
+own writer: the `execute(conn, op)` operations `MachineStore` and
+`Memory.Repo.CodingSql` dispatch to, and the fence schedule and restart
+drain `MachineStore` keeps in its state. An in-store module never names
+either store process, or a Home or Executor module that reaches one, since
+that call would wait on itself (`:calling_self`). A module that does both
+halves of one job is split in two, one per side, under the same name
+(`Store.ConfigReview` and `Executor.ConfigReview`, `Home.Sync` and
+`Executor.Sync`, and so on). Four modules serve every role and stay at
+`Coding.*`: `Protocol` (the wire vocabulary: request types from
+`coding.schema.json`, turn outcomes, opaque handles), `Deflate` (a line
+packed for a phone or a linked computer), `Telemetry` and `Recap` (what an
+agent's answer may be, and what is taken out of it).
+`Coding.RoleBoundaryTest` scans the source and holds five
+rules: no in-store module names a store process or a Home or Executor
+module; no shared module names a store process or any role module; every
+module sits in its role's folder or is one of the five at the root; the
+store processes' own code calls a Home or Executor module only through a
+listed few that reach no store; and every call across the Home and Executor
+split is listed by module, function and store operation. Both lists only
+shrink.
+
+Codex's own threads are read back over one kept app-server per home
+(`Executor.CodexReader`): starting one opens Codex's history, which takes
+longer the more there is, and every read after that a few milliseconds. It
+has one read at a time, and ends after five minutes without one, at any fault,
+and when the CLI, its sign-in or its settings change. A thread is read a few
+items at a time (`Executor.CodexItems`), never a turn at a time: one turn can
+hold thousands of items and tens of megabytes. Only a thread from before Codex
+kept items, which says so itself, is read in whole turns.
+
+What a step changed is read from the agent's own record of it, never from the
+working file: `FermixCoding.Change` turns Claude Code's patch and Codex's into
+one form, for the live view and for history. A step carries the totals and the
+first lines; history adds a handle to each file it shows only in part, which
+opens as a diff like a file of the Changes list (`Executor.History.change/4`).
+The lines of a file Code never lists (`FermixCoding.FileName`, the one rule for
+that) are dropped as the record is read. Fermix stores none of them.
+
+The agents of two sessions on one computer write to each other through the
+engine. Each session's CLI gets the two tools of `Executor.SessionTools`:
+Claude Code calls them through its driver, Codex at a listener on `127.0.0.1`
+(`Executor.SessionDoor`, bound for the first Codex session, at a port of its
+own that a restart of the listener keeps) with a key made for that one CLI
+process, of which only a digest is held. A message waits in `device/coding.db`
+(`Store.Messages`) with the access its sender's turn ran under
+(`Executor.Grant`), checked again when `Executor.Delivery` hands it over: as a
+steer into the turn that runs there, or as the first words of a turn admitted
+as a Send is, whose request ID is the message's own, so a crash starts no
+second one. A turn that a message started answers it with its final reply,
+which the store records in the transaction that settles the turn. A turn at
+work ends on words for its owner, so its agent is told to answer a message it
+takes in with `message_session`: what it sends that session with no answer
+asked is the answer (`Store.Messages`), and only without one does the final
+reply go back. No process waits for an answer, and a message's text is deleted
+once it is read or returned. A message starts a turn by itself, so the owner's
+Stop is kept on the turn it stopped (`stopped`): a session whose last turn has
+it takes no message until the owner writes there, which their next turn then
+takes. An engine from before messages can use the store between two that know
+them; as this one starts, it closes what that one left (`Store.Turn`'s
+recovery).
+
+The owner's agent and their jobs read what each session's own agent says of its
+work with `coding_brief` (M125); no app does. `Store.Recaps` keeps, in
+`device/coding.db`, which session owes a
+recap and since when: every end of a turn moves its time to four minutes on,
+Fermix's own as the turn settles (`Store.Turn`) and a terminal's as the look
+that finds it writes the row (`Store.Inventory`). It tells the home of a session
+as a turn of Fermix's begins, which may wait for the owner long before it ends,
+and of one that works on in a terminal at most every five minutes.
+`Executor.Recaps` looks
+twice a minute and asks at most two at once (`Executor.Recap`): Claude Code by
+a question beside its session, in a copy that is never saved
+(`ClaudeHost.aside/4`), Codex in an ephemeral fork. The copy keeps the session's
+model and its tools' definitions, which the provider still holds, and may run
+nothing: every hook and MCP server is off. Both are asked the same (`Executor.RecapQuestion`): a
+recap of the whole session, which replaces the one before, and what was settled
+since, a line each, which are only added to. A compacted session no longer holds
+what its first recaps told of, so the question carries the last recap and the
+newest 16 KB of the settled lines, and says how many older ones are kept. Claude Code
+gives its answer whole, with no sign of life before it, and a long session's agent can
+think for minutes, so an answer has ten. The store hands a session out once in the
+fifteen minutes that an ask may take in all, though a turn of it ends meanwhile
+(`not_before`), and never one still being asked. It leaves one that ran out of time
+alone for six hours, whatever the reason was: a slow line, once, costs a session as
+much as an answer too long. The answer is
+cleaned whole before it is read for its parts, as a secret can stretch over lines
+(`Coding.Recap`; one over 32 KB is refused, never cut), then written to
+the session's journal, so it reaches the
+home as any change does: on the home's own computer at once, and from a linked
+one over the standing watch (`Home.Follow`), after however long it was away. A
+page of the journal is bounded by its bytes too, so it fits the link, and the
+answer says whether `more` waits.
+The watch in turn tells the computer which projects keep recaps (`recaps`), each
+with how often the home dropped the ones that computer brought: with the switch,
+with the project's last folder there, or with the project (`coding_recap_drops`).
+A recap brings that count back, so one from before is not taken in, and at
+another count the computer starts afresh, with no line held for kept that the
+home no longer has.
+The home keeps one row for each session in `memory.db`, and its settled lines
+beside it, up to 5,000 (`Memory.Repo.CodingRecaps`). `Home.Status` reads them
+for the tool, and it asks each computer that is there which of them work or wait
+for the owner now (`Store.Pages.names/4`). `coding_brief` tells some 24 KB an
+answer (`Home.Brief`): what one leaves out it names, with the project, the
+session or the place to go on after that brings it. `Home.Note` is the per-turn line naming the
+projects, which `TurnRunner` and a Realtime call append after the lists' and
+trips': a project is called what its folder is, so a question naming one would
+otherwise read like any other.
+
+A Claude Code session that the owner runs in a terminal can ask Fermix for an
+approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
+owns that for this computer: `claude_terminal_requests` in its `machine.toml`.
+Where the file says neither on nor off, a release turns it on by itself: its look
+waits, once a minute, until the home is no new one (`ConfigStore.new_home?/1`: the
+first start writes its settings) and Claude Code is there, stores that it is on, and
+leaves another home's plugin alone. One that does not work once it is installed is
+taken out again and given up until the next start or the owner's turn. A build from
+source does none of this. The file is that key's one copy: the switch reads it there each time, application
+environment holds none, and every save of the settings writes back what the file
+says. On, `Executor.TerminalDoor`
+listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has the
+plugin that `Executor.ClaudeTerminalPlugin` writes under
+`device/claude_terminal_plugin` and installs with Claude Code's own commands. Its
+one hook runs the script `ask`, which sends the door what Claude Code says and
+prints the answer (below), and nothing at all when the door is shut or has none, so
+the terminal decides. A CLI that Fermix starts carries
+`FERMIX_STARTED_CLI` (`Harness.Env.mark/0`), and the script leaves those alone.
+The switch only holds how that stands. To turn it on, to turn it off and to look
+are three functions of `Executor.ClaudeTerminalSteps`, each with its own undo, run
+one at a time in a task with one deadline, so the switch always answers. A look
+follows what is stored: with on it opens the door, writes the script again and
+updates an old plugin once, and it turns it off when the owner took the plugin out
+in Claude Code or another home has it. The switch says which of these it was, and
+what of the plugin Claude Code did not take out, until the next turn or the next
+start. An engine that starts with it on takes one;
+where on or off is stored nothing looks by itself after that, so a door that ends is said to be down and the
+next look opens it, while one that lives and cannot listen tries again by itself.
+Each turn, and a look that turned it on or off by itself or gave it up, is a point of
+telemetry by its outcome (`Coding.Telemetry.terminal_switch/3`).
+The owner turns it on and off by the second row of the `harness_machine` settings
+section (`Management.Settings.TerminalRequests`), in an app, on the setup page or
+with `fermix settings`. The row says what the switch holds, and before an engine's
+first look has ended what is stored. Drawing it lets a look run, at most one in ten
+seconds (`glance/0`), and waits for none: the next draw says what it found. A save
+asks the switch for the turn and is answered before an app stops waiting
+(`turn_within/2`). A longer turn goes on, and the row says so; the setup page, which
+has no such limit, waits for its end. A turn waits for a look that runs, and a second
+turn is refused as busy. The section names the home's own computer, so an app on a
+linked computer is shown the row read-only, and the engine refuses a save from there.
+There is no row yet for a linked computer's own switch: what a terminal there asks
+does not reach the home's apps.
+The switch stands last in the executor's tree with a restart budget of its own.
+
+`Executor.ClaudeTerminalRequest` answers what the door is sent, in the connection's
+own process (`TerminalDoorRouter`). The session is the one Fermix has under the ID
+the request names, and its record the file Fermix has for it, never a file the
+request names. The request names its turn, whose lines in that record say whether it runs
+in a terminal, and one that does not, as with `claude -p`, has no card. It names no call,
+and the card waits for none: Claude Code writes the call mostly after its question was
+answered, so which one it was is read there with what became of it, from when the card
+stands on (`Claude.RecordCalls`). A second request of a session with the same tool and
+input waits for the first one's card to end, for a second at most. The card is the one
+that a turn Fermix runs has for the same request, without its choice to stop the turn:
+a question with its fields, a plan, or a call to allow, with a rule to save where Claude
+Code suggests one (`Claude.Approvals.terminal_card/4`). What an answer holds goes back
+in the words of the hook (`terminal_decision/4`): the replies to a question, the plan as
+it came, the rule. `Executor.TerminalRequests` holds the cards, eight for a session and 32 in all,
+and names no harness: it shows the open cards of a session, lets an app read the rule
+that a choice saves, hands an app's answer to the process that asked, and tells the one
+ending of each. An app hears that its answer was taken only once the session's record says
+that the call began, or, in its result, that a hook let it run or refused it. The
+record says at once that a call which can change something began, and nothing of one
+that only reads before its result. So after ten seconds without a word the app hears
+that the outcome is unknown, and the card waits on, apart from the open ones and
+counted with them, while the record is read for ten minutes more. A request that can
+have no card is answered `{}`, and one that Fermix can say nothing to is
+answered 503, of which the script prints nothing: the terminal's own question stands
+either way.
+Cards are in memory alone. `coding_questions` has a row for each, under a turn
+outside Fermix, and a holder that starts ends the rows an earlier one left, whose
+connections are gone. A row that can still be answered makes the session's own need
+an answer (`Store.Pages`), and one that is answered leaves it the terminal's turn.
+`Executor.TerminalCards` lays the cards beside that turn in what an app reads, those
+whose answer nothing confirms in a list of their own, and brings an app's answer to
+the holder. Each change of a card moves the row's revision and is told to every
+stream of the home (`TerminalRequests.listen/2`), an ending only once the store has
+it. The record of a call that was denied from an app says only that a hook refused
+it, so the row keeps the call's ID and history says who did: from the card's ending
+on, which is stored before it is told and is where the call is first known. The holder
+stands before the switch in the executor's tree, with a restart budget of its own, and
+each step of a request is a point of telemetry
+(`Coding.Telemetry.terminal_request/1`).
+
+A Code session whose turn completed with nothing running and no card
+stays loaded for ten minutes (`Executor.Live`): its reservation turns
+`idle` and keeps its slot, and a follow-up Send
+with the same choices runs in the same CLI process once the workspace
+and access are checked again and the CLI is still signed in to the account
+it loaded under; after a switch the Send loads the session afresh. Claude
+Code lets a terminal run turns in a session Fermix keeps loaded, and the kept
+process never learns of them, so a Claude session is reused only while the
+newest turn of its transcript is its own last one (`Executor.Execution`,
+`Executor.NativeEvidence`), and a list of live processes that shows another one in
+it unloads it (`Executor.Shown`).
+
+A session another app has open takes no turn, whichever agent it is
+(`Store.Pages.hold/1`): that app would show none of it and go on from its own
+conversation. Who has a Claude session is Claude Code's own list
+(`claude agents`), which takes a CLI up to a second. `Executor.Shown` reads it
+while an owner has a Claude session open in Code, and with nobody having one open
+when a process came or went: Claude Code keeps a file for each live process in its
+profile's `sessions`, `Executor.Watcher` watches that directory too, and a change
+in it has `Shown` compare those files with what they were before its last read. A
+process that came, went or changed session reads the list at most every five
+seconds, one that only wrote its file, as it does at each turn, at most every
+thirty. A hold about to refuse a turn or a message has the list read once more
+first (`Shown.fresh/2`), as does a chat's or a job's run that resumes a Claude
+session (`Tools.HarnessRun`). The list names Fermix's own processes as it names a
+terminal's; `ClaudeHost.agents/2` marks them by process number, as
+`WorkerManager.own/1` knows them, and they hold nothing. The last check comes
+right before a turn is sent (`ClaudeHost.claim/4`). Codex refuses the second
+writer by itself. It tells no other process
+which threads it has open, so `Executor.CodexWatch` looks at the locks it keeps
+on them every five seconds, and at the newest turn of each whose rollout changed
+(`Executor.CodexHolds`); a Mac reports no write to a rollout Codex keeps open, so
+this also tells `Executor.Index` when to read one again. The time that turn was
+seen to end is kept (`coding_threads.rested_at`), since its last write is read
+after it and is no sign of work. What another app runs a session with is read
+from the end of the session's own file (`Executor.ObservedPolicy`): an app shows
+it, and until Fermix first runs the session it is the permission selected there,
+where Code offers it (`Executor.Options`). That file also says whether Claude Code
+last ran the session without its feature flags, as it does where the owner turned
+telemetry off, which VS Code's terminals do when VS Code sends none
+(`Executor.ClaudeFlags`). A turn, a fork, a rename and a recap's copy start with
+`DISABLE_TELEMETRY` where it did, and only there (`Native.plan/4`): that keeps the
+owner's choice, and what the provider still holds of the session, which it reads
+only for tools described the same way. A file that does not say starts as a new
+session does. At the limit the begin's
+transaction rolls back and, in the same store call,
+`Admission.displacing/2` marks the longest-idle session `releasing`, still
+counted; `MachineStore` sends `{:unload, generation}` to the owner it
+watches for that session before it answers, and the Send waits on that
+owner at most 30 s and tries once more (`Executor.Execution`). A running or
+waiting turn is never displaced, and with no idle session the Send is
+refused `code_capacity_full`. No unload, revoke or lost owner deletes a
+reservation: the worker's confirmed exit of that session's own lease,
+generation and process group frees it, or the fence check does once the
+group is gone. While a session's reservation is idle, releasing or fenced,
+a read, another app's list or the file of Fermix's own turn leaves the
+session's holder as it is, so it is not offered a turn it would refuse.
+Whether another app wrote to a session in the last minute is read against
+the store's clock (`MachineStore`'s `:clock`), never SQLite's. A Claude Code
+session's time is the newest dated record's at the end of its transcript
+(`Transcript`), or the file's own where that end holds none, since Claude
+Code also writes undated records as it opens and closes one. The file's own
+time says whose write a look saw (`Inventory`). A look that finds a session
+no later than the last one did makes no recap due.
+What the session's own process writes as it closes is Fermix's, not another
+app's: its owner records the time before it asks the worker to end the
+process (`coding_threads.closing_at`), and the store records when the process
+was seen gone (`closed_at`). A look in between that names no prompt newer
+than the last one known, or none because the end of the file no longer holds
+it, moves neither the row nor its times (`Inventory`).
+`tla/specs/coding_capacity` models the slots, kept sessions and
+displacement.
+
+An orderly stop of the engine ends its coding work before any tree goes
+down: `EngineStop.prepare/1`, run by whichever application's `prep_stop/1`
+comes first, has `MachineStore` refuse new work (`:engine_stopping`), tells
+every session's owner (`Executor.Live`), and waits at most 10 s for them,
+once for the whole stop: the applications that stop after it ask and wait for
+none again. A running turn is stopped as the owner's Stop stops it and recorded `stopped`
+with `engine_stopped`. A turn the engine lost instead, in a crash or past
+that bound, is `unknown`, and its session is offered no turn while its
+process group may still run. The proof that the group is gone frees the
+session's holder in the same transaction that frees its slot and checkout,
+and `MachineStore` then announces the row, whether the fence check or the
+worker's own confirmation proved it, so the owner's next message continues
+the session.
+
+`MachineStore` records each process group it dispatches with this boot's
+identity (`Executor.BootIdentity`: `kern.bootsessionuuid` on macOS; on
+Linux the kernel's `boot_id` with the start of process 1, since a
+container started again keeps the kernel's boot id). The fence check
+(`Store.Recovery`, run only inside `MachineStore`, on its own schedule)
+counts a group recorded under another boot as gone without asking about
+its number, which may since name another process. While this boot cannot
+be read, a group recorded under a boot stays fenced as
+`{:boot_unverified, reason}`, and a pass reads the boot again in a process
+of its own whose answer the store takes as a message, so a read that hangs
+keeps no store call waiting, and a readable answer checks the fences at
+once; a group recorded with no boot is asked about by its number alone.
+`device/coding.db` carries store floors (*Configuration*, *Rollback*): an
+engine that does not know a floor the file holds leaves it as it is and
+finds the store unavailable.
+
+A failed turn names one `failure` from the closed set `Protocol.failures/0`
+(the worker's `Wire.failures/0` and `Wire.reasons/0` and the engine's own;
+`wire_contract_test` holds the schema's `coding_failure` and *How a turn
+failed* in `PROTOCOL.md` to it). A word outside it, such as one an older
+engine recorded, is served as `operation_failed` and logged. The
+provider's own words for that failure travel only as the turn's
+`vendor_message`, one line of at most 500 bytes
+(`FermixCoding.Wire.vendor_message/1`), never in an error reply, a notice
+or a push. A turn whose access the store could not check fails
+`store_unavailable`, and one whose folder the computer may not read
+`folder_unreadable`, never `access_changed`, which `Live.authorized/1`
+keeps for a folder, grant or project settings that changed; any other
+fault of that check is logged and folded into the step's word
+(`launch_failed`, `input_failed`).
+
+`FermixCore.Coding.Executor.Supervisor` lives in the daemon ahead of the home Repo
+and personal agent. Primary and linked computers share this local runtime.
+Its first child, `MachineStore`, finishes recovery in `handle_continue`
+before answering calls. A writer failure restarts its dependents under
+`:rest_for_one`, so a stale lease or monitor cannot authorize another turn.
+Discovery has a separate restart budget. `Coding.Executor.RestartGuard` gives an
+exhausted subtree a local cooldown and starts its infrastructure again
+without restarting chat, once a minute and at most 30 times; past that it
+stays stopped until the engine restarts. The switch of a terminal's requests has
+one too. A start ends the count only once
+the subtree has stayed up a minute, so one that starts and fails again (its
+store failing in `handle_continue`) is one more retry. Losing discovery alone leaves
+running work intact.
+The private `WorkerManager` opens the packaged `erlexec` on demand with
+`coding.boot`, verifies the build and watches each operation owner. Only
+`fermix_coding` and its small dependency set start in that VM. Distribution
+is off. The worker has no listener or database. It uses the engine account
+and the vendor’s own permissions. Separate VM memory gives no OS isolation.
+Starting it takes longer than most reads it is started for, so once its last
+operation ended it waits five minutes for another before it ends.
+
+The one-shot tools, the two built-in coding command presets, local cloud
+submit and status invocations and vendor probes share this worker. The
+manager keeps cloud polling timers and the remote task ID. A status query
+can start a fresh worker without resubmitting the original request.
+
+The child reports its process group before the engine allows the CLI to
+start. A temporary session owns its command, flow-control window and exit.
+The engine and worker each serialize outbound frames through a single
+writer. Backpressure bounds new input while acknowledgements and cancellation
+can still drain. A confirmed exit retires its group. An unconfirmed cleanup
+keeps the reservation until reconciliation proves the workspace is free.
+Only one-shot work and probes accept deadlines. Loss of the pipe ends the
+worker and requires reconciliation. No supervisor retries a paid turn.
+
+A session's agent is told the few facts its CLI cannot know (`SessionNote`),
+so that what the owner types is enough: Codex, that Claude Code is installed
+and must run outside its sandbox, and Claude Code, that commands left in the
+background end with its turn. Codex takes its note as `additionalContext` on
+every turn, since a resumed thread ignores new instructions; Claude Code as
+`--append-system-prompt`. Neither replaces the owner's own instructions.
+
+Both CLIs run each command in a process group of its own, which no signal to
+the CLI's group reaches. A CLI that is asked to end (`SIGTERM`) ends its
+command and records that it did, but it can need longer than the short wait
+it is given: Claude Code asks `ps` first, which can take seconds on a busy
+computer. So one still there is killed with every group its processes
+started (`FermixNif.kill_tree/1`, which reads the process table itself),
+however its turn ends: a stop, a failure of its own session in the worker
+(`Session`), the worker losing the engine (`Bridge`), the engine losing the
+worker, or the manager's own end (`WorkerManager`). A CLI that something else
+kills outright can leave a command running that no reservation accounts for.
+
+The primary owns app consent, request receipts, project destinations and
+the notification inbox. It records consent only after the selected executor
+accepts Continue. `Coding.Home.Route` sends a linked request over the existing
+computer connection. `Coding.Home.Requests` preserves an uncertain result until
+the original executor can answer a status query. On the execution computer
+`Coding.Executor.Index` tracks CLI history and `Coding.Executor.Live` owns the interactive
+turn. Disconnecting a subscriber leaves that turn running. Code follows
+whatever account the CLI is signed in to: sessions, sources and saved
+permissions carry no account, so a switch never pauses Code or hides a
+session, and only the sign-in alert (`Coding.Store.LoginStatus`) names the
+current account. A sign-out keeps the source and its sessions listed and
+watched and refuses only a turn; only `not_permitted` removes a source. A
+sign-in change re-checks the CLI without pausing anything, and every
+check, options read and Send records what it found (`{:login, ...}`), so
+a switch in Claude Code's macOS keychain moves the alert too.
 
 ### `FermixCore.Plugins` and MCP
 
@@ -1600,10 +2016,15 @@ through an HTTP template interpreter, with credentials resolved outside model
 input. The `mcp` rail becomes a local stdio server (`local_stdio`) or a remote
 Streamable-HTTP endpoint (`remote_mcp`). `Capabilities.MCP.Supervisor` runs
 those servers and the operator's own `[mcp.servers.*]` in isolated subtrees.
-An operator stdio server runs over `Capabilities.MCP.StdioTransport`, which
-reads its secrets in its own process, builds its environment, finds its program
-on the login shell's `PATH` (`Capabilities.MCP.LoginPath`) and is its
-`RuntimeStatus` owner; a plugin's `local_stdio` server runs over Anubis's own.
+A stdio server, an operator's or a plugin's `local_stdio` helper, runs over
+`Capabilities.MCP.StdioTransport`, which reads its secrets in its own process,
+builds its environment, finds its program on the login shell's `PATH`
+(`Capabilities.MCP.LoginPath`; a helper's is the path its runtime probe
+answered for), keeps its stderr and is its `RuntimeStatus` owner.
+Every start and stop takes its turn on its supervisor, and a start reads the
+server's spec from the configuration inside its turn, so nobody who asks for
+one (a check, a sign-in, a stored key, a reload) can bring back a server that
+was turned off, or its old settings.
 An operator `http` server runs on the same remote rail as a `remote_mcp`
 plugin, one `Remote.Owner` and `Remote.Session`, with its endpoint from the URL
 the owner typed (`Remote.Endpoint.operator/1`, checked under `Net.Guard`'s
@@ -1644,8 +2065,11 @@ the supervisor and its screen seat (`ComputerUse.Seat`). `SidecarInstaller`
 fetches a sha256-pinned binary into `FERMIX_HOME/plugins/compux/`, and `Safety`
 refuses state-changing actions under strict access and host sessions outside an
 attended chat or voice turn. `SessionManager.ensure/3`, the one door a session
-opens through, also refuses a turn from a shared Buzz channel
-(`Acp.Identity.multi_principal?/1`) before the Stop hold and the registry lookup.
+opens through, asks `Temporal.Access.owner_at_screen/1` first (an attended
+origin, and a call not handed over to the chat, `Realtime.HandedOverCalls`),
+the test the browser's `selected_tab` door also asks, then refuses a turn from
+a shared Buzz channel (`Acp.Identity.multi_principal?/1`), before the Stop hold
+and the registry lookup.
 
 `ComputerHistory` is an opt-in recorder on each machine that has one (macOS's
 Accessibility observer, Linux's accessibility bus, through the same sidecar).
@@ -1679,7 +2103,15 @@ reaches a model only when every hop in the provider chain is local or granted.
 `Transcription` sends audio to the configured backend (`openai`, `xai`,
 `deepgram`, or `local`) through `Transcription.Registry`, and opens live streams
 behind one `StreamSession` contract. `local` drives the `fermix-stt` sidecar.
-Callers are channel voice notes and meetings.
+Callers are channel voice notes, meetings and live dictation. A live stream
+(`open_live/2`) is a path of its own beside `open_stream/2`: it also sends words
+that are not settled yet, which `LiveText` composes, and only a backend that
+declares `live?` has one (`OpenAILive`; `XAIStream` and `DeepgramStream` with
+interim results; `local` has none). One whose backend declares `waits?`
+(`OpenAILive`) can be opened ahead of the words and wait for them. Dictation's
+backend is
+`dictation_backend`, or voice notes' while that is unset
+(`Registry.dictation_backend/1`).
 
 `Meetings.join/2` checks, in order, that meetings are enabled, the turn is an
 attended owner turn, the URL is valid, the capture lane is installed, and no
@@ -1811,9 +2243,10 @@ was not read, its reader's own failure included, and such a result keeps each
 speaker's last words as its evidence, `Call.LastWords`) and sends the Manager
 one end report.
 An engine stop shortens that ending: the first application to stop runs
-`Manager.drain_for_stop/0` from its `prep_stop/1`, while every tree, the
-call's backend among them, still runs: it asks each live call to hang up, and
-no outcome is read. The Manager writes the terminal row once and hands it off:
+`EngineStop.prepare/1` from its `prep_stop/1`, while every tree, the call's
+backend among them, still runs. That step ends the coding sessions and, with
+`Manager.drain_for_stop/0`, asks each live call to hang up, and no outcome is
+read. The Manager writes the terminal row once and hands it off:
 a chat origin whose call the owner did not stop re-enters its conversation
 (`PhoneCalls.Continuation`, through the dispatcher `Delivery.Continuation`
 resolves for every run kind) as a turn
@@ -1854,8 +2287,10 @@ a bridge, `Grok.Session`, a `:temporary` process under `Grok.Supervisor` (a
 session `Registry`, then a `DynamicSupervisor`, so a registry crash takes the
 bridges with it), which the worker attaches to by the session id the bridge
 mints. It opens the voice's socket first (`XAIRealtimeClient`, with the
-call's instructions, context and the `grok.1` policy's two functions,
-`ask_fermix` and `end_call`, `Grok.Voice`), so a refused key or an
+call's instructions, which on the `grok.1` policy end with the call brief and
+how the call opens, since xAI documents instructions and no `system`
+conversation item, and the policy's two functions, `ask_fermix` and
+`end_call`, `Grok.Voice`), so a refused key or an
 unreachable voice dials nothing, and only then has the phone leg dial once:
 `PhoneLeg`, the GenServer that owns the `fermix-sip` helper for the call,
 spawned with no arguments and an empty environment (through the `disclaim`
@@ -1880,7 +2315,10 @@ keeps the Mac awake while the helper runs (`Meetings.Caffeinate`; nothing is
 held off macOS). xAI transcribes the called party only once an utterance
 ends, so the bridge reports each utterance's start (`remote_speech_started`,
 no words) and the worker hears them from it, as from their first words: the
-opening is never sent over a long greeting. A busy line (486, 600) or a
+opening is never sent over a long greeting. The opening is no conversation
+item either: the bridge asks for the reply owed with the call's instructions
+followed by it, xAI's per-response instructions, as Talk to Fermix's greeting
+is asked for (`Grok.Conversation`). A busy line (486, 600) or a
 declined call (603) closes as `busy` or `declined`, an end like one nobody
 answered; any other refusal of Telnyx's is a `call_failed` in its own words,
 then a confirmed close; one the helper found failing with no answer from
@@ -2023,14 +2461,22 @@ the `VoiceBridge` behaviour, implemented in channels by `Voice.Bridge`:
 Grok Voice behind its one `fermix_task` function (`GrokTaskCall`), with
 `GrokTurn` the one arbiter of a continuation, client-reported playback
 (`GrokPlayback`, wire v3) and its own ledger (`GrokLedger`). Each speaks its
-own provider wire (`OpenAILiveClient`, `XAIRealtimeClient`); what their tasks
+own provider wire (`OpenAILiveClient`, `XAIRealtimeClient`); a GPT-Live 1.2
+call that can show something, on a Mac whose build carries the
+`fermix-webrtc` helper, opens `OpenAILiveRtc` instead, the same three
+functions and parent messages over a helper Port held to
+`OpenAILiveRtc.Protocol` (exported as `priv/webrtc_helper/PROTOCOL.md`),
+which makes the session's create itself through `PhoneCalls.OpenAILive` and
+shows the voice the call's newest still; what their tasks
 share, admission, the request built from the call's transcript, results said
 and shown, hand-over at the end, the call's record and gist, is one
 `CallTasks`, which answers what the voice must be told and never names a
 wire. A Live call's instructions are `LIVE.md` (Grok's `GROK.md`) with what
 `LivePrompt` generates around it
 (the assistant's name, the owner's details, the date, the memory files in the
-`<memory-context>` frame `PromptComposer` owns), and a call in the chat starts
+`<memory-context>` frame `PromptComposer` owns, and the call's backend tools:
+on Live, inside a delegation policy worded for the call's model,
+`Config.delegation_wording/1`), and a call in the chat starts
 with the chat's newest messages as provider input, read through the bridge
 before the call has a handle and shaped by `LiveChat`, which masks Computer
 History content against the call's own voice provider. A call in the chat
@@ -2320,7 +2766,17 @@ Current channels:
   client). Its trust is the 0600 socket, so it runs as the local operator. A
   delivery it writes (a job's result, `send_to_channel`), unlike a reply, is
   pushed to the phones while their channel runs, as the phone's own deliveries
-  are, since the two draw one timeline.
+  are, since the two draw one timeline. An owner's connection may dictate
+  (protocol 9): it only passes sound on and writes the words that come back,
+  while `Companion.Dictation`, a process of its own per dictation, holds the
+  sound the provider has not taken (30 seconds at most) and composes the text,
+  and the stream session owns the provider's socket, so the chat never waits
+  for a provider. A client on protocol 10 can say that a dictation may be near
+  (`dictation_prepare`): the same process is then started with no dictation yet,
+  opens a stream that waits where the provider's can (OpenAI's), judges by the
+  wall clock whether it is still good (`Companion.EarlyStream`), and becomes the
+  dictation at its start. Sound and words do wait for the connection while it reads or
+  writes a page of the chat's, which is milliseconds.
 - `Mobile` serves the phone companion on its own Bandit TLS listener (port 4031,
   Noise sessions, a pairing window, APNs push to an iPhone paired earlier and
   relayed push to an Android phone). A phone pairs only with Android key
@@ -2493,7 +2949,8 @@ Current channels:
   `companion.sock` connection to a `Desktop.Tunnel` instead of a
   `Connection`: it places the client with `SocketPeer` and carries only the
   owner's app (`unattended_client` otherwise), sends each line as one
-  `companion_line` of its channel (at most 4), answers `media_fetch` locally
+  `companion_line` of its channel (at most 4; Code's long ones packed),
+  answers `media_fetch` locally
   (the relay stages the blob, `Desktop.Relay.Media`, and the same
   `Companion.MediaGrants` grants it), answers Always On locally on a version 6
   connection (it subscribes to this engine's `Home.StatusWatch` when the
@@ -2714,7 +3171,12 @@ Current channels:
   releases the call's), and the adapter resolves a reply by the session's
   route first and the owner's second. The owner writes the task's running and
   done rows through the same call-row write, pushes the phone, records the
-  end, bounds each task by a wall clock and holds at most eight; a companion
+  end, bounds each task by a wall clock and holds at most eight, and holds
+  each task's call off the screen (`Realtime.HandedOverCalls`, beside it under
+  the voice supervisor) until the call's last task ends, or for good when it
+  stopped that task, whose skill workers end a moment later, since nobody is
+  on the call to watch it: no turn of that call, a skill's worker included,
+  reaches computer use or the person's own browser tab; a companion
   `cancel` with `task_ref` stops one through it (`Companion.Requests`), and
   the boot pass ends the ones a restart orphaned.
 - `CLI` is the channel behind `fermix ask` and `fermix chat`.
@@ -2785,7 +3247,8 @@ device-role engine the page leads with a notice that Fermix-wide settings
 live on the server and draws every tab whose request
 `Management.Placement` places on the primary as unavailable. Not all ingress is
 Phoenix: the mobile listener, the OAuth loopback listener, and the Unix sockets
-(`daemon.sock`, `realtime.sock`, `acp.sock`, `companion.sock`) live in core and
+(`daemon.sock`, `realtime.sock`, `acp.sock`, `companion.sock`,
+`device/terminal_door.sock`) live in core and
 channels.
 
 Architecture Invariant: Phoenix does not contain agent business logic. It is an
@@ -2793,10 +3256,13 @@ HTTP and UI boundary over core APIs.
 
 ### `apps/fermix_nif`
 
-Native helpers, built with `elixir_make`. The NIF exports one function,
-`FermixNif.kill_pgid/2` (`kill(-pgid, signal)`), called only through
-`FermixCore.ProcessGroup` by `CommandHost`, `CommandRunner`, the local speech
-sidecar, and meetings. The app also builds `disclaim`, a macOS-only exec shim: a
+Native helpers are built with `elixir_make`. The NIF exposes process-group
+signalling and existence checks, terminal echo control and a bounded
+directory listing on a dirty I/O scheduler. Code uses the latter for folder
+and file browsing. `fermix_watch`, one program for each system, reports session
+directory changes: FSEvents on macOS, inotify on Linux, which explicitly reports
+partial coverage when it cannot watch the full tree.
+The app also builds `disclaim`, a macOS-only exec shim. A
 process spawned through it becomes its own TCC "responsible process" instead of
 inheriting the daemon's. Chrome and the meetings sign-in and sidecar launch
 through it, `fermix doctor` checks it, and CI cross-compiles it.
@@ -2807,15 +3273,26 @@ orchestration, provider calls, channel flow, and persistence belong in Elixir.
 
 ### `apps/fermix_opik`
 
-This app exports Fermix's telemetry to an [Opik](https://www.comet.com/opik)
-instance for trace inspection. It is compiled into dev and prod builds but stays
-inert unless enabled: `FermixOpik.enabled?/0` requires a non-test compile-time
-env and `FERMIX_OPIK_ENABLED` (or the `:fermix_opik, :enabled` config), and when
-disabled it attaches no telemetry handler. The reporter covers agent, provider,
+This app exports Fermix's telemetry as traces, for trace inspection, to
+[Opik](https://www.comet.com/opik), to [Arize Phoenix](https://phoenix.arize.com),
+or to both. It is compiled into dev and prod builds but stays inert unless
+enabled: `FermixOpik.destinations/0` is empty under a test compile-time env, and
+otherwise lists each destination whose switch is on, `FERMIX_OPIK_ENABLED` (or
+the `:fermix_opik, :enabled` config) and `FERMIX_ARIZE_PHOENIX_ENABLED` (or
+`:arize_phoenix_enabled`). With none it attaches no telemetry handler. The
+`Aggregator` builds each closed trace once and casts it to one `Sender` per
+destination, each behind its own backlog guard, so one destination's failure
+never stops, delays or reroutes another's delivery. Each destination is a
+`FermixOpik.Destination`: `FermixOpik.Client` posts the trace to Opik as it is,
+and `FermixOpik.ArizePhoenix.Client` translates it with the pure
+`FermixOpik.ArizePhoenix.Spans` and posts the spans in one request. Both post
+through `FermixOpik.Http`, which reaches Fermix's egress policy by name and
+replaces bytes that are not UTF-8, and `FermixOpik.destination!/2` is the one
+resolver of a destination's address and project. The reporter covers agent, provider,
 tool, job (job heals among them), memory, harness, curation, plugin, MCP,
 reminder, open-loop, cue, realtime and voice, meeting, phone-call, management,
 doctor, accessory, list, trip, attachment, timeout, computer-invocation and
-computer-use events and nests runs by `session_id` and `parent_session`. `mix opik.ping` and `mix opik.replay` help debug the export.
+computer-use events and nests runs by `session_id` and `parent_session`. `mix opik.ping` and `mix opik.replay` help debug the export (`--destination opik|arize_phoenix`, resolved by `destination!/2` as the exporter resolves it).
 
 Architecture Invariant: observability export is opt-in and side-car. The handler
 only casts to a bounded aggregator; it never sits on the reply path, and its
@@ -2879,6 +3356,23 @@ A config section that normalizes strings to atoms ships the inverse, so a save
 round-trips. Channel enablement affects both readiness and which long-running
 channel clients are supervised.
 
+**Rollback.** A home can go back to any release whose settings generation and
+store floors its data satisfy (`docs/RELEASING.md`, *Rollback*). Every save
+stamps both settings files with `Setup.SettingsGeneration`'s generation and
+records beside it each key the file holds that declares what an engine without
+it must do; an engine that reads a file stamped above its own runs without the
+keys `Setup.SettingsRegistry` does not hold for that file (where the record
+names one, with its section off or refusing the file, as it says) and the
+values its boot guards refuse, each with the keys or the source its guard
+withholds beside it and its section switched off where running without it would
+widen what the section shares or where its data goes, names them once and
+writes them back unchanged. `memory.db`, `device/coding.db` and `device/history.db` each record
+a set of floors (`StoreFloor`), declared per migration in `Memory.Repo`,
+`Harness.MachineStore.Sql` and `ComputerHistory.Spool`; an engine that does not
+know every floor a store holds refuses the store by name and changes nothing in
+it. No store read selects `*` (`named_columns_test.exs`), so an added column
+never moves an older reader's row.
+
 ### Error Handling
 
 Public APIs generally return `:ok`, `{:ok, value}`, or `{:error, reason}`.
@@ -2892,7 +3386,7 @@ callback instead.
 
 Tests live beside each umbrella app; shared support is in the root
 `test/support/` and compiles into core; each test database starts as a copy
-of one migrated template (`test/support/repo_template.ex`). The gate before a
+of one migrated template (`test/support/store_templates.ex`). The gate before a
 push is `scripts/dev/gate.py`, which runs every tree check CI runs once on the
 final tree and remembers the pass for that tree; `mix quality` adds dialyzer.
 CI runs the suite on Linux and macOS, x64 and arm64 (the Intel Mac's suite in

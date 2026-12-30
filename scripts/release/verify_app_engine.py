@@ -198,6 +198,7 @@ def _verify_in_directories(
     maps_helper = _verify_maps_helper(release_root, manifest, command_prefix, timeouts)
     serial_helper = _verify_serial_helper(release_root, manifest, command_prefix, timeouts)
     helpers = _verify_pinned_helpers(release_root, manifest, command_prefix, pinned_helpers, timeouts)
+    coding_worker = _verify_coding_worker(release_root, version, command_prefix)
     fermix_home, environment = _runtime_environment(runtime_root, scratch)
     executable = release_root / "bin/fermix_app_engine"
     start_command = [*command_prefix, str(executable), "start"]
@@ -217,6 +218,7 @@ def _verify_in_directories(
         result = _runtime_result(target, version, mode, fermix_home, manifest, runtime)
         return {
             **result,
+            "coding_worker": coding_worker,
             "maps_helper": maps_helper,
             "serial_helper": serial_helper,
             **helpers,
@@ -229,6 +231,20 @@ def _verify_in_directories(
         cleanup_error = _force_cleanup(process, timeouts)
         if cleanup_error is not None:
             raise VerificationError(f"app-engine process cleanup failed: {cleanup_error}")
+
+
+def _verify_coding_worker(release_root, version, command_prefix):
+    script = Path(__file__).with_name("verify_coding_worker.sh")
+    try:
+        result = subprocess.run(
+            [*command_prefix, "/bin/sh", str(script), str(release_root), version],
+            check=False, capture_output=True, text=True, timeout=45,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise VerificationError(f"coding worker check could not run: {error}") from error
+    if result.returncode != 0:
+        raise VerificationError(f"coding worker failed its release probe: {result.stderr.strip()}")
+    return result.stdout.strip()
 
 
 def _verify_maps_helper(release_root, manifest, command_prefix, timeouts):

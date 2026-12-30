@@ -72,7 +72,7 @@ defmodule FermixCore.Computers.Prompt do
     do: "away, last seen #{Clock.stated_instant(at, opts)}"
 
   defp offered(offers) do
-    case for(%{state: :on} = offer <- offers, do: word(offer)) do
+    case for(%{state: :on} = offer <- offers, offer.id != "coding", do: word(offer)) do
       [] -> "offers nothing"
       words -> Enum.join(words, ", ")
     end

@@ -87,7 +87,7 @@ jobs:
               no_measurement: {
                 title: "has no valid measurement",
                 line: (job) => CAPABILITY_TIERS.has(job)
-                  ? "The capability runner exited 3/4: preconditions failed, or the measurement was **invalid** (missing trace evidence, a usage limit, invalidated auth, a checker/evaluator failure, or more than one route). No leaderboard row was written."
+                  ? "The capability runner exited 3/4: preconditions failed, or the measurement was **invalid** (missing trace evidence, a usage limit, invalidated auth, a checker/evaluator failure, more than one route, or no route at all). No leaderboard row was written."
                   : "The behavioral runner exited 3/4: preconditions failed, or required cases were skipped and the evidence was **INCOMPLETE**. `run_eval.py` never exits 5.",
               },
               gate_red: {

@@ -30,7 +30,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 import pytest  # noqa: E402
 
-LIVE_CHECK = os.path.join(HERE, "live_opik_writeback.py")
+# The checks that write to a live trace store, each run only when asked for.
+LIVE_CHECKS = [os.path.join(HERE, name)
+               for name in ("live_opik_writeback.py", "live_arize_phoenix_writeback.py")]
 # A skip, matched by the call's own name so an import under another name is caught too.
 SKIP = re.compile(r"\bskipif\(|\.skip\(|\bimportorskip\(|\.skipTest\(|"
                   r"\bmark\.skip\b|\bunittest\.skip")
@@ -65,11 +67,12 @@ def test_the_tests_loop_runs_every_test_file_and_nothing_else():
     assert sorted(named) == sorted(files)
 
 
-def test_the_live_check_is_no_test_file_and_never_decides_whether_to_run():
-    # It writes to a live Opik, so it runs only when asked for: it is not in the loop
-    # above, and asked for, it runs. An Opik that is down is its failure; no skip hides it.
-    assert os.path.isfile(LIVE_CHECK) and not os.path.basename(LIVE_CHECK).startswith("test_")
-    with open(LIVE_CHECK, encoding="utf-8") as fh:
+@pytest.mark.parametrize("live_check", LIVE_CHECKS, ids=os.path.basename)
+def test_a_live_check_is_no_test_file_and_never_decides_whether_to_run(live_check):
+    # It writes to a live store, so it runs only when asked for: it is not in the loop
+    # above, and asked for, it runs. A store that is down is its failure; no skip hides it.
+    assert os.path.isfile(live_check) and not os.path.basename(live_check).startswith("test_")
+    with open(live_check, encoding="utf-8") as fh:
         assert not SKIP.search(fh.read())
 
 

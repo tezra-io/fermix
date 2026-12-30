@@ -9,9 +9,9 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter do
   Tests substitute a stub that returns no children (and records the parsed
   config) so they don't have to spawn real subprocesses or open sockets.
 
-  `config` carries the supervisor's collaborators: a remote owner and an
-  operator stdio transport publish into the `RuntimeStatus` sink, and the
-  transport finds its program through `login_path`.
+  `config` carries the supervisor's collaborators: a remote owner and a stdio
+  transport publish into the `RuntimeStatus` sink, and the transport finds its
+  program through `login_path`.
 
   Returning `nil` for `:client_name` tells `MCP.Supervisor` not to override
   the `:client` opt passed to `MCP.Server` — the test path that pre-supplies
@@ -32,16 +32,12 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
 
   A spec is either local or remote, never both (`McpSource` refuses the blend):
   `transport: :streamable_http` (a plugin's) and `transport: :http` (an
-  operator server's) build a `Remote.Owner`; a stdio spec with a `:command`
-  builds an `Anubis.Client`; a spec with neither gets an empty child list —
-  the test/discoverer-only path.
-
-  The stdio client runs over one of two transports. An operator server
-  (`[mcp.servers.*]`, `transport: :stdio`) runs over `StdioTransport`, which
-  reads its secrets itself, builds its environment, resolves its program and
-  keeps its stderr (M74 E3). A plugin's `local_stdio` server still runs over
-  Anubis's own, inside `Anubis.Client`'s supervisor, with the environment
-  `MCP.Supervisor` resolved into its spec.
+  operator server's) build a `Remote.Owner`; `transport: :stdio` (an operator
+  server's and a plugin's helper) builds an `Anubis.Client` over
+  `StdioTransport`, which reads the server's secrets itself, builds its
+  environment, resolves its program, keeps its stderr and publishes its status
+  (M74 E3). A spec with no program gets an empty child list, the
+  test/discoverer-only path.
 
   Every name a client is known by is source-qualified, `{:operator, "x"}` or
   `{:plugin, "x"}`: its registered name, and the `client_info` name it sends.
@@ -60,7 +56,7 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
 
   @behaviour FermixCore.Capabilities.MCP.AnubisStarter
 
-  alias FermixCore.Capabilities.MCP.AnubisStarter.OperatorClient
+  alias FermixCore.Capabilities.MCP.AnubisStarter.StdioClient
   alias FermixCore.Capabilities.MCP.Remote.Owner, as: RemoteOwner
   alias FermixCore.Capabilities.MCP.Server, as: McpServer
   alias FermixCore.Capabilities.MCP.StdioTransport
@@ -74,22 +70,14 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
   def child_specs_for(%{name: name} = server, config) when is_binary(name) and is_map(config) do
     case Map.get(server, :transport) do
       remote when remote in [:streamable_http, :http] -> remote_specs(server, config)
-      transport -> local_specs(transport, server, config)
+      _stdio_or_none -> local_specs(Map.get(server, :command), server, config)
     end
   end
 
-  defp local_specs(transport, server, config) do
-    case {transport, Map.get(server, :command)} do
-      {_transport, command} when not is_binary(command) or command == "" ->
-        %{children: [], client_name: nil}
+  defp local_specs(command, server, config) when is_binary(command) and command != "",
+    do: stdio_specs(server, config)
 
-      {:stdio, _command} ->
-        operator_specs(server, config)
-
-      {nil, command} ->
-        plugin_specs(server, command)
-    end
-  end
+  defp local_specs(_no_command, _server, _config), do: %{children: [], client_name: nil}
 
   # The child spec carries the opaque `auth_ref` and nothing else about the
   # credential: an OTP child spec is retained for the child's lifetime and is
@@ -121,8 +109,8 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
   # client first: the transport tells it to initialize once the program runs.
   # The client is started as a plain `GenServer`, because Anubis's start path
   # accepts only the transports it ships; its `init/1` takes the same options,
-  # and `OperatorClient` is `Anubis.Client` with the one clause it lacks.
-  defp operator_specs(server, config) do
+  # and `StdioClient` is `Anubis.Client` with the one clause it lacks.
+  defp stdio_specs(server, config) do
     source_id = Map.fetch!(server, :source_id)
     client_name = client_name_for(source_id)
     transport_name = Module.concat(client_name, "Transport")
@@ -138,7 +126,7 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
 
     client_spec = %{
       id: {:anubis_client, source_id},
-      start: {GenServer, :start_link, [OperatorClient, client_options, [name: client_name]]},
+      start: {GenServer, :start_link, [StdioClient, client_options, [name: client_name]]},
       restart: :permanent
     }
 
@@ -161,40 +149,11 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
   end
 
   # The client's own timeout ends the `initialize` it sends on its own behalf.
-  # It outlasts `MCP.Server`'s first-connection window by one operation, so
-  # the window alone decides how long a first start may take: a window that
-  # closes ends this subtree, and the client in it, first.
+  # It outlasts `MCP.Server`'s first-connection window by one operation, and
+  # with it the attempts a plugin's server gets, so `MCP.Server` alone decides
+  # how long a first start may take: what it gives up on ends this subtree, and
+  # the client in it, first.
   defp handshake_timeout_ms, do: McpServer.first_connection_ms() + @operation_timeout_ms
-
-  defp plugin_specs(server, command) do
-    source_id = Map.fetch!(server, :source_id)
-    client_name = client_name_for(source_id)
-
-    transport_opts =
-      [command: command]
-      |> add_optional(:args, Map.get(server, :args))
-      |> add_optional(:env, Map.get(server, :env))
-      |> add_optional(:cwd, Map.get(server, :cwd))
-
-    client_spec =
-      Supervisor.child_spec(
-        {Anubis.Client,
-         [
-           name: client_name,
-           transport: {:stdio, transport_opts},
-           client_info: client_info(source_id),
-           capabilities: %{}
-         ]},
-        id: {:anubis_client, source_id},
-        restart: :permanent
-      )
-
-    %{children: [client_spec], client_name: client_name}
-  end
-
-  defp add_optional(opts, _key, nil), do: opts
-  defp add_optional(opts, _key, value) when value == [] or value == %{}, do: opts
-  defp add_optional(opts, key, value), do: Keyword.put(opts, key, value)
 
   defp client_name_for({kind, name}), do: :"#{__MODULE__}.Client.#{kind}.#{name}"
 
@@ -204,10 +163,10 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.Default do
   end
 end
 
-defmodule FermixCore.Capabilities.MCP.AnubisStarter.OperatorClient do
+defmodule FermixCore.Capabilities.MCP.AnubisStarter.StdioClient do
   @moduledoc """
-  The callback module an operator stdio server's client runs (M74 E3):
-  `Anubis.Client`, with the clauses it lacks.
+  The callback module a stdio server's client runs (M74 E3): `Anubis.Client`,
+  with the clauses it lacks.
 
   Anubis sends `initialize` on its own behalf, with `{self(), make_ref()}` as
   the caller to answer. Whatever ends that request without a handshake
@@ -217,8 +176,7 @@ defmodule FermixCore.Capabilities.MCP.AnubisStarter.OperatorClient do
   clause for it and stops on a `FunctionClauseError` (`anubis_mcp` 2.0.0 and
   2.1.0 alike). No other request names the client as its caller, so a reply
   here is that one. It is logged and dropped: the client stays up,
-  uninitialized, and `MCP.Server`'s first-connection window decides, as for a
-  program that never answers.
+  uninitialized, and `MCP.Server` decides, as for a program that never answers.
 
   Every other callback is Anubis's own.
   """

@@ -4,17 +4,20 @@ defmodule FermixCore.Harness.SignIn do
 
   Fermix reads whether an agent's sign-in file is there (`Harness.Vendors`)
   and never asks the vendor, so a sign-in the vendor no longer accepts still
-  reads as found until a run fails on it. A run whose own words say it could
-  not sign in is classified `signed_out` (`Harness.Run`, from the adapter's
-  pinned words), and its agent is marked signed out in this machine's coding
-  store (`Harness.MachineStore`), with the stat of its sign-in file (size,
-  mtime, inode; never its bytes).
+  reads as found until a run fails on it. A run whose CLI said by a
+  structured signal that it could not sign in is classified `signed_out`
+  (`Harness.Run`, from `Adapter.extract/1`'s `:failure`; never from its
+  words, so a `codex exec` run, which says it only in words, is not), and its
+  agent is marked signed out in this machine's coding store
+  (`Harness.MachineStore`), with the stat of its sign-in file (size, mtime,
+  inode; never its bytes).
 
-  A mark clears when a run of that agent completes here, when its sign-in
+  A mark clears when a run of that agent completes here, when a check of Code
+  asked the agent and found it signed in (`checked/2`), when its sign-in
   file changed since the mark (it appeared, vanished or was rewritten: the
   owner signed in again), or on the owner's word (`coding_agents.check`). An
   agent with no file Fermix reads (Claude Code on a Mac, in the Keychain)
-  keeps its mark until one of the other two. Every reader applies the same
+  keeps its mark until one of the other three. Every reader applies the same
   rule (`marks/1` leaves out a mark whose file changed), so doctor, the setup
   page and `setup.detect` agree before the store has deleted it; the Manager
   deletes such marks when it starts (`check_all/1`).
@@ -164,6 +167,14 @@ defmodule FermixCore.Harness.SignIn do
   def record_outcome(row, opts) when is_map(row) and is_list(opts), do: :ok
 
   @doc """
+  After Code asked `vendor` itself and it is signed in (`Coding.Executor.Index`): its
+  mark is deleted. A store that cannot keep it is logged, never raised.
+  """
+  @spec checked(String.t(), keyword()) :: :ok
+  def checked(vendor, opts) when vendor in @vendors and is_list(opts),
+    do: unmark(vendor, "cleared", opts)
+
+  @doc """
   Deletes every mark whose sign-in file changed since it was marked (the
   Manager, when it starts). Errors are logged.
   """
@@ -175,7 +186,7 @@ defmodule FermixCore.Harness.SignIn do
         :ok
 
       {:error, reason} ->
-        Logger.warning("coding agents: sign-in marks could not be read: #{inspect(reason)}")
+        Logger.warning("coding harnesses: sign-in marks could not be read: #{inspect(reason)}")
     end
   end
 
@@ -205,7 +216,9 @@ defmodule FermixCore.Harness.SignIn do
   defp logged(:ok, _vendor, _done), do: :ok
 
   defp logged({:error, reason}, vendor, done) do
-    Logger.warning("coding agents: #{vendor}'s sign-in mark was not #{done}: #{inspect(reason)}")
+    Logger.warning(
+      "coding harnesses: #{vendor}'s sign-in mark was not #{done}: #{inspect(reason)}"
+    )
   end
 
   # The mark is current while the agent's sign-in file is as it was when it

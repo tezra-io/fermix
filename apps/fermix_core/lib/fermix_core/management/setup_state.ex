@@ -35,9 +35,13 @@ defmodule FermixCore.Management.SetupState do
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretPaths
   alias FermixCore.Setup.SecretStore
+  alias FermixCore.Setup.SecretWriter
   alias FermixCore.Transcription
 
   @personalization_keys [:user_name, :timezone, :communication_style]
+
+  # What a refresh writes onto a stored sign-in it was refused for good.
+  @refused ["reauthorization_required", "client_rejected"]
 
   @doc """
   Builds the whole projection.
@@ -111,7 +115,7 @@ defmodule FermixCore.Management.SetupState do
       "label" => descriptor.label,
       "auth_modes" => Enum.map(descriptor.auth_modes, &Atom.to_string/1),
       "auth_mode" => auth_mode(descriptor, block),
-      "configured" => Selection.configured?(descriptor.id, block),
+      "configured" => Selection.configured?(descriptor.id, loaded(block)),
       "primary" => descriptor.id == primary,
       "present_key" => present_key?(descriptor),
       "default_model" => ModelCatalog.effective_model(descriptor.id, block),
@@ -122,6 +126,11 @@ defmodule FermixCore.Management.SetupState do
     }
   end
 
+  # A reference still there after boot is a key the store did not give back: it
+  # configures nothing, as `present_key?/1` says of the same key.
+  defp loaded(block),
+    do: Enum.reject(block, fn {_key, value} -> SecretWriter.sentinel?(value) end)
+
   defp auth_mode(descriptor, block) do
     case Keyword.get(block, :auth_mode) do
       nil -> Atom.to_string(Descriptor.default_auth_mode(descriptor))
@@ -129,14 +138,15 @@ defmodule FermixCore.Management.SetupState do
     end
   end
 
-  # "Present" means a sentinel or a plaintext value sits at the key's own
-  # `SecretPaths` path, never "the keychain holds an item": a key stored without
-  # its sentinel is never read back, so reporting it present would describe a
+  # "Present" means the key itself sits at its own `SecretPaths` path in the
+  # live settings, never "the keychain holds an item": a key stored without its
+  # sentinel is never read back, and a sentinel still there after boot is a key
+  # the store did not give back. Reporting either present would describe a
   # credential the runtime cannot use.
   defp present_key?(descriptor) do
     Enum.any?(descriptor.secrets, fn key ->
       value = SecretStore.get_snapshot_value(live_snapshot(), SecretPaths.fetch!(key).path)
-      is_binary(value) and value != ""
+      is_binary(value) and value != "" and not SecretWriter.sentinel?(value)
     end)
   end
 
@@ -178,6 +188,14 @@ defmodule FermixCore.Management.SetupState do
       _absent -> []
     end
   end
+
+  # "expired" is a sign-in its owner has to renew: a refresh was refused for
+  # good, or it ran out with no refresh token. An access token that only waits
+  # for the daemon's next refresh is "valid".
+  defp token_state(%{status: status}) when status in @refused, do: "expired"
+
+  defp token_state(%{tokens: %{refresh_token: token}}) when is_binary(token) and token != "",
+    do: "valid"
 
   defp token_state(entry) do
     case Map.get(entry, :expires_at) do

@@ -2,6 +2,7 @@ defmodule FermixCore.Memory.Repo.MobileSql do
   @moduledoc false
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Companion.Protocol
 
   @request_sweep_limit 200
   # The word a request settled uncertain records: another boot held it, so it
@@ -436,6 +437,7 @@ defmodule FermixCore.Memory.Repo.MobileSql do
   WHERE mobile_timeline_fts MATCH ?
     AND t.agent_id = ? AND t.owner_id = ? AND t.profile_id = ?
     AND (? IS NULL OR t.server_seq < ?)
+    AND json_extract(COALESCE(t.metadata_json, '{}'), '$.answers_approval') IS NULL
   ORDER BY mobile_timeline_fts.rowid DESC LIMIT ?
   """
 
@@ -630,6 +632,86 @@ defmodule FermixCore.Memory.Repo.MobileSql do
            :ok <- ensure_timeline_attachment_fence(conn, profile, row),
            do: append_link_preview(conn, profile, row, preview)
     end)
+  end
+
+  @doc """
+  Keep, on the user's row that answered an approval card, the card and how it
+  ended, as `answers_approval` in its metadata
+  (`Companion.Protocol.validate_answered_approval/1`); every other key stays.
+  A row the user did not write is refused. Unlike a request's outputs this
+  is held to no attempt: the answer may have completed its request already.
+  """
+  @spec record_answered_approval(term(), map(), pos_integer(), map()) ::
+          {:ok, map()} | {:error, term()}
+  def record_answered_approval(conn, selector, server_seq, answer) do
+    profile = normalize_profile(selector)
+
+    transaction(conn, fn ->
+      with :ok <- Protocol.validate_answered_approval(answer),
+           {:ok, row} <- fetch_timeline(conn, profile, server_seq),
+           :ok <- ensure_user_row(row),
+           metadata = Map.put(row.metadata || %{}, "answers_approval", answer),
+           :ok <-
+             execute(
+               conn,
+               """
+               UPDATE mobile_timeline SET metadata_json = ?
+               WHERE agent_id = ? AND owner_id = ? AND profile_id = ? AND server_seq = ?
+               """,
+               [encode_json(metadata)] ++ profile_params(profile) ++ [server_seq]
+             ),
+           do: fetch_timeline(conn, profile, server_seq)
+    end)
+  end
+
+  defp ensure_user_row(%{role: "user"}), do: :ok
+  defp ensure_user_row(%{role: role}), do: {:error, {:not_a_user_row, role}}
+
+  # The user's rows that answered a skill proposal's card before a row kept
+  # the card it answered (`FermixChannels.Companion.ApprovalBackfill`): the
+  # command a tap on the card sent, whose proposal ended the way the command
+  # says. Of those, the one that settled the proposal: the last written before
+  # it was (`actioned_at`), which SQLite reads the bare columns from beside a
+  # lone MAX. One whose proposal ended any other way, or is gone, is not read:
+  # its row does not say how its card ended.
+  @unrecorded_skill_answers_sql """
+  SELECT t.agent_id, t.owner_id, t.profile_id, t.server_seq, p.token, p.summary, p.status,
+    MAX(t.rowid) AS settled_by
+  FROM mobile_timeline AS t
+  JOIN skill_curation_proposals AS p
+    ON (p.status = 'approved' AND t.content = '/skills approve ' || p.token)
+      OR (p.status = 'declined' AND t.content = '/skills deny ' || p.token)
+  WHERE t.role = 'user' AND t.content GLOB '/skills *' AND t.created_at <= p.actioned_at
+  GROUP BY p.token
+  HAVING json_extract(COALESCE(t.metadata_json, '{}'), '$.answers_approval') IS NULL
+  ORDER BY settled_by
+  LIMIT ?
+  """
+
+  @doc """
+  At most `limit` of the user's rows that settled a skill proposal's card
+  and do not keep that card yet, oldest first, each with its proposal's
+  `:token`, `:summary` and `:status` (`approved` or `declined`).
+  """
+  @spec unrecorded_skill_answers(term(), pos_integer()) :: {:ok, [map()]} | {:error, term()}
+  def unrecorded_skill_answers(conn, limit) do
+    with {:ok, rows} <- query_all(conn, @unrecorded_skill_answers_sql, [limit]) do
+      {:ok, Enum.map(rows, &unrecorded_skill_answer/1)}
+    end
+  end
+
+  defp unrecorded_skill_answer(row) do
+    [agent_id, owner_id, profile_id, seq, token, summary, status, _rowid] = row
+
+    %{
+      agent_id: agent_id,
+      owner_id: owner_id,
+      profile_id: profile_id,
+      server_seq: seq,
+      token: token,
+      summary: summary,
+      status: status
+    }
   end
 
   # The rows a scheduled job's or a cue's run sent with no origin yet

@@ -102,7 +102,7 @@ What it is about:
   OpenAI has not acted on, which is the claim `Limits` makes about OpenAI.
 - **A task's requests have their own bounds.** `Net.HttpClient.request_once/3`
   waits at most Finch's default 5 s for a pooled connection (`{:not_sent, _}`,
-  `http_client.ex:99-102`), connects under Mint's own timeout, then waits the
+  `http_client.ex:126-129`), connects under Mint's own timeout, then waits the
   request's `receive_timeout` (`{:unknown, _}`: 60 s for a create, 15 s for a
   hang-up, `openai_live.ex:316`, `329`, `limits.ex:394`, `399`). The create
   watchdog's 90 s is longer than a create's 65 s of checkout and receive, and

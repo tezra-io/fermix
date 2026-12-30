@@ -77,7 +77,13 @@ defmodule FermixCore.Realtime.LiveFrames do
   M56 §5), so a client can say a private call is not kept in the chat.
   `tasks_outlive_call` follows from it (M56 §4.6): a task still running when a
   call in the chat ends finishes into the chat, and a private call's tasks
-  end with the call.
+  end with the call. `seen_by` says who reads what a camera or a shared
+  screen shows (Realtime v6, M117): `"agent"`, at a hand-off, on a task
+  engine whose voice sees nothing; `"voice"` on a GPT-Live 1.2 call on the
+  WebRTC connection, whose voice sees the stills itself and whose agent still
+  reads the newest at a hand-off (M117 Stage 3). It is absent (`nil`) on a
+  call that can show nothing, so a client shows its camera and screen
+  controls only when it is there.
   """
   @spec call_ready(
           String.t(),
@@ -85,11 +91,20 @@ defmodule FermixCore.Realtime.LiveFrames do
           String.t(),
           String.t(),
           String.t() | nil,
-          integer() | nil
+          integer() | nil,
+          String.t() | nil
         ) :: map()
-  def call_ready(engine, call_id, call_uuid, conversation, provider_session_id, expires_at)
+  def call_ready(
+        engine,
+        call_id,
+        call_uuid,
+        conversation,
+        provider_session_id,
+        expires_at,
+        seen_by
+      )
       when is_binary(engine) and is_binary(call_id) and is_binary(call_uuid) and
-             conversation in @conversations do
+             conversation in @conversations and seen_by in [nil, "agent", "voice"] do
     compact(%{
       type: "call_ready",
       engine: engine,
@@ -99,7 +114,8 @@ defmodule FermixCore.Realtime.LiveFrames do
       tasks_outlive_call: conversation == "chat",
       provider_session_id: provider_session_id,
       expires_at: expires_at,
-      captions: true
+      captions: true,
+      seen_by: seen_by
     })
   end
 
@@ -148,18 +164,13 @@ defmodule FermixCore.Realtime.LiveFrames do
   defp detached(true, "running"), do: true
 
   @doc """
-  The call's spend, from `LiveLedger.usage_payload/1`.
-
-  `status` overrides the ledger's own `"live"` for the one frame that reports a
-  ceiling kill, so the companion can tell a routine update from the reason the
-  call is ending.
+  The call's spend, from `LiveLedger.usage_payload/1` or `GrokLedger.usage_payload/1`.
   """
-  @spec usage(String.t(), map(), String.t() | nil) :: map()
-  def usage(call_uuid, payload, status \\ nil) when is_binary(call_uuid) and is_map(payload) do
+  @spec usage(String.t(), map()) :: map()
+  def usage(call_uuid, payload) when is_binary(call_uuid) and is_map(payload) do
     payload
     |> Map.put(:type, "usage")
     |> Map.put(:call_uuid, call_uuid)
-    |> put_status(status)
   end
 
   @doc """
@@ -200,16 +211,12 @@ defmodule FermixCore.Realtime.LiveFrames do
   @spec error_kind(term()) :: String.t() | nil
   def error_kind(:voice_bridge_unavailable), do: "bridge_unavailable"
   def error_kind(:bridge_unavailable), do: "bridge_unavailable"
-  def error_kind(:cost_limit), do: "cost_limit"
   def error_kind(:session_expired), do: "session_expired"
   def error_kind(:close_timeout), do: "close_timeout"
   def error_kind(:max_session_duration), do: "max_session_duration"
   def error_kind(:provider_disconnected), do: "provider_disconnected"
   def error_kind(:provider_refused), do: "provider_refused"
   def error_kind(_reason), do: nil
-
-  defp put_status(payload, nil), do: payload
-  defp put_status(payload, status) when is_binary(status), do: Map.put(payload, :status, status)
 
   defp compact(frame) do
     Enum.reduce(frame, %{}, fn

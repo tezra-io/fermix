@@ -26,7 +26,8 @@ defmodule FermixCore.Checklists.RenderParseTest do
     "### ",
     "# ",
     "  ",
-    "é "
+    "é ",
+    "\u180E"
   ]
 
   defp words do
@@ -86,6 +87,16 @@ defmodule FermixCore.Checklists.RenderParseTest do
       list = %{id: "ck_3m9q2x7d1a", title: title, folder: "Projects", rev: 7}
       assert Parse.rows(Render.list(list, rows)) == {:ok, rows}
     end
+  end
+
+  # A regex takes U+180E for a space, and the store, which trims what it keeps
+  # as `String` does, for a character: a list read back keeps it.
+  test "a row whose words begin with what only a regex calls a space keeps them whole" do
+    words = "\u180EBuy milk"
+    row = %{n: nil, kind: :item, text: words, note: nil, done: false, stamped: false}
+    rows = [row, %{row | n: 4}, %{row | kind: :section}, %{row | n: 5, kind: :section}]
+    assert String.trim(words) == words
+    assert Parse.rows(Render.body(rows)) == {:ok, rows}
   end
 
   test "words that look like a handle or a frame are escaped, and a stamped row is framed" do

@@ -38,10 +38,20 @@ defmodule FermixCore.ComputerHistory.Spool do
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Repo.ComputerHistorySql, as: Sql
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.StoreFloor
   alias FermixCore.Timeouts
 
   @file_name "history.db"
-  @schema_version 2
+  @home_marks_version 2
+  @store_floor_version 3
+
+  # Every migration's floor (`StoreFloor`): the migration an engine must know
+  # to read this store once it ran, or 0 when an older engine reads past it.
+  # 1 is the spool's tables and 2 the home store each mark belongs to, both
+  # from before stores had a floor. 3 makes the floor table itself, which no
+  # older engine reads. A new migration adds its row here.
+  @migration_floors %{1 => 0, @home_marks_version => 0, @store_floor_version => 0}
+  @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
 
   @doc "The machine store under `home`."
   @spec path(Path.t()) :: Path.t()
@@ -274,6 +284,10 @@ defmodule FermixCore.ComputerHistory.Spool do
     GenServer.call(server, :status, Keyword.get(opts, :timeout, Timeouts.repo_call()))
   end
 
+  @doc "Each migration this engine knows, with the floor it adds (`StoreFloor`)."
+  @spec migration_floors() :: %{pos_integer() => non_neg_integer()}
+  def migration_floors, do: @migration_floors
+
   # -- the process -----------------------------------------------------------------
 
   # `conn:` runs the request on a connection the caller opened (`apply_at/4`).
@@ -308,13 +322,17 @@ defmodule FermixCore.ComputerHistory.Spool do
         {:ok, %{conn: conn, path: file, unavailable: nil}}
 
       {:error, reason} ->
-        Logger.error(
-          "computer history: the machine store #{file} did not open: #{inspect(reason)}; " <>
-            "nothing is recorded until Fermix starts again"
-        )
-
+        Logger.error(unopened(file, reason))
         {:ok, %{conn: nil, path: file, unavailable: reason}}
     end
+  end
+
+  defp unopened(file, {:store_too_new, _store, _floor} = refusal),
+    do: "computer history: nothing is recorded here. #{StoreFloor.sentence(refusal)} (#{file})"
+
+  defp unopened(file, reason) do
+    "computer history: the machine store #{file} did not open: #{inspect(reason)}; " <>
+      "nothing is recorded until Fermix starts again"
   end
 
   @impl true
@@ -339,7 +357,10 @@ defmodule FermixCore.ComputerHistory.Spool do
 
   @doc """
   Opens (creating) the store at `file` with its schema, mode 0600 in a 0700
-  folder. Public for the migration's tests, which open a store the way a boot does.
+  folder. A store holding a floor this engine does not know (`StoreFloor`) is
+  refused before anything is written to it, journal mode included, as
+  `{:store_too_new, "history.db", floor}`. Public for the migration's tests,
+  which open a store the way a boot does.
   """
   @spec open(Path.t()) :: {:ok, term()} | {:error, term()}
   def open(file) when is_binary(file) do
@@ -353,7 +374,8 @@ defmodule FermixCore.ComputerHistory.Spool do
   end
 
   defp ready(conn, file) do
-    with :ok <- Sqlite3.execute(conn, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"),
+    with :ok <- StoreFloor.check(conn, @file_name, @known_migrations),
+         :ok <- Sqlite3.execute(conn, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"),
          :ok <- migrate(conn) do
       File.chmod(file, 0o600)
     end
@@ -366,8 +388,9 @@ defmodule FermixCore.ComputerHistory.Spool do
     {:error, reason}
   end
 
-  # Two versions, each statement safe to run again and recorded in the same
-  # transaction: the tables, then the home store each mark belongs to.
+  # Three versions, each statement safe to run again and recorded in the same
+  # transaction: the tables, the home store each mark belongs to, then the
+  # floor table, with the floors this engine's migrations add.
   defp migrate(conn) do
     with :ok <-
            Sqlite3.execute(
@@ -380,10 +403,13 @@ defmodule FermixCore.ComputerHistory.Spool do
 
   defp upgrade(conn) do
     with :ok <- Sqlite3.execute(conn, Sql.spool_schema_sql()),
-         :ok <- Sql.spool_columns(conn) do
+         :ok <- Sql.spool_columns(conn),
+         :ok <- Sqlite3.execute(conn, StoreFloor.schema()),
+         :ok <- StoreFloor.record(conn, StoreFloor.required(@migration_floors)) do
       Sqlite3.execute(
         conn,
-        "INSERT OR IGNORE INTO schema_migrations(version) VALUES (1), (#{@schema_version});"
+        "INSERT OR IGNORE INTO schema_migrations(version) VALUES " <>
+          "(1), (#{@home_marks_version}), (#{@store_floor_version});"
       )
     end
   end

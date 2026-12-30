@@ -4,6 +4,7 @@
 {"type":"client_hello","protocol_version":4}
 {"type":"client_hello","protocol_version":4,"camera":true}
 {"type":"client_hello","protocol_version":5}
+{"type":"client_hello","protocol_version":6,"camera":true,"screen":true}
 {"type":"call_start"}
 {"type":"audio_chunk","audio":"MTIzNA=="}
 {"type":"interrupt"}
@@ -14,4 +15,8 @@
 {"type":"playback_progress","playback_id":"p17","played_ms":870,"drained":true}
 {"type":"camera","on":true}
 {"type":"camera","on":false}
+{"type":"screen","on":true}
+{"type":"screen","on":false}
+{"type":"frame","source":"screen","jpeg":"/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==","width":1440,"height":900,"captured_ms":81250}
+{"type":"frame","source":"camera","jpeg":"/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==","width":1280,"height":720}
 {"type":"call_stop"}

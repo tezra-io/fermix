@@ -69,7 +69,7 @@ defmodule FermixChannels.Mobile.Iroh.HelperDialTest do
     $| = 1;
     open(my $log, '>>', q{#{ctx.log}}) or die;
     $log->autoflush(1);
-    print '{"event":"hello","protocol_version":#{HelperProtocol.protocol_version()},"helper_version":"0.3.0","iroh_version":"1.3.0"}' . "\\n";
+    print '{"event":"hello","protocol_version":#{HelperProtocol.protocol_version()},"helper_version":"0.3.0","iroh_version":"1.7.0"}' . "\\n";
     while (my $line = <STDIN>) {
       print $log $line;
       if ($line =~ /"op":"start"/) {

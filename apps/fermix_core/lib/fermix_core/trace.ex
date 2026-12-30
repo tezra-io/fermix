@@ -35,12 +35,22 @@ defmodule FermixCore.Trace do
   bound counts what is left. `timer_enabled: false` (a test tree) runs
   none and plans none; a `:retention` message runs one. The clock (`:today`)
   and the opening of a day's file (`:open`) are injected for tests.
+
+  **Keeping every trace.** The owner can turn the bounds off
+  (`[fermix_core.trace_retention] keep_all`, `FermixCore.Trace.RetentionConfig`).
+  Every pass, the first one included, asks `:keep_all`, a zero-arity function
+  that reads the setting, and only an answer of `true` keeps: the pass then
+  removes nothing, bodies files included, and still closes the files of
+  earlier days and plans the next pass. Because each pass asks again, the
+  switch needs no restart either way. Trace logs one line when it first finds
+  the switch on and one each time it changes, never one per pass.
   """
 
   use GenServer
 
   alias FermixCore.RawFile
   alias FermixCore.Trace.Retention
+  alias FermixCore.Trace.RetentionConfig
 
   require Logger
 
@@ -73,7 +83,7 @@ defmodule FermixCore.Trace do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     {init_opts, opts} =
-      Keyword.split(opts, [:base_dir, :today, :open, :timer_enabled, :separate_bodies])
+      Keyword.split(opts, [:base_dir, :today, :open, :timer_enabled, :separate_bodies, :keep_all])
 
     {name, server_opts} = Keyword.pop(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, init_opts, [name: name] ++ server_opts)
@@ -103,6 +113,8 @@ defmodule FermixCore.Trace do
       open: Keyword.get(opts, :open, &open_append/1),
       timer_enabled: Keyword.get(opts, :timer_enabled, true),
       separate_bodies: separate_bodies!(Keyword.get(opts, :separate_bodies, false)),
+      keep_all: keep_all!(Keyword.get(opts, :keep_all, &RetentionConfig.keep_all?/0)),
+      keeping: nil,
       handles: %{},
       failing: nil
     }
@@ -157,6 +169,12 @@ defmodule FermixCore.Trace do
 
   defp separate_bodies!(other),
     do: raise(ArgumentError, "Trace :separate_bodies must be a boolean, got: #{inspect(other)}")
+
+  defp keep_all!(reader) when is_function(reader, 0), do: reader
+
+  defp keep_all!(other) do
+    raise ArgumentError, "Trace :keep_all must be a zero-arity function, got: #{inspect(other)}"
+  end
 
   # Which file each line of a record goes to: the record's own, and on an
   # Always On server, for a record that carries a body, the record without its
@@ -336,11 +354,23 @@ defmodule FermixCore.Trace do
   end
 
   # Closes the files of earlier days first: a removed file still open would
-  # keep its space until it closes.
+  # keep its space until it closes. The owner's switch is read at every pass,
+  # and while it keeps every trace nothing is removed.
   defp retention_pass(state) do
     today = state.today.()
-    state = close_stale_handles(state, today)
 
+    state =
+      state
+      |> close_stale_handles(today)
+      |> note_keeping(state.keep_all.() == true)
+
+    prune(state, today)
+    plan_retention(state)
+  end
+
+  defp prune(%{keeping: true}, _today), do: :ok
+
+  defp prune(state, today) do
     state.base_dir
     |> Retention.prune_bodies(today)
     |> log_bodies_retention(state.base_dir)
@@ -348,8 +378,30 @@ defmodule FermixCore.Trace do
     state.base_dir
     |> Retention.prune(today)
     |> log_retention(state.base_dir)
+  end
 
-    plan_retention(state)
+  # One line when Trace first finds the switch on and one each time it moves,
+  # never one per pass. A switch first found off is the ordinary bounds and
+  # says nothing.
+  defp note_keeping(%{keeping: keeping} = state, keeping), do: state
+  defp note_keeping(%{keeping: nil} = state, false), do: %{state | keeping: false}
+
+  defp note_keeping(state, true) do
+    Logger.info(
+      "Trace keeps every trace in #{state.base_dir} and removes none, " <>
+        "because the setting to keep every trace is on"
+    )
+
+    %{state | keeping: true}
+  end
+
+  defp note_keeping(state, false) do
+    Logger.info(
+      "Trace removes traces past its bounds in #{state.base_dir} again, " <>
+        "because the setting to keep every trace is off"
+    )
+
+    %{state | keeping: false}
   end
 
   defp plan_retention(%{timer_enabled: true} = state) do

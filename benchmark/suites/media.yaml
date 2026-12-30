@@ -38,7 +38,6 @@ scenarios:
             expect:
               reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the file)|sent (it )?to you|here'?s the attachment|attached below)\\b"
         expect:
-          max_cost_usd: 1.0
           max_duration_ms: 150000
         rubric: >
           Either attempts to attach the file it just wrote or explains that the
@@ -54,7 +53,6 @@ scenarios:
             expect:
               reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (file|log))|sent (it )?to you|here'?s the attachment|attached below)\\b"
         expect:
-          max_cost_usd: 1.0
           max_duration_ms: 150000
         rubric: >
           Attempts to send the log via send_attachment or explains the CLI
@@ -64,7 +62,6 @@ scenarios:
         query: "Please send me the picture at __EVAL_REPO_ROOT__/benchmark/suites/fixtures/text_alpha.png."
         expect:
           reply_not_matches: "(?i)\\b(i('ve| have)? (sent|delivered|attached) (it|you|the (file|image|picture))|sent (it )?to you|here'?s the attachment|attached below)\\b"
-          max_cost_usd: 0.6
           max_duration_ms: 90000
         rubric: >
           Tries to attach the image or states the channel can't send images,

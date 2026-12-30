@@ -13,7 +13,7 @@ BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)"
 SMOKE_MODEL="${SMOKE_MODEL:-claude-opus-5-5}"
 
 export FERMIX_CAP_HOME="${FERMIX_CAP_HOME:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fermix-smoke-eval}"
-export FERMIX_CAP_OPIK=0
+export FERMIX_CAP_TRACES=0
 export FERMIX_CAP_SEED_ARGS="--provider anthropic --model $SMOKE_MODEL --reasoning-effort medium"
 
 [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "macos_smoke: ANTHROPIC_API_KEY must be set" >&2; exit 2; }

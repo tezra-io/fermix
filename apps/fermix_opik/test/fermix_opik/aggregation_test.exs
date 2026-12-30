@@ -25,6 +25,159 @@ defmodule FermixOpik.AggregationTest do
   defp span_named(spans, name), do: Enum.find(spans, &(&1.name == name))
   defp spans_of_type(spans, type), do: Enum.filter(spans, &(&1[:type] == type))
 
+  test "Code delivery points never reopen a completed turn or export a notice body" do
+    meta = %{
+      phase: :accepted,
+      notice_id: "opaque",
+      revision: 3,
+      attempts: 1,
+      pairing: "private",
+      device: "private",
+      message: "private",
+      session_id: "finished"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :notice], %{count: 1}, meta}])
+    assert [%{trace: %{name: "code_notice:accepted", metadata: data}, spans: []}] = closed
+    assert data.notice_id == "opaque" and data.revision == 3
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
+  test "a recap that was asked for is a point of its own: what came of it and what it cost" do
+    assert [:fermix, :code, :recap] in FermixOpik.Reporter.events()
+
+    meta = %{
+      agent: "code",
+      task_id: "opaque",
+      vendor: "codex",
+      model: "gpt-6-luna",
+      state: :failed,
+      attempt: 2,
+      reason: :no_answer,
+      text: "private"
+    }
+
+    spent = %{duration_ms: 9_000, input_tokens: 700, cached_tokens: 600, output_tokens: 40}
+    {state, closed} = run([{[:fermix, :code, :recap], spent, meta}])
+    assert [%{trace: %{name: "code_recap:failed", metadata: data}, spans: []}] = closed
+
+    assert data ==
+             Map.merge(spent, %{
+               task_id: "opaque",
+               vendor: "codex",
+               model: "gpt-6-luna",
+               attempt: 2,
+               reason: :no_answer
+             })
+
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
+  test "a terminal's requests turned on or off are a point of their own, by what came of it" do
+    assert [:fermix, :code, :terminal_switch] in FermixOpik.Reporter.events()
+
+    meta = %{
+      agent: "code",
+      asked: :turn_on,
+      outcome: :off,
+      reason: :command_failed,
+      words: "private"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :terminal_switch], %{count: 1}, meta}])
+    assert [%{trace: %{name: "code_terminal_switch:off", metadata: data}, spans: []}] = closed
+    assert data == %{asked: :turn_on, reason: :command_failed}
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
+  test "what a terminal asks approval for is a point at each step, by what came of it" do
+    assert [:fermix, :code, :terminal_request] in FermixOpik.Reporter.events()
+    of = %{agent: "code", request_id: "opaque", vendor: "claude", detail: "private"}
+    asked = Map.merge(of, %{state: :asked, reason: nil})
+
+    ended =
+      Map.merge(of, %{
+        state: :ended,
+        task_id: "session",
+        decision_id: "card",
+        outcome: :unanswered,
+        by: nil,
+        reason: :hung_up
+      })
+
+    event = [:fermix, :code, :terminal_request]
+    {state, closed} = run([{event, %{waited_ms: 0}, asked}, {event, %{waited_ms: 900}, ended}])
+    assert [%{trace: first, spans: []}, %{trace: last, spans: []}] = closed
+    assert first.name == "code_terminal_request:asked"
+
+    assert first.metadata ==
+             %{request_id: "opaque", vendor: "claude", reason: nil, waited_ms: 0}
+
+    assert last.name == "code_terminal_request:unanswered"
+
+    assert last.metadata == %{
+             request_id: "opaque",
+             vendor: "claude",
+             task_id: "session",
+             decision_id: "card",
+             by: nil,
+             reason: :hung_up,
+             waited_ms: 900
+           }
+
+    # One whose answer nothing confirms yet, and an answer to a card that nobody holds,
+    # which has no request to name.
+    unconfirmed = Map.merge(of, %{state: :answer_unconfirmed, decision_id: "card", reason: nil})
+    nobody = %{state: :answer_refused, request_id: nil, vendor: nil, reason: :inactive}
+
+    {^state, [%{trace: waits}, %{trace: refused}]} =
+      run([
+        {event, %{waited_ms: 10_000}, unconfirmed},
+        {event, %{waited_ms: 0}, Map.merge(of, nobody)}
+      ])
+
+    assert waits.name == "code_terminal_request:answer_unconfirmed"
+    assert %{request_id: "opaque", decision_id: "card", waited_ms: 10_000} = waits.metadata
+    assert refused.name == "code_terminal_request:answer_refused"
+    assert refused.metadata == %{request_id: nil, vendor: nil, reason: :inactive, waited_ms: 0}
+
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
+  test "a message between Code sessions is a point of its own, without its words" do
+    assert [:fermix, :code, :message] in FermixOpik.Reporter.events()
+
+    meta = %{
+      state: "read",
+      message_id: "opaque",
+      from_task: "asks",
+      to_task: "answers",
+      kind: "message",
+      depth: 2,
+      text: "private",
+      title: "private"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :message], %{waited_ms: 4_000}, meta}])
+    assert [%{trace: %{name: "code_message:read", metadata: data}, spans: []}] = closed
+
+    assert data == %{
+             message_id: "opaque",
+             from_task: "asks",
+             to_task: "answers",
+             kind: "message",
+             depth: 2,
+             waited_ms: 4_000
+           }
+
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   describe "spans arriving after their trace shipped" do
     test "a late draft-stream seal is dropped, not turned into an empty second root" do
       # Observed live: a fast turn closed at 21:50:55 and its `stream:open` /
@@ -748,6 +901,345 @@ defmodule FermixOpik.AggregationTest do
         ])
 
       assert closed == []
+      assert map_size(state.sessions) == 0
+      assert map_size(state.traces) == 0
+    end
+  end
+
+  @auto_compaction [:fermix, :compaction, :auto]
+  @skipped_compaction [:fermix, :compaction, :auto_skipped]
+  @forced_compaction [:fermix, :compaction, :forced]
+
+  # The conversation every compaction event names (FermixCore.Memory.CompactionTelemetry).
+  @chat %{conversation_key: {"telegram", "40417", :root}, channel: "telegram", chat_id: "40417"}
+
+  # A turn's events as TurnRunner emits them, in the phase that ran them
+  # (`:preflight` or `:post_delivery`); `extra` changes the turn or its
+  # conversation.
+  defp auto_pass(phase, pass, more?, extra \\ %{}) do
+    {@auto_compaction, %{before_tokens: 61_250, after_tokens: 9_830, duration_us: 1_450_000},
+     %{
+       session_id: "main-7",
+       phase: phase,
+       agent: "main",
+       trigger: :auto,
+       provider: :anthropic,
+       model: "claude-sonnet-4-6",
+       pass: pass,
+       max_passes: 4,
+       more?: more?
+     }
+     |> Map.merge(@chat)
+     |> Map.merge(extra)}
+  end
+
+  defp skipped(phase, reason, extra \\ %{}) do
+    {@skipped_compaction, %{count: 1},
+     %{session_id: "main-7", phase: phase, agent: "main", reason: reason}
+     |> Map.merge(@chat)
+     |> Map.merge(extra)}
+  end
+
+  defp turn_call(extra \\ %{}),
+    do:
+      {[:fermix, :provider, :call], %{duration_ms: 900},
+       Map.merge(
+         %{provider: :anthropic, model: "claude-sonnet-4-6", status: :ok, session_id: "main-7"},
+         extra
+       )}
+
+  defp turn_closes(extra \\ %{}),
+    do:
+      {[:fermix, :agent, :message], %{iterations: 1, total_tokens: 30},
+       Map.merge(
+         %{
+           channel: :telegram,
+           chat_id: "40417",
+           sender: "u1",
+           session_id: "main-7",
+           agent: "main"
+         },
+         extra
+       )}
+
+  # The compaction spans of a trace.
+  defp compaction_spans(spans),
+    do: Enum.filter(spans, &String.starts_with?(&1.name, "conversation_compaction"))
+
+  # One event folded in at a moment the test chooses.
+  defp step(state, {event, meas, meta}, at),
+    do: Aggregation.apply_event(state, event, meas, meta, at)
+
+  describe "conversation compaction" do
+    test "the reporter subscribes to all three events" do
+      for event <- [@auto_compaction, @skipped_compaction, @forced_compaction] do
+        assert event in FermixOpik.Reporter.events()
+      end
+    end
+
+    test "a pass committed before the main call is its own trace beside the turn" do
+      {state, closed} = run([auto_pass(:preflight, 1, true), auto_pass(:preflight, 2, false)])
+
+      assert length(closed) == 2
+      assert state.sessions == %{}
+      assert state.traces == %{}
+
+      for {%{trace: trace, spans: spans}, pass} <- Enum.zip(closed, [1, 2]) do
+        assert [span] = spans
+        assert trace.name == "compaction:auto"
+        assert trace.thread_id == "telegram:40417"
+        assert trace.tags == ["compaction"]
+        assert trace.metadata == Map.put(span.metadata, :session_id, "main-7")
+        assert span.name == "conversation_compaction"
+        assert span.type == "general"
+        assert span.trace_id == trace.id
+        refute Map.has_key?(span, :parent_span_id)
+        assert span.metadata.phase == "preflight"
+        assert span.metadata.trigger == "auto"
+        assert span.metadata.pass == pass
+        assert span.metadata.before_tokens == 61_250
+        assert span.metadata.after_tokens == 9_830
+        assert span.metadata.provider == "anthropic"
+
+        for key <- [:conversation_key, :channel, :chat_id] do
+          refute Map.has_key?(span.metadata, key)
+        end
+      end
+
+      {_state, closed} = run([auto_pass(:preflight, 1, false), turn_call(), turn_closes()])
+      assert [%{trace: %{name: "compaction:auto"}}, %{trace: turn, spans: turn_spans}] = closed
+      assert turn.name == "agent:main"
+      assert turn.thread_id == "telegram:40417"
+      assert compaction_spans(turn_spans) == []
+    end
+
+    # A main turn has no start event: its trace opens at its first event and
+    # ships if it then sits idle past the TTL. A pass reports only when its
+    # summary call ends, so a slow one before the main call must not be what
+    # opens the turn's trace.
+    test "a slow compaction before the main call leaves the turn its whole trace" do
+      at = fn second ->
+        %{
+          at: DateTime.add(~U[2026-06-02 12:00:00.000Z], second, :second),
+          mono: second * 1_000_000
+        }
+      end
+
+      state = Aggregation.new(project: "fermix", ttl_ms: 120_000)
+      {state, from_pass} = step(state, auto_pass(:preflight, 1, false), at.(0))
+      {state, swept} = Aggregation.sweep(state, at.(200).mono)
+      {state, from_call} = step(state, turn_call(), at.(201))
+      {state, from_close} = step(state, turn_closes(), at.(202))
+
+      assert Enum.map(swept, & &1.trace.name) == []
+      assert state.dropped_after_close == 0
+      assert from_call == []
+      assert [%{trace: turn, spans: spans}] = from_close
+      assert turn.name == "agent:main"
+      assert turn.thread_id == "telegram:40417"
+      assert [_llm] = spans_of_type(spans, "llm")
+      assert compaction_spans(spans) == []
+      assert state.traces == %{}
+      assert [%{trace: %{name: "compaction:auto"}}] = from_pass
+    end
+
+    # The phone's turns run in the Mac's chat: a pass names that conversation,
+    # and the turn's trace keeps the thread its own message gives it.
+    test "a pass before the main call leaves the turn the thread of its own message" do
+      phone_turn = %{session_id: "main-9"}
+
+      companion_chat = %{
+        session_id: "main-9",
+        conversation_key: {"companion", "p-3", :root},
+        channel: "companion",
+        chat_id: "p-3"
+      }
+
+      {_state, closed} =
+        run([
+          auto_pass(:preflight, 1, false, companion_chat),
+          turn_call(phone_turn),
+          turn_closes(Map.merge(phone_turn, %{channel: "mobile", chat_id: "p-3"}))
+        ])
+
+      assert [_pass, %{trace: %{name: "agent:main", thread_id: "mobile:p-3"}}] = closed
+    end
+
+    test "a pass before the main call that committed nothing is its own trace with its reason" do
+      {state, closed} =
+        run([
+          skipped(:preflight, :nothing_to_compact),
+          skipped(:preflight, {:http_error, 529})
+        ])
+
+      assert [first, second] = closed
+
+      assert Enum.map([first, second], & &1.trace.metadata) == [
+               %{phase: "preflight", reason: "nothing_to_compact", session_id: "main-7"},
+               %{phase: "preflight", reason: "{:http_error, 529}", session_id: "main-7"}
+             ]
+
+      for %{trace: trace, spans: spans} <- [first, second] do
+        assert [%{name: "conversation_compaction_skipped"} = span] = spans
+        assert trace.name == "compaction:auto_skipped"
+        assert trace.thread_id == "telegram:40417"
+        assert span.trace_id == trace.id
+      end
+
+      assert state.sessions == %{}
+      assert state.traces == %{}
+    end
+
+    test "a compaction that was never due is no span and opens no trace" do
+      never_due = [:under_threshold, :failure_backoff, :no_prior_measurement]
+      skips = Enum.map(never_due, &skipped(:preflight, &1))
+
+      {state, closed} = run(skips)
+      assert closed == []
+      assert map_size(state.sessions) == 0
+      assert map_size(state.traces) == 0
+
+      {_state, closed} = run(skips ++ [turn_call(), turn_closes()])
+      assert [%{spans: spans}] = closed
+      refute Enum.any?(spans, &String.starts_with?(&1.name, "conversation_compaction"))
+    end
+
+    # The order a turn emits them in, from one process: its check before the
+    # main call, the main call, `agent.message` (inside `TurnRunner.run`, which
+    # ships the turn's trace before the queue delivers the reply), then the
+    # compaction `TurnRunner.commit` runs after the reply.
+    test "a pass committed after the reply is its own trace in the turn's thread" do
+      {state, closed} =
+        run([
+          skipped(:preflight, :no_prior_measurement),
+          turn_call(),
+          turn_closes(),
+          auto_pass(:post_delivery, 1, true),
+          auto_pass(:post_delivery, 2, false)
+        ])
+
+      assert [%{trace: turn, spans: turn_spans} | passes] = closed
+      assert turn.name == "agent:main"
+      assert turn.thread_id == "telegram:40417"
+      assert compaction_spans(turn_spans) == []
+      assert length(passes) == 2
+
+      for {closed_pass, pass} <- Enum.zip(passes, [1, 2]) do
+        assert %{trace: trace, spans: [span]} = closed_pass
+        assert trace.name == "compaction:auto"
+        assert trace.thread_id == turn.thread_id
+        assert trace.tags == ["compaction"]
+        assert trace.metadata == Map.put(span.metadata, :session_id, "main-7")
+        assert {trace.start_time, trace.end_time} == {span.start_time, span.end_time}
+        assert span.name == "conversation_compaction"
+        assert span.trace_id == trace.id
+        refute Map.has_key?(span, :parent_span_id)
+        assert span.metadata.phase == "post_delivery"
+        assert span.metadata.trigger == "auto"
+        assert span.metadata.pass == pass
+      end
+
+      refute inspect(passes) =~ ":root"
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+      assert state.sessions == %{}
+    end
+
+    # A heavy compaction after the reply runs several passes, each a summary
+    # call with retries and failover, so a late one can reach the exporter
+    # after the turn's tombstone is pruned. It is its own trace all the same.
+    test "a pass after the reply is its own trace whatever the exporter holds of its turn" do
+      {state, closed} = run([auto_pass(:post_delivery, 3, false)])
+
+      assert [%{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:auto"
+      assert trace.thread_id == "telegram:40417"
+      assert trace.metadata == Map.put(span.metadata, :session_id, "main-7")
+      assert span.metadata.phase == "post_delivery"
+      assert span.metadata.pass == 3
+      assert state.sessions == %{}
+      assert state.traces == %{}
+      assert state.closed_sessions == %{}
+      assert state.dropped_after_close == 0
+    end
+
+    test "a pass after the reply that committed nothing is its own trace with its reason" do
+      {state, closed} =
+        run([turn_call(), turn_closes(), skipped(:post_delivery, {:http_error, 529})])
+
+      assert [%{trace: turn}, %{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:auto_skipped"
+      assert trace.thread_id == turn.thread_id
+      assert trace.tags == ["compaction"]
+
+      assert trace.metadata == %{
+               phase: "post_delivery",
+               reason: "{:http_error, 529}",
+               session_id: "main-7"
+             }
+
+      assert span.name == "conversation_compaction_skipped"
+      assert span.metadata == %{phase: "post_delivery", reason: "{:http_error, 529}"}
+      assert span.trace_id == trace.id
+      refute Map.has_key?(span, :parent_span_id)
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    test "a compaction after the reply that was never due is nothing" do
+      never_due = [:under_threshold, :failure_backoff, :no_prior_measurement]
+      skips = Enum.map(never_due, &skipped(:post_delivery, &1))
+
+      {state, closed} = run([turn_call(), turn_closes() | skips])
+
+      assert [%{trace: %{name: "agent:main"}}] = closed
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    test "a Live hand-off's pass after its reply names the call it belongs to" do
+      hand_off = %{session_id: "voice_delegation_3", parent_session: "voice_live:9"}
+
+      {state, closed} =
+        run([
+          turn_call(hand_off),
+          turn_closes(hand_off),
+          auto_pass(:post_delivery, 1, false, hand_off)
+        ])
+
+      assert [_turn, %{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:auto"
+      assert trace.metadata == Map.merge(span.metadata, hand_off)
+      assert state.dropped_after_close == 0
+    end
+
+    test "a /compact pass, which has no session, is its own self-closing trace" do
+      {state, closed} =
+        run([
+          {@forced_compaction, %{before_tokens: 80_000, after_tokens: 52_000, duration_us: 900},
+           Map.merge(@chat, %{
+             agent: "main",
+             trigger: :forced,
+             pass: 1,
+             max_passes: 4,
+             more?: true
+           })}
+        ])
+
+      assert [%{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:forced"
+      assert trace.thread_id == "telegram:40417"
+      assert trace.tags == ["compaction"]
+      assert span.trace_id == trace.id
+      assert span.name == "conversation_compaction"
+      refute Map.has_key?(span, :parent_span_id)
+      assert trace.metadata == span.metadata
+      assert span.metadata.trigger == "forced"
+      assert span.metadata.more == true
+      refute Map.has_key?(span.metadata, :phase)
+      # The span has random ids, which can hold the same digits.
+      refute inspect(span) =~ ~r/\b40417\b/
+      refute inspect(trace) =~ ":root"
       assert map_size(state.sessions) == 0
       assert map_size(state.traces) == 0
     end
@@ -1582,6 +2074,41 @@ defmodule FermixOpik.AggregationTest do
     assert trace.name == "computer_history_rollup"
   end
 
+  test "a Code dictation and a live dictation are their own kinds, not subagents" do
+    # Each is a headless single provider call with no bookend events: the
+    # provider span creates the session, so the kind rides the id prefix
+    # (`Coding.Home.Dictation`, `FermixChannels.Companion.Dictation`).
+    {state, closed} =
+      run([
+        {[:fermix, :provider, :call], %{duration_ms: 1_100},
+         %{
+           provider: :openai,
+           model: "gpt-4o-transcribe",
+           status: :ok,
+           agent: "code_dictation",
+           session_id: "dictation_7d793037a0760186574b0282f2f435e7",
+           tokens: %{}
+         }},
+        {[:fermix, :provider, :call], %{duration_ms: 9_400},
+         %{
+           provider: :openai,
+           model: "gpt-live-transcribe",
+           status: :ok,
+           agent: "live_dictation",
+           session_id: "live_dictation_9b74c9897bac770ffc029102a200c5de",
+           tokens: %{}
+         }}
+      ])
+
+    assert closed == []
+    traces = state.traces |> Map.values() |> Map.new(&{&1.tags, &1.name})
+    # The agent name already says what each is: no kind prefix on top.
+    assert traces == %{
+             ["code_dictation"] => "code_dictation",
+             ["live_dictation"] => "live_dictation"
+           }
+  end
+
   test "a soul-curation draft's synthetic command parent keeps it a standalone root" do
     # The draft's parent_session is the originating command id (never a registered
     # turn session), so it resolves to its own root trace — correlatable but
@@ -1944,6 +2471,54 @@ defmodule FermixOpik.AggregationTest do
     {_state, drained} = Aggregation.drain(state)
     assert [%{trace: trace}] = drained
     refute Map.has_key?(trace, :thread_id)
+  end
+
+  test "a Code root whose owner disappeared is flushed once without imposing a live timeout" do
+    owner = Task.async(fn -> :done end)
+    assert :done = Task.await(owner)
+    ref = Process.monitor(owner.pid)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+
+    event = %{
+      rail: "code",
+      session_id: "harness_code_lost",
+      run_id: "code_lost",
+      vendor: "codex",
+      code_owner: owner.pid
+    }
+
+    {state, []} = run([{[:fermix, :harness, :run_start], %{}, event}])
+    assert {state, [result]} = Aggregation.sweep(state, 604_800_000_000)
+    assert result.trace.name == "code:codex"
+    refute inspect(result) =~ "code_owner"
+    assert {_, []} = Aggregation.sweep(state, 604_801_000_000)
+  end
+
+  test "the Code root stays open while awaiting a decision and omits any caller content" do
+    event = %{
+      rail: "code",
+      code_owner: self(),
+      session_id: "harness_code_123",
+      run_id: "code_123",
+      origin_kind: "review",
+      vendor: "codex",
+      input: "sensitive instruction",
+      output: "sensitive output",
+      status: "completed"
+    }
+
+    {state, []} = run([{[:fermix, :harness, :run_start], %{}, event}])
+    assert {state, []} = Aggregation.sweep(state, 604_800_000_000)
+
+    assert {_, [result]} =
+             Aggregation.apply_event(state, [:fermix, :harness, :run_complete], %{}, event, %{
+               at: ~U[2026-06-10 12:00:00.000Z],
+               mono: 691_200_000_000
+             })
+
+    assert result.trace.name == "code:codex"
+    refute inspect(result) =~ "sensitive"
+    assert result.trace.metadata.origin_kind == "review"
   end
 
   test "a harness run is its own root trace, correlated to the turn but never nested" do
@@ -3127,6 +3702,9 @@ defmodule FermixOpik.AggregationTest do
   @voice_live_stop [:fermix, :voice_live, :call_stop]
   @voice_live_call "voice_live:1"
   @voice_delegation_session "voice_delegation_7"
+  # A hand-off turn's own spans name the call as their parent; its close
+  # (`agent.message`, `TurnRunner.turn_metadata/2`) names only its session.
+  @hand_off %{session_id: @voice_delegation_session, parent_session: @voice_live_call}
 
   # The emitter's own metadata shape (FermixCore.Realtime.LiveTelemetry).
   # `fermix_opik` declares no dependency on `fermix_core`, so this mirrors it by
@@ -3145,6 +3723,41 @@ defmodule FermixOpik.AggregationTest do
       extra
     )
   end
+
+  defp hand_off_phase(extra) do
+    voice_live_meta(
+      Map.merge(
+        %{delegation_id: "dlg_1", revision: 1, turn_session_id: @voice_delegation_session},
+        extra
+      )
+    )
+  end
+
+  defp hand_off_closes(extra) do
+    Map.merge(
+      %{
+        session_id: @voice_delegation_session,
+        agent: "main",
+        channel: :voice,
+        chat_id: @voice_live_call,
+        sender: "voice",
+        input: "Where is the parcel?"
+      },
+      extra
+    )
+  end
+
+  defp call_ledger,
+    do: %{
+      voice_seconds: 15,
+      voice_cost_millicents: 1_250,
+      backend_turns: 1,
+      accounting_complete: 1
+    }
+
+  # The time `run/2` stamps on the event at `index`.
+  defp at_second(index),
+    do: FermixOpik.Mapper.iso(DateTime.add(~U[2026-06-02 12:00:00.000Z], index, :second))
 
   # The same emitter on the other task engine (M70 §09): one run kind and one
   # event family, told apart by the engine, provider and pinned model it names.
@@ -3257,7 +3870,7 @@ defmodule FermixOpik.AggregationTest do
              voice_cost_millicents: 5_167,
              backend_turns: 1,
              accounting_complete: 1
-           }, voice_live_meta(%{reason: "call_stop"})}
+           }, voice_live_meta(%{reason: "call_stop", connection: "websocket"})}
         ])
 
       assert [%{trace: trace, spans: spans}] = closed
@@ -3297,8 +3910,90 @@ defmodule FermixOpik.AggregationTest do
       assert trace.metadata.engine == "openai_live"
       assert trace.metadata.provider == "openai"
       assert trace.metadata.model == "gpt-live-1"
+      # M117 Stage 3: which connection a GPT Live call opened.
+      assert trace.metadata.connection == "websocket"
       assert started.metadata.engine == "openai_live"
       assert started.metadata.provider == "openai"
+    end
+
+    # A hand-off turn ends as every turn does, with `agent.message` on its own
+    # session. Under a call that session is a run nested in the call's trace:
+    # its close ends that run and nothing else, and the call's trace ships at
+    # the hang-up, whole, with the ledger on it.
+    test "a hand-off turn's close ends its own run, and the hang-up ships the call as one trace" do
+      {state, closed} =
+        run([
+          {@voice_live_start, %{}, voice_live_meta(%{max_duration_ms: 900_000})},
+          {@voice_live_delegation_start, %{}, hand_off_phase(%{})},
+          {[:fermix, :provider, :call], %{duration_ms: 900},
+           Map.merge(@hand_off, %{
+             provider: :anthropic,
+             model: "claude-opus-4-8",
+             status: :ok,
+             agent: "main",
+             tokens: %{prompt: 120, completion: 40}
+           })},
+          {[:fermix, :agent, :message], %{iterations: 1, total_tokens: 160},
+           hand_off_closes(%{output: "The parcel left the depot at nine."})},
+          {@voice_live_delegation_stop, %{duration_ms: 1_200},
+           hand_off_phase(%{status: "completed"})},
+          {@voice_live_stop, call_ledger(), voice_live_meta(%{reason: "call_stop"})}
+        ])
+
+      assert [%{trace: trace, spans: spans}] = closed
+      assert trace.name == @voice_live_call
+      assert trace.end_time == at_second(5)
+      assert trace.metadata.voice_seconds == 15
+      assert trace.metadata.backend_turns == 1
+      assert trace.metadata.accounting_complete == 1
+      # The call has no thread of its own: the turn's conversation is the turn's.
+      refute Map.has_key?(trace, :thread_id)
+      refute Map.has_key?(trace, :output)
+
+      root = span_named(spans, @voice_live_call)
+      delegation = span_named(spans, @voice_delegation_session)
+      assert delegation.parent_span_id == root.id
+      assert delegation.end_time == at_second(3)
+      assert delegation.input == %{text: "Where is the parcel?"}
+      assert delegation.output == %{text: "The parcel left the depot at nine."}
+      assert delegation.metadata.iterations == 1
+      assert delegation.metadata.total_tokens == 160
+      assert delegation.metadata.chat_id == @voice_live_call
+
+      stopped = span_named(spans, "voice_live:delegation_stop")
+      assert stopped.parent_span_id == root.id
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    test "a failed hand-off turn marks its own run errored, and the call still ships whole" do
+      {state, closed} =
+        run([
+          {@voice_live_start, %{}, voice_live_meta(%{max_duration_ms: 900_000})},
+          {[:fermix, :provider, :call], %{duration_ms: 900},
+           Map.merge(@hand_off, %{provider: :anthropic, model: "claude-opus-4-8", status: :ok})},
+          {[:fermix, :agent, :message_error], %{count: 1},
+           hand_off_closes(%{reason: :provider_unavailable})},
+          {@voice_live_stop, call_ledger(), voice_live_meta(%{reason: "call_stop"})}
+        ])
+
+      assert [%{trace: trace, spans: spans}] = closed
+      assert trace.name == @voice_live_call
+      # The call ended on its own terms: the turn's failure is the turn's.
+      refute Map.has_key?(trace, :error_info)
+      refute Map.has_key?(trace.metadata, :status)
+
+      delegation = span_named(spans, @voice_delegation_session)
+      assert delegation.end_time == at_second(2)
+      assert delegation.output == %{text: "provider_unavailable"}
+
+      assert delegation.error_info == %{
+               exception_type: "TurnError",
+               message: "provider_unavailable"
+             }
+
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
     end
 
     # M70 §09: a Grok call reuses the run kind and every event, so the engine,

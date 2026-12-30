@@ -6,6 +6,8 @@ defmodule Mix.Tasks.Fermix.SetupTest do
   alias FermixCore.Setup.ConfigStore
   alias Mix.Tasks.Fermix.Setup, as: SetupTask
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     providers = Application.fetch_env(:fermix_core, :providers)
     telegram = Application.fetch_env(:fermix_channels, :telegram)

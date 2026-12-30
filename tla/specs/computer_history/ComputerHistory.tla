@@ -85,7 +85,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/computer_history.ex @ d1e9b50a4dc5
 \* SOURCE: apps/fermix_core/lib/fermix_core/computer_history/purge.ex @ a066c0ea7e38
 \* SOURCE: apps/fermix_core/lib/fermix_core/computer_history/delivery.ex#apply_here @ fb5801d6ac6d
-\* SOURCE: apps/fermix_core/lib/fermix_core/computer_use/sidecar_installer.ex @ a2681ba9c881
+\* SOURCE: apps/fermix_core/lib/fermix_core/computer_use/sidecar_installer.ex @ b2d018389915
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/computer_history_sql.ex @ bb42eceb1baa
 \* SOURCE: apps/fermix_core/lib/fermix_core/computer_history/spool.ex#call,handle_call,insert_events,state,fence,apply_intervals,apply_interval,pause_from,mark_applied @ cccf5927f54a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/history.ex @ ded606c09cd2
@@ -110,7 +110,7 @@ CONSTANTS
     ReconcileCanStall,  \* the timeout can fire BEFORE the DynamicSupervisor has sent the
                         \* Capturer :shutdown. FALSE is a timing assumption: the work before
                         \* it (app env, file stats in installed?, whereis: controller.ex:150,
-                        \* :197, sidecar_installer.ex:94-99) takes far less than the timeout
+                        \* :197, sidecar_installer.ex:123-128) takes far less than the timeout
     \* Mechanism switches: what the code does about it. TRUE is the real code;
     \* each is switched off by the checks that show a property needs it.
     IngestChecksPause,  \* Ingest has a pause gate: it reads the horizon once per batch and

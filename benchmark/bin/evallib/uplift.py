@@ -208,19 +208,27 @@ def _task_set_problems(fermix: dict, baseline: dict) -> list[str]:
 
 # --- arm results I/O (the shared pairing surface) ---------------------------
 
-def write_arm(path: str, *, arm: str, config_id: str, suite: str, k: int,
-              threshold: float, tasks: dict, valid: bool) -> None:
-    """Persist one arm's per-task results. `tasks` maps "<suite>/<case>" ->
-    {mean_success, pass_hat_k, n}. Both the Fermix arm (run_capability.py) and the
-    baseline arm (run_baseline.py) write this identical shape so they pair cleanly.
+def arm_payload(*, arm: str, config_id: str, suite: str, k: int, threshold: float,
+                tasks: dict, valid: bool) -> dict:
+    """One arm's per-task results. `tasks` maps "<suite>/<case>" ->
+    {mean_success, pass_hat_k, n}. Both the Fermix arm (run_capability.py, which writes
+    it through its run record) and the baseline arm (run_baseline.py) carry this
+    identical shape so they pair cleanly.
 
     `valid` is the arm's own measurement validity and is REQUIRED: a run whose trials
     had no usable evidence still produces per-task numbers, and an uplift claim built
     on them is a claim about the harness. The pairing refuses such an arm."""
     if not isinstance(valid, bool):
-        raise TypeError(f"write_arm: valid must be a bool, got {type(valid).__name__}")
-    payload = {"arm": arm, "config_id": config_id, "suite": suite,
-               "k": k, "threshold": threshold, "valid": valid, "tasks": tasks}
+        raise TypeError(f"arm_payload: valid must be a bool, got {type(valid).__name__}")
+    return {"arm": arm, "config_id": config_id, "suite": suite,
+            "k": k, "threshold": threshold, "valid": valid, "tasks": tasks}
+
+
+def write_arm(path: str, *, arm: str, config_id: str, suite: str, k: int,
+              threshold: float, tasks: dict, valid: bool) -> None:
+    """Persist one arm's per-task results (`arm_payload`)."""
+    payload = arm_payload(arm=arm, config_id=config_id, suite=suite, k=k,
+                          threshold=threshold, tasks=tasks, valid=valid)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, indent=2)
 

@@ -131,7 +131,7 @@ defmodule FermixChannels.Desktop.MoveBackIrohEndToEndTest do
 
   # Every helper gets the built binary and a relay list that never resolves.
   defp with_helper(children, binary) do
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
 
     Enum.map(children, fn
       {Helper, opts} ->

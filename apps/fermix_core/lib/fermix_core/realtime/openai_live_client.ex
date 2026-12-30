@@ -100,6 +100,19 @@ defmodule FermixCore.Realtime.OpenAILiveClient do
     [{"Authorization", "Bearer #{api_key}"}]
   end
 
+  @doc """
+  Whether `param`, the field a provider error names, is the start's
+  `session.input` or a part of it: the refusal a start without its input
+  answers (M56 §8).
+  """
+  @spec input_param?(term()) :: boolean()
+  def input_param?(param) when is_binary(param),
+    do:
+      param == "session.input" or
+        String.starts_with?(param, ["session.input[", "session.input."])
+
+  def input_param?(_param), do: false
+
   @doc "A fresh client event id, unique for the life of this node."
   @spec new_event_id() :: String.t()
   def new_event_id do

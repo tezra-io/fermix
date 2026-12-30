@@ -8,6 +8,7 @@ defmodule FermixCore.Home.MoveTest do
   alias FermixCore.Home.Role
   alias FermixCore.Home.Snapshot.Recipient
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixTestSupport.SafeRm
 
   @now ~U[2031-05-04 10:00:00Z]
@@ -197,12 +198,21 @@ defmodule FermixCore.Home.MoveTest do
     assert {:ok, %{"phase" => "aborted"}} = Move.read_phase(ctx.home)
   end
 
-  test "the engine role is one line changed, every other byte kept", ctx do
+  test "the engine role is one line changed and the file stamped, every other byte kept", ctx do
     :ok = ConfigStore.put_engine_role(ctx.home, :device)
     :ok = ConfigStore.put_engine_role(ctx.home, :primary)
 
-    assert File.read!(Path.join(ctx.home, "config.toml")) ==
-             "# the owner's note\n[sandbox]\nmode = \"strict\"\n\n[fermix_core.engine]\nrole = \"primary\"\n"
+    assert File.read!(Path.join(ctx.home, "config.toml")) == """
+           # the owner's note
+           [sandbox]
+           mode = "strict"
+
+           [fermix_core.engine]
+           role = "primary"
+
+           [fermix_core.settings]
+           generation = #{SettingsGeneration.generation()}
+           """
 
     assert Bitwise.band(File.stat!(Path.join(ctx.home, "config.toml")).mode, 0o777) == 0o600
     assert {:ok, [role: :primary]} = ConfigStore.engine_config(ctx.home)

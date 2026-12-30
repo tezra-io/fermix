@@ -27,7 +27,8 @@ defmodule FermixOpik.LiveExportTest do
 
     aggregator =
       start_supervised!(
-        {Aggregator, project: "fermix", sender: sender, name: :live_aggregator, max_queue: 500}
+        {Aggregator,
+         project: "fermix", senders: [opik: sender], name: :live_aggregator, max_queue: 500}
       )
 
     :ok = Reporter.attach(aggregator: aggregator, handler_id: "live-export-test")

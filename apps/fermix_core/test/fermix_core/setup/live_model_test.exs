@@ -20,6 +20,8 @@ defmodule FermixCore.Setup.LiveModelTest do
   ]
   @channel_keys [:telegram, :whatsapp, :discord, :slack, :signal, :acp, :mobile]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     core = Map.new(@core_keys, &{&1, Application.fetch_env(:fermix_core, &1)})
     channels = Map.new(@channel_keys, &{&1, Application.fetch_env(:fermix_channels, &1)})

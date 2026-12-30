@@ -1,7 +1,7 @@
 defmodule FermixCore.Realtime.SessionServerKeptTest do
   @moduledoc """
-  What an OpenAI Realtime call is told of the owner's lists and trips
-  (MILESTONE_85 §05, M89 §04): the lines a voice-channel turn gets, with a
+  What an OpenAI Realtime call is told of the owner's lists, trips and coding
+  projects (MILESTONE_85 §05, M89 §04, M125): the lines a voice-channel turn gets, with a
   call's own presentation lines, built from the call's tool context when its
   instructions are; and a trip tool's answer carries the call's line only
   when the instructions did not.
@@ -41,6 +41,17 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     {:ok, %{success: true, output: "ok", error: nil}}
   end
 
+  # The home's store, but one that never says what the coding projects are.
+  defmodule SilentOnProjects do
+    use GenServer
+    def start_link(repo), do: GenServer.start_link(__MODULE__, repo)
+    @impl true
+    def init(repo), do: {:ok, repo}
+    @impl true
+    def handle_call({:coding, _op}, _from, repo), do: {:noreply, repo}
+    def handle_call(request, _from, repo), do: {:reply, GenServer.call(repo, request), repo}
+  end
+
   # Every title and id here is invented.
   @owner %{
     agent_name: "main",
@@ -78,6 +89,17 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
         repo: repo,
         notifier: fn _changes -> :ok end
       )
+  end
+
+  defp keep_project!(repo) do
+    {:ok, home} = Repo.coding(:home_id, server: repo)
+    place = %{project_id: "p", folder_id: "p", folder_revision: 1, name: "Orchard"}
+
+    found =
+      {:discover, %{home: home, owner: "main", executor_id: "vm", binding_revision: 1},
+       Map.put(place, :worktree_name, nil)}
+
+    {:ok, _} = Repo.coding({:projects, found}, server: repo)
   end
 
   # The call's own tool context, as `SessionServer` builds it: no channel and
@@ -196,6 +218,17 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     assert trips.index == ~s|The owner's trips: "Varonne" (4 to 6 Jul 2031).|
   end
 
+  test "a call is told what the owner's coding projects are called, last", ctx do
+    keep_project!(ctx.repo)
+    keep_trip!(ctx.repo)
+
+    assert [trips, projects] =
+             ctx |> start_call!() |> instructions() |> String.split("\n\n") |> Enum.take(-2)
+
+    assert trips =~ "The owner's trips:"
+    assert projects == ~s(The owner's coding projects, read with coding_brief: "Orchard".)
+  end
+
   # As on a text turn, the lists' rules ride every owner's call, since a first
   # list is made there too; their index and every trip line need one kept.
   test "keeping no list and no trip, the call is told only the lists' rules", ctx do
@@ -263,7 +296,7 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
 
       assert instructions(server) == "prompt\n\n" <> list_rules, reason
       assert [_one] = Regex.scan(~r/could not be read/, log), log
-      assert log =~ "the owner's lists and trips could not be read ("
+      assert log =~ "the owner's lists, trips and projects could not be read ("
       assert log =~ reason
       assert log =~ "this session.update goes without their index lines and the trips' rules"
 
@@ -274,6 +307,31 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
 
       assert traced =~ reason
     end
+  end
+
+  test "coding projects that are not told in time cost the call their own line alone", ctx do
+    keep_list!(ctx.repo)
+    keep_trip!(ctx.repo)
+    keep_project!(ctx.repo)
+    {[list_rules, list_index], trips} = hand_off_lines(ctx)
+    store = start_supervised!({SilentOnProjects, ctx.repo})
+    scope = traced_scope()
+    server = start_call_server!(%{ctx | repo: store}, session_scope: scope)
+    log = capture_log(fn -> assert :ok = SessionServer.call_start(server) end)
+
+    assert instructions(server) ==
+             Enum.join(["prompt", list_rules, trips.rules, list_index, trips.index], "\n\n")
+
+    assert log =~ "the owner's coding projects could not be read (timeout after 1500 ms)"
+    assert log =~ "this session.update goes without their line"
+    refute log =~ "lists"
+
+    :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
+
+    assert_receive {:telemetry, [:fermix, :realtime, :session_updated], _measurements,
+                    %{kept_lines: "left_out", kept_lines_reason: traced}}
+
+    assert traced == "coding projects: timeout after 1500 ms"
   end
 
   # A refresh that cannot read the store keeps the lines the call already
@@ -292,8 +350,12 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     [_first, refreshed] = server |> SessionServer.openai_pid() |> FakeOpenAIClient.events()
     assert refreshed.session.instructions == told
     assert told =~ "The owner's trips:"
-    assert log =~ "the owner's lists and trips could not be read (timeout after 1500 ms)"
-    assert log =~ "this session.update keeps the lines of the last one"
+
+    assert log =~
+             "the owner's lists, trips and projects could not be read (timeout after 1500 ms)"
+
+    assert log =~
+             "this session.update keeps their index lines and the trips' rules from the last one"
 
     spoken = ChannelPresentation.trip_line("voice", false)
     refute tool_output(server, "trip_read", %{"trip" => "Varonne"}) =~ spoken

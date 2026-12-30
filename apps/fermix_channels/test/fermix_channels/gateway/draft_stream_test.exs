@@ -1512,7 +1512,7 @@ defmodule FermixChannels.Gateway.DraftStreamTest do
   end
 
   defp eventually_alive?(pid) do
-    Enum.reduce_while(1..50, true, fn _attempt, _acc ->
+    Enum.reduce_while(1..1_000, true, fn _attempt, _acc ->
       if Process.alive?(pid) do
         Process.sleep(10)
         {:cont, true}

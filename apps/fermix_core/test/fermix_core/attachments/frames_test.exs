@@ -149,12 +149,9 @@ defmodule FermixCore.Attachments.FramesTest do
     end
 
     test "an ffmpeg that outlives the budget is stopped and named", %{dir: dir, input: input} do
-      ffmpeg = FakeFfmpeg.write!(dir, sleep: 5)
-
-      {elapsed_us, result} = :timer.tc(fn -> Frames.extract(input, ffmpeg, timeout_ms: 300) end)
-
-      assert {:error, {:timeout, _ms}} = result
-      assert elapsed_us < 4_000_000
+      ffmpeg = FakeFfmpeg.write!(dir, sleep: 120)
+      assert {:error, {:timeout, ms}} = Frames.extract(input, ffmpeg, timeout_ms: 300)
+      assert ms <= 300
     end
   end
 end

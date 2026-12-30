@@ -30,3 +30,9 @@
 {"header":{"v":2,"t":"invoke_result","seq":36,"id":"inv-gswlx2g3bkbjeppi3ln5zx32oy","status":"cancelled","receipt":{"at":"2026-11-10T09:16:30.004Z","target":"make check"},"duration_ms":5210,"index":0,"last":true},"bytes_b64":"e30="}
 {"header":{"v":2,"t":"invoke_result","seq":37,"id":"inv-iiyu34dyxjwr7gp5jkeh62xtbe","status":"ok","receipt":{"at":"2026-11-10T09:02:51.660Z","target":"~/Pictures/2026-11-09"},"duration_ms":1840,"index":0,"last":true},"bytes_b64":"eyJyZWNlaXB0X29ubHkiOnRydWV9"}
 {"header":{"v":2,"t":"invoke_result","seq":38,"id":"inv-uahgo5waejjg6iau4tw7f4ntmq","status":"refused","refusal":"off","message":"Switched off on this Mac. Only someone at this Mac can switch it on.","receipt":{"at":"2026-11-10T09:20:12.300Z","target":"imessage.send"},"duration_ms":2,"index":0,"last":true},"bytes_b64":"e30="}
+{"header":{"v":3,"t":"companion_line","seq":3,"channel":6,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiY2xpZW50X2hlbGxvIiwicHJvdG9jb2xfdmVyc2lvbiI6OX0="}
+{"header":{"v":3,"t":"companion_line","seq":4,"channel":6,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiZGljdGF0aW9uX3N0YXJ0IiwiZGljdGF0aW9uX2lkIjoiZC1waG9uZS0xIn0="}
+{"header":{"v":3,"t":"companion_line","seq":5,"channel":6,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiZGljdGF0aW9uX2F1ZGlvIiwiZGljdGF0aW9uX2lkIjoiZC1waG9uZS0xIiwiYXVkaW8iOiJBQUFBQWdBRUFBSUFBQUQrQVB3QS9nPT0ifQ=="}
+{"header":{"v":3,"t":"companion_line","seq":6,"channel":6,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiZGljdGF0aW9uX2ZpbmlzaCIsImRpY3RhdGlvbl9pZCI6ImQtcGhvbmUtMSJ9"}
+{"header":{"v":3,"t":"companion_line","seq":3,"channel":7,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiY2xpZW50X2hlbGxvIiwicHJvdG9jb2xfdmVyc2lvbiI6OH0="}
+{"header":{"v":3,"t":"companion_line","seq":4,"channel":7,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiZGljdGF0aW9uX3N0YXJ0IiwiZGljdGF0aW9uX2lkIjoiZC1waG9uZS0yIn0="}

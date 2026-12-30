@@ -24,6 +24,8 @@ defmodule FermixCore.Home.Snapshot.ConfigTest do
     s3_secret_access_key: "invented-secret"
   ]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     snapshots = Application.fetch_env(:fermix_core, :snapshots)

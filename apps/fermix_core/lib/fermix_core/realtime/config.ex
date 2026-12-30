@@ -16,11 +16,14 @@ defmodule FermixCore.Realtime.Config do
 
   alias FermixCore.Config, as: CoreConfig
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
 
   # The engine axis. Each engine names the provider it bills (`@engine_providers`):
   # the same OpenAI Platform key authenticates the Realtime and the Live wire, and
   # Grok takes the SpaceXAI provider's own key.
   @valid_engines ~w(openai_realtime openai_live xai_realtime)
+  # The engine of a section that names none.
+  @default_engine "openai_realtime"
   @engine_providers %{
     "openai_realtime" => "openai",
     "openai_live" => "openai",
@@ -42,9 +45,23 @@ defmodule FermixCore.Realtime.Config do
   # The Live frontend's models, newest first for the dropdown. A Live model under
   # the Realtime engine (or the reverse) is a configuration error with a named
   # remedy, never a silent substitution. Every Live model bills at
-  # `LiveLedger`'s one rate ($0.05 a session minute, the same for both as read
-  # 2026-11-24); a Live model priced otherwise needs its own rate there.
-  @live_models ~w(gpt-live-1.1 gpt-live-1)
+  # `LiveLedger`'s voice rate ($0.05 a session minute, the same for all three as
+  # read 2026-12-18), and 1.2 at its shown rate ($0.07) while it sees a source;
+  # a Live model priced otherwise needs its own rate there.
+  @live_models ~w(gpt-live-1.2 gpt-live-1.1 gpt-live-1)
+
+  # The Live models that take pictures, over WebRTC only (OpenAI's WebRTC
+  # guide, *Share video*): a call on one that can show something opens the
+  # WebRTC connection and its voice sees what it shows (M117 Stage 3,
+  # `LiveSessionServer`). An older model accepts a video offer too, so this
+  # list, not the vendor, keeps video from one.
+  @seeing_models ~w(gpt-live-1.2)
+
+  # The Live model that hands work to Fermix by generating its
+  # `<|SpawnThinking|>` marker, so its prompt says when in those words; the
+  # newer models are told in plain language (OpenAI's *Prompting GPT-Live*,
+  # *Recommended prompt structure*).
+  @marker_models ~w(gpt-live-1)
 
   # Grok Voice is pinned to one model (M70 §06).
   @grok_models ~w(grok-voice-3.0)
@@ -57,9 +74,14 @@ defmodule FermixCore.Realtime.Config do
   # crash the upgrade. The dropdown just recommends the curated four up top.
   @realtime_voices ~w(marin sage verse cedar alloy ash ballad coral echo shimmer)
 
-  # Live's documented built-ins: the ten Realtime names plus twelve of its own.
-  @live_voices ~w(marin cedar sage verse alloy ash ballad coral echo shimmer beacon bossa
-                  cinder delta gleam meridian quartz ripple stone tempo vesper willow)
+  # Live's built-ins: the ten Realtime names, then the thirty-eight of OpenAI's
+  # Live voice table in its API spelling, alphabetical (read 2026-12-19; each of
+  # the table's newer voices tried starts a session on every Live model).
+  @live_voices ~w(marin cedar sage verse alloy ash ballad coral echo shimmer
+                  aabha bailin beacon bossa brise calandria cinder compas delta destello
+                  flitz gleam halo harema hornero juni lino luciernaga meridian nader nira
+                  noeul nuri orkun pearl quartz ripple sandeul senda shida sillage stone
+                  tanyang tempo vesper willow yaz yomna)
 
   # Grok's documented built-ins, the first one its default. Custom voices are
   # a separate, reviewed extension (M70 §06).
@@ -79,13 +101,26 @@ defmodule FermixCore.Realtime.Config do
   @realtime_only_keys [:reasoning_effort, :transcription_model, :max_response_output_tokens]
 
   # The mirror image: settings the Realtime wire has no use for, refused under
-  # `openai_realtime` the same way (M56 §5). `camera_share` is one because only
-  # a task engine takes calls from the phone (M87).
+  # `openai_realtime` the same way (M56 §5). `camera_share` is one because
+  # only a task engine's call shows a camera (M87, M117).
   @live_only_keys [:conversation, :camera_share]
 
   # Where a task engine's hand-offs run (M56 §5): in the chat's own
   # conversation, or, `private`, in one of the call's own as before.
   @conversations ~w(chat private)
+
+  # Keys an earlier engine wrote, each with the sentence that names it:
+  # `normalize/1` reads past one, whatever it holds, so the next settings save
+  # writes the file without it.
+  @retired %{
+    max_estimated_cost_cents_per_session:
+      "config.toml [fermix_core.realtime] max_estimated_cost_cents_per_session is retired: " <>
+        "max_session_minutes is the one limit on a voice call, so the key is ignored, and the " <>
+        "next settings save writes the file without it."
+  }
+
+  # What `bool/3` reads as a boolean.
+  @booleans [true, false, "true", "false"]
 
   # A secret reference that never resolved out of the keychain or the secrets
   # directory is a marker, not a key, and an empty value is no key at all.
@@ -104,7 +139,6 @@ defmodule FermixCore.Realtime.Config do
           max_chunk_bytes: pos_integer(),
           max_response_output_tokens: pos_integer() | nil,
           max_session_minutes: pos_integer(),
-          max_estimated_cost_cents_per_session: pos_integer(),
           screen_share?: boolean(),
           camera_share?: boolean(),
           persist_transcripts?: boolean(),
@@ -114,7 +148,7 @@ defmodule FermixCore.Realtime.Config do
 
   defstruct enabled?: false,
             provider: "openai",
-            engine: "openai_realtime",
+            engine: @default_engine,
             model: "gpt-realtime-2",
             reasoning_effort: "low",
             voice: "marin",
@@ -124,24 +158,100 @@ defmodule FermixCore.Realtime.Config do
             max_chunk_bytes: 16_384,
             max_response_output_tokens: 4_096,
             max_session_minutes: 15,
-            max_estimated_cost_cents_per_session: 100,
-            # Continuous screen perception during a call (M9.5). On by default but
-            # inert on its own: it needs computer-use enabled AND installed to
-            # capture anything, and only ever starts because the operator asked for
-            # it by voice. The flag exists as a hard off switch for a
-            # privacy-sensitive machine — the ONE knob this feature adds; every
-            # cadence/retention/budget bound is an internal constant.
+            # Whether a call may see the Mac's screen. Under the Realtime engine:
+            # continuous screen perception (M9.5), on by default but inert on its
+            # own: it needs computer-use enabled AND installed to capture
+            # anything, and only ever starts because the operator asked for it
+            # by voice. Under a task engine: whether the Mac's app may share a
+            # screen in a call (M117), whose newest fresh still rides each
+            # hand-off to the Fermix agent, the owner still turning it on in
+            # each call. Either way a hard off switch for a privacy-sensitive
+            # machine, and every cadence/retention/budget bound is an internal
+            # constant.
             screen_share?: true,
-            # Whether a call from the phone may share its camera (M87 Phase 2):
-            # the newest fresh frame rides each hand-off to the Fermix agent, and
-            # the owner still turns the camera on in each call. A task-engine
-            # setting, off under the Realtime engine, which takes no phone calls.
+            # Whether a call may share a camera, the phone's (M87 Phase 2) or the
+            # Mac's (M117): the newest fresh frame rides each hand-off to the
+            # Fermix agent, and the owner still turns the camera on in each call.
+            # A task-engine setting, off under the Realtime engine, whose calls
+            # show no camera.
             camera_share?: true,
             persist_transcripts?: false,
             persist_audio?: false,
             # What the file says, `nil` while nobody has set it: `conversation/1`
             # is the value in force, and only a set value is written back.
             conversation: nil
+
+  @doc """
+  Every key the section takes (`Setup.SettingsRegistry`): one per field of
+  the normalized section, as the file spells it (no `?`), and the retired
+  ones, which a file may still hold.
+  """
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys do
+    %__MODULE__{}
+    |> Map.from_struct()
+    |> Map.keys()
+    |> Enum.concat(retired_keys())
+    |> Enum.map(&(&1 |> Atom.to_string() |> String.trim_trailing("?")))
+    |> Enum.sort()
+  end
+
+  @doc "The keys a file may still hold and no build reads."
+  @spec retired_keys() :: [atom()]
+  def retired_keys, do: Map.keys(@retired)
+
+  @doc "The sentence for each retired key the section (`table`, decoded) carries."
+  @spec retired_notices(nil | map()) :: [String.t()]
+  def retired_notices(nil), do: []
+
+  def retired_notices(table) when is_map(table),
+    do: for({key, sentence} <- @retired, is_map_key(table, Atom.to_string(key)), do: sentence)
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`).
+  The engine and every key `normalize/1` checks against it are one group: a
+  newer file's value this build refuses in any of them withholds them all,
+  so none is checked against an engine it was not written for, and the
+  section runs with `enabled = false`: the default engine would take the
+  voice elsewhere, with the camera and the screen shared by default. The
+  audio formats and `persist_audio` are each alone, their defaults the
+  narrowest.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    realtime = ["openai_realtime"]
+
+    engine_group = %{
+      "engine" => {:exact, @valid_engines},
+      "provider" => by_engine(&{:exact, [provider_for_engine(&1)]}),
+      "model" => by_engine(&{:exact, valid_models(&1)}),
+      "voice" => by_engine(&{:exact, valid_voices(&1)}),
+      "reasoning_effort" => by_engine(&only(&1, realtime, {:exact, @valid_reasoning_efforts})),
+      "transcription_model" => by_engine(&only(&1, realtime, :any)),
+      "max_response_output_tokens" => by_engine(&only(&1, realtime, :any)),
+      "conversation" => by_engine(&only(&1, @task_engines, {:exact, @conversations})),
+      "camera_share" => by_engine(&only(&1, @task_engines, {:exact, @booleans})),
+      "screen_share" => by_engine(&screen_shares/1)
+    }
+
+    %{
+      "fermix_core.realtime" => [
+        {Map.keys(engine_group), engine_group, %{"enabled" => false}},
+        {["input_audio_format"], %{"input_audio_format" => {:exact, ["pcm16"]}}},
+        {["output_audio_format"], %{"output_audio_format" => {:exact, ["pcm16"]}}},
+        {["persist_audio"], %{"persist_audio" => {:exact, [false, "false"]}}}
+      ]
+    }
+  end
+
+  defp by_engine(domain),
+    do: {:by, "engine", @default_engine, Map.new(@valid_engines, &{&1, domain.(&1)})}
+
+  # A key only `engines` take: refused, present, under any other.
+  defp only(engine, engines, domain), do: if(engine in engines, do: domain, else: {:exact, []})
+
+  defp screen_shares("xai_realtime"), do: {:exact, [false, "false"]}
+  defp screen_shares(_openai_engine), do: {:exact, @booleans}
 
   @spec current() :: t()
   def current do
@@ -232,6 +342,24 @@ defmodule FermixCore.Realtime.Config do
   @spec live?(t()) :: boolean()
   def live?(%__MODULE__{engine: engine}), do: engine == "openai_live"
 
+  @doc "True when this config's voice model takes pictures (GPT-Live 1.2)."
+  @spec voice_sees?(t()) :: boolean()
+  def voice_sees?(%__MODULE__{engine: engine, model: model}),
+    do: engine == "openai_live" and model in @seeing_models
+
+  @doc """
+  How this Live config's voice is told to hand work to Fermix
+  (`Realtime.LivePrompt`'s delegation policy): `:spawn_thinking` for GPT-Live 1,
+  which hands off by generating its marker, `:plain` for the newer models.
+  Only a Live config has one.
+  """
+  @spec delegation_wording(t()) :: :plain | :spawn_thinking
+  def delegation_wording(%__MODULE__{engine: "openai_live", model: model})
+      when model in @marker_models,
+      do: :spawn_thinking
+
+  def delegation_wording(%__MODULE__{engine: "openai_live"}), do: :plain
+
   @doc """
   True when this config selects a task engine: one that hands every task to
   the Fermix agent through `VoiceBridge` (`openai_live` and `xai_realtime`).
@@ -317,9 +445,7 @@ defmodule FermixCore.Realtime.Config do
       max_chunk_bytes: positive_int(config, :max_chunk_bytes, 16_384),
       max_response_output_tokens: max_response_output_tokens(config, engine),
       max_session_minutes: positive_int(config, :max_session_minutes, 15),
-      max_estimated_cost_cents_per_session:
-        positive_int(config, :max_estimated_cost_cents_per_session, 100),
-      screen_share?: screen_share(config, engine),
+      screen_share?: bool(config, :screen_share, true),
       camera_share?: camera_share(config, engine),
       persist_transcripts?: bool(config, :persist_transcripts, false),
       persist_audio?: bool(config, :persist_audio, false),
@@ -341,7 +467,6 @@ defmodule FermixCore.Realtime.Config do
       [
         voice: config.voice,
         max_session_minutes: config.max_session_minutes,
-        max_estimated_cost_cents_per_session: config.max_estimated_cost_cents_per_session,
         screen_share: config.screen_share?,
         persist_transcripts: config.persist_transcripts?
       ] ++ camera_share_keyword(config) ++ conversation_keyword(config)
@@ -382,7 +507,7 @@ defmodule FermixCore.Realtime.Config do
     do: [conversation: conversation]
 
   defp engine(config) do
-    engine = string(config, :engine, "openai_realtime")
+    engine = string(config, :engine, @default_engine)
     assert_one_of!(engine, @valid_engines, :engine)
     engine
   end
@@ -428,23 +553,8 @@ defmodule FermixCore.Realtime.Config do
     end
   end
 
-  # Grok receives audio and permitted text only (M70 §07), so continuous screen
-  # perception is off under it, and a hand-set `true` is refused rather than
-  # silently ignored.
-  defp screen_share(config, "xai_realtime") do
-    if bool(config, :screen_share, false) do
-      raise ArgumentError,
-            "realtime.screen_share is not supported by engine xai_realtime; " <>
-              "set it to false or pick another model"
-    end
-
-    false
-  end
-
-  defp screen_share(config, _openai_engine), do: bool(config, :screen_share, true)
-
   # `reject_live_only_keys!/2` has already refused the key under the Realtime
-  # engine, which takes no calls from the phone and so shares no camera.
+  # engine, whose calls show no camera.
   defp camera_share(_config, "openai_realtime"), do: false
   defp camera_share(config, _task_engine), do: bool(config, :camera_share, true)
 

@@ -86,6 +86,32 @@ defmodule FermixCore.Home.RoleChildrenTest do
 
   defp tree(role), do: Enum.reject(full_tree(role), &(module(&1) in @host_decided))
 
+  test "only a primary daemon follows other executors, independently of personal turn restarts" do
+    follow = FermixCore.Coding.Home.Follow
+    assert follow in modules(full_tree(:primary))
+    refute follow in modules(full_tree(:device))
+    refute follow in modules(full_tree(:candidate))
+    refute follow in modules(command_tree(:primary))
+  end
+
+  test "only serving daemons own the local execution subtree, outside the personal restart chain" do
+    executor = FermixCore.Coding.Executor.Supervisor
+
+    for role <- [:primary, :device] do
+      children = modules(full_tree(role))
+      assert executor in children
+
+      assert Enum.find_index(children, &(&1 == executor)) <
+               Enum.find_index(children, &(&1 == MainAgent))
+
+      refute executor in modules(command_tree(role))
+    end
+
+    refute executor in modules(full_tree(:candidate))
+    assert {:ok, {_flags, children}} = FermixCore.Harness.Supervisor.init([])
+    refute Enum.any?(children, &(&1.id == FermixCore.Harness.MachineStore))
+  end
+
   test "the primary starts the primary-only children this boot declares" do
     primary = modules(tree(:primary))
 

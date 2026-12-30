@@ -31,8 +31,8 @@ defmodule FermixCore.Capabilities.MCP.RuntimeStatus do
 
   The owner is the process that holds a source's connection: `Remote.Owner`
   for a remote source, a plugin's or an operator `http` server's (M74 E4),
-  `StdioTransport` for an operator stdio one (M74 E3). A plugin's stdio source
-  has none. `MCP.Server` writes into the generation the
+  `StdioTransport` for a stdio one, an operator's or a plugin's helper (M74
+  E3). `MCP.Server` writes into the generation the
   owner installed. The status words were minted for the remote rail and a
   stdio source uses the same ones: what is new for it is a class, here in
   `classify/1`, not a status, because every status is published in the plugin

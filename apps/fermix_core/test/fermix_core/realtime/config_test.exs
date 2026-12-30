@@ -17,7 +17,7 @@ defmodule FermixCore.Realtime.ConfigTest do
     assert config.output_audio_format == "pcm16"
     assert config.max_chunk_bytes == 16_384
     assert config.max_session_minutes == 15
-    assert config.max_estimated_cost_cents_per_session == 100
+    refute Map.has_key?(config, :max_estimated_cost_cents_per_session)
     assert config.persist_transcripts? == false
     assert config.persist_audio? == false
     assert config.transcription_model == "whisper-1"
@@ -30,7 +30,6 @@ defmodule FermixCore.Realtime.ConfigTest do
         enabled: true,
         voice: "cedar",
         max_session_minutes: 20,
-        max_estimated_cost_cents_per_session: 35,
         persist_transcripts: true
       )
 
@@ -42,10 +41,27 @@ defmodule FermixCore.Realtime.ConfigTest do
              reasoning_effort: "low",
              voice: "cedar",
              max_session_minutes: 20,
-             max_estimated_cost_cents_per_session: 35,
              screen_share: true,
              persist_transcripts: true
            ]
+  end
+
+  # A call has no money limit any more. The key stays in every config.toml an
+  # earlier engine wrote, so it is read past, whatever it holds, and named.
+  test "the retired money limit is accepted, dropped and named, for every engine" do
+    for engine <- Config.valid_engines(), value <- [35, "35", 0, "none"] do
+      table = %{"engine" => engine, "max_estimated_cost_cents_per_session" => value}
+      kept = table |> Config.normalize() |> Config.to_keyword()
+
+      assert kept == [engine: engine] |> Config.normalize() |> Config.to_keyword()
+      assert [notice] = Config.retired_notices(table)
+      assert notice =~ "[fermix_core.realtime] max_estimated_cost_cents_per_session is retired"
+    end
+
+    assert Config.retired_keys() == [:max_estimated_cost_cents_per_session]
+    assert "max_estimated_cost_cents_per_session" in Config.config_keys()
+    assert Config.retired_notices(nil) == []
+    assert Config.retired_notices(%{"max_session_minutes" => 20}) == []
   end
 
   test "accepts custom transcription_model and max_response_output_tokens" do
@@ -182,7 +198,7 @@ defmodule FermixCore.Realtime.ConfigTest do
 
     test "valid_models/1 is engine-scoped and valid_models/0 stays the Realtime list" do
       assert Config.valid_models("openai_realtime") == Config.valid_models()
-      assert Config.valid_models("openai_live") == ["gpt-live-1.1", "gpt-live-1"]
+      assert Config.valid_models("openai_live") == ["gpt-live-1.2", "gpt-live-1.1", "gpt-live-1"]
     end
 
     # The model is the one operator-facing choice, so the combined list and the
@@ -194,7 +210,7 @@ defmodule FermixCore.Realtime.ConfigTest do
                  Config.valid_models("openai_live") ++ Config.valid_models("xai_realtime")
 
       assert Config.all_models() == ~w(gpt-realtime-2.1-mini gpt-realtime-2.1 gpt-realtime-2
-               gpt-live-1.1 gpt-live-1 grok-voice-3.0)
+               gpt-live-1.2 gpt-live-1.1 gpt-live-1 grok-voice-3.0)
 
       for model <- Config.all_models() do
         assert {:ok, engine} = Config.engine_for_model(model)
@@ -205,6 +221,7 @@ defmodule FermixCore.Realtime.ConfigTest do
     test "engine_for_model/1 names each engine and answers :error for a slug no engine ships" do
       assert Config.engine_for_model("gpt-realtime-2") == {:ok, "openai_realtime"}
       assert Config.engine_for_model("gpt-realtime-2.1-mini") == {:ok, "openai_realtime"}
+      assert Config.engine_for_model("gpt-live-1.2") == {:ok, "openai_live"}
       assert Config.engine_for_model("gpt-live-1.1") == {:ok, "openai_live"}
       assert Config.engine_for_model("gpt-live-1") == {:ok, "openai_live"}
       assert Config.engine_for_model("grok-voice-3.0") == {:ok, "xai_realtime"}
@@ -214,8 +231,9 @@ defmodule FermixCore.Realtime.ConfigTest do
 
     test "valid_voices/1 is engine-scoped and valid_voices/0 stays the Realtime list" do
       assert Config.valid_voices("openai_realtime") == Config.valid_voices()
-      assert length(Config.valid_voices("openai_live")) == 22
+      assert length(Config.valid_voices("openai_live")) == 48
       assert "beacon" in Config.valid_voices("openai_live")
+      assert "halo" in Config.valid_voices("openai_live")
       refute "beacon" in Config.valid_voices("openai_realtime")
     end
 
@@ -223,6 +241,29 @@ defmodule FermixCore.Realtime.ConfigTest do
       assert Config.default_model("openai_realtime") == "gpt-realtime-2"
       assert Config.default_model("openai_live") == "gpt-live-1"
       assert Config.normalize([]).model == Config.default_model("openai_realtime")
+    end
+
+    # OpenAI's *Prompting GPT-Live*: GPT-Live 1 hands off by generating its
+    # marker; the newer models are told when in plain language.
+    test "delegation_wording/1 is the marker for GPT-Live 1 and plain for the newer models" do
+      live = fn model -> Config.normalize(engine: "openai_live", model: model) end
+
+      assert Config.delegation_wording(live.("gpt-live-1")) == :spawn_thinking
+      assert Config.delegation_wording(live.("gpt-live-1.1")) == :plain
+      assert Config.delegation_wording(live.("gpt-live-1.2")) == :plain
+
+      assert_raise FunctionClauseError, fn ->
+        Config.delegation_wording(Config.normalize(engine: "xai_realtime"))
+      end
+    end
+
+    # M117 Stage 3: of the voice models only GPT-Live 1.2 takes pictures.
+    test "voice_sees?/1 is true for GPT-Live 1.2 only" do
+      assert Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1.2"))
+      refute Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1.1"))
+      refute Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1"))
+      refute Config.voice_sees?(Config.normalize(engine: "xai_realtime"))
+      refute Config.voice_sees?(Config.normalize([]))
     end
 
     test "live?/1 answers for a normalized config" do
@@ -237,14 +278,16 @@ defmodule FermixCore.Realtime.ConfigTest do
       assert config.engine == "openai_live"
     end
 
-    # A config written with the newer Live model keeps it through a save and a
+    # A config written with a newer Live model keeps it through a save and a
     # load: the persist path writes the model back as it was chosen.
-    test "the live engine keeps the newer Live model through a round trip" do
-      config = Config.normalize(engine: "openai_live", model: "gpt-live-1.1")
+    test "the live engine keeps the newer Live models through a round trip" do
+      for model <- ~w(gpt-live-1.2 gpt-live-1.1) do
+        config = Config.normalize(engine: "openai_live", model: model)
 
-      assert config.model == "gpt-live-1.1"
-      assert Config.live?(config)
-      assert Config.normalize(Config.to_keyword(config)).model == "gpt-live-1.1"
+        assert config.model == model
+        assert Config.live?(config)
+        assert Config.normalize(Config.to_keyword(config)).model == model
+      end
     end
 
     test "the newer Live model under the Realtime engine names the setting to change" do
@@ -256,7 +299,8 @@ defmodule FermixCore.Realtime.ConfigTest do
 
     test "a Realtime model under the live engine is refused" do
       assert_raise ArgumentError,
-                   ~s(realtime.model must be one of gpt-live-1.1, gpt-live-1 when engine = "openai_live", ) <>
+                   ~s(realtime.model must be one of gpt-live-1.2, gpt-live-1.1, gpt-live-1 ) <>
+                     ~s(when engine = "openai_live", ) <>
                      ~s(got: "gpt-realtime-2.1"),
                    fn -> Config.normalize(engine: "openai_live", model: "gpt-realtime-2.1") end
     end
@@ -424,13 +468,13 @@ defmodule FermixCore.Realtime.ConfigTest do
   # derives everything else: the provider follows from it, its voices are its
   # own, and every setting it has no use for is refused rather than ignored.
   describe "the Grok engine (M70)" do
-    test "takes SpaceXAI's provider, model and default voice, and no screen sharing" do
+    test "takes SpaceXAI's provider, model and default voice, and the Mac's screen" do
       config = Config.normalize(engine: "xai_realtime")
 
       assert config.provider == "xai"
       assert config.model == "grok-voice-3.0"
       assert config.voice == "eve"
-      assert config.screen_share? == false
+      assert config.screen_share? == true
       assert config.reasoning_effort == nil
       assert config.transcription_model == nil
       assert config.max_response_output_tokens == nil
@@ -540,20 +584,18 @@ defmodule FermixCore.Realtime.ConfigTest do
       refute Config.live?(Config.normalize(engine: "xai_realtime"))
     end
 
-    # Grok v1 receives audio and permitted text only (M70 §07), so continuous
-    # screen sharing is off, and turning it on by hand is refused by name.
-    test "screen sharing is off under Grok, and turning it on is refused" do
-      assert Config.normalize(engine: "xai_realtime", screen_share: false).screen_share? == false
-
-      assert_raise ArgumentError,
-                   "realtime.screen_share is not supported by engine xai_realtime; " <>
-                     "set it to false or pick another model",
-                   fn -> Config.normalize(engine: "xai_realtime", screen_share: true) end
-
-      assert Config.normalize(engine: "openai_live").screen_share? == true
+    # M117: the voice still sees nothing (M70 §07), but a call shows the Mac's
+    # screen to the agent at a hand-off, as GPT Live's does, so screen_share
+    # is Grok's setting too, on by default.
+    test "screen_share is taken under Grok as under GPT Live" do
+      for engine <- ~w(xai_realtime openai_live) do
+        assert Config.normalize(engine: engine).screen_share? == true
+        assert Config.normalize(engine: engine, screen_share: true).screen_share? == true
+        assert Config.normalize(engine: engine, screen_share: false).screen_share? == false
+      end
     end
 
-    test "to_keyword writes the provider, no Realtime-only keys and screen sharing off" do
+    test "to_keyword writes the provider, no Realtime-only keys and screen sharing" do
       config = Config.normalize(engine: "xai_realtime", enabled: true, voice: "rex")
 
       assert Config.to_keyword(config) == [
@@ -563,8 +605,7 @@ defmodule FermixCore.Realtime.ConfigTest do
                model: "grok-voice-3.0",
                voice: "rex",
                max_session_minutes: 15,
-               max_estimated_cost_cents_per_session: 100,
-               screen_share: false,
+               screen_share: true,
                persist_transcripts: false,
                camera_share: true
              ]
@@ -579,6 +620,7 @@ defmodule FermixCore.Realtime.ConfigTest do
             [engine: "xai_realtime", provider: "xai", voice: "sal", conversation: "private"],
             [engine: :xai_realtime, provider: :xai, voice: :leo, conversation: :chat],
             [engine: "xai_realtime", screen_share: false, persist_transcripts: true],
+            [engine: :xai_realtime, screen_share: "true"],
             [engine: "xai_realtime", camera_share: false],
             [engine: :openai_live, camera_share: "false", conversation: "private"],
             %{"engine" => "xai_realtime", "provider" => "xai", "voice" => "ara"},

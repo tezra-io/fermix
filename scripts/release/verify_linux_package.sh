@@ -30,6 +30,7 @@ kind="$2"
 version="$3"
 # The helpers the package must carry are the ones this checkout pins.
 checkout_priv="$(cd "$(dirname "$0")/../.." && pwd -P)/apps/fermix_core/priv"
+worker_check="$(cd "$(dirname "$0")" && pwd -P)/verify_coding_worker.sh"
 iroh_pin="${4:-$checkout_priv/iroh_helper/PIN.json}"
 sip_pin="${5:-$checkout_priv/sip_helper/PIN.json}"
 
@@ -221,6 +222,32 @@ esac
 printf "Landlock shim: %s (%s)\n" "$shim" "$answer"
 '
 
+# The package asks its package manager for curl, whose program the script of
+# Fermix's Claude Code plugin calls. The package itself is read, and before it is
+# installed: a machine that has curl already hides one that asks for none. Its
+# arguments are the kind and the package. The deb names the package, the rpm the
+# file. scripts/release/test_verify_linux_package.py runs this check against
+# stand-ins for dpkg-deb and rpm.
+# shellcheck disable=SC2016
+curl_dependency_check='
+set -eu
+fail() { printf "error: %s\n" "$1" >&2; exit 1; }
+case "$1" in
+  deb)
+    needs="$(dpkg-deb -f "$2" Depends)" || fail "dpkg-deb could not say what the package needs: $2"
+    printf "%s\n" "$needs" | tr "," "\n" | tr -d " " | grep -Fqx curl ||
+      fail "the deb must depend on the package curl, and depends on: ${needs:-nothing}"
+    ;;
+  rpm)
+    needs="$(rpm -qp --requires "$2")" || fail "rpm could not say what the package needs: $2"
+    printf "%s\n" "$needs" | grep -Fqx /usr/bin/curl ||
+      fail "the rpm must require /usr/bin/curl, and requires: $(printf "%s" "${needs:-nothing}" | tr "\n" " ")"
+    ;;
+  *) fail "unsupported package kind: $1" ;;
+esac
+printf "the %s asks for curl\n" "$1"
+'
+
 if [ "$kind" = rpm ]; then
   command -v docker >/dev/null 2>&1 || fail "docker is required to verify an rpm"
 
@@ -230,17 +257,22 @@ if [ "$kind" = rpm ]; then
   # stderr so the last stdout line stays the status envelope.
   status_output="$(
     docker run --rm -v "$package":/pkg.rpm:ro \
+      -e WORKER_CHECK="$(cat "$worker_check")" \
+      -e PRODUCT_VERSION="$version" \
       -e PINNED_HELPER_CHECK="$pinned_helper_check" \
       -e IROH_EXPECTED="$iroh_expected" \
       -e SIP_EXPECTED="$sip_expected" \
       -e LANDLOCK_SHIM_CHECK="$landlock_shim_check" \
+      -e CURL_DEPENDENCY_CHECK="$curl_dependency_check" \
       fedora:41 sh -c '
       set -eu
+      sh -c "$CURL_DEPENDENCY_CHECK" curl-dependency-check rpm /pkg.rpm >&2
       dnf install -y /pkg.rpm >/dev/null 2>&1
       fermix --version
       sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$IROH_EXPECTED" >&2
       sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$SIP_EXPECTED" >&2
       sh -c "$LANDLOCK_SHIM_CHECK" landlock-shim-check >&2
+      sh -c "$WORKER_CHECK" worker-check "$(fermix maintenance directory)" "$PRODUCT_VERSION" >&2
       # The rpm family gets its own refusal, on a host whose package database
       # really does own /usr/bin/fermix.
       fermix upgrade 2>&1 | grep -F "dnf upgrade fermix" >/dev/null ||
@@ -270,6 +302,9 @@ if [ "$kind" = rpm ]; then
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name a writable directory}"
+
+sh -c "$curl_dependency_check" curl-dependency-check deb "$package" ||
+  fail "the deb does not ask for curl (the reason is above)"
 
 sudo apt-get install -y "$package"
 
@@ -308,6 +343,8 @@ sh -c "$pinned_helper_check" pinned-helper-check "$iroh_expected" ||
   fail "the deb does not carry the pinned fermix-iroh helper and its notices for $target (the reason is above)"
 sh -c "$pinned_helper_check" pinned-helper-check "$sip_expected" ||
   fail "the deb does not carry the pinned fermix-sip helper and its notices for $target (the reason is above)"
+sh "$worker_check" "$(fermix maintenance directory)" "$version" ||
+  fail "the Debian coding worker could not start and settle a probe"
 sh -c "$landlock_shim_check" landlock-shim-check ||
   fail "the deb does not carry a Landlock shim that runs for $target (the reason is above)"
 

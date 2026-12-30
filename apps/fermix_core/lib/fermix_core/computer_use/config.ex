@@ -55,6 +55,8 @@ defmodule FermixCore.ComputerUse.Config do
             courtesy_idle_ms: 1_000,
             background?: false
 
+  @courtesies [:off, :yield]
+
   # Live keys, in the order `to_keyword/1` writes them. Nothing refuses a key
   # outside this list: the section has persisted keys it no longer honors on
   # every host whose `config.toml` predates their removal, and `brew upgrade`
@@ -69,6 +71,13 @@ defmodule FermixCore.ComputerUse.Config do
     :courtesy_idle_ms,
     :background
   ]
+
+  @doc """
+  Every `courtesy` the section accepts, as an atom or its string, the one
+  list its guard reads (`Setup.ConfigStore.settings_guards/0`).
+  """
+  @spec courtesies() :: [courtesy(), ...]
+  def courtesies, do: @courtesies
 
   @doc "The keys this section honors; anything else in the file is ignored."
   @spec config_keys() :: [atom()]
@@ -170,18 +179,10 @@ defmodule FermixCore.ComputerUse.Config do
       nil ->
         :yield
 
-      value when value in [:off, :yield] ->
-        value
-
-      "off" ->
-        :off
-
-      "yield" ->
-        :yield
-
       value ->
-        raise ArgumentError,
-              "computer_use.courtesy must be :off or :yield, got: #{inspect(value)}"
+        Enum.find(@courtesies, &(value in [&1, Atom.to_string(&1)])) ||
+          raise ArgumentError,
+                "computer_use.courtesy must be :off or :yield, got: #{inspect(value)}"
     end
   end
 

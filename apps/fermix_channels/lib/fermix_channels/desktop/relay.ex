@@ -510,10 +510,14 @@ defmodule FermixChannels.Desktop.Relay do
       {:error, {:unreachable, Placement.unreachable_sentence(nil)}}
   end
 
-  @doc "One line from the calling tunnel's client, without its newline, for its channel."
-  @spec send_line(GenServer.server(), pos_integer(), binary()) :: :ok
-  def send_line(server, channel, line) when is_integer(channel) and is_binary(line),
-    do: GenServer.cast(server, {:line, channel, self(), line})
+  @doc """
+  One line from the calling tunnel's client, without its newline, for its
+  channel; `header` is what its `companion_line` says beside the channel.
+  """
+  @spec send_line(GenServer.server(), pos_integer(), map(), binary()) :: :ok
+  def send_line(server, channel, header, line)
+      when is_integer(channel) and is_map(header) and is_binary(line),
+      do: GenServer.cast(server, {:line, channel, self(), header, line})
 
   @doc "The calling tunnel's client went: its channel ends."
   @spec close_channel(GenServer.server(), pos_integer()) :: :ok
@@ -845,9 +849,9 @@ defmodule FermixChannels.Desktop.Relay do
     do: {:reply, {:error, {:unreachable, unreachable_sentence(state)}}, state}
 
   @impl true
-  def handle_cast({:line, channel, tunnel, line}, state) do
+  def handle_cast({:line, channel, tunnel, header, line}, state) do
     case Map.fetch(state.channels, channel) do
-      {:ok, %{pid: ^tunnel}} -> {:noreply, send_line_frames(channel, line, state)}
+      {:ok, %{pid: ^tunnel}} -> {:noreply, send_line_frames(channel, header, line, state)}
       _other -> {:noreply, state}
     end
   end
@@ -1951,8 +1955,8 @@ defmodule FermixChannels.Desktop.Relay do
 
   # A line the interactive lane cannot take ends its chat as too busy: the
   # app keeps its outbox and reconnects.
-  defp send_line_frames(channel, line, state) do
-    case enqueue(state, "companion_line", %{"channel" => channel}, line, nil) do
+  defp send_line_frames(channel, header, line, state) do
+    case enqueue(state, "companion_line", Map.put(header, "channel", channel), line, nil) do
       {:ok, state} -> state
       {:error, :busy, state} -> too_busy(channel, state)
       {:error, reason, state} -> drop_session({:send, reason}, state)
@@ -2013,10 +2017,10 @@ defmodule FermixChannels.Desktop.Relay do
 
   # The channel's tunnel writes each line to the app in its own time; one
   # whose app left @max_tunnel_lines unread ends that chat, once.
-  defp channel_event("companion_line", %{"channel" => channel}, line, state) do
+  defp channel_event("companion_line", %{"channel" => channel} = header, line, state) do
     case Map.fetch(state.channels, channel) do
       {:ok, %{pid: tunnel}} ->
-        hand_line(tunnel, channel, line, state)
+        hand_line(tunnel, header, line, state)
 
       :error ->
         Logger.debug("desktop relay: a line for channel #{channel}, which is closed")
@@ -2036,10 +2040,10 @@ defmodule FermixChannels.Desktop.Relay do
     end
   end
 
-  defp hand_line(tunnel, channel, line, state) do
+  defp hand_line(tunnel, %{"channel" => channel} = header, line, state) do
     case Process.info(tunnel, :message_queue_len) do
       {:message_queue_len, waiting} when waiting < @max_tunnel_lines ->
-        send(tunnel, {:relay_line, channel, line})
+        send(tunnel, {:relay_line, channel, header, line})
         state
 
       # Gone: its `:DOWN` ends the channel.

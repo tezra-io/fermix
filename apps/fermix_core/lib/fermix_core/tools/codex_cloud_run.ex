@@ -87,7 +87,7 @@ defmodule FermixCore.Tools.CodexCloudRun do
       %{tag: "not_authorized", description: "not an attended operator or allowlisted job"},
       %{
         tag: "consent_required",
-        description: "the owner has not yet approved coding-agent launches on this machine"
+        description: "the owner has not yet approved coding-harness launches on this machine"
       },
       %{
         tag: "query_too_large",

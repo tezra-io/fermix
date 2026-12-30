@@ -41,6 +41,11 @@ defmodule FermixCore.Management.IMessageTest do
     confirmed_at: "2026-10-01T10:00:00Z"
   }
 
+  # A job's end is read off its view: how long a busy runner has to reach it,
+  # and how often the test looks.
+  @arrival_ms 10_000
+  @poll_ms 10
+
   @view_keys ~w(installed helper_version full_disk_access db automation messages_running
                 signed_in user_session policy policy_matches_config probed_at)
 
@@ -325,7 +330,7 @@ defmodule FermixCore.Management.IMessageTest do
     )
   end
 
-  defp await(view, jobs), do: await(view["job_id"], jobs, 100)
+  defp await(view, jobs), do: await(view["job_id"], jobs, div(@arrival_ms, @poll_ms))
 
   defp await(job_id, jobs, 0) do
     {:ok, view} = Jobs.get(job_id, jobs)
@@ -336,7 +341,7 @@ defmodule FermixCore.Management.IMessageTest do
     {:ok, view} = Jobs.get(job_id, jobs)
 
     if view["status"] == "running" do
-      Process.sleep(10)
+      Process.sleep(@poll_ms)
       await(job_id, jobs, attempts - 1)
     else
       view

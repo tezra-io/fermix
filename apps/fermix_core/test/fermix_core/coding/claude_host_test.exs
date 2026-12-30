@@ -1,0 +1,382 @@
+defmodule FermixCore.Coding.ClaudeHostTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.ClaudeRequests
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  @host %{binary: "/bin/sh", models: []}
+  @models Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
+  @selected %{model: "chosen", effort: nil, permissions: %{"mode" => "manual"}}
+
+  # One worker for the file, as an engine has one.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  defp plan(task) do
+    opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+    assert {:ok, %{argv: argv, session_id: id}} = ClaudeHost.plan(task, @host, @selected, opts)
+    {Enum.drop_while(argv, &(&1 != "--resume" and &1 != "--session-id")), id}
+  end
+
+  test "a fork resumes the source into a session of its own ID, and a resume keeps the source's" do
+    {argv, id} = plan(%{native_id: nil, fork_of: "source-id", cwd: "/work"})
+    refute id == "source-id"
+    assert ["--resume", "source-id", "--fork-session", "--session-id", ^id | _] = argv
+
+    {argv, id} = plan(%{native_id: "source-id", cwd: "/work"})
+    assert id == "source-id"
+    assert ["--resume", "source-id" | rest] = argv
+    refute "--fork-session" in rest or "--session-id" in rest
+
+    {argv, id} = plan(%{native_id: nil, cwd: "/work"})
+    assert ["--session-id", ^id | rest] = argv
+    refute "--resume" in rest
+  end
+
+  # Whether telemetry is sent is the owner's choice, and the provider keeps what
+  # it holds of a session only for the way that session ran (`ClaudeFlags`).
+  test "a session whose owner keeps telemetry off is run without it, and a fork of it" do
+    host = SafeRm.make_tmp_dir!("claude-host-flags")
+    on_exit(fn -> SafeRm.rm_rf!(host) end)
+    {:ok, host} = PathPolicy.resolve_links(host)
+    id = "5a1d2c3b-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
+    file = Path.join([host, "projects", "work", id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(file))
+    opened = %{type: "user", sessionId: id, cwd: host, message: %{content: "Count"}}
+    opts = [home: host, path: "/bin:/usr/bin", user: "fixture", claude_config_dir: host]
+    resumed = %{native_id: id, cwd: host}
+    forked = %{native_id: nil, fork_of: id, cwd: host}
+
+    telemetry = fn task ->
+      assert {:ok, %{env: env}} = ClaudeHost.plan(task, @host, @selected, opts)
+      env["DISABLE_TELEMETRY"]
+    end
+
+    ClaudeRequests.append!(file, [opened])
+    for task <- [resumed, forked], do: assert(telemetry.(task) == nil)
+
+    for {flags, said} <- [off: "1", on: nil], task <- [resumed, forked] do
+      ClaudeRequests.append!(file, ClaudeRequests.rows(flags))
+      assert telemetry.(task) == said
+    end
+
+    ClaudeRequests.append!(file, ClaudeRequests.rows(:off))
+    assert telemetry.(%{native_id: nil, cwd: host}) == nil
+  end
+
+  test "a running session takes a steer" do
+    opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+    task = %{native_id: nil, cwd: "/work"}
+    assert {:ok, %{steer: true}} = ClaudeHost.plan(task, @host, @selected, opts)
+  end
+
+  # Another session's message is on the stream only when Claude Code repeats
+  # what it reads. The probe and a rename have no turn to show one in.
+  test "a session repeats the messages it reads, whichever way it is launched" do
+    for task <- [
+          %{native_id: nil, cwd: "/work"},
+          %{native_id: "source-id", cwd: "/work"},
+          %{native_id: nil, fork_of: "source-id", cwd: "/work"}
+        ] do
+      opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+      assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, @selected, opts)
+      assert Enum.count(argv, &(&1 == "--replay-user-messages")) == 1
+    end
+  end
+
+  # Added to Claude Code's own instructions and the owner's, never in their
+  # place (`--system-prompt`), and to a session a terminal started too.
+  test "a session is told that its background commands end with its turn" do
+    for task <- [%{native_id: nil, cwd: "/work"}, %{native_id: "source-id", cwd: "/work"}] do
+      {argv, _} = plan(task)
+
+      assert ["--append-system-prompt", note | _] =
+               Enum.drop_while(argv, &(&1 != "--append-system-prompt"))
+
+      assert note =~ "background"
+      refute "--system-prompt" in argv
+    end
+  end
+
+  # Claude Code's own menu puts its pinned older models under More models:
+  # its initialize rows say so in `overflow`, true there and null or absent
+  # on the rest. Only a true goes under More models.
+  # Its `default` row names no model, and what it resolves to is not always
+  # what Claude Code runs for it, so that row is not offered.
+  test "a model row goes under More models exactly when Claude Code's own row says overflow" do
+    row = fn value, label, extra ->
+      Map.merge(%{"value" => value, "displayName" => label, "resolvedModel" => value}, extra)
+    end
+
+    rows = [
+      row.("default", "Default (recommended)", %{"overflow" => nil}),
+      row.("meadow", "Meadow", %{}),
+      row.("meadow-4-9", "Meadow 4.9", %{"overflow" => true}),
+      row.("meadow-4-8", "Meadow 4.8", %{"overflow" => false}),
+      row.("meadow-4-7", "Meadow 4.7", %{"overflow" => "true"})
+    ]
+
+    assert Enum.map(ClaudeHost.models(rows), &{&1.model, &1.overflow}) == [
+             {"meadow", false},
+             {"meadow-4-9", true},
+             {"meadow-4-8", false},
+             {"meadow-4-7", false}
+           ]
+  end
+
+  # The `models` Claude Code 2.1.353's initialize answered in a clean
+  # environment: five aliases with no `overflow`, `default` among them, then
+  # nine pinned ids with `overflow: true`, each its own resolved id. The
+  # five-row list in
+  # claude_2_1_353_interactive_refused.jsonl came from a throwaway VM whose
+  # sign-in the API refused (the fixtures' README), and has only the aliases,
+  # with no `overflow`.
+  test "Claude Code 2.1.353's own list puts exactly its nine pinned models under More models" do
+    models = @models |> File.read!() |> Jason.decode!() |> ClaudeHost.models()
+    {under, top} = Enum.split_with(models, & &1.overflow)
+    assert Enum.map(top, & &1.model) == ~w(opus fable sonnet haiku)
+
+    assert Enum.map(under, & &1.label) == [
+             "Fable 5.1",
+             "Haiku 4.5",
+             "Sonnet 5",
+             "Opus 5",
+             "Fable 5",
+             "Opus 4.8",
+             "Opus 4.7",
+             "Opus 4.6",
+             "Sonnet 4.6"
+           ]
+
+    assert Enum.all?(under, &(&1.model == &1.resolved))
+  end
+
+  test "Claude Code's live list says which sessions a process holds, and which one it works in" do
+    entries = [
+      %{"sessionId" => "at-prompt", "pid" => 11, "status" => "idle"},
+      %{"sessionId" => "answering", "pid" => 12, "status" => "busy"},
+      %{"sessionId" => "both", "pid" => 13, "status" => "idle"},
+      %{"sessionId" => "both", "pid" => 14, "status" => "busy"},
+      %{"sessionId" => "new-word", "pid" => 15, "status" => "thinking"},
+      %{
+        "sessionId" => "background",
+        "kind" => "background",
+        "status" => "idle",
+        "state" => "running"
+      },
+      %{"sessionId" => "ended", "kind" => "background", "state" => "completed"},
+      %{"sessionId" => "closed", "pid" => 16, "status" => "stopped"}
+    ]
+
+    assert ClaudeHost.live(entries) == %{
+             "at-prompt" => :quiet,
+             "answering" => :working,
+             "both" => :working,
+             "new-word" => :working,
+             "background" => :working
+           }
+
+    # A session at a prompt is that app's as much as one at work.
+    assert ClaudeHost.held(entries) == [
+             {"at-prompt", 11},
+             {"answering", 12},
+             {"both", 13},
+             {"both", 14},
+             {"new-word", 15}
+           ]
+  end
+
+  # Claude Code lists Fermix's own processes as it lists a terminal's: one a
+  # session is kept loaded in after its turn, a rename's, a recap's copy. The
+  # list names each by its number, and Fermix knows the ones it started.
+  describe "a list that names Fermix's own process" do
+    setup %{worker: worker} do
+      home = SafeRm.make_tmp_dir!("code-claude-list")
+      on_exit(fn -> SafeRm.rm_rf!(home) end)
+      cli = Path.join(home, "claude")
+      File.write!(cli, "#!/bin/sh\n[ \"$1\" = agents ] && cat \"$HOME/list\"\n")
+      File.chmod!(cli, 0o700)
+
+      %{
+        home: home,
+        cli: cli,
+        opts: [worker: worker, home: home, user: "u", path: "/bin:/usr/bin"]
+      }
+    end
+
+    # A CLI of Fermix's own at rest, which ends as its input does.
+    defp started(ctx, mode \\ %{mode: "account"}) do
+      assert {:ok, spec} = Native.setup("claude", "/bin/cat", [], ctx.opts)
+      assert {:ok, stream} = WorkerManager.start(Map.merge(spec, mode), ctx.worker)
+      stream
+    end
+
+    # A chat's run starts only with its place in the computer's store.
+    defp lease do
+      store = CodingStore.start!()
+
+      claim = %{
+        actor: "owner",
+        source: :one_shot,
+        roots: [],
+        home: "test",
+        generation: "run",
+        holder: "run",
+        request_id: "run",
+        action: "run",
+        expected_rev: 0,
+        digest: "run",
+        limit: 1
+      }
+
+      assert {:ok, {:new, "run"}} = MachineStore.operation({:reserve, claim}, server: store)
+      %{holder: "run", generation: "run", store: store}
+    end
+
+    defp lists(ctx, holders) do
+      entries = for {pid, status} <- holders, do: entry(pid, status)
+      File.write!(Path.join(ctx.home, "list"), Jason.encode!(entries))
+      assert {:ok, read} = ClaudeHost.agents(ctx.cli, ctx.opts)
+      {ClaudeHost.live(read), ClaudeHost.held(read)}
+    end
+
+    defp entry(pid, status), do: %{"sessionId" => "session", "pid" => pid, "status" => status}
+
+    defp claims(ctx, pid), do: ClaudeHost.claim(ctx.cli, "session", pid, ctx.opts)
+
+    test "reads the session as free, and as another app's once one has it too", ctx do
+      %{pgid: own} = stream = started(ctx)
+      for word <- ~w(idle busy), do: assert({%{}, []} = lists(ctx, [{own, word}]))
+
+      assert {%{"session" => :quiet}, [{"session", 99}]} =
+               lists(ctx, [{own, "busy"}, {99, "idle"}])
+
+      assert {%{"session" => :working}, [{"session", 99}]} =
+               lists(ctx, [{own, "idle"}, {99, "busy"}])
+
+      # Once it is gone, a process of that number is another app's.
+      assert :ok = Native.close(stream, Process.monitor(stream.host))
+      assert {%{"session" => :quiet}, [{"session", ^own}]} = lists(ctx, [{own, "idle"}])
+    end
+
+    test "lets a turn go in beside it, and beside no other app's", ctx do
+      %{pgid: turn} = started(ctx)
+      %{pgid: rename} = started(ctx)
+
+      for {holders, answer} <- [
+            {[{turn, "idle"}], :ok},
+            {[{turn, "idle"}, {rename, "busy"}], :ok},
+            {[{turn, "idle"}, {99, "idle"}], {:error, :held_elsewhere}},
+            {[{turn, "idle"}, {99, "stopped"}], :ok},
+            {[{turn, "idle"}, {99, "busy"}], {:error, :external_writer}},
+            {[{turn, "idle"}, {99, "idle"}, {98, "busy"}], {:error, :external_writer}},
+            {[{rename, "idle"}], {:error, :resume_unconfirmed}},
+            {[], {:error, :resume_unconfirmed}}
+          ] do
+        lists(ctx, holders)
+        assert claims(ctx, turn) == answer, inspect(holders)
+      end
+    end
+
+    # Its words are not the owner's, and it works there as any other app does.
+    test "counts a chat's or a job's run as at work in its session", ctx do
+      %{pgid: run} = started(ctx, %{mode: "one_shot", source: "chat", lease: lease()})
+      assert {%{"session" => :working}, [{"session", ^run}]} = lists(ctx, [{run, "busy"}])
+    end
+  end
+
+  # What `get_settings` answers about Ultracode, Claude Code's own switch
+  # for a session: whether it can be offered, whether it was asked for, and
+  # whether it is in effect.
+  test "the settings probe reads whether Claude Code offers Ultracode, and whether it is on",
+       %{worker: worker} do
+    probed = &Map.fetch!(probe(worker, &1, %{}), :ultracode)
+    on = %{"ultracodeAvailable" => true, "ultracodeRequested" => true, "ultracode" => true}
+
+    assert probed.(on) == true
+    assert probed.(%{on | "ultracodeRequested" => false, "ultracode" => false}) == false
+    # Asked for but not in effect is off.
+    assert probed.(%{on | "ultracode" => false}) == false
+    assert probed.(%{on | "ultracodeAvailable" => false}) == nil
+    # An older Claude Code says nothing of it.
+    assert probed.(%{}) == nil
+  end
+
+  # The facts are kept in memory for as long as they hold, and an owner's
+  # settings may name a key: that they changed is all that is kept of them.
+  test "the settings probe tells one set of settings from another without holding them", ctx do
+    env = &%{"env" => %{"SOME_API_KEY" => &1}}
+    keys = ~w(key-one key-one key-two)
+    [first, again, other] = for key <- keys, do: probe(ctx.worker, %{}, env.(key))
+    assert first == again
+    assert first.config != other.config
+    assert Map.delete(first, :config) == Map.delete(other, :config)
+    for facts <- [first, other], do: refute(inspect(facts) =~ "key-")
+  end
+
+  defp probe(worker, applied, effective) do
+    home = SafeRm.make_tmp_dir!("code-claude-probe")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    cli = Path.join(home, "claude")
+    File.write!(cli, settings_script())
+    File.chmod!(cli, 0o700)
+    applied = Map.merge(%{"model" => "meadow-5-2", "effort" => "low"}, applied)
+    File.write!(Path.join(home, "applied"), Jason.encode!(applied))
+    File.write!(Path.join(home, "effective"), Jason.encode!(effective))
+    opts = [worker: worker, home: home, user: "fixture", path: "/bin:/usr/bin"]
+    opts = Keyword.put(opts, :claude_config_dir, Path.join(home, "claude-state"))
+    assert {:ok, facts} = ClaudeHost.probe(%{cwd: home}, cli, opts)
+    facts
+  end
+
+  defp settings_script do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      case "$line" in
+        *'"subtype":"initialize"'*) body='{"models":[],"current_permission_mode":"default"}' ;;
+        *'"subtype":"get_settings"'*) body=$(printf '{"applied":%s,"effective":%s}' "$(cat "$HOME/applied")" "$(cat "$HOME/effective")") ;;
+      esac
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
+    done
+    """
+  end
+
+  # Claude Code's list of rules has no way to write a parenthesis inside one,
+  # so a file under such a folder has no rule and Claude Code asks for it.
+  test "a turn's files each have a rule of their own, and none that a path could end early" do
+    assert ClaudeHost.readable([]) == []
+
+    assert ClaudeHost.readable(["/home/copies/t1/a, b.txt", "/home/copies/t1/c.md"]) ==
+             ["--allowedTools", "Read(//home/copies/t1/a, b.txt)", "Read(//home/copies/t1/c.md)"]
+
+    assert ClaudeHost.readable(["/disk (2)/copies/t1/a,Bash,b.txt", "/home/copies/t1/c.md"]) ==
+             ["--allowedTools", "Read(//home/copies/t1/c.md)"]
+
+    for path <- ["/disk (2)/t1/a,Bash,b.txt", "/t1/a),Bash,Read(b.txt", "/t1/a(b.txt"],
+        do: assert(ClaudeHost.readable([path]) == [])
+  end
+
+  # A session at work takes a message from another of the owner's Claude Code
+  # sessions, whatever the CLI's own settings say of a headless one.
+  test "a launch says Ultracode on or off wherever Claude Code offers it, and nothing elsewhere" do
+    open = %{"crossSessionInbound" => "accept"}
+    assert settings(true) == [Map.put(open, "ultracode", true)]
+    assert settings(false) == [Map.put(open, "ultracode", false)]
+    assert settings(nil) == [open]
+  end
+
+  defp settings(position) do
+    opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+    chosen = Map.put(@selected, :ultracode, position)
+    task = %{native_id: "source-id", cwd: "/work"}
+    assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, chosen, opts)
+    for ["--settings", json] <- Enum.chunk_every(argv, 2, 1), do: Jason.decode!(json)
+  end
+end

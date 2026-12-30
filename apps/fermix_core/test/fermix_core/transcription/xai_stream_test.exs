@@ -9,11 +9,12 @@ defmodule FermixCore.Transcription.XAIStreamTest do
   alias FermixCore.Transcription.StreamSession
   alias FermixCore.Transcription.XAI
   alias FermixCore.Transcription.XAIStream
+  alias FermixTestSupport.WatchedProcess
 
   @moduletag :capture_log
 
-  # Fixture provenance (docs.x.ai, retrieved 2026-08-17) is recorded in the
-  # fixture directory's README, along with the live capture still owed.
+  # Where each fixture comes from, xAI's documentation or a real stream, is
+  # recorded in the fixture directory's README.
   @fixtures Path.join(__DIR__, "fixtures/xai_stream")
   @observer :xai_ws_observer
   # 30s of s16le/16k/mono audio: exactly Outbox.buffer_max_bytes().
@@ -149,7 +150,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
     end
 
     test "a final transcript.partial becomes a segment with word timings" do
-      assert {:segment, segment} = XAIStream.decode_frame(fixture("transcript"), 0)
+      assert {:utterance, segment} = XAIStream.decode_frame(fixture("transcript"), 0)
 
       assert %Segment{text: "hello there", t0_ms: 1500, t1_ms: 2700, final?: true} = segment
 
@@ -160,7 +161,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
     end
 
     test "the reconnect offset is added to segment and word bounds alike" do
-      assert {:segment, segment} = XAIStream.decode_frame(fixture("transcript"), 60_000)
+      assert {:utterance, segment} = XAIStream.decode_frame(fixture("transcript"), 60_000)
       assert segment.t0_ms == 61_500
       assert segment.t1_ms == 62_700
       assert [%{t0_ms: 60_080} | _rest] = segment.words
@@ -229,6 +230,108 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       assert_receive {:transcript_stream_closed, ^session, %{segments: 1, dropped: 0}}
     end
 
+    test "a stop with all its sound sent ends clean on transcript.done" do
+      {session, socket} = ready_session()
+      sound = second_of_audio()
+      StreamSession.push_pcm(session, sound)
+      StreamSession.finish(session)
+      assert_receive {:ws_binary, ^socket, ^sound}
+      assert_receive {:ws_text, ^socket, ~s({"type":"audio.done"})}
+
+      inject(session, socket, fixture("transcript"))
+      inject(session, socket, fixture("transcript_done"))
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 1, dropped: 0}}
+    end
+
+    # A real stream: three utterances' worth of speech, which xAI sends in
+    # pieces and then again whole.
+    test "each word of an utterance is written once, though xAI repeats it" do
+      {session, socket} = open_session()
+      {said, [done]} = Enum.split(capture("capture_final"), -1)
+      for line <- said, do: inject(session, socket, line)
+      StreamSession.finish(session)
+      inject(session, socket, done)
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 6}}
+
+      assert segments(session) == [
+               {0, "Thursday."},
+               {1980,
+                "When the server starts it reads the settings file and opens every channel that"},
+               {7016,
+                "was turned on before it stopped and then it tells the window which of them are " <>
+                  "ready so that nobody has to wait for a"},
+               {12_016,
+                "message that will never arrive because the phone was switched off during the night."},
+               {16_120, "Remind me tomorrow at nine to call the dentist and move my"},
+               {19_655, "meeting with Priya to Thursday."}
+             ]
+    end
+
+    # What xAI repeats is told by where it starts and by how many words of it
+    # came already, so an order nobody has seen yet loses and doubles nothing.
+    test "a repeat adds only what its pieces did not have" do
+      assert written(piece: {"One two", 0, 1}, whole: {"One two three four", 0, 2}) ==
+               [{0, "One two"}, {1000, "three four"}]
+
+      # The comma a piece opens with is no word of it.
+      assert written(
+               piece: {"River, Apple", 0, 1},
+               piece: {", Coffee, Purple", 1, 1},
+               whole: {"River, Apple, Coffee, Purple, Orange", 0, 3}
+             ) == [{0, "River, Apple"}, {1000, ", Coffee, Purple"}, {2000, "Orange"}]
+    end
+
+    test "an utterance with no piece of its own is written whole, whatever came before it" do
+      whole = {"Four five", 3, 1}
+      assert written(whole: whole) == [{3000, "Four five"}]
+      assert written(piece: {"One", 0, 1}, whole: whole) == [{0, "One"}, {3000, "Four five"}]
+
+      assert written(piece: {"One", 0, 1}, whole: {" ", 0, 1}, whole: whole) ==
+               [{0, "One"}, {3000, "Four five"}]
+
+      assert written(piece: {"One", 0, 1}, whole: {"One", 0, 1}, whole: whole) ==
+               [{0, "One"}, {3000, "Four five"}]
+    end
+
+    test "pieces of the next utterance that come before a repeat wait for their own" do
+      assert written(
+               piece: {"One two", 0, 1},
+               piece: {"Three", 1, 1},
+               whole: {"One two", 0, 1},
+               whole: {"Three four", 1, 2}
+             ) == [{0, "One two"}, {1000, "Three"}, {2000, "four"}]
+    end
+
+    test "the pieces of a connection that dropped are not the next one's" do
+      {session, socket} = ready_session()
+      inject(session, socket, final({"One", 0, 1}, false))
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      assert_receive {:ws_started, next, _url, _headers, ^session}, 2_000
+      inject(session, next, final({"Two", 0, 1}, true))
+      :sys.get_state(session)
+      assert Enum.map(segments(session), &elem(&1, 1)) == ["One", "Two"]
+    end
+
+    # xAI's end is the end of the audio only once it was told of that.
+    test "an end nobody asked for is xAI's own, and one before all was sent cut the rest" do
+      {session, socket} = ready_session()
+      inject(session, socket, fixture("transcript_done"))
+      assert_receive {:transcript_stream_error, ^session, {:vendor_error, "transcript.done"}}
+
+      {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      inject(session, socket, fixture("transcript_done"))
+      assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :transcript_done}}
+      refute_received {:ws_text, ^socket, _done}
+
+      {session, socket} = open_session()
+      StreamSession.finish(session)
+      inject(session, socket, fixture("transcript_done"))
+      assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :transcript_done}}
+    end
+
     test "a server close during the drain ends the stream just as transcript.done would" do
       {session, socket} = ready_session()
 
@@ -291,7 +394,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       {:ok, session} = XAIStream.open(consumer, "xai-key", socket_mod: FakeWsSocket)
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
 
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
@@ -346,8 +449,25 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       assert log =~ "buffer full before the connection was ready"
 
       inject(session, socket, fixture("transcript_created"))
-      assert_receive {:ws_binary, ^socket, flushed}
-      assert byte_size(flushed) == @buffer_cap_bytes
+      flushed = for _second <- 1..30, do: assert_receive({:ws_binary, ^socket, _pcm})
+      assert flushed |> Enum.map(&byte_size(elem(&1, 2))) |> Enum.sum() == @buffer_cap_bytes
+    end
+
+    test "a connection made again after the finish, and ready, starts the deadline over" do
+      {session, socket} = open_session()
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      StreamSession.finish(session)
+      finished = :sys.get_state(session).deadlines.drain
+
+      assert_receive {:ws_started, socket2, _url, _headers, ^session}
+      connected = :sys.get_state(session).deadlines.drain
+      refute Process.read_timer(finished)
+      assert Process.read_timer(connected)
+
+      inject(session, socket2, fixture("transcript_created"))
+      ready = :sys.get_state(session).deadlines.drain
+      refute Process.read_timer(connected)
+      assert Process.read_timer(ready)
     end
 
     test "a reconnect that cannot open a socket is terminal" do
@@ -425,6 +545,44 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       assert_receive {:ws_binary, ^socket2, ^held}
     end
 
+    test "audio the socket never wrote goes out again, and is timed on the new connection" do
+      {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+      [written, waiting] = for byte <- [1, 2], do: :binary.copy(<<byte>>, @second_bytes)
+      StreamSession.push_pcm(session, written)
+      StreamSession.push_pcm(session, waiting)
+      send(session, {:transcription_ws, socket, {:sent, @second_bytes}})
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+
+      assert_receive {:ws_started, socket2, _url, _headers, ^session}
+      inject(session, socket2, fixture("transcript_created"))
+      assert_receive {:ws_binary, ^socket2, ^waiting}
+
+      # That connection breaks before it has written it, too.
+      send(session, {:transcription_ws, socket2, {:disconnect, :closed}})
+      assert_receive {:ws_started, socket3, _url, _headers, ^session}
+      inject(session, socket3, fixture("transcript_created"))
+      assert_receive {:ws_binary, ^socket3, ^waiting}
+      assert inflight_bytes(session) == @second_bytes
+      assert buffered_bytes(session) == 0
+
+      # A connection's clock starts at nought, and this audio at the second second.
+      inject(
+        session,
+        socket3,
+        Jason.encode!(%{
+          type: "transcript.partial",
+          text: "again",
+          start: 0.0,
+          duration: 1.0,
+          is_final: true,
+          speech_final: true
+        })
+      )
+
+      assert_receive {:transcript_segment, ^session, %{text: "again", t0_ms: 1_000, t1_ms: 2_000}}
+      refute_received {:ws_binary, ^socket3, _twice}
+    end
+
     test "an ack from a socket the session has replaced is ignored" do
       {session, socket} = ready_session(socket_mod: WedgedWsSocket)
       chunk = second_of_audio()
@@ -446,6 +604,75 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       assert inflight_bytes(session) == inflight
     end
 
+    test "the end waits for the audio that is held, and is said once, after it" do
+      {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+      window = :binary.copy(<<0>>, @inflight_cap_bytes)
+      held = second_of_audio()
+
+      StreamSession.push_pcm(session, window)
+      assert_receive {:ws_binary, ^socket, ^window}
+      StreamSession.push_pcm(session, held)
+      StreamSession.finish(session)
+      _state = :sys.get_state(session)
+      refute_received {:ws_text, ^socket, _end}
+
+      for bytes <- [@inflight_cap_bytes, @second_bytes],
+          do: send(session, {:transcription_ws, socket, {:sent, bytes}})
+
+      _state = :sys.get_state(session)
+      {:messages, sent} = Process.info(self(), :messages)
+      finish = XAIStream.done_frame()
+      assert [{:ws_binary, ^socket, ^held}, {:ws_text, ^socket, ^finish}] = sent
+    end
+
+    test "a close while audio is held or on its way out is a cut drain, and never a clean end" do
+      for held <- [second_of_audio(), ""] do
+        {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+        StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+        StreamSession.push_pcm(session, held)
+        StreamSession.finish(session)
+
+        send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+        assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :closed}}
+      end
+    end
+
+    # A line slower than speech keeps moving, so no deadline ends it: what it
+    # could not carry is missing, and the consumer is told so.
+    test "a stream that dropped audio says how much of it when it closes" do
+      {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @buffer_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.push_pcm(session, <<0, 0>>)
+      StreamSession.finish(session)
+
+      for bytes <- [@inflight_cap_bytes, @buffer_cap_bytes],
+          do: send(session, {:transcription_ws, socket, {:sent, bytes}})
+
+      inject(session, socket, fixture("transcript_done"))
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 0, dropped: 2}}
+    end
+
+    test "both deadlines count from the last audio that left, and the last words" do
+      {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, 2 * @inflight_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      finished = :sys.get_state(session).deadlines
+
+      # The window is still full: some of what is in it has left.
+      send(session, {:transcription_ws, socket, {:sent, @second_bytes}})
+      left = :sys.get_state(session).deadlines
+      for timer <- [finished.stall, finished.drain], do: refute(Process.read_timer(timer))
+      for timer <- [left.stall, left.drain], do: assert(Process.read_timer(timer))
+
+      inject(session, socket, fixture("transcript"))
+      heard = :sys.get_state(session).deadlines
+      refute Process.read_timer(left.drain)
+      assert Process.read_timer(heard.drain)
+    end
+
     test "finish/1 during a stall still ends the stream on the drain deadline" do
       {session, socket} = ready_session(socket_mod: WedgedWsSocket)
 
@@ -458,6 +685,16 @@ defmodule FermixCore.Transcription.XAIStreamTest do
 
       assert_receive {:transcript_stream_error, ^session,
                       {:timeout, :transcription_ws_close_drain, 10_000}}
+    end
+
+    test "a drain that still moves after two minutes ends on that limit's name" do
+      {session, _socket} = ready_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      send(session, :drain_total)
+
+      assert_receive {:transcript_stream_error, ^session,
+                      {:timeout, :transcription_ws_drain_total, 120_000}}
     end
   end
 
@@ -607,7 +844,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
         XAIStream.open(consumer, "xai-key", socket_mod: FakeWsSocket, session_id: session_id)
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
 
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
@@ -648,7 +885,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
     end
 
     test "declares streaming so the dispatcher never wraps it in the chunked adapter" do
-      assert XAI.capabilities() == %{streaming?: true, local?: false}
+      assert XAI.capabilities() == %{streaming?: true, local?: false, live?: true}
       assert XAI.telemetry_model() == "grok-stt"
     end
   end
@@ -680,6 +917,38 @@ defmodule FermixCore.Transcription.XAIStreamTest do
 
   defp fixture(name) do
     @fixtures |> Path.join("#{name}.json") |> File.read!() |> String.trim_trailing("\n")
+  end
+
+  # What a meeting writes of these events: each its words, and its start and
+  # length in seconds.
+  defp written(events) do
+    {session, socket} = ready_session()
+    for {kind, event} <- events, do: inject(session, socket, final(event, kind == :whole))
+    :sys.get_state(session)
+    segments(session)
+  end
+
+  defp final({text, start, duration}, whole?) do
+    Jason.encode!(%{
+      type: "transcript.partial",
+      text: text,
+      start: start,
+      duration: duration,
+      is_final: true,
+      speech_final: whole?
+    })
+  end
+
+  defp capture(name),
+    do: @fixtures |> Path.join("#{name}.jsonl") |> File.read!() |> String.split("\n", trim: true)
+
+  defp segments(session) do
+    receive do
+      {:transcript_segment, ^session, segment} ->
+        [{segment.t0_ms, segment.text} | segments(session)]
+    after
+      0 -> []
+    end
   end
 
   defp restore(key, nil), do: Application.delete_env(:fermix_core, key)

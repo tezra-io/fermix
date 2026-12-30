@@ -47,12 +47,16 @@ defmodule FermixCore.Harness.Adapters.CodexExec do
   # accept it, verified).
   @skip_git_repo_check "--skip-git-repo-check"
 
-  # Codex's words on `turn.failed` when it cannot sign in (M98 D10), from the
-  # codex-cli 0.166.0 binary and captured runs (fixtures
-  # `codex_0_166_0_*.jsonl`): every refresh failure ends on one of the first
+  # `codex exec --json` says why a turn failed only in words: no event carries
+  # a structured failure, as the app-server's `codexErrorInfo` does for an
+  # interactive Code turn. So these words are this mode's one source of the
+  # type (M98 D10): Codex's words on `turn.failed` when it cannot sign in,
+  # from the codex-cli 0.166.0 binary and captured runs (fixtures
+  # `codex_0_166_0_*.jsonl`). Every refresh failure ends on one of the first
   # two, and a run with no sign-in at all gets the API's 401 for a request
   # that carried no credential. "Not logged in" is `codex login status`'s
-  # wording, never `codex exec`'s.
+  # wording, never `codex exec`'s. Words that match none type nothing, so a
+  # reworded CLI goes quiet, never wrong.
   @signed_out_phrases [
     "Please log out and sign in again",
     "logged out or signed in to another account. Please sign in again",
@@ -124,8 +128,13 @@ defmodule FermixCore.Harness.Adapters.CodexExec do
   # Older Codex nests the API's error as JSON inside the message; the sentence
   # inside is what the owner reads.
   def extract(%{"type" => "turn.failed", "error" => %{"message" => message}})
-      when is_binary(message) and message != "",
-      do: %{failure_text: failure_sentence(message)}
+      when is_binary(message) and message != "" do
+    sentence = failure_sentence(message)
+
+    if String.contains?(sentence, @signed_out_phrases),
+      do: %{failure_text: sentence, failure: "signed_out"},
+      else: %{failure_text: sentence}
+  end
 
   def extract(_event), do: %{}
 
@@ -135,10 +144,6 @@ defmodule FermixCore.Harness.Adapters.CodexExec do
       _plain_text -> message
     end
   end
-
-  @impl true
-  @spec signed_out?(String.t()) :: boolean()
-  def signed_out?(text) when is_binary(text), do: String.contains?(text, @signed_out_phrases)
 
   @impl true
   @spec resume_hint(map()) :: String.t() | nil

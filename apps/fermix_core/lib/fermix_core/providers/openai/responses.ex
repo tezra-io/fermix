@@ -224,12 +224,18 @@ defmodule FermixCore.Providers.OpenAI.Responses do
      |> Map.put(:service_tier, Map.get(body, "service_tier"))}
   end
 
-  defp handle_response({:ok, %Req.Response{status: status, body: body}}, _turn_state) do
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`).
+  defp handle_response({:ok, %Req.Response{status: status, body: body}}, turn_state) do
     if ResponsesShared.context_length_error?(body) do
       {:error, :context_length_exceeded}
     else
-      Logger.error("OpenAI Responses API error: #{status} - #{inspect(body)}")
-      {:error, ProviderError.api(:openai, :responses, status, body)}
+      {:provider_error, %{kind: kind}} =
+        error = ProviderError.api(:openai, :responses, status, body)
+
+      shown = ProviderTelemetry.log_body(body, Map.get(turn_state, :agent), kind)
+      Logger.error("OpenAI Responses API error: #{status} - #{shown}")
+      {:error, error}
     end
   end
 
@@ -238,8 +244,9 @@ defmodule FermixCore.Providers.OpenAI.Responses do
     {:error, ProviderError.transport(:openai, :responses, reason)}
   end
 
-  defp handle_response({:error, reason}, _turn_state) do
-    Logger.error("OpenAI Responses request failed: #{inspect(reason)}")
+  defp handle_response({:error, reason}, turn_state) do
+    shown = ProviderTelemetry.log_body(reason, Map.get(turn_state, :agent), :request_failed)
+    Logger.error("OpenAI Responses request failed: #{shown}")
     {:error, reason}
   end
 

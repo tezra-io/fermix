@@ -314,6 +314,31 @@ defmodule FermixChannels.Companion.ApprovalsTest do
     end
   end
 
+  test "the last ends are remembered, however a card ended, and only so many", %{
+    server: server
+  } do
+    assert Approvals.ended(server, "apr-1") == nil
+
+    resolve = fn id, outcome, answer ->
+      resolved = %{"t" => "approval_resolved", "approval_id" => id, "outcome" => outcome}
+      assert :ok = Approvals.resolve(server, "main", resolved, :all, answer)
+    end
+
+    # Ended, offered again from its record, and ended the same way again: the
+    # last end counts, and it is not the first one.
+    resolve.("apr-1", "expired", nil)
+    first = Approvals.ended(server, "apr-1")
+    assert %{outcome: "expired", answer: nil} = first
+    resolve.("apr-1", "expired", nil)
+    assert Approvals.ended(server, "apr-1") != first
+    resolve.("apr-1", "approved", {"mac-1", 1})
+    assert %{outcome: "approved", answer: {"mac-1", 1}} = Approvals.ended(server, "apr-1")
+
+    for n <- 1..Approvals.max_ends(), do: resolve.("later-#{n}", "denied", nil)
+    assert Approvals.ended(server, "apr-1") == nil
+    assert %{outcome: "denied"} = Approvals.ended(server, "later-1")
+  end
+
   test "announce refuses anything but an approval card", %{server: server} do
     assert_raise FunctionClauseError, fn ->
       Approvals.announce(server, "main", %{"t" => "text_done", "text" => "hi"}, :mobile)

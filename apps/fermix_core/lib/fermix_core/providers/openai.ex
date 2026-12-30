@@ -72,33 +72,41 @@ defmodule FermixCore.Providers.OpenAI do
       )
       |> Req.merge(req_options)
       |> HttpClient.request("OpenAI base")
-      |> handle_completions_response()
+      |> handle_completions_response(Keyword.get(opts, :agent))
 
     duration_ms = System.monotonic_time(:millisecond) - start
     emit_telemetry(result, model, duration_ms, opts)
     result
   end
 
-  defp handle_completions_response({:ok, %Req.Response{status: 200, body: body}}) do
-    parse_completions_body(body)
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`).
+  defp handle_completions_response({:ok, %Req.Response{status: 200, body: body}}, agent) do
+    parse_completions_body(body, agent)
   end
 
-  defp handle_completions_response({:ok, %Req.Response{status: status, body: body}}) do
-    Logger.error("OpenAI API error: #{status} - #{inspect(body)}")
-    {:error, ProviderError.api(:openai, :chat_completions, status, body)}
+  defp handle_completions_response({:ok, %Req.Response{status: status, body: body}}, agent) do
+    {:provider_error, %{kind: kind}} =
+      error = ProviderError.api(:openai, :chat_completions, status, body)
+
+    Logger.error("OpenAI API error: #{status} - #{ProviderTelemetry.log_body(body, agent, kind)}")
+    {:error, error}
   end
 
-  defp handle_completions_response({:error, %Req.TransportError{reason: reason}}) do
+  defp handle_completions_response({:error, %Req.TransportError{reason: reason}}, _agent) do
     Logger.error("OpenAI request failed: #{inspect(reason)}")
     {:error, ProviderError.transport(:openai, :chat_completions, reason)}
   end
 
-  defp handle_completions_response({:error, reason}) do
-    Logger.error("OpenAI request failed: #{inspect(reason)}")
+  defp handle_completions_response({:error, reason}, agent) do
+    Logger.error(
+      "OpenAI request failed: #{ProviderTelemetry.log_body(reason, agent, :request_failed)}"
+    )
+
     {:error, reason}
   end
 
-  defp parse_completions_body(%{"choices" => [choice | _], "usage" => usage}) do
+  defp parse_completions_body(%{"choices" => [choice | _], "usage" => usage}, _agent) do
     message = choice["message"]
 
     {:ok,
@@ -110,8 +118,9 @@ defmodule FermixCore.Providers.OpenAI do
      }}
   end
 
-  defp parse_completions_body(response) do
-    Logger.error("Unexpected OpenAI response format: #{inspect(response)}")
+  defp parse_completions_body(response, agent) do
+    shown = ProviderTelemetry.log_body(response, agent, :unexpected_response)
+    Logger.error("Unexpected OpenAI response format: #{shown}")
     {:error, "Unexpected response format"}
   end
 

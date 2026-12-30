@@ -13,6 +13,9 @@ defmodule FermixCore.ApplicationHomeLockTest do
   alias FermixCore.Application, as: CoreApplication
   alias FermixTestSupport.SafeRm
 
+  # A start in a process of its own opens and closes the lock's file.
+  @start_ms 10_000
+
   # A daemon too busy to accept turns a connection away as a stale socket
   # does (on macOS its full backlog refuses the connect at once), so a second
   # boot decides from the lock only a live daemon holds, never from the
@@ -87,7 +90,7 @@ defmodule FermixCore.ApplicationHomeLockTest do
         [:link, min_heap_size: 1_000_000]
       )
 
-    assert_receive {:raised, "this home moved", {:ok, false}}
+    assert_receive {:raised, "this home moved", {:ok, false}}, @start_ms
     send(raising, :done)
   end
 

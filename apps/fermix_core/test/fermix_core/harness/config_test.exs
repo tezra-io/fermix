@@ -75,6 +75,43 @@ defmodule FermixCore.Harness.ConfigTest do
       assert HarnessConfig.approved?(HarnessConfig.normalize(enabled: true)) == false
     end
 
+    test "claude_terminal_requests round-trips a boolean and is dropped when unset" do
+      assert HarnessConfig.normalize(claude_terminal_requests: true)[:claude_terminal_requests] ==
+               true
+
+      off = HarnessConfig.normalize(%{"claude_terminal_requests" => false})
+      assert off == [claude_terminal_requests: false]
+      refute Keyword.has_key?(HarnessConfig.normalize(enabled: true), :claude_terminal_requests)
+    end
+
+    # The switch of one computer: it is in the machine file, and only once chosen.
+    test "claude_terminal_requests is this computer's, and written once it is set" do
+      block = HarnessConfig.normalize(enabled: true, claude_terminal_requests: true)
+      machine = [approved: false, claude_terminal_requests: true]
+      assert HarnessConfig.machine_keyword(block) == machine
+      assert HarnessConfig.home_keyword(block) == [enabled: true]
+      assert HarnessConfig.machine_file!(%{"claude_terminal_requests" => true}) == :ok
+      table = %{"approved" => false, "claude_terminal_requests" => true}
+      assert Enum.sort(HarnessConfig.normalize(table)) == machine
+    end
+
+    # The switch the summaries a model wrote had: a machine file may still
+    # hold it, whatever its value.
+    test "the retired switch of the summaries is read past and named" do
+      assert HarnessConfig.machine_keyword([]) == [approved: false]
+
+      for kept <- [false, true, "yes"] do
+        table = %{"code_briefs" => kept, "approved" => true}
+        assert HarnessConfig.machine_file!(table) == :ok
+        assert HarnessConfig.normalize(table) == [approved: true]
+        assert [sentence] = HarnessConfig.retired_notices(table)
+        assert sentence =~ "code_briefs is retired"
+      end
+
+      assert HarnessConfig.retired_notices(%{"approved" => true}) == []
+      assert HarnessConfig.retired_notices(nil) == []
+    end
+
     test "cloud_enabled round-trips a boolean and defaults false when unset" do
       assert HarnessConfig.normalize(cloud_enabled: true)[:cloud_enabled] == true
       assert HarnessConfig.normalize(%{"cloud_enabled" => false})[:cloud_enabled] == false
@@ -119,6 +156,12 @@ defmodule FermixCore.Harness.ConfigTest do
     test "rejects a non-boolean cloud_enabled and names the key + value" do
       assert_raise ArgumentError, ~r/harness\.cloud_enabled "on"/, fn ->
         HarnessConfig.normalize(cloud_enabled: "on")
+      end
+    end
+
+    test "rejects a non-boolean claude_terminal_requests and names the key + value" do
+      assert_raise ArgumentError, ~r/harness\.claude_terminal_requests "on"/, fn ->
+        HarnessConfig.normalize(claude_terminal_requests: "on")
       end
     end
 
@@ -192,7 +235,8 @@ defmodule FermixCore.Harness.ConfigTest do
                  :cloud_poll_seconds,
                  :cloud_poll_max_minutes,
                  :codex_home,
-                 :claude_config_dir
+                 :claude_config_dir,
+                 :claude_terminal_requests
                ])
 
       assert length(keys) == length(Enum.uniq(keys))

@@ -22,9 +22,11 @@ defmodule FermixCore.Checklists.Parse do
 
   alias FermixCore.Checklists.Render
 
-  @item ~r/\A[-*] \[([ xX])\]\s*(.*)\z/su
-  @section ~r/\A## \s*(.*)\z/su
-  @handle ~r/\A\[([0-9]+)\]\s*(.*)\z/su
+  # What follows a marker is trimmed as `Checklists.Registry` trims the words it
+  # keeps, by `String`: a regex's `\s` takes a character more for a space.
+  @item ~r/\A[-*] \[([ xX])\](.*)\z/su
+  @section ~r/\A## (.*)\z/su
+  @handle ~r/\A\[([0-9]+)\](.*)\z/su
   @header ~r/\A(?:# )?List ".*\(ck_[0-9a-z]{10}\)/u
 
   @typedoc "One row as markdown carries it: `n` is nil on a line without a number."
@@ -90,7 +92,7 @@ defmodule FermixCore.Checklists.Parse do
   defp header(_rows), do: {:error, :second_list}
 
   defp item([_line, box, rest], rows) do
-    with {:ok, n, words} <- handle(rest),
+    with {:ok, n, words} <- handle(String.trim_leading(rest)),
          {:ok, text, stamped} <- words(words) do
       row = %{n: n, kind: :item, text: text, note: nil, done: box != " ", stamped: stamped}
       {:ok, [row | rows]}
@@ -98,7 +100,7 @@ defmodule FermixCore.Checklists.Parse do
   end
 
   defp section([_line, rest], rows) do
-    with {:ok, n, words} <- handle(rest),
+    with {:ok, n, words} <- handle(String.trim_leading(rest)),
          {:ok, text, stamped} <- words(words) do
       {:ok,
        [%{n: n, kind: :section, text: text, note: nil, done: false, stamped: stamped} | rows]}
@@ -107,7 +109,7 @@ defmodule FermixCore.Checklists.Parse do
 
   defp handle(rest) do
     case Regex.run(@handle, rest) do
-      [_rest, n, words] -> {:ok, String.to_integer(n), words}
+      [_rest, n, words] -> {:ok, String.to_integer(n), String.trim_leading(words)}
       nil -> {:ok, nil, rest}
     end
   end

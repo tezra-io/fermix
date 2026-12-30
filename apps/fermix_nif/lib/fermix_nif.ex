@@ -2,13 +2,18 @@ defmodule FermixNif do
   @moduledoc """
   Native (C) NIFs for the `fermix` umbrella.
 
-  Exposes two POSIX shims:
+  Exposes narrow POSIX shims:
 
+    * `directory_names/2` limits the number and total bytes of entries
+      before an app constructs a sorted page.
     * `kill_pgid/2`, a `kill(2)` process-group signal used by the
       subprocess-lifecycle sweep. Delivering the signal as a direct syscall
       (rather than spawning `kill`) is deliberate: the sweep runs precisely
       during fd/process-table exhaustion, where spawning a helper process
       would itself fail.
+    * `kill_tree/1`, the same for a group and every group its processes
+      started: a coding CLI runs each command in a group of its own.
+    * `lock_held/1`, whether another process has a file locked, on a Mac.
     * `set_stdin_echo/1`, the terminal driver's ECHO flag on stdin, used by
       the CLI's hidden secret entry. The ERTS a shipped binary runs is built
       without termcap, so OTP's own no-echo mode answers `:enotsup` on every
@@ -53,10 +58,62 @@ defmodule FermixNif do
     kill_pgid_nif(pgid, signal)
   end
 
+  @doc """
+  Kills the process group `pgid` and every other group a process of it
+  started, directly or through another. One call stops each group it finds and
+  reads the process table again until a read finds no more, a few times at
+  most, and only then kills.
+
+  The answer is the kill's own for `pgid`, as `kill_pgid/2` gives it.
+  `{:process_table, errno}` means the group was killed and what it started
+  could not all be read. A process whose parent had already ended is not found.
+  """
+  @spec kill_tree(pos_integer()) ::
+          :ok
+          | {:error,
+             :esrch | :eperm | :einval | {:errno, integer()} | {:process_table, integer()}}
+  def kill_tree(pgid) when is_integer(pgid) and pgid > 1 and pgid < 2_147_483_648,
+    do: kill_tree_nif(pgid)
+
   @doc false
-  @spec kill_pgid_nif(pos_integer(), :sigterm | :sigkill) ::
+  @spec kill_tree_nif(pos_integer()) :: :ok | {:error, term()}
+  def kill_tree_nif(_pgid), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Check group presence without sending a signal. Only ESRCH proves absence."
+  @spec check_pgid(pos_integer()) ::
+          :ok | {:error, :esrch | :eperm | :einval | {:errno, integer()}}
+  def check_pgid(pgid) when is_integer(pgid) and pgid > 1 and pgid < 2_147_483_648,
+    do: kill_pgid_nif(pgid, :check)
+
+  @doc false
+  @spec kill_pgid_nif(pos_integer(), :sigterm | :sigkill | :check) ::
           :ok | {:error, :esrch | :eperm | :einval | {:errno, integer()}}
   def kill_pgid_nif(_pgid, _signal), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Read a directory without following its final link. Refuse a partial listing."
+  @spec directory_names(Path.t(), pos_integer()) :: {:ok, [binary()]} | {:error, term()}
+  def directory_names(path, limit \\ 32_768)
+      when is_binary(path) and is_integer(limit) and limit in 1..32_768,
+      do: directory_names_nif(path, limit)
+
+  @doc false
+  @spec directory_names_nif(binary(), pos_integer()) :: {:ok, [binary()]} | {:error, term()}
+  def directory_names_nif(_path, _limit), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Whether another process holds a lock on the file at `path`, asked without
+  taking it. macOS only: `{:error, :enotsup}` elsewhere, where the kernel lists
+  locks in `/proc/locks` instead. `{:error, :enoent}` means there is no such
+  file, and a final link is not followed.
+  """
+  @spec lock_held(Path.t()) ::
+          {:ok, boolean()} | {:error, :enoent | :enotsup | {:errno, integer()}}
+  def lock_held(path) when is_binary(path) and path != "", do: lock_held_nif(path)
+
+  @doc false
+  @spec lock_held_nif(binary()) ::
+          {:ok, boolean()} | {:error, :enoent | :enotsup | {:errno, integer()}}
+  def lock_held_nif(_path), do: :erlang.nif_error(:nif_not_loaded)
 
   @typedoc "Why the terminal's echo flag could not be read or changed."
   @type echo_error :: :enotty | :ebadf | :eio | :eintr | {:errno, integer()}

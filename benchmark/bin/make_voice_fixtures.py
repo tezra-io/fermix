@@ -5,7 +5,8 @@
 """Generate the spoken fixtures `drive: voice` streams into a call.
 
 Each clip is one thing the owner says aloud in `suites/grok_voice.yaml`,
-`suites/voice_greeting_goodbye.yaml` or `suites/voice_lists_and_trips.yaml`. The texts live here, and only here:
+`suites/voice_greeting_goodbye.yaml`, `suites/voice_lists_and_trips.yaml` or
+`suites/voice_camera_and_screen.yaml`. The texts live here, and only here:
 this script speaks each one with macOS `say`, converts it to what the
 realtime socket carries (`afconvert -f WAVE -d
 LEI16@24000 -c 1`: 24 kHz mono PCM16), and writes `manifest.json` beside the
@@ -95,6 +96,9 @@ CLIPS: dict[str, str] = {
         "phone charger."),
     "list_remove_packing": (
         "Thanks. Now remove that packing list, please."),
+    # voice_camera_and_screen.yaml (M117): a question about what the Mac shows.
+    "screen_whats_written": "I'm sharing my screen with you. What does the big text on it say?",
+    "camera_read_the_label": "Can you read me the label I'm holding up to the camera?",
 }
 
 

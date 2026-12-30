@@ -8,19 +8,22 @@ AIM_DISPLAY_ATTEST := $(if $(filter 1 true yes,$(CONFIRM_AIM_LIVE_DISPLAY)),--co
 AIM_HANDS_ATTEST := $(if $(filter 1 true yes,$(CONFIRM_AIM_HANDS_OFF)),--confirm-hands-off,)
 AIM_ATTEST := $(AIM_DISPLAY_ATTEST) $(AIM_HANDS_ATTEST)
 
-.PHONY: audit-plan audit-inventory audit-replay help tests opik-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate
+.PHONY: audit-plan audit-inventory audit-replay help tests opik-live arize-phoenix-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate
 
 help:
-	@echo "targets: audit-plan audit-inventory audit-replay tests opik-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate"
+	@echo "targets: audit-plan audit-inventory audit-replay tests opik-live arize-phoenix-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate"
 
 tests:        ## developer tests for harness code; does not run behavioral/capability E2E
-	@for t in scoring pricing aggregate leaderboard leaderboard_html halden_ops untrusted_content private_suites release_gate experiments developer_set uplift baseline lmeval gaia capability_runner checker grade suites companion app_drive phone_drive judge eval_safety seed_home home_reset opik_client tier tier_exit_code eval_box eval_nightly aim fixture_server phone_sim grok_sim sip_sim browser_host_fixture arms voice cue_drive judgment screen_eval desktop cu_baseline audit audit_episode audit_runtime audit_world audit_proxy audit_isolation; do \
+	@for t in scoring pricing aggregate leaderboard leaderboard_html run_record halden_ops untrusted_content private_suites release_gate experiments developer_set uplift baseline lmeval gaia capability_runner checker grade suites companion app_drive phone_drive judge eval_safety seed_home home_reset opik_client trace_store arize_phoenix arize_phoenix_experiments tier tier_exit_code eval_box eval_nightly aim fixture_server phone_sim grok_sim sip_sim browser_host_fixture arms voice cue_drive judgment screen_eval desktop cu_baseline audit audit_episode audit_runtime audit_world audit_proxy audit_isolation; do \
 	  echo "== $$t =="; $(UV) bin/test_$$t.py || exit 1; done
 
 opik-live:    ## WRITES to the live Opik config.yaml names, then removes it; only when asked, never in tests
 	$(UV) bin/live_opik_writeback.py
 
-audit-inventory: ## refresh schema snapshot from no-start callbacks (requires compiled test env)
+arize-phoenix-live:  ## WRITES to the live Arize Phoenix config.yaml names, under probe names of its own, then removes it; only when asked, never in tests
+	EVAL_TRACE_BACKEND=arize_phoenix $(UV) bin/live_arize_phoenix_writeback.py
+
+audit-inventory: ## refresh schema snapshot from no-start callbacks (compiles the test env first)
 	python3 bin/audit_inventory.py --refresh
 
 audit-plan:   ## offline audit inventory and episode plan; no model calls
@@ -41,11 +44,12 @@ regression:   ## Tier 2 behavioral regression against the development daemon
 behavioral-isolated:  ## isolated-mutation behavioral suites vs the disposable eval daemon
 	bin/tier.sh behavioral-isolated
 
-# Exit codes: 0 valid+green · 2 refused selection · 3 preconditions/no route ·
-# 4 measurement invalid · 5 valid and recorded, release gate RED. `make` reports every
-# recipe failure as 2, so a caller that classifies on the code cannot go through make:
-# bin/tier.sh execs the runner and is what CI and scripts/vultr-box.sh invoke. These
-# targets are thin aliases for it — the tier commands live there, in one place.
+# Exit codes: 0 valid+green · 2 refused selection · 3 preconditions ·
+# 4 measurement invalid or no route · 5 valid and recorded, release gate RED. `make`
+# reports every recipe failure as 2, so a caller that classifies on the code cannot go
+# through make: bin/tier.sh execs the runner and is what CI and scripts/vultr-box.sh
+# invoke. These targets are thin aliases for it — the tier commands live there, in one
+# place.
 capability:   ## Tier 1 capability score of the current daemon model, ALL public suites (k=5)
 	bin/tier.sh capability
 

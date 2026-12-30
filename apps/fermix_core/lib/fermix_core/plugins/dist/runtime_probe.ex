@@ -129,6 +129,25 @@ defmodule FermixCore.Plugins.Dist.RuntimeProbe do
   end
 
   @doc """
+  The program `probe/3` answers for, by its absolute path, so what is started
+  is what was probed: the vendored one, or the host's.
+  """
+  @spec command_path(runtime(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, term()}
+  def command_path(%{"command" => command} = runtime, plugin_dir, opts)
+      when is_binary(command) and is_binary(plugin_dir) and is_list(opts) do
+    if vendored?(runtime),
+      do: vendored_command_path(runtime, plugin_dir, opts),
+      else: host_command_path(runtime, opts)
+  end
+
+  defp host_command_path(%{"command" => command} = runtime, opts) do
+    case find_fun(opts).(command) do
+      nil -> missing(runtime)
+      path -> {:ok, path}
+    end
+  end
+
+  @doc """
   Absolute path of a `vendored: true` runtime command under the plugin tree
   (`<plugin_dir>/bin/<target>/<command>`). Pure path resolution — existence
   is `probe/3`'s job.

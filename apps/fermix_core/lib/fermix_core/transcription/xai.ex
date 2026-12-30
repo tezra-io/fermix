@@ -19,6 +19,7 @@ defmodule FermixCore.Transcription.XAI do
   `capabilities().streaming?` is `true`: `open_stream/2` hands the same key to
   `FermixCore.Transcription.XAIStream`, which speaks xAI's `wss://api.x.ai/v1/stt`
   endpoint and serves the `FermixCore.Transcription.StreamSession` contract.
+  `open_live/2` is the same session with the words before they are final.
   """
 
   @behaviour FermixCore.Transcription.Backend
@@ -46,7 +47,7 @@ defmodule FermixCore.Transcription.XAI do
 
   @impl true
   @spec capabilities() :: FermixCore.Transcription.Backend.capabilities()
-  def capabilities, do: %{streaming?: true, local?: false}
+  def capabilities, do: %{streaming?: true, local?: false, live?: true}
 
   @doc """
   The stable telemetry label for xAI STT. The endpoint is modelless, so this is
@@ -88,6 +89,21 @@ defmodule FermixCore.Transcription.XAI do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @impl true
+  @spec open_live(pid(), keyword()) :: {:ok, pid()} | {:error, term()}
+  def open_live(consumer, opts) when is_pid(consumer) and is_list(opts) do
+    case credential(opts) do
+      {:ok, key} -> XAIStream.open(consumer, key, Keyword.put(opts, :live?, true)) |> refusal()
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # SpaceXAI refuses a key it does not accept with 400 or 401.
+  defp refusal({:error, {:ws_start_failed, %WebSockex.RequestError{code: 400}}}),
+    do: {:error, {:refused, 400}}
+
+  defp refusal(opened), do: opened
 
   defp post_transcription(path, key, opts) do
     case multipart_fields(path, opts) do

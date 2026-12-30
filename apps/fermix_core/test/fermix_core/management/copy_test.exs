@@ -76,7 +76,9 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Management.Settings
   alias FermixCore.Management.Settings.CodingMachine
   alias FermixCore.Management.Settings.PhoneCalls, as: PhoneCallsSection
+  alias FermixCore.Management.Settings.TerminalRequests
   alias FermixCore.Management.Settings.ThisComputer
+  alias FermixCore.Management.Settings.Traces
   alias FermixCore.PhoneCalls.Report, as: PhoneCallReport
   alias FermixCore.Providers.DecisionModel
   alias FermixCore.Providers.Descriptor
@@ -252,7 +254,7 @@ defmodule FermixCore.Management.CopyTest do
       keys = Enum.map(view["rows"], & &1["key"])
 
       assert "realtime_backend" in keys and "realtime_conversation" in keys
-      assert "realtime_camera_share" in keys
+      assert "realtime_camera_share" in keys and "realtime_screen_share" in keys
 
       for row <- view["rows"] do
         where = "realtime.#{row["key"]}"
@@ -281,7 +283,7 @@ defmodule FermixCore.Management.CopyTest do
       keys = Enum.map(view["rows"], & &1["key"])
 
       assert "realtime_backend" in keys and "xai_api_key" in keys
-      assert "realtime_camera_share" in keys
+      assert "realtime_camera_share" in keys and "realtime_screen_share" in keys
 
       for row <- view["rows"] do
         where = "realtime.#{row["key"]}"
@@ -1215,10 +1217,32 @@ defmodule FermixCore.Management.CopyTest do
           {field, text} <- [title: section.title, label: row["label"], footer: row["footer"]],
           do: assert_owner_words(text, :prose, [], "harness_machine #{field} #{inspect(opts)}")
 
-      assert length(CodingMachine.sentences()) == 7
+      assert length(CodingMachine.sentences()) == 132
 
       for text <- CodingMachine.sentences(),
           do: assert_owner_words(text, :prose, [], "harness_machine")
+    end
+
+    # M61 D10: the one sentence of the coding section that names a `fermix` command,
+    # in backticks. It is told on another computer, and only of a home whose settings
+    # that command changes: no Mac's.
+    test "where a terminal's requests are changed obeys the rules, and gives a Mac no command" do
+      for machine <- ["Mac", "computer", "server"] do
+        where = TerminalRequests.where_sentence(machine)
+        assert_clean(where, :prose, [], "where on a #{machine}")
+        assert Copy.internal_words(where) == []
+        assert String.contains?(where, "`fermix settings`") == (machine != "Mac")
+        refute where in CodingMachine.sentences()
+      end
+    end
+
+    # The Traces switch says more on an Always On server, where it keeps the
+    # text of prompts and replies too, so both footers are held to the rules.
+    test "the Traces switch obeys the rules on an Always On server and elsewhere" do
+      for server? <- [false, true],
+          row <- Traces.rows("traces", %{}, server_primary?: server?),
+          {field, text} <- [label: row["label"], footer: row["footer"]],
+          do: assert_owner_words(text, :prose, [], "traces #{field} server: #{server?}")
     end
 
     # M98 D10: what `setup.detect` and `coding_agents.check` say about this
@@ -1228,7 +1252,7 @@ defmodule FermixCore.Management.CopyTest do
       assert length(SignIn.sentences()) == 12
 
       for text <- Detect.sentences(),
-          do: assert_owner_words(text, :prose, [], "coding agents sign-in")
+          do: assert_owner_words(text, :prose, [], "coding harnesses sign-in")
     end
 
     # Each offer's state rests on more than one fact, so a case set that

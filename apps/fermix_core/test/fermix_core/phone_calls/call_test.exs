@@ -1180,7 +1180,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
          ctx do
       call = live!(ctx)
       quiet!(ctx, call)
-      frame = {Fakes.Sideband, :handle_frame, ["It ends 4417"], [line: 1]}
+      frame = {Fakes.Sideband, :handle_frame, ["It ends in heron"], [line: 1]}
 
       log =
         capture_log(fn ->
@@ -1191,7 +1191,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert ended!(call).failure_reason == "sideband_lost"
       assert log =~ "connection lost: {:exited, {:function_clause, [{"
       assert log =~ ":handle_frame, 1,"
-      refute log =~ "4417"
+      refute log =~ "heron"
     end
   end
 
@@ -2657,14 +2657,16 @@ defmodule FermixCore.PhoneCalls.CallTest do
     test "carries no transcript, brief, opening, reply, handle or credential", ctx do
       call = live!(ctx)
       request = running!(call, "del_1")
-      said!(call, :remote, "The account ends in 4417.")
+      said!(call, :remote, "The account ends in 441763905528.")
       _press = press(ctx, call, request.handle, "9")
       assert_receive {:dtmf, "9", _event_id}
       sync!(call)
 
+      # The number is long: a status prints the call's random id and process numbers
+      # too, and one of those can hold any four digits.
       secrets = [
         request.handle,
-        "4417",
+        "441763905528",
         "+12125550101",
         "Calloway",
         "Open the call",
@@ -2677,15 +2679,21 @@ defmodule FermixCore.PhoneCalls.CallTest do
 
       handled = [
         {:phone_call_delegation, call.id, "del_1",
-         {:ok, %{reply: "The account ends in 4417.", backend_usage: nil}}},
+         {:ok, %{reply: "The account ends in 441763905528.", backend_usage: nil}}},
         {:phone_call_transport, call.sideband,
          {:event,
           {:transcript,
-           %{speaker: :remote, text: "It ends 4417", start_ms: 1, end_ms: 2, event_id: nil}}}},
-        {:press_keys, request.handle, "4417"},
-        {:finish, request.handle, :done, "Calloway 4417"},
+           %{
+             speaker: :remote,
+             text: "It ends 441763905528",
+             start_ms: 1,
+             end_ms: 2,
+             event_id: nil
+           }}}},
+        {:press_keys, request.handle, "441763905528"},
+        {:finish, request.handle, :done, "Calloway 441763905528"},
         {:DOWN, make_ref(), :process, self(),
-         {:function_clause, [{Call, :extract, ["+12125550101", "It ends 4417"], []}]}}
+         {:function_clause, [{Call, :extract, ["+12125550101", "It ends 441763905528"], []}]}}
       ]
 
       # What `format_status/1` hands on carries none of them in its very bytes,

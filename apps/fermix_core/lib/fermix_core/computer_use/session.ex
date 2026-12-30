@@ -83,8 +83,9 @@ defmodule FermixCore.ComputerUse.Session do
   # one), and what this session's helper said it has, so a sentence never sends
   # the model to an action that helper lacks (M86 P2). They ride beside the
   # pipeline keys because the worker runs in its own process and has no other way
-  # to see them.
-  @pipeline_reads [:config, :background?, :capabilities]
+  # to see them. Every session reads the linked computer it drives (`nil` for
+  # this machine's own), whose helper may answer in an older protocol.
+  @pipeline_reads [:config, :background?, :capabilities, :computer]
 
   # Read at COMPILE time from the one module that owns what the flag reveals, so
   # a guard can use them and so there is no second copy to drift.
@@ -508,7 +509,7 @@ defmodule FermixCore.ComputerUse.Session do
 
   # The worker finished the action: reply to the caller that has been waiting since
   # `handle_call({:execute, …})` returned `{:noreply, …}`, then apply the pipeline's
-  # own state — the reply-then-stop tuple included, so the five sites that must
+  # own state — the reply-then-stop tuple included, so the six sites that must
   # answer before the session dies still do, in the same order.
   @impl true
   def handle_info({:action_result, {:reply, reply, exec_state}}, %{pending: from} = state)
@@ -810,7 +811,7 @@ defmodule FermixCore.ComputerUse.Session do
          :ok <- Observations.check_addressing(state.observations, params),
          :ok <- check_value_type(params),
          {:ok, params, mark_resolved?} <- Observations.resolve_mark(state.observations, params),
-         {:ok, request} <- validate_request(params),
+         {:ok, request} <- validate_request(put_mode(params)),
          :ok <- check_budget(state),
          :ok <- check_input_control(request, state),
          :ok <- check_target(request, state),
@@ -854,6 +855,13 @@ defmodule FermixCore.ComputerUse.Session do
     reason = Background.unavailable_reason(state.capabilities)
     {:background_unavailable, reason, state.sidecar_target}
   end
+
+  # The mode a window is bound or listed in is the session's to name, never a
+  # request's (compux protocol 13): this session binds visual and lists as it
+  # always has. A `mode` a request carries is replaced or dropped.
+  defp put_mode(%{"action" => "select_target"} = params), do: Map.put(params, "mode", "visual")
+  defp put_mode(%{"action" => "windows"} = params), do: Map.delete(params, "mode")
+  defp put_mode(params), do: params
 
   # `select_target` naming the desktop is Fermix's own word, not the helper's:
   # there is no desktop target on the wire, there is the ABSENCE of one (M42
@@ -1323,10 +1331,50 @@ defmodule FermixCore.ComputerUse.Session do
   # input, which the wire requires of it. Nothing here can tell whether the click
   # landed, so the caller gets an honest "unknown" and the session resets: a helper
   # that breaks the contract on one action cannot be trusted with the next.
-  # Reply-then-stop, like the other five fault stops, so the caller is never left
+  # Reply-then-stop, like the other six fault stops, so the caller is never left
   # without a receipt.
   defp missing_receipt(state) do
     {:stop, {:shutdown, :protocol_error}, {:error, {:protocol_error, :missing_receipt}}, state}
+  end
+
+  # A window is bound in the mode this session asked for (`put_mode/1`), or not
+  # at all: its pictures rest on the helper binding it visual. The reply's
+  # `target_mode` says which it bound (compux protocol 13).
+  #
+  # One version boundary, with a stated contract: a linked computer behind this
+  # server (`Computers.Versions`' `:behind`, served as current) may still run a
+  # protocol-12 helper, which ignores `mode`, binds visual as it always did and
+  # names no `target_mode`. Its reply to a visual selection is that binding,
+  # read under its own contract. Only a linked computer can answer so: this
+  # machine's helper is protocol 13, as the library refuses any other at
+  # `hello`. A mismatch anywhere, and no mode from this machine's helper, still
+  # fail loud.
+  defp bound_as_asked(%{"action" => "select_target", "mode" => "visual"}, response, %{
+         computer: %{}
+       })
+       when not is_map_key(response, "target_mode"),
+       do: :ok
+
+  defp bound_as_asked(%{"action" => "select_target", "mode" => asked}, response, _state)
+       when is_binary(asked) do
+    case Protocol.target_mode(response) do
+      {:ok, bound} ->
+        if Atom.to_string(bound) == asked, do: :ok, else: {:error, :target_mode_mismatch}
+
+      {:error, _no_mode} ->
+        {:error, :target_mode_missing}
+    end
+  end
+
+  defp bound_as_asked(_request, _response, _state), do: :ok
+
+  # A helper that bound otherwise broke the contract the binding rests on, so it
+  # is trusted with nothing more: no binding is recorded, the caller gets the
+  # error, and the session stops as for every other protocol fault, its helper
+  # with it, so whatever it bound ends there.
+  defp bound_otherwise(reason, state) do
+    Logger.error("computer use: the helper did not bind the window in the mode asked (#{reason})")
+    {:stop, {:shutdown, :protocol_error}, {:error, {:protocol_error, reason}}, state}
   end
 
   # Binding and unbinding change what this session is pointed at, not what is on
@@ -1335,8 +1383,12 @@ defmodule FermixCore.ComputerUse.Session do
   # recorded after it: an id read inside the old target names a picture whose
   # coordinates mean nothing in the new one.
   defp reply_action(%{"action" => action} = request, response, state, courtesy, receipt)
-       when action in @background_actions,
-       do: reply_target(request, response, state, courtesy, receipt)
+       when action in @background_actions do
+    case bound_as_asked(request, response, state) do
+      :ok -> reply_target(request, response, state, courtesy, receipt)
+      {:error, reason} -> bound_otherwise(reason, state)
+    end
+  end
 
   # The action and its check are one frame now, so there is nothing left to lose
   # between them: whatever the helper brought back is read here, recorded, and

@@ -29,6 +29,7 @@ defmodule FermixCore.Management.SettingsTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Transcription
   alias FermixCore.Transcription.Local, as: LocalTranscription
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
   alias FermixTestSupport.SafeRm
@@ -43,6 +44,7 @@ defmodule FermixCore.Management.SettingsTest do
     :memory,
     :skill_curation,
     :open_loops,
+    :trace_retention,
     :realtime,
     :transcription,
     :meetings,
@@ -72,6 +74,8 @@ defmodule FermixCore.Management.SettingsTest do
     key kind label footer info example advanced value present options min max step restart
     read_only suggestions unit format
   )
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = System.get_env("FERMIX_HOME")
@@ -328,12 +332,8 @@ defmodule FermixCore.Management.SettingsTest do
     end
 
     test "meeting help distinguishes Google Meet setup from Zoom credentials" do
-      footer = row("meetings", "meetings_enabled")["footer"]
-
-      assert footer =~ "Google Meet"
-      assert footer =~ "Zoom"
-      assert footer =~ "RTMS credentials"
-      refute footer =~ "first enable"
+      assert row("meetings", "meetings_enabled")["footer"] ==
+               "Google Meet needs the notetaker and a browser, Zoom the IDs below."
     end
 
     test "a provider section reads its own block" do
@@ -569,6 +569,15 @@ defmodule FermixCore.Management.SettingsTest do
       end
     end
 
+    # A dictation whose provider cannot be used offers the first other one that
+    # can, in this order.
+    test "the ones that can dictate are listed in the order a dictation offers them" do
+      keys = [openai_api_key: "a-key", xai_api_key: "a-key", deepgram_api_key: "a-key"]
+      put_transcription([backend: "openai"] ++ keys)
+      ready = for {name, _module} <- Transcription.live_ready_backends(), do: to_string(name)
+      assert option_values("dictation", "dictation_backend") == ["" | ready]
+    end
+
     test "the write refuses a disabled option in the reason's own words" do
       put_transcription(backend: "local")
       row = backend_row("transcription", "transcription_backend", pinned())
@@ -591,6 +600,91 @@ defmodule FermixCore.Management.SettingsTest do
     end
   end
 
+  describe "the dictation section" do
+    test "is one row that follows voice notes until a provider of its own is chosen" do
+      put_transcription(backend: "openai")
+
+      assert [%{"key" => "dictation_backend", "value" => "", "footer" => nil} = row] =
+               rows("dictation")
+
+      assert row["label"] == "Dictate with"
+      refute row["restart"]
+
+      assert Enum.map(row["options"], & &1["label"]) ==
+               ["Same as voice notes", "Deepgram", "OpenAI", "SpaceXAI"]
+    end
+
+    test "never offers the on-device backend, which cannot write words live" do
+      put_transcription(backend: "local", local_offered: true)
+      refute "local" in option_values("dictation", "dictation_backend")
+
+      assert row("dictation", "dictation_backend")["footer"] ==
+               "On-device transcription cannot dictate live. Choose another."
+
+      put_transcription(backend: "local", dictation_backend: "deepgram")
+      assert row("dictation", "dictation_backend")["footer"] == nil
+    end
+
+    test "asks for a key only of a provider voice notes does not use" do
+      put_transcription(backend: "openai", dictation_backend: "openai")
+      assert Enum.map(rows("dictation"), & &1["key"]) == ["dictation_backend"]
+
+      for {chosen, key} <- [
+            {"deepgram", "deepgram_api_key"},
+            {"xai", "transcription_xai_api_key"}
+          ] do
+        put_transcription(backend: "openai", dictation_backend: chosen)
+        assert Enum.map(rows("dictation"), & &1["key"]) == ["dictation_backend", key]
+        refute key in Enum.map(rows("transcription"), & &1["key"])
+      end
+    end
+
+    test "a choice is written, read back, and taken back with the blank one" do
+      put_transcription(backend: "openai", model: "whisper-1")
+
+      assert {:ok, result} =
+               Settings.apply("dictation", %{"dictation_backend" => "deepgram"})
+
+      assert result["applied"] == ["dictation_backend"]
+      assert result["side_effects"] == []
+      assert %{"value" => "deepgram"} = row("dictation", "dictation_backend")
+
+      transcription = Application.get_env(:fermix_core, :transcription)
+      assert transcription[:backend] == "openai"
+      assert transcription[:model] == "whisper-1"
+
+      assert {:ok, _result} = Settings.apply("dictation", %{"dictation_backend" => ""})
+      assert %{"value" => ""} = row("dictation", "dictation_backend")
+
+      refute Keyword.has_key?(
+               Application.get_env(:fermix_core, :transcription),
+               :dictation_backend
+             )
+    end
+  end
+
+  # The owner asked for a page no longer than it is (2026-12-25): a row's
+  # description is one line under it, whatever the page is set to. 66 characters
+  # fit in the Mac app's smallest window.
+  describe "the descriptions on the Voice page" do
+    @one_line 66
+
+    test "are one line each, under every engine and every provider" do
+      for engine <- ~w(openai_realtime openai_live xai_realtime),
+          backend <- ~w(openai xai deepgram local),
+          dictation <- ["", "openai", "xai", "deepgram"] do
+        Application.put_env(:fermix_core, :realtime, enabled: true, engine: engine)
+        put_transcription(backend: backend, dictation_backend: dictation)
+
+        for section <- ~w(realtime transcription dictation meetings accessories),
+            %{"footer" => footer, "key" => key} when is_binary(footer) <- rows(section) do
+          assert String.length(footer) <= @one_line, "#{key}: #{footer}"
+          assert Copy.violations(footer, :prose) == []
+        end
+      end
+    end
+  end
+
   describe "the voice section under each engine" do
     test "the default engine publishes the effort row and no engine row" do
       Application.put_env(:fermix_core, :realtime, enabled: true)
@@ -602,9 +696,9 @@ defmodule FermixCore.Management.SettingsTest do
                "realtime_model",
                "realtime_voice",
                "realtime_reasoning_effort",
+               "realtime_screen_share",
                "openai_api_key",
                "realtime_max_session_minutes",
-               "realtime_max_cost_cents",
                "realtime_persist_transcripts"
              ]
 
@@ -627,28 +721,22 @@ defmodule FermixCore.Management.SettingsTest do
                "gpt-realtime-2.1-mini · Realtime, integrated tools",
                "gpt-realtime-2.1 · Realtime, integrated tools",
                "gpt-realtime-2 · Realtime, integrated tools",
+               "gpt-live-1.2 · Live, with your Fermix agent",
                "gpt-live-1.1 · Live, with your Fermix agent",
                "gpt-live-1 · Live, with your Fermix agent",
                "grok-voice-3.0 · Grok, with your Fermix agent"
              ]
     end
 
-    # Two vendors now speak, so the switch rows name both, and the model footer
-    # names both task engines (M70 §06).
-    test "the switch rows name both voice vendors and both task engines" do
+    # The model's own names say who speaks and who answers (`option["label"]`),
+    # so what is left to say is what the two task engines cost by (M70 §06).
+    test "the model row says which engines bill by the minute" do
       Application.put_env(:fermix_core, :realtime, enabled: true)
 
-      assert %{
-               "footer" =>
-                 "Lets the companion talk with you using OpenAI or SpaceXAI voice models."
-             } =
-               row("realtime", "realtime_enabled")
+      assert %{"footer" => nil} = row("realtime", "realtime_enabled")
 
-      assert %{
-               "footer" =>
-                 "Live and Grok hand tools, memory and reasoning to your Fermix agent " <>
-                   "and bill by the minute."
-             } = row("realtime", "realtime_model")
+      assert %{"footer" => "Live and Grok bill by the minute."} =
+               row("realtime", "realtime_model")
     end
 
     test "the Live engine publishes Live's voices and no reasoning effort row" do
@@ -667,9 +755,9 @@ defmodule FermixCore.Management.SettingsTest do
                "realtime_backend",
                "realtime_conversation",
                "realtime_camera_share",
+               "realtime_screen_share",
                "openai_api_key",
                "realtime_max_session_minutes",
-               "realtime_max_cost_cents",
                "realtime_persist_transcripts"
              ]
 
@@ -761,23 +849,47 @@ defmodule FermixCore.Management.SettingsTest do
       refute "realtime_conversation" in Enum.map(rows("realtime"), & &1["key"])
     end
 
-    # M87 Phase 2: a call from the phone may share its camera once the owner
-    # turns it on in the call. Only a task engine takes calls from the phone,
-    # so only a task engine publishes the switch, on until someone turns it off.
-    test "each task engine publishes the camera switch, on by default" do
+    # M87 Phase 2, M117: a call from the phone or the Mac may share a camera,
+    # and one from the Mac its screen, once the owner turns it on in the call.
+    # Only a task engine's hand-offs carry the picture, so only a task engine
+    # publishes the switches, each on until someone turns it off. The screen
+    # switch names no kind of computer: a Linux daemon publishes it too.
+    test "each task engine publishes the camera and screen switches, on by default" do
       for engine <- ~w(openai_live xai_realtime) do
         Application.put_env(:fermix_core, :realtime, enabled: true, engine: engine)
 
         assert %{
                  "kind" => "toggle",
-                 "label" => "Share the phone's camera",
-                 "footer" =>
-                   "Lets a call from the phone show your Fermix agent what its camera sees, " <>
-                     "once you turn the camera on in the call. " <>
-                     "The voice itself cannot see, and no picture is kept.",
+                 "label" => "Share a camera",
+                 "footer" => "Only while it is on in a call. No picture is kept.",
                  "value" => true,
                  "read_only" => false
                } = row("realtime", "realtime_camera_share")
+
+        assert %{
+                 "kind" => "toggle",
+                 "label" => "Share your screen",
+                 "footer" => "Only while you share it in a call. No picture is kept.",
+                 "value" => true,
+                 "read_only" => false
+               } = row("realtime", "realtime_screen_share")
+      end
+    end
+
+    test "turning the screen switch off writes the key and reads back, on every engine" do
+      for {engine, model} <- [
+            {"openai_live", "gpt-live-1"},
+            {"xai_realtime", "grok-voice-3.0"},
+            {"openai_realtime", "gpt-realtime-2"}
+          ] do
+        Application.put_env(:fermix_core, :realtime, enabled: true, engine: engine, model: model)
+
+        assert {:ok, result} = Settings.apply("realtime", %{"realtime_screen_share" => false})
+
+        assert result["applied"] == ["realtime_screen_share"]
+        assert result["side_effects"] == []
+        assert Keyword.get(Application.get_env(:fermix_core, :realtime), :screen_share) == false
+        assert %{"value" => false} = row("realtime", "realtime_screen_share")
       end
     end
 
@@ -796,10 +908,22 @@ defmodule FermixCore.Management.SettingsTest do
       assert %{"value" => false} = row("realtime", "realtime_camera_share")
     end
 
-    test "the Realtime engine publishes no camera switch" do
+    # One key, one switch on every engine (M117): under the Realtime engine it
+    # is its own screen feed's off switch (M9.5), so an owner whose earlier
+    # move to Grok saved it off can turn it back on without editing the file.
+    test "the Realtime engine publishes its screen switch and no camera switch" do
       Application.put_env(:fermix_core, :realtime, enabled: true, engine: "openai_realtime")
 
-      refute "realtime_camera_share" in Enum.map(rows("realtime"), & &1["key"])
+      keys = Enum.map(rows("realtime"), & &1["key"])
+      refute "realtime_camera_share" in keys
+
+      assert %{
+               "kind" => "toggle",
+               "label" => "Share your screen",
+               "footer" => "Only when you ask for it in a call. It needs computer use.",
+               "value" => true,
+               "read_only" => false
+             } = row("realtime", "realtime_screen_share")
 
       assert {:error, {:invalid_params, "realtime_camera_share", _sentence}} =
                Settings.apply("realtime", %{"realtime_camera_share" => true})
@@ -822,9 +946,9 @@ defmodule FermixCore.Management.SettingsTest do
                "realtime_backend",
                "realtime_conversation",
                "realtime_camera_share",
+               "realtime_screen_share",
                "xai_api_key",
                "realtime_max_session_minutes",
-               "realtime_max_cost_cents",
                "realtime_persist_transcripts"
              ]
 
@@ -835,7 +959,7 @@ defmodule FermixCore.Management.SettingsTest do
       assert %{
                "read_only" => true,
                "value" => "OpenAI · gpt-5.4",
-               "footer" => "Grok speaks; your primary provider answers. Change it in Providers."
+               "footer" => "Grok speaks and this answers. Change it in Providers."
              } = row("realtime", "realtime_backend")
 
       assert %{"value" => "chat"} = row("realtime", "realtime_conversation")
@@ -843,9 +967,7 @@ defmodule FermixCore.Management.SettingsTest do
       assert %{
                "kind" => "secret",
                "label" => "SpaceXAI key",
-               "footer" =>
-                 "The same key the SpaceXAI provider uses. " <>
-                   "A SpaceXAI sign-in does not authorize voice.",
+               "footer" => "The key the SpaceXAI provider uses. A sign-in is not enough.",
                "present" => false
              } = row("realtime", "xai_api_key")
 
@@ -857,7 +979,7 @@ defmodule FermixCore.Management.SettingsTest do
     test "the Live backend row keeps naming Live as the engine that speaks" do
       Application.put_env(:fermix_core, :realtime, enabled: true, engine: "openai_live")
 
-      assert %{"footer" => "Live speaks; your primary provider answers. Change it in Providers."} =
+      assert %{"footer" => "Live speaks and this answers. Change it in Providers."} =
                row("realtime", "realtime_backend")
     end
   end
@@ -895,7 +1017,7 @@ defmodule FermixCore.Management.SettingsTest do
 
       assert "The engine changed to Live, with your Fermix agent." in result["side_effects"]
 
-      assert "Sharing the phone's camera was turned on because this engine takes calls from the phone." in result[
+      assert "Camera sharing during calls was turned on because this engine uses it." in result[
                "side_effects"
              ]
 
@@ -1023,9 +1145,9 @@ defmodule FermixCore.Management.SettingsTest do
 
     # M70 §06: a model of another provider moves the provider with the engine,
     # resets a voice the new engine does not ship, turns off the screen sharing
-    # Grok cannot do, and keeps the conversation, budget and transcript choices.
+    # Grok cannot do, and keeps the conversation, time limit and transcript choices.
     # Each change the operator did not type is named.
-    test "Live to Grok to Realtime moves provider, voice and screen sharing, and says so",
+    test "Live to Grok to Realtime moves provider and voice, and says so",
          %{home: home} do
       Application.put_env(:fermix_core, :realtime,
         enabled: true,
@@ -1034,7 +1156,6 @@ defmodule FermixCore.Management.SettingsTest do
         voice: "beacon",
         conversation: "private",
         max_session_minutes: 30,
-        max_estimated_cost_cents_per_session: 250,
         persist_transcripts: true
       )
 
@@ -1047,20 +1168,18 @@ defmodule FermixCore.Management.SettingsTest do
                engine: "xai_realtime",
                model: "grok-voice-3.0",
                voice: "eve",
-               screen_share: false
+               screen_share: true
              ]
 
       assert Keyword.get(realtime, :conversation) == "private"
       assert Keyword.get(realtime, :max_session_minutes) == 30
-      assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 250
       assert Keyword.get(realtime, :persist_transcripts) == true
 
       assert Enum.sort(grok["applied"]) == ["realtime_engine", "realtime_model", "realtime_voice"]
 
       assert grok["side_effects"] == [
                "The engine changed to Grok, with your Fermix agent.",
-               "The voice changed to eve.",
-               "Screen sharing during calls was turned off because this engine does not support it."
+               "The voice changed to eve."
              ]
 
       assert {:ok, persisted} = ConfigStore.load_runtime_config()
@@ -1079,7 +1198,7 @@ defmodule FermixCore.Management.SettingsTest do
       assert Keyword.get(back, :engine) == "openai_realtime"
       assert Keyword.get(back, :voice) == "marin"
       assert Keyword.get(back, :reasoning_effort) == "low"
-      # Grok's move turned screen sharing off; the move back puts it on again.
+      # Screen sharing is the owner's on every engine, so no move changes it.
       assert Keyword.get(back, :screen_share) == true
       refute Keyword.has_key?(back, :conversation)
       refute Keyword.has_key?(back, :camera_share)
@@ -1100,8 +1219,7 @@ defmodule FermixCore.Management.SettingsTest do
                "The voice changed to marin.",
                "Reasoning effort was restored because this engine uses it.",
                "Whether voice calls join the chat was reset because this engine does not use it.",
-               "Screen sharing during calls was turned back on.",
-               "Sharing the phone's camera was removed because this engine takes no calls from the phone."
+               "Camera sharing during calls was removed because this engine does not use it."
              ]
 
       assert {:ok, reloaded} = ConfigStore.load_runtime_config()
@@ -1113,9 +1231,9 @@ defmodule FermixCore.Management.SettingsTest do
     # The combined menu is the whole value space, so a slug no engine ships is
     # still refused against the published options rather than reaching the
     # configuration boundary.
-    # Leaving Grok drops the switch its move turned off, whatever engine comes
-    # next; Live takes no images, so the switch coming back is not news there.
-    test "Grok to Live drops Grok's screen-sharing override without announcing it" do
+    # M117: screen sharing is the owner's on every engine, so a switch turned
+    # off on Grok stays off through every move, and no move speaks of it.
+    test "a screen switch turned off stays off through every move, and is no news" do
       Application.put_env(:fermix_core, :realtime,
         enabled: true,
         engine: "xai_realtime",
@@ -1124,10 +1242,13 @@ defmodule FermixCore.Management.SettingsTest do
         screen_share: false
       )
 
-      assert {:ok, result} = Settings.apply("realtime", %{"realtime_model" => "gpt-live-1"})
+      for model <- ["gpt-live-1", "gpt-realtime-2", "grok-voice-3.0"] do
+        assert {:ok, result} = Settings.apply("realtime", %{"realtime_model" => model})
 
-      assert Keyword.get(Application.get_env(:fermix_core, :realtime), :screen_share) == true
-      refute Enum.any?(result["side_effects"], &(&1 =~ "Screen sharing"))
+        assert Keyword.get(Application.get_env(:fermix_core, :realtime), :screen_share) == false
+        refute Enum.any?(result["side_effects"], &(&1 =~ "creen sharing"))
+        refute "realtime_screen_share" in result["applied"]
+      end
     end
 
     # The owner's camera switch is a task-engine setting: a move between Live
@@ -1164,7 +1285,7 @@ defmodule FermixCore.Management.SettingsTest do
       refute Keyword.has_key?(Application.get_env(:fermix_core, :realtime), :camera_share)
       assert "realtime_camera_share" in result["applied"]
 
-      assert "Sharing the phone's camera was removed because this engine takes no calls from the phone." in result[
+      assert "Camera sharing during calls was removed because this engine does not use it." in result[
                "side_effects"
              ]
     end

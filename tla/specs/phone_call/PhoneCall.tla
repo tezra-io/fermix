@@ -91,10 +91,10 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/supervisor.ex @ c927757b18b2
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_supervisor.ex @ 95bce9b3f7df
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/ledger.ex#admit,claim_dispatch,record_session,carrier_call_id,consume,record_closure,fail_undispatched,terminalize,terminal_fields,put_lease,check_outcome,release_slot,release_waits_until,mark_report,get,get_for_owner,unsettled,pending_reports,holds_slot?,terminal?,unexpired?,cap,call @ ee147952d80e
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/phone_calls_sql.ex#handle,admit,admit_new,slot_free,attempts_left,insert,claim_dispatch,record_session,session_refusal,advance,consume,record_closure,closure_refusal,guarded_update,terminal_refusal,release_slot,mark_report,changed_or,update_returning,@holds_slot_sql,@non_terminal,@uncertain,@terminal,@table_body,@index_sql,@terminal_columns @ 2997544b4e0a
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/phone_calls_sql.ex#handle,admit,admit_new,slot_free,attempts_left,insert,claim_dispatch,record_session,session_refusal,advance,consume,record_closure,closure_refusal,guarded_update,terminal_refusal,release_slot,mark_report,changed_or,update_returning,@holds_slot_sql,@non_terminal,@uncertain,@terminal,@table_body,@index_sql,@terminal_columns @ e0b2e9df4131
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/limits.ex#max_outstanding_calls,max_hangup_requests,hangup_resend_spacing_ms,cleanup_retry_ms,cleanup_window_ms,shutdown_hangup_wait_ms,shutdown_hangup_min_wait_ms,max_report_delivery_attempts,max_terminal_write_attempts,terminal_write_retry_ms,handoff_lease_ms,max_carrier_call_id_bytes,max_create_wait_ms,create_response_wait_ms,hangup_response_wait_ms,terminal_drain_ms,delivery_tick_ms,provider_lifetime_bound_ms,slot_hold_ms,hangup_wait_ms @ d270076cd6cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_transport.ex#cleanup_hangup,hangup_again?,hangup_answer,cleanup_answer,failed_answer,wired @ eb829f1466e0
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live.ex#create_session,hangup @ a7635e7a2cdf
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live.ex#create_session,hangup @ a14a197a9645
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live/transport.ex#create_session,hangup,cleanup_hangup,send_hangup,cleanup_key @ e422116cdeb8
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ 825200103947
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/config.ex#profile,credentials @ 6717b9bf19b6
@@ -573,7 +573,7 @@ WDispatch(c) ==
 \* profile names (build_state/1, call.ex:1458-1487: OpenAILive.Transport for
 \* telnyx_credential_v1) -> OpenAILive.create_session/2 ->
 \* Net.HttpClient.request_once/3 (transport.ex:46-49, openai_live.ex:162-173,
-\* http_client.ex:111-118: retry: false). A task step.
+\* http_client.ex:138-145: retry: false). A task step.
 CreateLeaves(c) ==
     /\ cr[c] = "local" /\ w[c] = "creating"
     /\ cr' = [cr EXCEPT ![c] = "transit"]
@@ -599,7 +599,7 @@ CarrierTakesCreate(c, ok) ==
     /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The task answers {:error, {:not_sent, _}}: the request provably never left,
-\* a refused connection or the pool checkout's bound (http_client.ex:99-102;
+\* a refused connection or the pool checkout's bound (http_client.ex:126-129;
 \* openai_live.ex:39-44) -> created/2 reports failed (call.ex:440-441).
 \* A task step.
 WCreateNotSent(c) ==

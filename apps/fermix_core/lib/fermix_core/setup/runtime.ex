@@ -44,7 +44,6 @@ defmodule FermixCore.Setup.Runtime do
                    :realtime_model,
                    :realtime_voice,
                    :realtime_max_session_minutes,
-                   :realtime_max_cost_cents,
                    :realtime_persist_transcripts,
                    :image_backend,
                    :image_model,
@@ -52,6 +51,8 @@ defmodule FermixCore.Setup.Runtime do
                    :transcription_backend,
                    :transcription_model,
                    :transcription_api_key,
+                   :dictation_backend,
+                   :dictation_api_key,
                    :telegram_bot_token,
                    :telegram_owner_user_id,
                    :whatsapp_access_token,
@@ -82,9 +83,10 @@ defmodule FermixCore.Setup.Runtime do
   @type prompt_fun :: (String.t() -> String.t())
   @type io_opts :: [puts: puts_fun(), prompt: prompt_fun(), secret_prompt: prompt_fun()]
 
-  # The answers stored as secrets: every setup secret, plus the voice and
-  # transcription keys, which setup files under their provider's secret.
-  @secret_answer_keys [:realtime_api_key, :transcription_api_key] ++
+  # The answers stored as secrets: every setup secret, plus the voice,
+  # transcription and dictation keys, which setup files under their provider's
+  # secret.
+  @secret_answer_keys [:realtime_api_key, :transcription_api_key, :dictation_api_key] ++
                         Enum.map(SecretPaths.all(), & &1.key)
 
   @spec run(keyword(), io_opts()) :: :ok | {:error, String.t()}
@@ -607,7 +609,6 @@ defmodule FermixCore.Setup.Runtime do
        when key in [
               :realtime_voice,
               :realtime_max_session_minutes,
-              :realtime_max_cost_cents,
               :realtime_persist_transcripts
             ] do
     realtime_enabled_answer(answers) == false

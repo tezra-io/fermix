@@ -67,7 +67,10 @@ for every home (`harness_lines`); it and both folders are machine.toml keys.
 voice_greeting_goodbye.yaml): `[fermix_core.realtime]` enabled with one task
 engine and its one model. `--voice-engine` picks it: `xai_realtime` (Grok Voice,
 `grok-voice-3.0`, the default) or `openai_live` (GPT-Live, `gpt-live-1`), so a
-suite that covers both engines runs once per engine. `--voice-conversation
+suite that covers both engines runs once per engine. `--voice-model` names another
+of the engine's models instead (`VOICE_MODELS`): `gpt-live-1.2` makes the home whose
+calls' voice sees what they show, on a Mac whose checkout carries the WebRTC helper
+(the `voice_sees` requirement, run_eval.py). `--voice-conversation
 private` keeps each call apart from the chat, as **Voice calls join the chat:
 No** does, so a suite reaches what a private call's tasks say; the default is
 the chat, which writes nothing. The voice key is the
@@ -133,9 +136,12 @@ out as NOT EVALUATED.
 `--coding-signed-out` (M98 D10) gives coding_harness's signed-out case a Claude
 Code that fails every run as signed out: a stub `claude` in `<home>/eval-bin`
 (`capability-daemon.sh` puts that folder first on the daemon's PATH) that
-answers `--version` and, for a run, prints Claude Code's stream for a run it
-cannot sign in for, ending "Not logged in · Please run /login", and exits 1. The
-run starts no vendor and spends nothing outside Fermix. Off by default: with it,
+answers `--version` and, for a run, prints the stream Claude Code 2.1.353
+printed for a login it could not refresh, as captured (the engine's harness
+fixture `claude_2_1_353_login_expired.jsonl`: the message tagged
+`authentication_failed`, then the result "Failed to authenticate: OAuth session
+expired and could not be refreshed"), and exits 1. The run starts no vendor and
+spends nothing outside Fermix. Off by default: with it,
 every Claude Code run in the home fails, the lifecycle cases' included. A seed
 without it removes the stub; the case's `requires: [coding_signed_out]` holds it
 out of a home seeded without it.
@@ -207,13 +213,16 @@ MACHINE_FILE = "machine.toml"
 MACHINE_TABLES = ("sandbox", "fermix_core.computer_use", "fermix_core.computer_history",
                   "fermix_channels.accessories", "fermix_core.computer")
 # Keys of a home table that are this computer's own, as table and key: the dev
-# plugin folder (M97 §4), and the coding agents' approval and sign-in folders
-# (M98 D5). The engine reads them from machine.toml only and strips a copy from
-# config.toml at boot; the rest of `[fermix_core.harness]` stays in config.toml.
+# plugin folder (M97 §4), and the coding agents' approval, their sign-in folders
+# (M98 D5) and whether a Claude Code session in a terminal asks Fermix for an
+# approval too, which every seed turns off. The engine reads them from machine.toml
+# only and strips a copy from config.toml at boot; the rest of
+# `[fermix_core.harness]` stays in config.toml.
 MACHINE_KEYS = (("fermix_core.plugins", "dev_local"),
                 ("fermix_core.harness", "approved"),
                 ("fermix_core.harness", "codex_home"),
-                ("fermix_core.harness", "claude_config_dir"))
+                ("fermix_core.harness", "claude_config_dir"),
+                ("fermix_core.harness", "claude_terminal_requests"))
 # Homes this script must never touch, compared as REALPATHS so a symlink cannot dress
 # one of them up as a disposable eval home.
 _NON_DISPOSABLE = tuple(os.path.realpath(os.path.expanduser(p))
@@ -292,6 +301,13 @@ VOICE_ENGINES = {
     "openai_live": ("gpt-live-1", "OPENAI_API_KEY"),
 }
 DEFAULT_VOICE_ENGINE = "xai_realtime"
+# The models `--voice-model` may name instead of the engine's default above
+# (`Realtime.Config`'s): GPT-Live 1.2 is the one whose voice sees what a call
+# shows (M117 Stage 3, the `voice_sees` requirement).
+VOICE_MODELS = {
+    "xai_realtime": ("grok-voice-3.0",),
+    "openai_live": ("gpt-live-1", "gpt-live-1.1", "gpt-live-1.2"),
+}
 # Where a task engine's call runs its tasks: `chat`, the product default,
 # writes nothing; `private` keeps each call apart, its answers only said.
 VOICE_CONVERSATIONS = ("chat", "private")
@@ -344,33 +360,35 @@ CODEX_MODEL_LIST = {
     ],
 }
 # With --coding-signed-out (M98 D10): a stub `claude` in the same folder, first on
-# the daemon's PATH, that fails every run the way Claude Code fails one it cannot
-# sign in for. The adapter reads the session id from the `system`/`init` event and
-# the vendor's words from the terminal `result` event (the line `Harness.Run`
-# quotes); the lines a real signed-out CLI prints between them are to confirm.
-# The session id is invented.
+# the daemon's PATH, that fails every run the way Claude Code 2.1.353 failed one
+# whose login it could not refresh: it prints that CLI's own captured stream, the
+# engine's harness fixture, word for word. The engine types the run by the tag
+# on its synthetic message (`authentication_failed`), never by the words.
 CLAUDE_STUB = os.path.join(CUE_BIN_DIR, "claude")
-CLAUDE_STUB_INIT = {"type": "system", "subtype": "init",
-                    "session_id": "3f6b2d84-91ce-4a07-b5e2-6d0c8a71f9e3",
-                    "apiKeySource": "none", "claude_code_version": "eval-stub"}
-CLAUDE_NOT_LOGGED_IN = {"type": "result", "subtype": "success", "is_error": True,
-                        "result": "Not logged in · Please run /login"}
+CLAUDE_EXPIRED_STREAM = os.path.join(REPO_DIR, "apps", "fermix_core", "test", "fixtures",
+                                     "harness", "claude_2_1_353_login_expired.jsonl")
+CLAUDE_EXPIRED_WORDS = "Failed to authenticate: OAuth session expired and could not be refreshed"
+# The quoted here-document's end: no line of the stream may be it.
+STREAM_END = "CLAUDE_STREAM_END"
 
 
-def _json_line(event: dict) -> str:
-    return json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-
-
-CLAUDE_SIGNED_OUT_STUB = f"""#!/bin/sh
+def claude_signed_out_stub() -> str:
+    """The stub's script: `--version`, else the captured stream and exit 1."""
+    with open(CLAUDE_EXPIRED_STREAM, encoding="utf-8") as fh:
+        stream = fh.read()
+    if not stream.endswith("\n") or STREAM_END in stream.splitlines():
+        raise SystemExit(f"{CLAUDE_EXPIRED_STREAM} cannot be quoted in the stub claude")
+    return f"""#!/bin/sh
 # The coding_harness suite's stand-in for a signed-out Claude Code
 # (seed_capability_home.py --coding-signed-out): it answers --version, and every
-# run prints the stream Claude Code prints when it is not signed in, then exits 1.
+# run prints the stream Claude Code 2.1.353 printed when its login had expired
+# and could not be refreshed, then exits 1.
 if [ "$1" = "--version" ]; then
   echo "eval-stub (Claude Code)"
   exit 0
 fi
-printf '%s\\n' '{_json_line(CLAUDE_STUB_INIT)}'
-printf '%s\\n' '{_json_line(CLAUDE_NOT_LOGGED_IN)}'
+cat <<'{STREAM_END}'
+{stream}{STREAM_END}
 exit 1
 """
 # Computers (M97), with --computers: three computers linked to this home, none
@@ -506,6 +524,7 @@ def render_config(
     home: str, pid: str, blk: dict, profile: str | None,
     explicit: bool = False, voice: str | None = None, cues: dict | None = None,
     computers: bool = False, voice_conversation: str = "chat", phone_engine: str | None = None,
+    voice_model: str | None = None,
     owner_inbox_cli: bool = False, owner_inbox_app: bool = False,
     paired_phone_port: int | None = None,
 ) -> str:
@@ -625,7 +644,7 @@ def render_config(
     lines += ["[fermix_core.personalization]", 'user_name = "Eval Operator"',
               'timezone = "America/New_York"', 'communication_style = "concise"', ""]
     if voice:
-        lines += voice_lines(voice, voice_conversation)
+        lines += voice_lines(voice, voice_conversation, voice_model)
     if cues:
         lines += cue_lines(home, cues)
     if computers:
@@ -702,6 +721,18 @@ def clear_phone_fixtures(home: str) -> None:
             os.remove(safe_rm.check(path, home, min_below=1))
 
 
+def seed_coding_projects(home: str, enabled: bool) -> None:
+    """Asks seed_coding_projects.exs for the projects; only it marks them ready,
+    once the engine read them back."""
+    path = os.path.join(home, "eval-fixtures", "coding-projects.json")
+    if os.path.isfile(path):
+        os.remove(safe_rm.check(path, home, min_below=1))
+    if enabled:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "x", encoding="utf-8") as fh:
+            json.dump({"requested": True}, fh)
+
+
 def write_owner_inbox_manifest(home: str, app: bool = False) -> dict:
     """The manifest that says this seed made the local chat (or, with `app`, the Fermix
     app's chat) the owner's inbox."""
@@ -742,7 +773,7 @@ def phone_calls_error(pid: str, voice_engine: str | None, phone_engine: str) -> 
 
 
 def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
-                   cues: dict | None = None) -> str:
+                   cues: dict | None = None, coding_projects: bool = False) -> str:
     """The eval home's `machine.toml` (M97 §4): the settings that describe the
     computer the daemon runs on, which the engine reads from this file only and
     never from config.toml. The sandbox, the skill-credential fixture's
@@ -785,17 +816,17 @@ def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
     # If a future capability task legitimately needs recall_activity, seed a
     # synthetic spool instead of enabling live capture.
     lines += ["[fermix_core.computer_history]", "enabled = false", ""]
-    lines += harness_lines(home, cues)
+    lines += harness_lines(home, cues, coding_projects)
     if cues and cues["mandates"]:
         lines += ["[fermix_core.plugins]",
                   f"dev_local = {json.dumps(os.path.join(home, CUE_PLUGIN_DIR))}", ""]
     return "\n".join(lines)
 
 
-def harness_lines(home: str, cues: dict | None) -> list[str]:
-    """This computer's `[fermix_core.harness]` keys (M98 D5): the approval, and with
-    --cues the follow-up cases' sign-in folders. Fermix reads these three from
-    machine.toml only; every other harness key is the home's, in config.toml."""
+def harness_lines(home: str, cues: dict | None, coding_projects: bool = False) -> list[str]:
+    """Keep consent and the synthetic CLI profiles in the machine settings. A home
+    with seeded coding projects reads no profile of the host's, whose sessions
+    would stand among the invented ones."""
     # Pre-approve coding agents in the disposable home. Consent is a setup decision
     # (design §23.3) and defaults false, and an unapproved host advertises no run
     # tool and renders no delegation steering at all (§23.4) — it does not stall,
@@ -804,10 +835,12 @@ def harness_lines(home: str, cues: dict | None) -> list[str]:
     # delegating task would score zero. Approving here is scoped to this throwaway home
     # whose sandbox is strict and rooted at the workspace above (the isolation the
     # --confirm-daemon-isolated / --confirm-isolated-env flags attest to).
-    lines = ["[fermix_core.harness]", "approved = true"]
+    # The other switch comes on by itself in a release, whose engine would then put
+    # its plugin into this account's own Claude Code.
+    lines = ["[fermix_core.harness]", "approved = true", "claude_terminal_requests = false"]
     # With --cues, the follow-up cases' coding agents: the stub Codex sign-in, and
     # a Claude Code config dir that is never made (see the module docstring).
-    if cues:
+    if cues or coding_projects:
         lines += [f"codex_home = {json.dumps(os.path.join(home, CUE_CODEX_HOME))}",
                   f"claude_config_dir = {json.dumps(os.path.join(home, CUE_CLAUDE_DIR))}"]
     return lines + [""]
@@ -943,7 +976,7 @@ def write_coding_stubs(home: str) -> None:
 def write_signed_out_claude(home: str) -> str:
     """The stub `claude` (executable, private) that fails every run as signed out."""
     stub = os.path.join(home, CLAUDE_STUB)
-    write_private(stub, CLAUDE_SIGNED_OUT_STUB)
+    write_private(stub, claude_signed_out_stub())
     os.chmod(stub, 0o700)
     return stub
 
@@ -1187,21 +1220,27 @@ def paired_phone_lines(port: int) -> list[str]:
             f'bind = "{PHONE_LISTENER_HOST}"', f"port = {port}", ""]
 
 
-def voice_lines(engine: str, conversation: str = "chat") -> list[str]:
+def voice_lines(engine: str, conversation: str = "chat", model: str | None = None) -> list[str]:
     """Voice on with one task engine, for the `drive: voice` suites. Turning
     voice on is the one human decision a voice case needs, on either engine:
-    neither has a consent of its own (`screen_share` is read only by the
-    Realtime engine, `camera_share` only by a phone's call). The call's
+    neither has a consent of its own that is off by default (`camera_share`
+    and `screen_share`, which a call reads before it shows the agent a camera
+    or a screen, are on until the owner turns them off). The call's
     conversation is the product default (the chat), so the cases see what an
     owner's call does, unless `conversation` is `private`. No other gate is
     granted: computer history stays off (above), so nothing it guards can reach
-    the voice provider."""
+    the voice provider. `model` is one of the engine's (`VOICE_MODELS`), its
+    default model when None."""
     if engine not in VOICE_ENGINES:
         raise ValueError(f"voice engine must be one of {sorted(VOICE_ENGINES)}, got {engine!r}")
     if conversation not in VOICE_CONVERSATIONS:
         raise ValueError(f"voice conversation must be one of {list(VOICE_CONVERSATIONS)}, "
                          f"got {conversation!r}")
-    model, key_env = VOICE_ENGINES[engine]
+    default_model, key_env = VOICE_ENGINES[engine]
+    model = model or default_model
+    if model not in VOICE_MODELS[engine]:
+        raise ValueError(f"voice model must be one of {list(VOICE_MODELS[engine])} for "
+                         f"{engine}, got {model!r}")
     private = ['conversation = "private"'] if conversation == "private" else []
     return [f"# Voice for drive: voice ({engine}). The key is {key_env} on the daemon",
             "# process, read at boot; the socket needs a daemon run with realtime on.",
@@ -1504,6 +1543,10 @@ def parse_args() -> argparse.Namespace:
                         help=f"with --voice: the task engine (default {DEFAULT_VOICE_ENGINE}; "
                              + ", ".join(f"{engine} needs {key}" for engine, (_model, key)
                                          in sorted(VOICE_ENGINES.items())) + ")")
+    parser.add_argument("--voice-model", dest="voice_model",
+                        help="with --voice: one of the engine's models instead of its default ("
+                             + "; ".join(f"{engine}: {', '.join(models)}" for engine, models
+                                         in sorted(VOICE_MODELS.items())) + ")")
     parser.add_argument("--voice-conversation", dest="voice_conversation",
                         choices=VOICE_CONVERSATIONS,
                         help="with --voice: where a call's tasks run (default chat, the "
@@ -1530,6 +1573,10 @@ def parse_args() -> argparse.Namespace:
                              + ", ".join(f"{engine} uses the {provider} key slot"
                                          for engine, provider in sorted(PHONE_KEY_PROVIDERS.items()))
                              + ")")
+    parser.add_argument("--coding-projects", dest="coding_projects", action="store_true",
+                        help="ask seed_coding_projects.exs for four invented coding projects "
+                             "with sessions' recaps and one ordinary list, for the coding_projects suite, "
+                             "with isolated coding profiles; off by default")
     parser.add_argument("--coding-signed-out", dest="coding_signed_out", action="store_true",
                         help="put a stub claude first on the daemon's PATH that fails every "
                              "run as signed out, for coding_harness's signed-out case; off "
@@ -1595,6 +1642,8 @@ def main() -> None:
         die("--cue-mandates and --cue-filter-model need --cues")
     if args.voice_engine and not args.voice:
         die("--voice-engine needs --voice")
+    if args.voice_model and not args.voice:
+        die("--voice-model needs --voice")
     if args.owner_inbox_cli and args.owner_inbox_app:
         die("the owner has one inbox: --owner-inbox-cli or --owner-inbox-app, not both")
     if args.voice_conversation and not args.voice:
@@ -1604,6 +1653,9 @@ def main() -> None:
     phone_engine = (args.phone_engine or DEFAULT_PHONE_ENGINE) if args.phone_calls else None
     voice_conversation = args.voice_conversation or "chat"
     voice_engine = (args.voice_engine or DEFAULT_VOICE_ENGINE) if args.voice else None
+    if args.voice_model and args.voice_model not in VOICE_MODELS[voice_engine]:
+        die(f"--voice-model {args.voice_model} is not a {voice_engine} model; one of "
+            f"{', '.join(VOICE_MODELS[voice_engine])}")
     allowed_roots = tuple(
         os.path.abspath(os.path.expanduser(p)) for p in args.allow_roots)
 
@@ -1651,6 +1703,7 @@ def main() -> None:
         clear_computer_fixtures(home)
     if phone is not None and not args.computers:
         write_devices(home, computers=False, phone=phone)
+    seed_coding_projects(home, args.coding_projects)
     if args.coding_signed_out:
         write_signed_out_claude(home)
     else:
@@ -1667,7 +1720,7 @@ def main() -> None:
                                           phone_port=phone["port"] if phone else None)
     config = render_config(home, pid, blk, profile, explicit=bool(args.provider),
                            voice=voice_engine, cues=cues, computers=args.computers,
-                           voice_conversation=voice_conversation,
+                           voice_conversation=voice_conversation, voice_model=args.voice_model,
                            phone_engine=phone_engine, owner_inbox_cli=args.owner_inbox_cli,
                            owner_inbox_app=args.owner_inbox_app,
                            paired_phone_port=phone["port"] if phone else None)
@@ -1676,7 +1729,7 @@ def main() -> None:
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as fh:
         fh.write(config)
     with open(os.path.join(home, MACHINE_FILE), "w", encoding="utf-8") as fh:
-        fh.write(render_machine(home, allowed_roots, cues))
+        fh.write(render_machine(home, allowed_roots, cues, coding_projects=args.coding_projects))
 
     if args.provider:
         env_name = _ENV_KEY_PROVIDERS.get(pid)
@@ -1693,7 +1746,8 @@ def main() -> None:
               f"{'/'.join(cues['filter'])}, mandates {'on' if cues['mandates'] else 'off'}; "
               "run seed_cues.exs next, daemon still down")
     if voice_engine:
-        model, key_env = VOICE_ENGINES[voice_engine]
+        default_model, key_env = VOICE_ENGINES[voice_engine]
+        model = args.voice_model or default_model
         print(f"voice: {voice_engine} ({model}) on; {key_env} must be set on the daemon "
               "process, started with realtime on (mix fermix.dev, not --no-realtime)")
         if voice_conversation == "private":

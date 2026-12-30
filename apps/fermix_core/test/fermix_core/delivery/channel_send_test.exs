@@ -4,6 +4,7 @@ defmodule FermixCore.Delivery.ChannelSendTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Delivery.ChannelSend
+  alias FermixTestSupport.WatchedProcess
 
   defmodule OkAdapter do
     def send_message(_destination, _text, _opts), do: :ok
@@ -194,7 +195,7 @@ defmodule FermixCore.Delivery.ChannelSendTest do
 
       assert_receive {:send_pid, send_pid}
       on_exit(fn -> Process.exit(send_pid, :kill) end)
-      ref = Process.monitor(send_pid)
+      ref = WatchedProcess.monitor!(send_pid)
 
       Process.exit(caller, :shutdown)
 

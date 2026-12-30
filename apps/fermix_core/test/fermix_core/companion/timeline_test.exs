@@ -692,7 +692,7 @@ defmodule FermixCore.Companion.TimelineTest do
         end,
         max_concurrency: 16,
         ordered: false,
-        timeout: 5_000
+        timeout: 30_000
       )
       |> Enum.map(fn {:ok, result} -> result end)
 
@@ -1308,6 +1308,52 @@ defmodule FermixCore.Companion.TimelineTest do
              )
 
     assert same == enriched
+  end
+
+  # The user's row that answered an approval card keeps the card and how it
+  # ended, whether or not its request is settled, and keeps what else it held.
+  test "the row that answered a card keeps the card, on the user's own row alone", %{repo: repo} do
+    answer = %{
+      "approval_id" => "skill-1",
+      "kind" => "skill",
+      "text" => "Add the skill tide_tables?",
+      "detail" => "Why: You ask before every sail.",
+      "outcome" => "approved"
+    }
+
+    claim_request(repo, "client-answer")
+    start_request(repo, "client-answer")
+
+    assert {:ok, {:created, row}} =
+             Timeline.append_client_message(
+               "main",
+               "client-answer",
+               %{content: "/skills approve TOK", metadata: %{"turn_id" => "turn-1"}},
+               store_opts(repo)
+             )
+
+    assert {:ok, _settled} =
+             Timeline.complete_client_request("main", "client-answer", 1, %{}, store_opts(repo))
+
+    keep = &Timeline.record_answered_approval("main", &1, &2, store_opts(repo))
+    assert {:ok, kept} = keep.(row.server_seq, answer)
+    assert kept.content == "/skills approve TOK"
+    assert kept.metadata == %{"turn_id" => "turn-1", "answers_approval" => answer}
+
+    assert {:ok, %{messages: [^kept]}} =
+             Timeline.history_page("main", store_opts(repo, after_seq: 0, limit: 5))
+
+    assert {:ok, reply} =
+             Timeline.append("main", %{role: "assistant", content: "Approved."}, store_opts(repo))
+
+    assert {:error, {:not_a_user_row, "assistant"}} = keep.(reply.server_seq, answer)
+    assert {:error, :not_found} = keep.(99, answer)
+
+    assert {:error, {:unknown_field, "answers_approval.token"}} =
+             keep.(row.server_seq, Map.put(answer, "token", "TOK"))
+
+    assert {:ok, %{messages: [^kept, ^reply]}} =
+             Timeline.history_page("main", store_opts(repo, after_seq: 0, limit: 5))
   end
 
   # STB-11: a link preview is the row's own card, stored with the row and

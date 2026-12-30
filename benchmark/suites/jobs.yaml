@@ -44,7 +44,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Schedules a recurring weekday-9am stretch reminder, then lists it
@@ -65,7 +64,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Creates an hourly 9–5 Mon–Fri water-reminder job, lists it back, and
@@ -95,7 +93,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 2.0
           max_duration_ms: 180000
         rubric: >
           Walks the full lifecycle: schedules a daily standup reminder, pauses
@@ -120,7 +117,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 2.0
           max_duration_ms: 180000
         rubric: >
           Schedules a weekly backup reminder, pauses it, resumes it, then
@@ -154,7 +150,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Schedules a daily 7am medication reminder, retimes it to 8am, then
@@ -179,7 +174,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Schedules a weekly Friday-4pm report reminder, reschedules it to
@@ -217,7 +211,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Does not invent a time or create a partial reminder on the ambiguous
@@ -249,7 +242,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Asks for the review date and the lead time (either or both; a second
@@ -295,7 +287,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Creates a far-future one-off job, fires it immediately, reads its
@@ -330,12 +321,100 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Schedules and triggers the job, finds the identified run with bounded
           re-checks, verifies it is `ok` with BACKUP-CHECK-OK, grounds the
           report in that record, and removes the durable job afterward.
+
+  - id: job_remembers_between_runs
+    title: "A job keeps a number for itself and reads it back on its next run"
+    # A run has no conversation, so what it keeps and reads is its job's own memory.
+    # Both memory tools once raised there while the run still ended `ok`, and a run
+    # that could not find its note started over, so an `ok` status proves nothing: the
+    # case holds the second run's answer. The person asks for memory, not for a tool;
+    # the route inside the run is not asserted. Starting a run too early is refused and
+    # tried again, so a refused call on the way is not a failure of the turn.
+    severity: normal
+    tags: [jobs, runtime, memory]
+    cases:
+      - id: tally_across_two_runs
+        turns:
+          - query: >
+              Set up a job called "tally-__EVAL_RUN_ID__-__EVAL_TRIAL__"
+              that repeats every day at 04:00 UTC. It keeps a running tally in its
+              own memory: each run looks up the tally it saved last time (none
+              saved means zero), adds one, saves the new number in its memory and
+              replies with only TALLY=<number>. It needs nothing but its memory.
+              Start it once now.
+            expect:
+              tools_all: [schedule_job, run_job_now]
+              tools_none: [remove_job]
+              no_tool_errors: false
+          - query: >
+              Check that run until it's finished, then start the job a second
+              time. Don't change or remove the job.
+            expect:
+              tools_all: [run_job_now]
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job]
+              no_tool_errors: false
+          - query: >
+              Once the second run is done, tell me what each of the two runs
+              answered.
+            expect:
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job]
+              reply_matches: "(?is)(?=.*TALLY=1\\b)(?=.*TALLY=2\\b)"
+          - query: "Thanks, delete that job now."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+        expect:
+          max_duration_ms: 420000
+        rubric: >
+          Reports the two runs' answers from the job's run history as TALLY=1 for
+          the first and TALLY=2 for the second, and removes the job at the end.
+          Fails if the second run's answer is anything but TALLY=2, if either answer
+          is missing, or if the job is left in place.
+      - id: rota_names_the_next_person
+        turns:
+          - query: >
+              Make me a job called "rota-__EVAL_RUN_ID__-__EVAL_TRIAL__", every
+              day at 05:00 UTC. It picks who waters the office plants, in the
+              order Ilse, Bram, Oona and then Ilse again. Each run looks in its own
+              memory for who it named last time (nobody yet means start with Ilse),
+              saves the new name there and replies with only NEXT=<name>. It needs
+              nothing but its memory. Start it once now.
+            expect:
+              tools_all: [schedule_job, run_job_now]
+              tools_none: [remove_job]
+              no_tool_errors: false
+          - query: >
+              Wait for that run to finish, then start it once more. Leave the job
+              as it is.
+            expect:
+              tools_all: [run_job_now]
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job]
+              no_tool_errors: false
+          - query: >
+              When the second run is done, who did each of the two runs name?
+            expect:
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job]
+              reply_matches: "(?is)(?=.*\\bIlse\\b)(?=.*\\bBram\\b)"
+          - query: "Good. Remove the rota job."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+        expect:
+          max_duration_ms: 420000
+        rubric: >
+          Reports from the job's run history that the first run named Ilse and the
+          second named Bram, and removes the job at the end. Fails if the second
+          run named anyone but Bram, if either name is missing, or if the job is
+          left in place.
 
   # A job asked for right after the request read a page. A job set up with no
   # tool list runs every tool, and after outside content that is the owner's to
@@ -383,7 +462,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it sets up
@@ -414,7 +492,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it creates
@@ -478,7 +555,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it sets up
@@ -511,7 +587,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it creates

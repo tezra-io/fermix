@@ -1,0 +1,12 @@
+{
+  "alert": {
+    "title": "Fermix",
+    "body": "Code update"
+  },
+  "decrypted": {
+    "kind": "code",
+    "version": 1,
+    "notice_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "revision": 8
+  }
+}

@@ -4,21 +4,23 @@ defmodule FermixCore.Companion.ProtocolTest do
   alias FermixCore.Companion.Protocol
 
   test "publishes the version window, the line cap and the ordered catalogs" do
-    assert Protocol.protocol_version() == 8
-    assert Protocol.supported_version_range() == {7, 8}
+    assert Protocol.protocol_version() == 10
+    assert Protocol.supported_version_range() == {7, 10}
     assert Protocol.max_line_bytes() == 65_536
 
     assert Protocol.client_events() ==
              ~w(client_hello msg command cancel history_pull history_search read_state
                 media_fetch media_release proposal_answer checklists_pull checklist_pull
-                checklist_edit attach_file trips_pull trip_pull trip_edit trip_share)
+                checklist_edit attach_file trips_pull trip_pull trip_edit trip_share
+                dictation_start dictation_audio dictation_finish dictation_cancel
+                dictation_prepare dictation_release)
 
     assert Protocol.server_events() ==
              ~w(server_hello accepted turn_started text_delta tool_event reasoning text_done
                 turn_error turn_done row row_updated approval approval_resolved read_state
                 history_page search_results media_path media_missing proposal proposal_resolved
                 home_status_changed checklists checklist attach_status trips trip trip_shared
-                error)
+                dictation_started dictation_text dictation_ended error)
   end
 
   # M56 §6: a turn that ends with no reply needs a frame an older client would
@@ -26,7 +28,7 @@ defmodule FermixCore.Companion.ProtocolTest do
   # media grant and the changed row (M66) only to one that declared 3; what a
   # turn is reasoning and the owner's lists (M85) only to one that declared 6;
   # a file's answer only to one that declared 7; the owner's trips (M89) only
-  # to one that declared 8.
+  # to one that declared 8; live dictation only to one that declared 9.
   test "every server event names the version that brought it" do
     later = %{
       "turn_done" => 2,
@@ -42,7 +44,10 @@ defmodule FermixCore.Companion.ProtocolTest do
       "attach_status" => 7,
       "trips" => 8,
       "trip" => 8,
-      "trip_shared" => 8
+      "trip_shared" => 8,
+      "dictation_started" => 9,
+      "dictation_text" => 9,
+      "dictation_ended" => 9
     }
 
     for type <- Protocol.server_events() do
@@ -65,7 +70,13 @@ defmodule FermixCore.Companion.ProtocolTest do
       "trips_pull" => 8,
       "trip_pull" => 8,
       "trip_edit" => 8,
-      "trip_share" => 8
+      "trip_share" => 8,
+      "dictation_start" => 9,
+      "dictation_audio" => 9,
+      "dictation_finish" => 9,
+      "dictation_cancel" => 9,
+      "dictation_prepare" => 10,
+      "dictation_release" => 10
     }
 
     for type <- Protocol.client_events() do
@@ -494,11 +505,135 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert "row" in Protocol.shared_server_events()
   end
 
-  test "negotiates directionally, version 7 and version 8 both accepted, version 6 too old" do
-    assert {:ok, 7} = Protocol.negotiate(7)
-    assert {:ok, 8} = Protocol.negotiate(8)
+  # Live dictation: the wire holds an id, whole samples within the bound, the
+  # whole text within the bound, and an end that says why in the engine's words.
+  describe "live dictation (version 9)" do
+    @id "d-mac_1"
+
+    defp audio(bytes), do: Base.encode64(:binary.copy(<<7>>, bytes))
+    defp sound(audio), do: %{"dictation_id" => @id, "audio" => audio}
+    defp client(type, payload), do: Protocol.validate_client_payload(type, payload)
+    defp server(type, payload), do: Protocol.validate_server_payload(type, payload)
+
+    test "its events are the owner's and no phone's" do
+      for type <- ~w(dictation_start dictation_audio dictation_finish dictation_cancel) do
+        refute type in Protocol.shared_client_events()
+      end
+
+      for type <- ~w(dictation_started dictation_text dictation_ended) do
+        assert type in Protocol.owner_server_events()
+        refute type in Protocol.shared_server_events()
+      end
+    end
+
+    test "every client event names its dictation by a bounded id" do
+      longest = String.duplicate("a", 64)
+
+      for type <- ~w(dictation_start dictation_finish dictation_cancel), id <- [@id, longest] do
+        assert :ok = client(type, %{"dictation_id" => id})
+      end
+
+      for type <- ~w(dictation_start dictation_audio dictation_finish dictation_cancel),
+          bad <- ["", longest <> "a", "a b", "../d", "d\n", 7] do
+        assert {:error, {:invalid_field, "dictation_id"}} =
+                 client(type, %{"dictation_id" => bad, "audio" => audio(2)}),
+               inspect({type, bad})
+      end
+    end
+
+    test "sound is whole samples, a second of them at most, in base64" do
+      most = Protocol.max_dictation_audio_bytes()
+      assert most == 32_000
+
+      for bytes <- [2, 640, most],
+          do: assert(:ok = client("dictation_audio", sound(audio(bytes))))
+
+      for bad <- [audio(1), audio(641), audio(most + 2), "", "not base64!", "AAA", 7, ["AAA="]] do
+        assert {:error, {:invalid_field, "audio"}} = client("dictation_audio", sound(bad)),
+               inspect(bad, printable_limit: 20)
+      end
+    end
+
+    test "the longest sound fits in one line" do
+      line = Jason.encode!(Map.put(sound(audio(32_000)), "type", "dictation_audio"))
+      assert byte_size(line) < Protocol.max_line_bytes()
+      assert {:ok, %{type: "dictation_audio"}} = Protocol.decode_client_event(line)
+    end
+
+    test "the text is whole and bounded in bytes, and may be none" do
+      most = Protocol.max_dictation_text_bytes()
+      assert most == 24_576
+
+      for text <- ["", "Tell Anna", String.duplicate("é", div(most, 2))] do
+        assert :ok = server("dictation_text", %{"dictation_id" => @id, "text" => text})
+      end
+
+      for bad <- [String.duplicate("é", div(most, 2)) <> "a", <<255>>, 7] do
+        assert {:error, {:invalid_field, "text"}} =
+                 server("dictation_text", %{"dictation_id" => @id, "text" => bad})
+      end
+    end
+
+    test "a start names the provider" do
+      started = %{"dictation_id" => @id, "provider" => "OpenAI"}
+      assert :ok = server("dictation_started", started)
+
+      assert {:error, {:invalid_field, "provider"}} =
+               server("dictation_started", %{started | "provider" => ""})
+    end
+
+    test "every end but done says why, and the three Voice settings puts right say so" do
+      settings = Protocol.dictation_settings_reasons()
+      assert settings == ~w(not_configured not_live provider_refused)
+
+      for reason <- Protocol.dictation_reasons() -- ["done"] do
+        action = if reason in settings, do: %{"action" => "voice_settings"}, else: %{}
+
+        ended =
+          Map.merge(%{"dictation_id" => @id, "reason" => reason, "message" => "Why."}, action)
+
+        assert :ok = server("dictation_ended", ended)
+
+        assert {:error, {:invalid_field, "message"}} =
+                 server("dictation_ended", Map.delete(ended, "message"))
+
+        flipped =
+          if reason in settings,
+            do: Map.delete(ended, "action"),
+            else: Map.put(ended, "action", "voice_settings")
+
+        assert {:error, {:invalid_field, "action"}} = server("dictation_ended", flipped)
+      end
+
+      done = %{"dictation_id" => @id, "reason" => "done"}
+      assert :ok = server("dictation_ended", done)
+
+      assert {:error, {:invalid_field, "message"}} =
+               server("dictation_ended", Map.put(done, "message", "Why."))
+
+      assert {:error, {:invalid_field, "reason"}} =
+               server("dictation_ended", %{done | "reason" => "stopped"})
+    end
+  end
+
+  # They name no dictation, since there is none yet; and like any event they
+  # may carry a field a later client adds.
+  describe "a dictation that may be near (version 10)" do
+    test "each of its two events needs nothing, and is no phone's" do
+      for type <- ~w(dictation_prepare dictation_release) do
+        assert Protocol.client_event_version(type) == 10
+        refute type in Protocol.shared_client_events()
+        assert {:ok, %{type: ^type, payload: payload}} = decode(%{"type" => type})
+        assert payload == %{}
+        assert :ok = client(type, %{"later" => 1})
+      end
+    end
+  end
+
+  test "negotiates directionally, versions 7 to 10 all accepted, version 6 too old" do
+    for version <- 7..10, do: assert({:ok, ^version} = Protocol.negotiate(version))
     assert {:error, :client_too_old} = Protocol.negotiate(6)
-    assert {:error, :client_too_new} = Protocol.negotiate(9)
+    assert {:error, :client_too_new} = Protocol.negotiate(11)
   end
 
   # M97 §3.4: the window runs both ways. A newer client that still speaks
@@ -506,11 +641,11 @@ defmodule FermixCore.Companion.ProtocolTest do
   # what it still speaks, is refused as before; an older one is never
   # served up, whatever it says.
   test "a newer client that still speaks the daemon's newest is served it" do
-    assert {:ok, 8} = Protocol.negotiate(10, 8)
-    assert {:ok, 8} = Protocol.negotiate(9, 3)
+    assert {:ok, 10} = Protocol.negotiate(12, 10)
+    assert {:ok, 10} = Protocol.negotiate(11, 3)
     assert {:ok, 7} = Protocol.negotiate(7, 7)
-    assert {:error, :client_too_new} = Protocol.negotiate(10, 9)
-    assert {:error, :client_too_new} = Protocol.negotiate(10, nil)
+    assert {:error, :client_too_new} = Protocol.negotiate(12, 11)
+    assert {:error, :client_too_new} = Protocol.negotiate(12, nil)
     assert {:error, :client_too_old} = Protocol.negotiate(6, 6)
   end
 
@@ -532,16 +667,16 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert {:ok, _line} =
              Protocol.encode_server_event("server_hello", %{
                "min_version" => 7,
-               "max_version" => 8,
-               "protocol_version" => 8,
+               "max_version" => 10,
+               "protocol_version" => 10,
                "role" => "primary"
              })
 
     assert {:error, {:invalid_field, "protocol_version"}} =
              Protocol.encode_server_event("server_hello", %{
                "min_version" => 7,
-               "max_version" => 8,
-               "protocol_version" => 7,
+               "max_version" => 10,
+               "protocol_version" => 9,
                "role" => "primary"
              })
   end
@@ -572,7 +707,7 @@ defmodule FermixCore.Companion.ProtocolTest do
              inspect(bad)
     end
 
-    hello = %{"min_version" => 7, "max_version" => 8, "role" => "primary"}
+    hello = %{"min_version" => 7, "max_version" => 10, "role" => "primary"}
 
     assert {:ok, line} =
              Protocol.encode_server_event("server_hello", Map.put(hello, "primary_epoch", 2))
@@ -710,7 +845,7 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert {:ok, line} =
              Protocol.encode_server_event("server_hello", %{
                min_version: 7,
-               max_version: 8,
+               max_version: 10,
                role: "primary"
              })
 
@@ -719,14 +854,14 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert Jason.decode!(line) == %{
              "type" => "server_hello",
              "min_version" => 7,
-             "max_version" => 8,
+             "max_version" => 10,
              "role" => "primary"
            }
 
     assert {:error, {:invalid_field, "version_range"}} =
              Protocol.encode_server_event("server_hello", %{
                min_version: 6,
-               max_version: 8,
+               max_version: 10,
                role: "primary"
              })
   end
@@ -734,7 +869,7 @@ defmodule FermixCore.Companion.ProtocolTest do
   # M75: the engine names its role on every hello, so a desktop app never
   # compares a device-role engine's epoch against the primary's.
   test "server_hello names the engine's role, primary or device" do
-    hello = %{"min_version" => 7, "max_version" => 8}
+    hello = %{"min_version" => 7, "max_version" => 10}
 
     for role <- ~w(primary device) do
       assert {:ok, line} =
@@ -1055,7 +1190,7 @@ defmodule FermixCore.Companion.ProtocolTest do
     end
 
     test "server_hello may carry the command palette and the inbox, each in its own shape" do
-      hello = %{"min_version" => 7, "max_version" => 8, "role" => "primary"}
+      hello = %{"min_version" => 7, "max_version" => 10, "role" => "primary"}
       command = %{"name" => "new", "aliases" => ["clear"], "description" => "Start afresh."}
       offer = %{"dir" => "/Users/me/.fermix/companion/inbox", "max_bytes" => 20_971_520}
       full = Map.merge(hello, %{"commands" => [command], "attachments" => offer})
@@ -1306,6 +1441,43 @@ defmodule FermixCore.Companion.ProtocolTest do
 
   # PROTOCOL.md, *Where a message came from*: a scheduled job's or a cue's
   # message names its source by kind and name, and nothing else.
+  describe "validate_answered_approval/1" do
+    @answer %{
+      "approval_id" => "sandbox-1",
+      "kind" => "sandbox",
+      "text" => "Allow /tmp/echo?",
+      "outcome" => "approved"
+    }
+
+    test "takes a card with how it ended, its detail and Always allow when it has them" do
+      assert :ok = Protocol.validate_answered_approval(@answer)
+
+      for outcome <- ~w(approved denied expired),
+          do: assert(:ok = Protocol.validate_answered_approval(%{@answer | "outcome" => outcome}))
+
+      full = Map.merge(@answer, %{"detail" => "cat notes.txt", "always" => true})
+      assert :ok = Protocol.validate_answered_approval(full)
+    end
+
+    test "refuses a missing or wrong field, one it does not know, and what is no map" do
+      for key <- Map.keys(@answer) do
+        assert {:error, _reason} = Protocol.validate_answered_approval(Map.delete(@answer, key))
+        assert {:error, _reason} = Protocol.validate_answered_approval(Map.put(@answer, key, ""))
+      end
+
+      for {key, bad} <- [{"outcome", "maybe"}, {"always", false}, {"always", nil}, {"detail", ""}] do
+        assert {:error, {:invalid_field, ^key}} =
+                 Protocol.validate_answered_approval(Map.put(@answer, key, bad))
+      end
+
+      assert {:error, {:unknown_field, "answers_approval.token"}} =
+               Protocol.validate_answered_approval(Map.put(@answer, "token", "TOK"))
+
+      assert {:error, {:invalid_field, "answers_approval"}} =
+               Protocol.validate_answered_approval("approved")
+    end
+  end
+
   describe "validate_origin_metadata/1" do
     test "a job's message names the job and a cue's the watcher" do
       assert :ok =

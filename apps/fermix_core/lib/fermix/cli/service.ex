@@ -33,13 +33,17 @@ defmodule Fermix.CLI.Service do
   @health_timeout_ms 2_000
 
   # Non-secret observability env propagated into the OS service file so the
-  # installed daemon behaves like the setup shell. FERMIX_OPIK_ENABLED is the
-  # activation switch; the rest are overrides with working defaults. The Opik
-  # API key is deliberately absent — secrets never go into launchd/systemd files.
+  # installed daemon behaves like the setup shell. FERMIX_OPIK_ENABLED and
+  # FERMIX_ARIZE_PHOENIX_ENABLED are the trace destinations' activation switches;
+  # the rest are overrides with working defaults. The Opik API key is
+  # deliberately absent — secrets never go into launchd/systemd files.
   @observability_env ~w(
     FERMIX_OPIK_ENABLED
     FERMIX_OPIK_BASE_URL
     FERMIX_OPIK_PROJECT
+    FERMIX_ARIZE_PHOENIX_ENABLED
+    FERMIX_ARIZE_PHOENIX_BASE_URL
+    FERMIX_ARIZE_PHOENIX_PROJECT
     FERMIX_TRACE_CONTENT
   )
 

@@ -135,6 +135,8 @@ defmodule FermixChannels.Channels.TelegramTest do
     Telegram.start_typing(chat_id, opts)
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Application.put_env(:fermix_channels, :telegram,
       bot_token: "test-bot-token",

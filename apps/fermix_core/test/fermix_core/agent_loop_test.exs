@@ -2680,6 +2680,39 @@ defmodule FermixCore.AgentLoopTest do
     end
   end
 
+  describe "run/1 names its conversation to the adapter" do
+    # OpenAI Codex scopes its prompt cache to a conversation, so a chat's turns
+    # must reach the adapter under one reference, and the key itself (a channel
+    # and a chat id) must not be readable in it.
+    test "one reference per conversation, with none of the key in it" do
+      chat = {"telegram", "5550100", :root}
+
+      refs =
+        for conversation_key <- [chat, chat, {"telegram", "5550101", :root}] do
+          set_mock_responses([turn("ok")])
+
+          assert {:ok, _result} =
+                   run_loop(context: %{agent_name: "test", conversation_key: conversation_key})
+
+          assert [{_messages, _caps, opts}] = mock_calls()
+          Keyword.fetch!(opts, :conversation_ref)
+        end
+
+      assert [same, same, other] = refs
+      assert other != same
+      assert same =~ ~r/\A[0-9a-f]{32}\z/
+      refute same =~ "5550100"
+    end
+
+    test "a loop that runs in no conversation names none" do
+      set_mock_responses([turn("ok")])
+
+      assert {:ok, _result} = run_loop(context: %{agent_name: "test"})
+      assert [{_messages, _caps, opts}] = mock_calls()
+      refute Keyword.has_key?(opts, :conversation_ref)
+    end
+  end
+
   # -- Initial-chat failover (docs/design/MULTI_PROVIDER_FAILOVER.md §5) --
 
   defmodule EligibleFailAdapter do

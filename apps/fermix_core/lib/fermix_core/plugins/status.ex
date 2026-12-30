@@ -51,8 +51,6 @@ defmodule FermixCore.Plugins.Status do
   alias FermixCore.Plugins.Registry
   alias FermixCore.Setup.ConfigStore
 
-  @sentinels FermixCore.Setup.SecretWriter.sentinels()
-
   # The one spelling a `requires_setting` gate accepts. A second accepted
   # spelling would be a second code path for one decision.
   @setting_on "true"
@@ -344,7 +342,6 @@ defmodule FermixCore.Plugins.Status do
   # otherwise they need it set (`fermix plugins auth set <name>`).
   defp api_key_status(%Plugin{name: name}) do
     case Config.plugin_secret(name) do
-      sentinel when sentinel in @sentinels -> :needs_secret
       secret when is_binary(secret) and secret != "" -> :ready
       _missing -> :needs_secret
     end

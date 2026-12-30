@@ -1,6 +1,6 @@
 defmodule FermixCore.Realtime.GrokLedger do
   @moduledoc """
-  The spending ledger for one Grok voice call.
+  The spending ledger for one Grok voice call. It counts and never stops a call.
 
   Grok in server-VAD mode is priced two ways: $0.08 per minute the session is
   connected, and $0.004 per billable text item put into the conversation.
@@ -42,7 +42,6 @@ defmodule FermixCore.Realtime.GrokLedger do
   @type accounting :: :running | :incomplete
 
   @type t :: %__MODULE__{
-          ceiling_millicents: pos_integer(),
           connected_at_ms: integer(),
           now_ms: integer(),
           text_items_sent: non_neg_integer(),
@@ -51,9 +50,8 @@ defmodule FermixCore.Realtime.GrokLedger do
           accounting: accounting()
         }
 
-  @enforce_keys [:ceiling_millicents, :connected_at_ms, :now_ms]
+  @enforce_keys [:connected_at_ms, :now_ms]
   defstruct [
-    :ceiling_millicents,
     :connected_at_ms,
     :now_ms,
     text_items_sent: 0,
@@ -62,16 +60,10 @@ defmodule FermixCore.Realtime.GrokLedger do
     accounting: :running
   ]
 
-  @doc "A fresh ledger for a call connected at `now_ms` with a ceiling of `ceiling_cents`."
-  @spec new(pos_integer(), integer()) :: t()
-  def new(ceiling_cents, now_ms)
-      when is_integer(ceiling_cents) and ceiling_cents > 0 and is_integer(now_ms) do
-    %__MODULE__{
-      ceiling_millicents: ceiling_cents * @millicents_per_cent,
-      connected_at_ms: now_ms,
-      now_ms: now_ms
-    }
-  end
+  @doc "A fresh ledger for a call connected at `now_ms`."
+  @spec new(integer()) :: t()
+  def new(now_ms) when is_integer(now_ms),
+    do: %__MODULE__{connected_at_ms: now_ms, now_ms: now_ms}
 
   @doc """
   Advance the clock to `now_ms`. An earlier reading is ignored rather than
@@ -119,41 +111,6 @@ defmodule FermixCore.Realtime.GrokLedger do
   @spec voice_cost_millicents(t()) :: non_neg_integer()
   def voice_cost_millicents(%__MODULE__{} = ledger) do
     duration_millicents(connected_ms(ledger)) + text_millicents(ledger)
-  end
-
-  @doc """
-  True once voice spend reaches the configured ceiling.
-
-  Backend spend is deliberately excluded: it is unknown, and treating unknown
-  as a number would either end calls early or never trip at all.
-  """
-  @spec over_ceiling?(t()) :: boolean()
-  def over_ceiling?(%__MODULE__{} = ledger) do
-    voice_cost_millicents(ledger) >= ledger.ceiling_millicents
-  end
-
-  @doc """
-  Whether one more billable text item fits under the ceiling. Asked BEFORE the
-  item is sent: once sent it is a possible charge whether or not it lands.
-  """
-  @spec affords_text_item?(t()) :: boolean()
-  def affords_text_item?(%__MODULE__{} = ledger) do
-    voice_cost_millicents(ledger) + @text_item_millicents <= ledger.ceiling_millicents
-  end
-
-  @doc """
-  Whole milliseconds of connection left before the ceiling, at the current text
-  item count.
-
-  Rounded down, so a timer set for this span fires no earlier than the moment
-  `over_ceiling?/1` turns true and the session finds the ceiling reached when
-  it checks.
-  """
-  @spec ms_until_ceiling(t()) :: non_neg_integer()
-  def ms_until_ceiling(%__MODULE__{} = ledger) do
-    budget = ledger.ceiling_millicents - text_millicents(ledger)
-    span = div(max(budget, 0) * @ms_per_minute, @duration_millicents_per_minute)
-    max(span - connected_ms(ledger), 0)
   end
 
   @doc """

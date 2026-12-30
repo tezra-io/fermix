@@ -129,7 +129,8 @@ defmodule FermixChannels.Mobile.Session do
   `caps.trips: true` too (M89 §06): the channel serves the owner's trips from
   companion 8, and once it has pulled the trips index (`:trip_channel_draws`)
   a session at mobile 3, the version that sends their block, says it draws
-  trips.
+  trips. And it says `caps.dictation: true`: the channel takes the owner's
+  live dictation from companion 9.
 
   ## Blocks under a reply (mobile 3)
 
@@ -195,9 +196,11 @@ defmodule FermixChannels.Mobile.Session do
   alias FermixChannels.Mobile.PairManager
   alias FermixChannels.Mobile.Peers
   alias FermixChannels.Mobile.Protocol
+  alias FermixChannels.Mobile.Push
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Telemetry, as: ChannelTelemetry
   alias FermixCore.BuildInfo
+  alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
   alias FermixCore.Companion.Timeline
   alias FermixCore.Computers.Store, as: ComputerStore
@@ -467,7 +470,12 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:clock, clock(opts))
     |> Map.put_new(:wall_clock, &DateTime.utc_now/0)
     |> put_default_dependencies()
+    |> mark_opened()
   end
+
+  # The carrier hands a stream over as soon as it is up, so what passes from
+  # here to `ready_ms` is what the phone waited for its hello.
+  defp mark_opened(state), do: Map.merge(state, %{opened_ms: state.clock.(), ready_ms: nil})
 
   @doc "Takes one whole Noise message from the carrier."
   @spec handle_frame(binary(), state()) :: result()
@@ -630,6 +638,7 @@ defmodule FermixChannels.Mobile.Session do
     do: module.terminate(reason, delegated)
 
   def terminate(reason, state) do
+    log_phone_end(reason, state)
     cancel_session_timer(state)
     detach_socket(state)
     cancel_uploads(state)
@@ -637,6 +646,45 @@ defmodule FermixChannels.Mobile.Session do
     record_abandoned_pair(reason, state)
     close_unauthenticated_iroh_peer(state)
   end
+
+  # One line per phone session, so a phone that connects slowly or drops can be
+  # read from the engine's side too. It names no address and no key. A stream
+  # that never said whose it was is no phone's and gets no line.
+  defp log_phone_end(reason, %{opened_ms: opened_ms} = state) do
+    if phone?(state) do
+      Logger.info(
+        "phone session ended: #{ended_phone(state)} #{carried_over(state.peer)}, " <>
+          "#{until_ready(state)}, open #{state.clock.() - opened_ms} ms, " <>
+          "reason #{end_reason(reason)}"
+      )
+    end
+
+    :ok
+  end
+
+  # The session never started (`init/1` refused its options).
+  defp log_phone_end(_reason, _state), do: :ok
+
+  defp ended_phone(%{authenticated_device: device}) when is_map(device),
+    do: "device #{value(device, :device_id)}"
+
+  defp ended_phone(_state), do: "a phone pairing"
+
+  defp carried_over({:iroh, _endpoint_id}), do: "over iroh"
+  defp carried_over(_address), do: "over WebSocket"
+
+  defp until_ready(%{ready_ms: nil}), do: "no hello"
+  defp until_ready(state), do: "hello after #{state.ready_ms - state.opened_ms} ms"
+
+  # A reason may carry what the phone sent, so only its name is logged.
+  defp end_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp end_reason({:error, reason}), do: end_reason(reason)
+  defp end_reason(%name{}), do: inspect(name)
+
+  defp end_reason(reason) when is_tuple(reason) and tuple_size(reason) > 0,
+    do: reason |> elem(0) |> end_reason()
+
+  defp end_reason(_reason), do: "unnamed"
 
   defp put_default_dependencies(state) do
     discovery = state.discovery
@@ -1266,7 +1314,7 @@ defmodule FermixChannels.Mobile.Session do
 
         {:ok,
          state
-         |> Map.merge(%{phase: :ready, device_id: device_id})
+         |> Map.merge(%{phase: :ready, device_id: device_id, ready_ms: state.clock.()})
          |> stop_handshake_deadline()}
 
       {:error, reason} ->
@@ -1291,8 +1339,20 @@ defmodule FermixChannels.Mobile.Session do
 
     case {session_kind(state), payload["platform"]} do
       {:desktop, platform} when is_binary(platform) -> computer_platform(facts, platform, state)
+      {:phone, _} -> notice_facts(facts, payload, state)
       _phone_or_unsaid -> facts
     end
+  end
+
+  defp notice_facts(facts, payload, state) do
+    supported =
+      code_enabled?(payload, state) and get_in(payload, ["caps", "coding", "notices_v"]) == 1
+
+    v = if supported, do: 1
+
+    if value(state.authenticated_device, :code_notices) == v,
+      do: facts,
+      else: Map.put(facts, :code_notices, v)
   end
 
   defp computer_platform(facts, platform, state) do
@@ -1349,7 +1409,7 @@ defmodule FermixChannels.Mobile.Session do
   defp acknowledge_relays(_previous, _current, state), do: state.relay_list_acknowledged.()
 
   defp hello_ack(state, event) do
-    state = state |> put_standing(event) |> put_named_draws(event)
+    state = state |> put_standing(event) |> put_named_draws(event) |> put_code(event)
 
     with {:ok, payload} <- build_hello_ack(state, ack_window(state, event)),
          {:ok, frames, state} <- encode_event("hello_ack", payload, <<>>, state) do
@@ -1487,8 +1547,38 @@ defmodule FermixChannels.Mobile.Session do
     do: [
       registry: DesktopSupervisor.phone_registry(state.desktop_peers),
       standing: :current,
-      families: state.phone_families
+      families: phone_families(state)
     ]
+
+  defp put_code(state, %{payload: hello}),
+    do: Map.put(state, :coding?, code_enabled?(hello, state))
+
+  defp code_enabled?(hello, state) do
+    session_kind(state) == :phone and
+      CodingProtocol.offered?(hello["caps"], :mobile, state.negotiated_version) and
+      CodingProtocol.available?()
+  end
+
+  defp notice_pairing(%{authenticated_device: %{code_notices: 1} = device}),
+    do: Push.pairing(device)
+
+  defp notice_pairing(_), do: nil
+
+  defp phone_families(%{coding?: true} = state) do
+    Map.update!(state.phone_families, :companion, fn {module, opts} ->
+      {module, Keyword.merge(opts, coding?: true, code_pairing: notice_pairing(state))}
+    end)
+  end
+
+  defp phone_families(state), do: state.phone_families
+
+  defp code_capability(caps, %{coding?: true} = s) do
+    versions = %{"version" => CodingProtocol.version()}
+    versions = if notice_pairing(s), do: Map.put(versions, "notices_v", 1), else: versions
+    Map.put(caps, "coding", versions)
+  end
+
+  defp code_capability(caps, _state), do: caps
 
   defp caps(state) do
     caps = %{
@@ -1502,16 +1592,18 @@ defmodule FermixChannels.Mobile.Session do
 
     # Whether this primary serves a call from the device (M87; a computer's,
     # M97 §9.2), and that it takes the phone's list channel (M85 E4) and
-    # serves trips on it (M89): a phone's alone, since a desktop's lists ride
-    # its companion tunnel. A computer hears which of its own events this
-    # server takes (M97 §5.3).
+    # serves trips (M89) and dictation on it: a phone's alone, since a
+    # desktop's ride its companion tunnel. A computer hears which of its own
+    # events this server takes (M97 §5.3).
     case session_kind(state) do
       :phone ->
         Map.merge(caps, %{
           "call" => state.call_caps.(call_endpoint(state)),
           "lists" => true,
-          "trips" => true
+          "trips" => true,
+          "dictation" => true
         })
+        |> code_capability(state)
 
       :desktop ->
         Map.merge(caps, %{
@@ -1825,11 +1917,14 @@ defmodule FermixChannels.Mobile.Session do
   defp start_next_request(%{pending_requests: [event | rest]} = state) do
     case state.run_request.(request_job(event, state)) do
       {:ok, worker} when is_pid(worker) ->
+        ref = Process.monitor(worker)
+        send(worker, {self(), :run})
+
         {:ok,
          %{
            state
            | pending_requests: rest,
-             request_ref: Process.monitor(worker),
+             request_ref: ref,
              request_client_msg_id: event.payload["client_msg_id"]
          }}
 
@@ -1844,16 +1939,31 @@ defmodule FermixChannels.Mobile.Session do
   # device through the registry, never to this socket's pid, so a socket that
   # replaced this one still hears it, correlated by its `client_msg_id`.
   defp request_job(event, state) do
+    owner = self()
     router = state.event_router
     context = ingress_context(state)
     opts = router_opts(state)
     event = with_draws(event, state)
 
     fn ->
+      await_request_start(owner)
+
       case router.(event, context, opts) do
         :ok -> :ok
         {:error, reason} -> report_request_failure(event, context, opts, reason)
       end
+    end
+  end
+
+  # Match Gateway.Queue's handoff. A fast request must not finish before
+  # its monitor exists or its successful exit looks like a failed request.
+  # Once released, work no longer depends on the socket that accepted it.
+  defp await_request_start(owner) do
+    ref = Process.monitor(owner)
+
+    receive do
+      {^owner, :run} -> Process.demonitor(ref, [:flush])
+      {:DOWN, ^ref, :process, ^owner, _reason} -> exit(:normal)
     end
   end
 

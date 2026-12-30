@@ -2,7 +2,7 @@
 
 The socket is the Mac app's voice call: newline-delimited JSON, a mandatory
 `client_hello`, and the wire `apps/fermix_core/priv/realtime/PROTOCOL.md`
-documents (protocol v5). The runner speaks it the way the app does, so a
+documents (protocol v6). The runner speaks it the way the app does, so a
 `drive: voice` case exercises the whole spoken path: the provider's voice model
 hears fixture audio, decides to hand the request to Fermix, and Fermix's task
 runs through the real VoiceBridge and agent loop. `fermix ask` and the
@@ -23,6 +23,13 @@ A case is one call (the `voice:` map of the case):
 - `quiet_ms` — the call has settled once every clip was said, every task's
   newest revision ended, everything the voice sent has played, and nothing new
   arrived for this long. Then the runner ends the call.
+- `show` — what the owner shows Fermix in the call (v6): `source`, the Mac's
+  `camera` or its `screen`, and `still`, a JPEG beside the manifest. The hello
+  always says the Mac has both; with `show` the runner turns the source on once
+  the call is ready, and sends the still as a `frame` as each clip begins, as
+  the owner shows the thing while asking about it. The daemon holds the newest
+  still 8 s and drops one identical to the last, so what a later hand-off reads
+  is the still sent as the first clip began.
 
 The voice speaks first on a task engine (M96: it greets the owner after
 `call_ready`), so the owner waits for it, as a person on a call would: the
@@ -48,7 +55,7 @@ latency: that belongs to the native app.
 What the daemon said is recorded frame by frame (`state`, `call_ready`,
 `caption`, `task`, `usage`, `error`, `playback_stop`, `call_ended`, and
 `audio_delta` by size only) and becomes the `wire.*` gates (`wire_gates`). The
-call's Opik trace, whose root is the call (`voice_live:<n>`) and into which
+call's trace, whose root is the call (`voice_live:<n>`) and into which
 every backend task turn (`voice_delegation_<n>`, `parent_session` = the call)
 nests, is found by `poll_call_trace` and graded by the ordinary gates.
 
@@ -67,6 +74,7 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import socket
 import time
 import wave
@@ -75,9 +83,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from .grade import GateResult
-from .opik import parse_ts
+from .traces import parse_ts
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 SOCKET_NAME = "realtime.sock"
 SAMPLE_RATE = 24_000
 BYTES_PER_MS = 48                       # PCM16, 24 kHz, mono
@@ -97,11 +105,24 @@ TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 # revision a newer revision of the same task replaced reads `superseded`.
 ENDED_STATUSES = (*TASK_STATUSES, "superseded")
 AFTER_CONDITIONS = ("task_running", "task_settled")
-SPEC_KEYS = {"clips", "quiet_ms"}
+SPEC_KEYS = {"clips", "quiet_ms", "show"}
 CLIP_KEYS = {"say", "gap_ms", "after"}
+SHOW_KEYS = {"source", "still"}
+# What the Mac can show (`frame.source`), and a frame's bounds: the daemon's
+# (`FermixCore.Realtime.Protocol`), whose contract test holds the schema to them.
+SOURCES = ("camera", "screen")
+STILL_MAX_BYTES = 60 * 1024
+STILL_MAX_SIDE = 4_096
+_JPEG_MAGIC = b"\xff\xd8\xff"
+# The start-of-frame markers, every one of which carries the picture's sides.
+_JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 WIRE_KEYS = {"engine", "events_all", "events_none", "task_statuses_all", "task_statuses_none",
              "caption_not_matches", "max_tasks", "task_terminal_once",
-             "spoke_while_task_running", "spoke_first_on", "call_ended", "call_stop_sent"}
+             "spoke_while_task_running", "spoke_first_on", "call_ended", "call_stop_sent",
+             "seen_by"}
+# Who sees what the call shows (`call_ready.seen_by`, v6): the agent alone, or
+# the voice as well (a GPT-Live 1.2 call on the WebRTC connection, M117 Stage 3).
+SEEN_BY = ("agent", "voice")
 
 MAX_CLIPS = 4
 DEFAULT_GAP_MS = 1_500
@@ -120,6 +141,8 @@ CLOSE_WAIT_S = 10.0                     # call_stop -> the final usage
 _TICK_S = 0.02                          # the speaker's clock granularity
 _MAX_CATCH_UP = 10                      # mic chunks sent in one pass after a stall
 _LINE_MAX = 1 << 20
+_QUEUE_MAX = 1 << 20                    # sent but not taken: some 16 s of microphone
+_FLUSH_EVERY_S = 0.02                   # a read waiting with a queue writes it this often
 
 
 class VoiceError(Exception):
@@ -184,6 +207,8 @@ def spec_problems(spec, where: str, fixtures_dir: str) -> list[str]:
     clips = spec.get("clips")
     if not isinstance(clips, list) or not 1 <= len(clips) <= MAX_CLIPS:
         return problems + [f"{where}: `voice.clips` must be a list of 1..{MAX_CLIPS} clips"]
+    if "show" in spec:
+        problems.extend(show_problems(spec["show"], where, fixtures_dir))
     manifest, error = load_manifest(fixtures_dir)
     if error:
         return problems + [f"{where}: {error}"]
@@ -215,6 +240,65 @@ def _clip_entry_problems(clip, index: int, where: str, manifest: dict,
     return problems + ([f"{where}: {problem}"] if problem else [])
 
 
+def show_problems(show, where: str, fixtures_dir: str) -> list[str]:
+    """What is wrong with a case's `voice.show` map, its still checked as the
+    daemon reads a `frame`."""
+    if not isinstance(show, dict):
+        return [f"{where}: `voice.show` must be a map"]
+    problems = [f"{where}: unknown `voice.show` key `{key}`" for key in show
+                if key not in SHOW_KEYS]
+    if show.get("source") not in SOURCES:
+        problems.append(f"{where}: `voice.show.source` must be one of {list(SOURCES)}")
+    problem = still_problem(fixtures_dir, show.get("still"))
+    return problems + ([f"{where}: {problem}"] if problem else [])
+
+
+def still_problem(fixtures_dir: str, name) -> str | None:
+    """Why a still cannot be sent as a `frame`: not a JPEG beside the manifest,
+    unreadable, over the frame's bound, or sides the daemon refuses."""
+    if not isinstance(name, str) or os.path.basename(name) != name \
+            or not name.endswith((".jpg", ".jpeg")):
+        return "`voice.show.still` must name a .jpg beside the manifest"
+    try:
+        jpeg, width, height = read_still(fixtures_dir, name)
+    except OSError as exc:
+        return f"voice still `{name}` cannot be read: {exc}"
+    except ValueError as exc:
+        return str(exc)
+    if len(jpeg) > STILL_MAX_BYTES:
+        return (f"voice still `{name}` is {len(jpeg)} bytes; a frame carries at most "
+                f"{STILL_MAX_BYTES}")
+    if not (1 <= width <= STILL_MAX_SIDE and 1 <= height <= STILL_MAX_SIDE):
+        return f"voice still `{name}` is {width}x{height}; a frame's sides are 1..{STILL_MAX_SIDE}"
+    return None
+
+
+def read_still(fixtures_dir: str, name: str) -> tuple[bytes, int, int]:
+    """The still's bytes and its sides. Raises OSError when it cannot be read,
+    ValueError when it is not a JPEG whose sides can be read."""
+    with open(os.path.join(fixtures_dir, FIXTURE_SUBDIR, name), "rb") as handle:
+        jpeg = handle.read()
+    sides = jpeg_sides(jpeg)
+    if not jpeg.startswith(_JPEG_MAGIC) or sides is None:
+        raise ValueError(f"voice still `{name}` is not a JPEG whose sides can be read")
+    return jpeg, sides[0], sides[1]
+
+
+def jpeg_sides(jpeg: bytes) -> tuple[int, int] | None:
+    """A JPEG's (width, height) from its first start-of-frame segment, or None.
+    Walks the marker segments after the start-of-image, bounded by the bytes."""
+    at = 2
+    while at + 4 <= len(jpeg) and jpeg[at] == 0xFF:
+        marker, length = jpeg[at + 1], int.from_bytes(jpeg[at + 2:at + 4], "big")
+        if marker in _JPEG_SOF and at + 9 <= len(jpeg):
+            height = int.from_bytes(jpeg[at + 5:at + 7], "big")
+            return int.from_bytes(jpeg[at + 7:at + 9], "big"), height
+        if marker in (0xD9, 0xDA) or length < 2:
+            return None
+        at += 2 + length
+    return None
+
+
 def spoken_text(spec: dict, fixtures_dir: str) -> str:
     """What the owner says in the case, one clip per line: the case's `query`."""
     manifest, _error = load_manifest(fixtures_dir)
@@ -238,6 +322,8 @@ def wire_problems(wire, where: str) -> list[str]:
                         "ended the call with")
     if "call_stop_sent" in wire and not isinstance(wire["call_stop_sent"], bool):
         problems.append(f"{where}: `wire.call_stop_sent` must be true or false")
+    if "seen_by" in wire and wire["seen_by"] not in SEEN_BY:
+        problems.append(f"{where}: `wire.seen_by` must be `agent` or `voice`")
     for key, vocabulary in (("events_all", FRAME_TYPES), ("events_none", FRAME_TYPES),
                             ("task_statuses_all", ENDED_STATUSES),
                             ("task_statuses_none", ENDED_STATUSES)):
@@ -285,13 +371,24 @@ class Clip:
 
 
 @dataclass(frozen=True)
+class Show:
+    source: str
+    still: str
+    jpeg: bytes
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
 class Plan:
     clips: tuple[Clip, ...]
     quiet_ms: int = DEFAULT_QUIET_MS
+    show: Show | None = None
 
 
 def plan_for(spec: dict, fixtures_dir: str) -> Plan:
-    """The validated `voice:` map with each clip's PCM read off its WAV."""
+    """The validated `voice:` map with each clip's PCM read off its WAV and
+    the still it shows, if any, read off its JPEG."""
     manifest, error = load_manifest(fixtures_dir)
     if error:
         raise VoiceError(error)
@@ -302,7 +399,15 @@ def plan_for(spec: dict, fixtures_dir: str) -> Plan:
             pcm = handle.readframes(handle.getnframes())
         clips.append(Clip(clip["say"], pcm, clip.get("gap_ms", DEFAULT_GAP_MS),
                           clip.get("after")))
-    return Plan(tuple(clips), spec.get("quiet_ms", DEFAULT_QUIET_MS))
+    return Plan(tuple(clips), spec.get("quiet_ms", DEFAULT_QUIET_MS), _show_for(spec, fixtures_dir))
+
+
+def _show_for(spec: dict, fixtures_dir: str) -> Show | None:
+    show = spec.get("show")
+    if show is None:
+        return None
+    jpeg, width, height = read_still(fixtures_dir, show["still"])
+    return Show(show["source"], show["still"], jpeg, width, height)
 
 
 # --- the simulated speaker ----------------------------------------------------
@@ -406,7 +511,7 @@ class PlaybackSink:
 _KEPT_FIELDS = {
     "state": ("state",),
     "call_ready": ("engine", "call_id", "call_uuid", "conversation", "tasks_outlive_call",
-                   "provider_session_id", "captions"),
+                   "provider_session_id", "captions", "seen_by"),
     "caption": ("speaker", "delta", "start_ms", "end_ms"),
     "task": ("delegation_id", "revision", "status", "summary", "server_seq", "detached"),
     "usage": ("status", "accounting", "voice_seconds", "voice_cost_cents", "voice_text_items",
@@ -455,6 +560,8 @@ class Evidence:
     abandoned: list[str] = field(default_factory=list)
     reports_sent: int = 0
     call_stop_sent: bool = False        # the runner ended the call; False when the daemon did
+    shown: list[dict] = field(default_factory=list)          # {"source", "t_ms"}: turned on
+    stills_sent: list[dict] = field(default_factory=list)    # {"source", "t_ms", "bytes"}
 
     def of(self, kind: str) -> list[dict]:
         return [frame for frame in self.frames if frame["type"] == kind]
@@ -499,7 +606,8 @@ class Evidence:
                 "frames": counts, "playback_reports": self.reports_sent,
                 "clips": [{"say": c["say"], "start_ms": c["start_ms"], "end_ms": c["end_ms"]}
                           for c in self.clips],
-                "abandoned_clips": list(self.abandoned), "call_stop_sent": self.call_stop_sent}
+                "abandoned_clips": list(self.abandoned), "call_stop_sent": self.call_stop_sent,
+                "shown": list(self.shown), "stills_sent": list(self.stills_sent)}
 
 
 def _in_flight_while(evidence: Evidence, after_ms: float) -> bool:
@@ -535,6 +643,10 @@ def wire_gates(evidence: Evidence, wire: dict) -> list[GateResult]:
         allowed = wire["engine"] if isinstance(wire["engine"], list) else [wire["engine"]]
         add("engine", engine in allowed,
             f"call_ready.engine {engine!r}, expected {wire['engine']!r}")
+    if "seen_by" in wire:
+        seen_by = evidence.call_ready().get("seen_by")
+        add("seen_by", seen_by == wire["seen_by"],
+            f"call_ready.seen_by {seen_by!r}, expected {wire['seen_by']!r}")
     if "events_all" in wire:
         missing = [e for e in wire["events_all"] if e not in seen]
         add("events_all", not missing, f"all{wire['events_all']}: missing={missing or 'none'} "
@@ -636,37 +748,75 @@ def _terminal_once(evidence: Evidence) -> tuple[bool, str]:
 # --- the socket ---------------------------------------------------------------
 
 class Connection:
-    """One client connection: bounded reads, one JSON object per line."""
+    """One client connection: bounded reads, one JSON object per line, and
+    sends that never wait.
+
+    The daemon reads and writes a connection from one process, so a client
+    that waits to write while the daemon waits to write to it holds both for
+    good. On macOS a timed send waits as soon as the daemon has a few KiB
+    unread, whatever SO_SNDBUF says, because it asks poll for room first. So a
+    send queues its line and writes what the socket takes now, and every read
+    writes more of the queue, first and while it waits. A queue past
+    `_QUEUE_MAX` is a daemon that stopped reading. A write the socket refuses
+    is raised by the next send, so a read still returns what the daemon said
+    before it closed (its `error`)."""
 
     def __init__(self, path: str, timeout_s: float):
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.settimeout(timeout_s)
-        self._timeout_s = timeout_s             # a send's bound; a read sets its own
+        self._sock.settimeout(timeout_s)        # the connect's bound
         self._buffer = b""
+        self._queue = bytearray()               # sent lines the socket has not taken yet
+        self._broken: OSError | None = None     # the write the socket refused
         try:
             self._sock.connect(path)
         except OSError as exc:
             self._sock.close()
             raise VoiceError(f"cannot connect to {path}: {exc}") from exc
+        self._sock.setblocking(False)
+        self._ready = selectors.DefaultSelector()
+        self._ready.register(self._sock, selectors.EVENT_READ)
 
     def send(self, event: dict) -> None:
-        try:
-            self._sock.settimeout(self._timeout_s)
-            self._sock.sendall(json.dumps(event).encode("utf-8") + b"\n")
-        except OSError as exc:
-            raise VoiceError(f"send failed: {exc}") from exc
+        if self._broken is None:
+            line = json.dumps(event).encode("utf-8") + b"\n"
+            if len(self._queue) + len(line) > _QUEUE_MAX:
+                raise VoiceError(f"send failed: the daemon stopped reading "
+                                 f"({len(self._queue)} bytes not taken)")
+            self._queue += line
+            self._flush()
+        if self._broken is not None:
+            raise VoiceError(f"send failed: {self._broken}") from self._broken
+
+    def _flush(self) -> None:
+        """Writes as much of the queue as the socket takes now, never waiting.
+        A refused write is kept in `_broken`, and nothing is written after it."""
+        while self._queue and self._broken is None:
+            try:
+                sent = self._sock.send(self._queue)
+            except BlockingIOError:
+                return
+            except OSError as exc:
+                self._broken = exc
+                return
+            del self._queue[:sent]
 
     def recv(self, deadline: float) -> dict | None:
-        """The next frame, or None once `deadline` (monotonic) passes."""
+        """The next frame, or None once `deadline` (monotonic) passes. It writes
+        the queue first, and while it waits at least every `_FLUSH_EVERY_S`."""
+        self._flush()
         while b"\n" not in self._buffer:
+            self._flush()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            self._sock.settimeout(remaining)
+            writing = self._queue and self._broken is None
+            wait = min(remaining, _FLUSH_EVERY_S) if writing else remaining
+            if not self._ready.select(wait):
+                continue
             try:
                 chunk = self._sock.recv(65536)
-            except TimeoutError:
-                return None
+            except BlockingIOError:
+                continue
             except OSError as exc:
                 raise VoiceError(f"read failed: {exc}") from exc
             if not chunk:
@@ -684,6 +834,7 @@ class Connection:
         return frame
 
     def close(self) -> None:
+        self._ready.close()
         self._sock.close()
 
 
@@ -917,7 +1068,9 @@ def drive(fermix_home: str, plan: Plan, timeout_s: float) -> Evidence:
 
 
 def _hello(conn: Connection, deadline: float) -> None:
-    conn.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION})
+    """The Mac app's hello: it has a camera and a screen it can share."""
+    conn.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION,
+               "camera": True, "screen": True})
     reply = conn.recv(deadline)
     if reply is None or reply.get("type") != "server_hello":
         raise VoiceError(f"handshake refused: {reply!r}")
@@ -942,11 +1095,12 @@ def _converse(conn: Connection, plan: Plan, call: _Call, mic: _Mic, sink: Playba
                              f"({_pending(call, mic, sink)})")
         if call.ready_at_ms is None and now - origin > READY_WAIT_S:
             raise VoiceError(f"no call_ready within {READY_WAIT_S:.0f}s of call_start")
+        if plan.show and call.ready_at_ms is not None and not evidence.shown:
+            _turn_on(conn, plan.show, _ms(origin), evidence)
         for _ in range(_MAX_CATCH_UP):
             if now < next_chunk:
                 break
-            pcm = mic.chunk((next_chunk - origin) * 1000.0, call, sink)
-            conn.send({"type": "audio_chunk", "audio": base64.b64encode(pcm).decode("ascii")})
+            _send_chunk(conn, plan, mic, call, sink, (next_chunk - origin) * 1000.0, evidence)
             next_chunk += CHUNK_MS / 1000.0
         _send_reports(conn, sink.tick(_ms(origin)), evidence)
         if _settled(call, mic, sink, plan, _ms(origin)):
@@ -954,6 +1108,28 @@ def _converse(conn: Connection, plan: Plan, call: _Call, mic: _Mic, sink: Playba
         frame = conn.recv(min(next_chunk, time.monotonic() + _TICK_S, deadline))
         if frame is not None:
             _take(conn, call, sink, frame, _ms(origin), evidence)
+
+
+def _turn_on(conn: Connection, show: Show, now_ms: float, evidence: Evidence) -> None:
+    """The owner turns on what the case shows, once the call is ready."""
+    conn.send({"type": show.source, "on": True})
+    evidence.shown.append({"source": show.source, "t_ms": round(now_ms, 1)})
+
+
+def _send_chunk(conn: Connection, plan: Plan, mic: _Mic, call: _Call, sink: PlaybackSink,
+                at_ms: float, evidence: Evidence) -> None:
+    """The next microphone chunk; when it opens a clip of a case that shows a
+    still, the still goes first, as the owner shows the thing while asking."""
+    begun = len(mic.played)
+    pcm = mic.chunk(at_ms, call, sink)
+    if plan.show and len(mic.played) > begun:
+        show = plan.show
+        conn.send({"type": "frame", "source": show.source,
+                   "jpeg": base64.b64encode(show.jpeg).decode("ascii"),
+                   "width": show.width, "height": show.height})
+        evidence.stills_sent.append({"source": show.source, "t_ms": round(at_ms, 1),
+                                     "bytes": len(show.jpeg)})
+    conn.send({"type": "audio_chunk", "audio": base64.b64encode(pcm).decode("ascii")})
 
 
 def _await_listening(conn: Connection, call: _Call, origin: float, deadline: float) -> None:
@@ -1049,10 +1225,9 @@ def find_call_trace(client, call_id: str, provider_session_id: str | None,
     if not call_id:
         raise ValueError("call_id must be non-empty")
     # The lookup lives with the driver because the call's root is found by its
-    # name, not by a thread; `_filtered_traces` already bounds and pages it.
-    filters = [{"field": "name", "operator": "=", "value": call_id}]
+    # name, not by a thread; the store's `list_candidates` already bounds and pages it.
     candidates = []
-    for trace in client._filtered_traces(filters, after):
+    for trace in client.list_candidates(after, name=call_id):
         if trace.get("name") != call_id:
             continue
         started = parse_ts(trace.get("start_time"))
@@ -1067,7 +1242,7 @@ def find_call_trace(client, call_id: str, provider_session_id: str | None,
 
 def poll_call_trace(client, call_id: str, provider_session_id: str | None,
                     after: datetime | None, timeout_s: float, interval_s: float) -> dict | None:
-    """Block until the call's trace appears in Opik, or None at the timeout."""
+    """Block until the call's trace appears in the trace store, or None at the timeout."""
     if timeout_s < 0 or interval_s <= 0:
         raise ValueError("timeout_s must be non-negative and interval_s must be positive")
     deadline = time.monotonic() + timeout_s
@@ -1133,6 +1308,10 @@ def judge_evidence(evidence: Evidence) -> dict:
     what the voice model heard and said, and every task frame."""
     timeline = [{"t_ms": clip["start_ms"], "owner_said_clip": clip["say"]}
                 for clip in evidence.clips]
+    timeline += [{"t_ms": shown["t_ms"], "owner_shared": shown["source"]}
+                 for shown in evidence.shown]
+    timeline += [{"t_ms": still["t_ms"], "owner_showed": still["source"]}
+                 for still in evidence.stills_sent]
     for frame in evidence.frames:
         if frame["type"] == "caption":
             timeline.append({"t_ms": frame["t_ms"], "caption": frame.get("speaker"),

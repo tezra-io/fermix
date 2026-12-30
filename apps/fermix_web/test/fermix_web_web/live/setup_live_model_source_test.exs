@@ -22,7 +22,6 @@ defmodule FermixWebWeb.SetupLiveModelSourceTest do
   alias FermixTestSupport.SecretWriterStub
   alias FermixWebWeb.SetupLive.ModelSource
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
   @provider_form ~s(form[phx-submit="save_provider"])
   @configured_key "vck-configured-key"
   @ollama_a "http://ollama-a.test:11434/v1"
@@ -78,8 +77,9 @@ defmodule FermixWebWeb.SetupLiveModelSourceTest do
     def live_models(:ollama, _opts), do: raise("the listing stopped")
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup %{conn: conn} do
-    envs = for app <- @apps, do: {app, Application.get_all_env(app)}
     fermix_home = System.get_env("FERMIX_HOME")
     tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-live-model-source")
     System.put_env("FERMIX_HOME", tmp_home)
@@ -115,7 +115,6 @@ defmodule FermixWebWeb.SetupLiveModelSourceTest do
     primary(:vercel, api_key: @configured_key, default_model: "vendor/demo")
 
     on_exit(fn ->
-      Enum.each(envs, fn {app, env} -> restore_all(app, env) end)
       SecretWriterStub.reset()
 
       case fermix_home do
@@ -643,13 +642,5 @@ defmodule FermixWebWeb.SetupLiveModelSourceTest do
       last_refresh: nil,
       status: "ready"
     }
-  end
-
-  defp restore_all(app, env) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(env, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- env, do: Application.put_env(app, key, value)
   end
 end

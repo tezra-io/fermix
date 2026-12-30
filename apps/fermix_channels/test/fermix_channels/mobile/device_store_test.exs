@@ -239,6 +239,23 @@ defmodule FermixChannels.Mobile.DeviceStoreTest do
     end
   end
 
+  test "the Code notice negotiation survives disconnects, resets on downgrade and is phone-only",
+       %{root: root} do
+    assert {:ok, phone} = DeviceStore.add(device_attrs(), root: root)
+    assert {:ok, _} = DeviceStore.update(phone.device_id, %{code_notices: 1}, root: root)
+    assert {:ok, %{code_notices: 1}} = DeviceStore.fetch(phone.device_id, root: root)
+    assert {:error, _} = DeviceStore.update(phone.device_id, %{code_notices: 2}, root: root)
+    assert {:ok, _} = DeviceStore.update(phone.device_id, %{code_notices: nil}, root: root)
+    assert {:ok, %{code_notices: nil}} = DeviceStore.fetch(phone.device_id, root: root)
+
+    bad =
+      device_attrs()
+      |> Map.drop([:apns_key_salt])
+      |> Map.merge(%{kind: :desktop, code_notices: 1})
+
+    assert {:error, _} = DeviceStore.add(bad, root: root)
+  end
+
   test "a device's acknowledged relay list revision is stored, and a malformed one refused",
        %{root: root} do
     assert {:ok, device} = DeviceStore.add(device_attrs(), root: root)

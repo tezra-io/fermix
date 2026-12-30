@@ -12,11 +12,11 @@ defmodule FermixCore.PhoneCalls.ConfigStoreTest do
 
   # Invented values, in the 555-01XX range NANPA reserves for fiction.
   @caller "+14155550142"
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     fermix_home = System.get_env("FERMIX_HOME")
-    envs = for app <- @apps, do: {app, Application.get_all_env(app)}
 
     home =
       Path.join(System.tmp_dir!(), "fermix-phone-calls-#{System.unique_integer([:positive])}")
@@ -27,7 +27,6 @@ defmodule FermixCore.PhoneCalls.ConfigStoreTest do
 
     on_exit(fn ->
       FermixTestSupport.SafeRm.rm_rf!(home)
-      Enum.each(envs, fn {app, env} -> restore_all(app, env) end)
       SecretWriterStub.reset()
 
       case fermix_home do
@@ -208,13 +207,5 @@ defmodule FermixCore.PhoneCalls.ConfigStoreTest do
   defp write_config(home, contents) do
     File.mkdir_p!(home)
     File.write!(Path.join(home, "config.toml"), contents)
-  end
-
-  defp restore_all(app, env) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(env, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- env, do: Application.put_env(app, key, value)
   end
 end

@@ -26,8 +26,8 @@ defmodule FermixCore.Management.SecretsMcpTest do
   defmodule RecordingSupervisor do
     @moduledoc false
 
-    def restart_server(source_id, spec) do
-      send(self(), {:restart_server, source_id, spec.name})
+    def restart_server(source_id) do
+      send(self(), {:restart_server, source_id})
       {:ok, self()}
     end
 
@@ -57,6 +57,8 @@ defmodule FermixCore.Management.SecretsMcpTest do
   """
 
   @opts [mcp_supervisor: RecordingSupervisor]
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     home = System.get_env("FERMIX_HOME")
@@ -108,20 +110,20 @@ defmodule FermixCore.Management.SecretsMcpTest do
 
     test "the last missing value of an enabled server starts it, and not before" do
       assert {:ok, _view} = Secrets.set("mcp:files/env/GITHUB_TOKEN", "t", @opts)
-      refute_received {:restart_server, _source_id, _name}
+      refute_received {:restart_server, _source_id}
 
       assert {:ok, _view} = Secrets.set("mcp:files/env/API_KEY", "k", @opts)
-      assert_received {:restart_server, {:operator, "files"}, "files"}
+      assert_received {:restart_server, {:operator, "files"}}
     end
 
     # A running server holds the value it started with, so a new one restarts it.
     test "a new value for a server that has them all restarts it" do
       assert {:ok, _view} = Secrets.set("mcp:files/env/GITHUB_TOKEN", "t", @opts)
       assert {:ok, _view} = Secrets.set("mcp:files/env/API_KEY", "k", @opts)
-      assert_received {:restart_server, {:operator, "files"}, "files"}
+      assert_received {:restart_server, {:operator, "files"}}
 
       assert {:ok, _view} = Secrets.set("mcp:files/env/API_KEY", "rotated", @opts)
-      assert_received {:restart_server, {:operator, "files"}, "files"}
+      assert_received {:restart_server, {:operator, "files"}}
     end
 
     # An http server runs on the remote rail (M74 E4), so its last missing
@@ -131,14 +133,14 @@ defmodule FermixCore.Management.SecretsMcpTest do
     # stored after it is a new value, which restarts the server.
     test "a disabled server is not started; an http server starts with the last value it needs" do
       assert {:ok, _view} = Secrets.set("mcp:notes/env/NOTES_KEY", "n", @opts)
-      refute_received {:restart_server, _source_id, _name}
+      refute_received {:restart_server, _source_id}
 
       assert {:ok, _view} = Secrets.set("mcp:linear/header/Authorization", "Bearer lin", @opts)
-      assert_received {:restart_server, {:operator, "linear"}, "linear"}
+      assert_received {:restart_server, {:operator, "linear"}}
       assert McpSecrets.fetch("linear", {:header, "Authorization"}) == {:ok, "lin"}
 
       assert {:ok, _view} = Secrets.set("mcp:linear/client_secret", "s", @opts)
-      assert_received {:restart_server, {:operator, "linear"}, "linear"}
+      assert_received {:restart_server, {:operator, "linear"}}
     end
   end
 
@@ -155,7 +157,7 @@ defmodule FermixCore.Management.SecretsMcpTest do
         assert {:error, {:invalid_params, "id", _text}} = Secrets.clear(id, @opts)
       end
 
-      refute_received {:restart_server, _source_id, _name}
+      refute_received {:restart_server, _source_id}
     end
 
     # The id grammar holds only names the rules allow, so a server named before
@@ -183,7 +185,7 @@ defmodule FermixCore.Management.SecretsMcpTest do
         assert sentence =~ "Remove the server and add it again under a lowercase name."
       end
 
-      refute_received {:restart_server, _source_id, _name}
+      refute_received {:restart_server, _source_id}
     end
 
     test "an empty value, or a Bearer scheme with nothing after it, is refused by field" do

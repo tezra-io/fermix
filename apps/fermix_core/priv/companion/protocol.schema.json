@@ -3,8 +3,8 @@
   "$id": "https://fermix.sh/companion/protocol.schema.json",
   "title": "Fermix companion chat socket protocol",
   "description": "Newline-delimited JSON wire contract between the Fermix daemon and a native companion's chat. Source of truth: FermixCore.Companion.Protocol. See PROTOCOL.md.",
-  "x-protocol-version": 8,
-  "x-supported-version-range": { "min": 7, "max": 8 },
+  "x-protocol-version": 10,
+  "x-supported-version-range": { "min": 7, "max": 10 },
   "x-max-line-bytes": 65536,
   "x-media-budget-bytes": 536870912,
   "x-media-release-grace-s": 60,
@@ -32,7 +32,13 @@
             "trips_pull",
             "trip_pull",
             "trip_edit",
-            "trip_share"
+            "trip_share",
+            "dictation_start",
+            "dictation_audio",
+            "dictation_finish",
+            "dictation_cancel",
+            "dictation_prepare",
+            "dictation_release"
           ]
         }
       },
@@ -108,6 +114,30 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "trip_share" } } },
           "then": { "$ref": "#/$defs/trip_share" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_start" } } },
+          "then": { "$ref": "#/$defs/dictation_start" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_audio" } } },
+          "then": { "$ref": "#/$defs/dictation_audio" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_finish" } } },
+          "then": { "$ref": "#/$defs/dictation_finish" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_cancel" } } },
+          "then": { "$ref": "#/$defs/dictation_cancel" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_prepare" } } },
+          "then": { "$ref": "#/$defs/dictation_prepare" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_release" } } },
+          "then": { "$ref": "#/$defs/dictation_release" }
         }
       ]
     },
@@ -144,6 +174,9 @@
             "trips",
             "trip",
             "trip_shared",
+            "dictation_started",
+            "dictation_text",
+            "dictation_ended",
             "error"
           ]
         }
@@ -267,16 +300,45 @@
           "then": { "$ref": "#/$defs/trip_shared" }
         },
         {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_started" } } },
+          "then": { "$ref": "#/$defs/dictation_started" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_text" } } },
+          "then": { "$ref": "#/$defs/dictation_text" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_ended" } } },
+          "then": { "$ref": "#/$defs/dictation_ended" }
+        },
+        {
           "if": { "required": ["type"], "properties": { "type": { "const": "error" } } },
           "then": { "$ref": "#/$defs/error" }
         }
       ]
+    },
+    "coding_capability": {
+      "type": "object",
+      "properties": {
+        "coding": {
+          "type": "object",
+          "required": ["version"],
+          "properties": {
+            "version": { "const": 2 },
+            "notices_v": { "const": 1 }
+          }
+        }
+      }
     },
     "client_hello": {
       "type": "object",
       "required": ["type", "protocol_version"],
       "properties": {
         "type": { "const": "client_hello" },
+        "caps": { "$ref": "#/$defs/coding_capability" },
+        "scope": { "const": "code" },
+        "notices_v": { "const": 1 },
+        "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {
           "type": "integer",
@@ -512,11 +574,77 @@
         "trip_id": { "type": "string", "pattern": "^tr_[0-9a-z]{10}$" }
       }
     },
+    "dictation_start": {
+      "type": "object",
+      "description": "Version 9. Starts live dictation under an id the client makes. Answered dictation_started once the provider is known to be set up, before its connection is open; sound sent meanwhile is held. Otherwise dictation_ended. One at a time on a connection. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id"],
+      "properties": {
+        "type": { "const": "dictation_start" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
+      }
+    },
+    "dictation_audio": {
+      "type": "object",
+      "description": "Version 9. The next piece of sound: base64 of PCM16 little-endian mono at 16 kHz, 2 to 32,000 bytes decoded, whole samples. Ignored for a dictation that is not running, since it may have crossed its end. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "audio"],
+      "properties": {
+        "type": { "const": "dictation_audio" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "audio": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 42668,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "x-max-decoded-bytes": 32000
+        }
+      }
+    },
+    "dictation_finish": {
+      "type": "object",
+      "description": "Version 9. No more sound is coming: the last words follow, then dictation_ended. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id"],
+      "properties": {
+        "type": { "const": "dictation_finish" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
+      }
+    },
+    "dictation_cancel": {
+      "type": "object",
+      "description": "Version 9. Stop now. Never answered: nothing more is sent for this id. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id"],
+      "properties": {
+        "type": { "const": "dictation_cancel" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
+      }
+    },
+    "dictation_prepare": {
+      "type": "object",
+      "description": "Version 10. A dictation may be near: the provider's connection is opened now, or kept if one waits already, so that the next dictation_start finds it open. No sound goes over it before that start. Nothing is opened for a provider whose connection cannot wait. Kept five minutes after the last one. Never answered; ignored while a dictation runs. Taken only from a connection on version 10 placed as the owner's.",
+      "x-since-version": 10,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "dictation_prepare" }
+      }
+    },
+    "dictation_release": {
+      "type": "object",
+      "description": "Version 10. No dictation is near any more: the connection opened by dictation_prepare is closed. A dictation that runs goes on. Never answered. Taken only from a connection on version 10 placed as the owner's.",
+      "x-since-version": 10,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "dictation_release" }
+      }
+    },
     "server_hello": {
       "type": "object",
       "required": ["type", "min_version", "max_version"],
       "properties": {
         "type": { "const": "server_hello" },
+        "caps": { "$ref": "#/$defs/coding_capability" },
         "min_version": { "type": "integer", "minimum": 1 },
         "max_version": { "type": "integer", "minimum": 1 },
         "protocol_version": {
@@ -888,6 +1016,53 @@
         "text": { "type": "string", "minLength": 1 }
       }
     },
+    "dictation_started": {
+      "type": "object",
+      "description": "Version 9. The dictation is running. provider is the name a person reads for the provider writing it. Sent only to the version 9 owner's connection that started it.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "provider"],
+      "properties": {
+        "type": { "const": "dictation_started" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "provider": { "type": "string", "minLength": 1 }
+      }
+    },
+    "dictation_text": {
+      "type": "object",
+      "description": "Version 9. Every word heard so far, whole: it replaces what the last one said, and its last words may still change. Empty when a guess was taken back and nothing else was heard. Sent only to the version 9 owner's connection that started it.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "text"],
+      "properties": {
+        "type": { "const": "dictation_text" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "text": { "type": "string", "x-max-bytes": 24576 }
+      }
+    },
+    "dictation_ended": {
+      "type": "object",
+      "description": "Version 9. The last event of a dictation. Every reason but done carries message, the engine's sentence for it; action is voice_settings, and present, exactly when Voice settings is where it is put right (not_configured, not_live, provider_refused). Text already sent stands. Sent only to the version 9 owner's connection that started it.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "reason"],
+      "properties": {
+        "type": { "const": "dictation_ended" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "reason": {
+          "enum": [
+            "done",
+            "not_configured",
+            "not_live",
+            "provider_refused",
+            "provider_unreachable",
+            "limit",
+            "busy",
+            "interrupted",
+            "failed"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "x-max-bytes": 512 },
+        "action": { "enum": ["voice_settings"] }
+      }
+    },
     "error": {
       "type": "object",
       "description": "A refusal. reason is the code; the other fields are context. Protocol violations close the connection; request failures do not. ref is set only on the request_failed answering a media_fetch the daemon could not serve, and attach_id only on an error answering an attach_file (version 7), whose message is the engine's sentence. A request_failed answering a checklists_pull, checklist_pull or checklist_edit carries the engine's sentence in message, and client_msg_id when it answers an edit; so does one answering a trips_pull, trip_pull, trip_edit or trip_share (version 8), with client_msg_id when it answers an edit or a share. A desktop whose home moved also sends primary_unreachable (its message names the primary; the app keeps its outbox), desktop_revoked (the primary no longer knows this computer, so nothing waiting can be sent) and unattended_client, each before it closes.",
@@ -1043,7 +1218,21 @@
           "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
         },
-        "echoes_approval": { "type": "string", "minLength": 1 }
+        "echoes_approval": { "type": "string", "minLength": 1 },
+        "answers_approval": { "$ref": "#/$defs/answeredApproval" }
+      }
+    },
+    "answeredApproval": {
+      "type": "object",
+      "description": "The approval card the user's row answered, kept on the row once the card ended (the companion PROTOCOL.md, Approvals): approval_id, kind, text and detail as its approval event carried them, outcome as its approval_resolved did, and always, true alone, when the answer was Always allow. Never the token. The bounds are bytes of UTF-8 (x-max-bytes).",
+      "required": ["approval_id", "kind", "text", "outcome"],
+      "properties": {
+        "approval_id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8192, "x-max-bytes": 8192 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 8192, "x-max-bytes": 8192 },
+        "outcome": { "enum": ["approved", "denied", "expired"] },
+        "always": { "const": true }
       }
     },
     "replyBlock": {

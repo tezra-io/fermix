@@ -31,8 +31,8 @@ defmodule FermixWebWeb.SetupLiveAlwaysOnTest do
   alias FermixCore.Management.HomeSummary
   alias FermixCore.Management.Jobs
   alias FermixCore.Setup.RestartState
+  alias FermixTestSupport.ManagementJob
   alias FermixTestSupport.SecretWriterStub
-  alias FermixTestSupport.TelemetryCapture
   alias FermixWebWeb.SetupLive.AlwaysOn, as: SetupAlwaysOn
   alias FermixWebWeb.SetupLive.AlwaysOn.Code
   alias FermixWebWeb.SetupLive.AlwaysOnPane
@@ -44,6 +44,8 @@ defmodule FermixWebWeb.SetupLiveAlwaysOnTest do
   @passphrase "invented-lighthouse-meridian"
   @manual_code "fxenroll1.eyJ2IjoxLCJuYW1lIjoib3duLXNlcnZlciJ9"
   @back_cand "cand-7a3e1c9b5d2f4086"
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup %{conn: conn} = ctx do
     saved = %{
@@ -1317,7 +1319,9 @@ defmodule FermixWebWeb.SetupLiveAlwaysOnTest do
   defp settle_jobs!(_seams, 0), do: flunk("a job of the family still runs after three rounds")
 
   defp settle_jobs!(seams, rounds) do
-    for %{"status" => "running"} = job <- jobs(seams), do: finished(job, seams.jobs)
+    for %{"status" => "running", "job_id" => id} <- jobs(seams),
+        do: ManagementJob.ended!(id, seams.jobs)
+
     if Enum.any?(jobs(seams), &(&1["status"] == "running")), do: settle_jobs!(seams, rounds - 1)
     :ok
   end
@@ -1325,18 +1329,6 @@ defmodule FermixWebWeb.SetupLiveAlwaysOnTest do
   defp jobs(seams) do
     {:ok, views} = Jobs.list(seams.jobs)
     views
-  end
-
-  defp finished(%{"job_id" => id}, jobs) do
-    TelemetryCapture.attach([[:fermix, :management_job, :complete]], session_id: id)
-
-    case Jobs.get(id, jobs) do
-      {:ok, %{"status" => "running"}} ->
-        assert_receive {:telemetry, _event, _measurements, %{session_id: ^id}}, 10_000
-
-      {:ok, _view} ->
-        :ok
-    end
   end
 
   # -- seams ---------------------------------------------------------------------

@@ -17,11 +17,6 @@ defmodule FermixCore.Browser.BridgeTest do
 
   @tab_id 77
   @connect_timeout 1_000
-  # Once it has taken a connection, a server that waits in a 50 ms accept takes
-  # each call only when that accept times out, so these calls in a row would
-  # need over 5 s; answered at once they take a few milliseconds.
-  @calls_in_a_row 101
-  @calls_bound_ms 2_500
 
   setup do
     # Short on purpose: a Unix socket address is capped around 104 bytes, which a
@@ -68,13 +63,11 @@ defmodule FermixCore.Browser.BridgeTest do
   # ── the socket itself ──────────────────────────────────────────────────────
 
   # The handshake's ack is the endpoint's accept loop at work.
-  test "answers a call at once while it waits for a connection", ctx do
+  test "waits for a connection where a call still reaches it", ctx do
     start_bridge(ctx)
     _socket = hello!(ctx)
-    started = System.monotonic_time(:millisecond)
-    for _call <- 1..@calls_in_a_row, do: assert(Endpoint.connection_count() == 1)
-    took_ms = System.monotonic_time(:millisecond) - started
-    assert took_ms < @calls_bound_ms, "#{@calls_in_a_row} calls took #{took_ms} ms"
+    assert Endpoint.connection_count() == 1
+    FermixTestSupport.IdleServer.assert_idle!(Endpoint)
   end
 
   test "binds the socket at 0600 and removes it on shutdown", ctx do
@@ -602,7 +595,7 @@ defmodule FermixCore.Browser.BridgeTest do
   end
 
   # The listener accepts on a poll, so the Peer exists a beat after connect/1.
-  defp eventually_peer(attempts \\ 40) do
+  defp eventually_peer(attempts \\ 400) do
     BridgeSupervisor.peer_supervisor()
     |> DynamicSupervisor.which_children()
     |> Enum.find_value(fn {_id, pid, _type, _mods} -> is_pid(pid) && pid end)
@@ -616,7 +609,7 @@ defmodule FermixCore.Browser.BridgeTest do
     end
   end
 
-  defp eventually_free_slot(ctx, attempts \\ 40) do
+  defp eventually_free_slot(ctx, attempts \\ 400) do
     %{active: active} = DynamicSupervisor.count_children(BridgeSupervisor.peer_supervisor())
 
     cond do
@@ -631,7 +624,7 @@ defmodule FermixCore.Browser.BridgeTest do
     grant
   end
 
-  defp eventually_tabs(grants, count, attempts \\ 40) do
+  defp eventually_tabs(grants, count, attempts \\ 400) do
     case Grants.summary(grants) do
       %{tabs: ^count} ->
         true
@@ -647,7 +640,7 @@ defmodule FermixCore.Browser.BridgeTest do
 
   # Grants are written by a message from the socket, so the claim is only a fact
   # once the peer has processed it: poll rather than sleep for it.
-  defp eventually_claimed(grants, attempts \\ 40) do
+  defp eventually_claimed(grants, attempts \\ 400) do
     case Grants.claim(grants, "owner-one") do
       {:ok, grant} ->
         {:ok, grant}
@@ -661,7 +654,7 @@ defmodule FermixCore.Browser.BridgeTest do
     end
   end
 
-  defp eventually_gone(grants, attempts \\ 40) do
+  defp eventually_gone(grants, attempts \\ 400) do
     case Grants.claim(grants, "owner-later") do
       {:error, :no_grant} ->
         true

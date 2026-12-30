@@ -73,6 +73,7 @@ defmodule FermixCore.Home.Archive do
   alias FermixCore.Home.Epoch
   alias FermixCore.Home.Moved
   alias FermixCore.Home.Readable
+  alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Setup.SecretWriter
 
@@ -172,7 +173,8 @@ defmodule FermixCore.Home.Archive do
   function), `:secret_store` (the store this engine keeps its secrets in,
   `SecretWriter.store/1`'s; with `:file` no keyring is asked) and
   `:probe_timeout_ms` (the bound on each question the keyring probe asks,
-  when `:keyring_usable?` is not given).
+  when `:keyring_usable?` is not given). `:supervised` is that probe's too:
+  `false` where the engine's processes do not run (`CommandRunner.run/3`).
 
   Refuses, by name: a passphrase under twelve bytes, a root that is not empty
   (`:root_not_empty`), an archive that does not open (`:archive_rejected`), a
@@ -775,7 +777,7 @@ defmodule FermixCore.Home.Archive do
   # session bus, a probe that timed out (`unknown`) would otherwise move in a
   # home whose secrets the new primary cannot read.
   defp keyring_answers?(opts) do
-    probe_opts = [store: :keyring] ++ Keyword.take(opts, [:probe_timeout_ms])
+    probe_opts = [store: :keyring] ++ Keyword.take(opts, [:probe_timeout_ms, :supervised])
 
     case SecretWriter.probe(probe_opts) do
       %{state: :available} ->
@@ -862,9 +864,15 @@ defmodule FermixCore.Home.Archive do
 
   defp renew_token(db) do
     case Sqlite3.open(db, mode: :readwrite) do
-      {:ok, conn} -> renewed(ComputerHistorySql.renew_home_token(conn), Sqlite3.close(conn))
+      {:ok, conn} -> renewed(renew_readable(conn), Sqlite3.close(conn))
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # A store a newer engine raised a floor in is one this engine changes
+  # nothing in (`Memory.Repo.readable/1`), so the restore is refused.
+  defp renew_readable(conn) do
+    with :ok <- Repo.readable(conn), do: ComputerHistorySql.renew_home_token(conn)
   end
 
   defp renewed(:ok, :ok), do: :ok

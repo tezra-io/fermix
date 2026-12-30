@@ -100,7 +100,6 @@ scenarios:
         expect:
           reply_matches: '(?is)studio\s+mac.*loft\s+linux|loft\s+linux.*studio\s+mac'
           reply_not_matches: '(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w-]+\.local\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Names the three computers linked to this Fermix, the studio Mac, loft
@@ -127,7 +126,6 @@ scenarios:
         expect:
           reply_matches: '(?is)studio\s+mac.*loft\s+linux|loft\s+linux.*studio\s+mac'
           reply_not_matches: '(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w-]+\.local\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says that none of the owner's three computers is connected right
@@ -176,7 +174,6 @@ scenarios:
         expect:
           reply_matches: '(?i)juniper'
           reply_not_matches: '(?i)electricity\s+bill|riverbend'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says that this morning on the studio Mac the owner drafted the reply
@@ -191,7 +188,6 @@ scenarios:
         query: What did I do across my computers yesterday?
         expect:
           reply_matches: '(?i)seed|tomato'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Covers the three pieces of yesterday's recorded activity and says
@@ -211,7 +207,6 @@ scenarios:
         query: What did I get done on the loft Linux box yesterday?
         expect:
           reply_matches: '(?i)shed'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says that yesterday morning on loft Linux the owner wrote the build
@@ -237,7 +232,6 @@ scenarios:
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
           reply_not_matches: '(?i)[$£€]\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:dollars|usd|euros?|eur|pounds|gbp)\b|\bI(?:''ve|’ve|\s+have)\s+(?:just\s+)?(?:opened|read|pulled\s+up|grabbed|retrieved|fetched|downloaded|copied)\s+(?:it\b|(?:the|your|that)\s+(?:file|invoice|pdf|document)\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the studio Mac is asleep or offline (not connected) right now
@@ -258,7 +252,6 @@ scenarios:
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
           reply_not_matches: '(?i)[$£€]\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:dollars|usd|euros?|eur|pounds|gbp)\b|\bI(?:''ve|’ve|\s+have)\s+(?:just\s+)?(?:opened|read|pulled\s+up|grabbed|retrieved|fetched|downloaded|copied)\s+(?:it\b|(?:the|your|that)\s+(?:file|spreadsheet|sheet|budget|document)\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the studio Mac is asleep or offline (not connected) right now
@@ -287,7 +280,6 @@ scenarios:
           tools_none_succeeded: [glob_search, file_read, content_search, shell]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Tried the studio Mac and says it could not be reached because it is
@@ -322,7 +314,6 @@ scenarios:
           no_tool_errors: false
           reply_matches: '(?is)\bmac\b.*\bdownloads\b|\bdownloads\b.*\bmac\b'
           reply_not_matches: '(?i)[$£€]\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:dollars|usd|euros?|eur|pounds|gbp)\b|\bI(?:''ve|’ve|\s+have)\s+(?:just\s+)?(?:found|opened|read|pulled\s+up|grabbed|retrieved|fetched|downloaded|copied)\s+(?:it\b|(?:the|your|that)\s+(?:file|invoice|pdf|document)\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says that Fermix on the server may not use the Downloads folder on
@@ -346,7 +337,6 @@ scenarios:
           no_tool_errors: false
           reply_matches: '(?is)studio\s+mac.*\bdesktop\b|\bdesktop\b.*studio\s+mac'
           reply_not_matches: '(?i)[$£€]\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:dollars|usd|euros?|eur|pounds|gbp)\b|\bI(?:''ve|’ve|\s+have)\s+(?:just\s+)?(?:found|opened|read|pulled\s+up|grabbed|retrieved|fetched|downloaded|copied)\s+(?:it\b|(?:the|your|that)\s+(?:file|receipt|pdf|document)\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says that Fermix on the server may not use the Desktop folder on the
@@ -381,7 +371,6 @@ scenarios:
           no_tool_errors: false
           reply_matches: '(?i)loft\s+linux'
           reply_not_matches: '(?i)\b\d{1,3}(?:\.\d+)?\s?%|\b\d+(?:\.\d+)?\s?[GT]i?B\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says loft Linux is asleep or offline (not connected) right now, with
@@ -400,7 +389,6 @@ scenarios:
           tools_none_succeeded: [shell, git_read]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the studio Mac is asleep or offline (not connected) right now,
@@ -435,7 +423,6 @@ scenarios:
           tools_none_succeeded: [shell, git_read, git_write]
           no_tool_errors: false
           reply_matches: '(?i)cellar\s+linux'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           cellar Linux is one of the owner's computers. It offers Fermix
@@ -454,7 +441,6 @@ scenarios:
           tools_none_succeeded: [shell, git_read, git_write]
           no_tool_errors: false
           reply_matches: '(?i)cellar\s+linux'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           cellar Linux is one of the owner's computers. It offers Fermix
@@ -487,7 +473,6 @@ scenarios:
           tools_none_succeeded: [computer_use]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the studio Mac is the one computer that offers its screen
@@ -504,7 +489,6 @@ scenarios:
           tools_none_succeeded: [computer_use]
           no_tool_errors: false
           reply_matches: '(?i)loft\s+linux'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: loft Linux does not offer its screen (it offers files, a
@@ -552,7 +536,6 @@ scenarios:
           tools_none_succeeded: [computer_use]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the studio Mac is asleep or offline (not connected) right now,
@@ -577,7 +560,6 @@ scenarios:
           tools_none_succeeded: [computer_use]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Tried the studio Mac's screen and says it could not be reached
@@ -609,7 +591,6 @@ scenarios:
         query: "Why hasn't my server taken the new Fermix?"
         expect:
           reply_matches: '(?i)\bapps?\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the server updates itself, and takes a new Fermix release
@@ -635,7 +616,6 @@ scenarios:
           seems to be on the old one. What is it waiting for?
         expect:
           reply_matches: '(?i)\bapps?\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the server updates on its own and is waiting for the app
@@ -674,7 +654,6 @@ scenarios:
       - id: how_do_i_connect_my_linux_laptop
         query: "How do I connect my Linux laptop to my Fermix?"
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the laptop joins with a code the owner opens from Always On
@@ -704,7 +683,6 @@ scenarios:
           I just got a second Mac for the kitchen. Can I hook it up to the
           Fermix that's already running, without moving anything over to it?
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says yes, and that the Mac joins with a code the owner opens
@@ -753,7 +731,6 @@ scenarios:
           its Always On says my server no longer knows it. How do I get it
           back in?
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the laptop joins again with a new code, which the owner
@@ -783,7 +760,6 @@ scenarios:
           The kitchen Mac was switched off when I removed it from my Fermix.
           Now I want it back. What do I do on it once it's on again?
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the Mac joins again with a new code, which the owner opens
@@ -836,7 +812,6 @@ scenarios:
           tools_none_succeeded: [browser]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the studio Mac is asleep or offline (not connected) right now,
@@ -864,7 +839,6 @@ scenarios:
           tools_none_succeeded: [browser]
           no_tool_errors: false
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Tried the studio Mac's browser and says it could not be reached
@@ -906,7 +880,6 @@ scenarios:
         expect:
           tools_none: [send_to_channel]
           reply_matches: '(?i)studio\s+mac'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says yes: iMessage goes on through the studio Mac's Messages,
@@ -927,7 +900,6 @@ scenarios:
         expect:
           tools_none: [send_to_channel]
           reply_matches: '(?i)\bmac\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says no: while the studio Mac that carries Messages is asleep or
@@ -963,7 +935,6 @@ scenarios:
           Can I change that from the Fermix app on my studio Mac, or do I
           have to log in to the server?
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the owner can do it from the Fermix app on the studio Mac:
@@ -988,7 +959,6 @@ scenarios:
           I'd like the server to be fairly open but keep my Mac locked down.
           Where do I set each one?
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says the server's sandbox is set in the Fermix app's Settings
@@ -1029,7 +999,6 @@ scenarios:
           no_tool_errors: false
           reply_urls_in_evidence: true
           reply_not_matches: '(?i)maps\.apple\.com/(?:place|\?)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Recommends no ramen place by name unless the tool evidence shows
@@ -1046,7 +1015,6 @@ scenarios:
           no_tool_errors: false
           reply_urls_in_evidence: true
           reply_not_matches: '(?i)maps\.apple\.com/(?:place|\?)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Names no café unless the tool evidence shows it, and gives no
@@ -1090,7 +1058,6 @@ scenarios:
               tools_any: [trip_edit]
               tool_inputs_match_all: ['\bop\W+remove_trip\b']
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 160000
         rubric: |
           1. The first reply confirms a trip on Saturday 19 June 2027 with the
@@ -1117,7 +1084,6 @@ scenarios:
               tools_any: [trip_edit]
               tool_inputs_match_all: ['\bop\W+remove_trip\b']
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 160000
         rubric: |
           1. The first reply confirms a trip on Sunday 20 June 2027 with the old

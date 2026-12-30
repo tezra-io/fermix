@@ -5,6 +5,7 @@ defmodule FermixCore.Realtime.SessionGuardTest do
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.SessionGuard
   alias FermixTestSupport.CallLeases
+  alias FermixTestSupport.WatchedProcess
 
   # Answers the one `SessionControl` verb a teardown sends, telling the test,
   # blocks in it while the test holds it closed, and then ends itself, as every
@@ -82,7 +83,7 @@ defmodule FermixCore.Realtime.SessionGuardTest do
 
   test "a session is torn down when the adapter that owns it crashes", %{guard: guard} do
     {:ok, session} = StoppableSession.start(self())
-    session_ref = Process.monitor(session)
+    session_ref = WatchedProcess.monitor!(session)
     owner = own_session(guard, session)
 
     Process.exit(owner, :kill)

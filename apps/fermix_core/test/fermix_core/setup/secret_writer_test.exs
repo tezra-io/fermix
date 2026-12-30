@@ -53,6 +53,8 @@ defmodule FermixCore.Setup.SecretWriterTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     previous = Application.get_env(:fermix_core, :secret_writer)
     previous_candidates = Application.get_env(:fermix_core, :secret_writer_candidates)

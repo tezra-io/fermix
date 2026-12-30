@@ -22,6 +22,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Capabilities.MCP.RuntimeStatus, as: McpRuntimeStatus
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Coding.Executor.Capacity, as: CodingCapacity
   alias FermixCore.CommandHost.Supervisor, as: CommandHostSupervisor
   alias FermixCore.Companion.OriginBackfill
   alias FermixCore.ComputerHistory
@@ -31,6 +32,7 @@ defmodule FermixCore.Application do
   alias FermixCore.ComputerUse.Supervisor, as: ComputerUseSupervisor
   alias FermixCore.Cues
   alias FermixCore.Cues.Supervisor, as: CuesSupervisor
+  alias FermixCore.EngineStop
   alias FermixCore.Harness.Supervisor, as: HarnessSupervisor
   alias FermixCore.Home.AlwaysOn
   alias FermixCore.Home.Candidate
@@ -64,7 +66,6 @@ defmodule FermixCore.Application do
   alias FermixCore.PhoneCalls.Call, as: PhoneCallWorker
   alias FermixCore.PhoneCalls.CallTransport, as: PhoneCallTransport
   alias FermixCore.PhoneCalls.Delegate, as: PhoneCallDelegate
-  alias FermixCore.PhoneCalls.Manager, as: PhoneCallsManager
   alias FermixCore.PhoneCalls.OpenAILive, as: PhoneCallOpenAILive
   alias FermixCore.PhoneCalls.OpenAILive.Sideband, as: PhoneCallSideband
   alias FermixCore.PhoneCalls.Supervisor, as: PhoneCallsSupervisor
@@ -286,6 +287,7 @@ defmodule FermixCore.Application do
     :ok =
       Role.remember!(ConfigStore.fermix_home(), Application.get_env(:fermix_core, :engine, []))
 
+    :ok = CodingCapacity.remember()
     :ok = HostFacts.remember()
     remember_launch_cwd()
     :ok = prepare_home(ConfigStore.fermix_home(), Role.current())
@@ -303,25 +305,18 @@ defmodule FermixCore.Application do
     )
   end
 
-  # The call in progress is drained by the FIRST application an orderly stop
-  # of the engine stops (a restart, an upgrade, a move, the management
-  # lifecycle's stop, the service manager's SIGTERM): applications stop in
-  # reverse start order, and the web and channels applications start after
-  # this one, which they need, so they stop before it, the channels
-  # application's tree, the call's backend, with them. So the web
-  # application's `prep_stop/1`, the channels application's and this one each
-  # call `PhoneCalls.Manager.drain_for_stop/0`: whichever runs first asks the
-  # call to end and its end report written within
-  # `PhoneCalls.Limits.shutdown_drain_ms/0` while every tree still runs, and
-  # the later ones answer at once (M94 §04, §09). This one is the drain when
-  # the core alone runs. The subtree's own shutdown would run later, with its
-  # workers killed by their supervisor first, and also whenever a crash of an
-  # earlier sibling restarts it under `:rest_for_one`, when the Repo may be
-  # the thing that crashed. A crash or a kill of the engine runs nothing here:
-  # boot reconciliation settles it, as before.
+  # The call in progress and the coding turns are ended by the FIRST
+  # application an orderly stop of the engine stops, while every tree still
+  # runs (`EngineStop`; M94 §04, §09): the web application, else the channels
+  # application, else this one, whose turn it is when the core alone runs. The
+  # subtrees' own shutdown would run later, with their workers killed by their
+  # supervisor first, and also whenever a crash of an earlier sibling restarts
+  # them under `:rest_for_one`, when the Repo may be the thing that crashed. A
+  # crash or a kill of the engine runs nothing here: boot reconciliation
+  # settles it, as before.
   @impl true
   def prep_stop(state) do
-    _drained = PhoneCallsManager.drain_for_stop()
+    :ok = EngineStop.prepare()
     state
   end
 
@@ -495,6 +490,9 @@ defmodule FermixCore.Application do
       # supervisor starts them in a daemon and nowhere else. In any other
       # boot it is there and answers, and starts none (`:serve?`).
       {McpSupervisor, capability_registry: CapabilityRegistry, serve?: daemon?},
+      # The executor has no dependency on the primary's memory or MainAgent.
+      # The candidate's allowlist excludes this child.
+      if(daemon?, do: FermixCore.Coding.Executor.Supervisor, else: []),
       Repo,
       # Prompt-template reconciliation (M43 §9.3) runs here and nowhere else:
       # it needs the resource registry, so it cannot join `BootstrapRename` and
@@ -622,7 +620,7 @@ defmodule FermixCore.Application do
       # home with phone calls off, or durable memory off, dials nothing.
       # Primary-only (`Home.Role`).
       {PhoneCallsSupervisor, phone_calls_opts()},
-      maybe_daemon_socket(),
+      maybe_daemon_socket(role),
       maybe_native_host(),
       maybe_realtime_supervisor(),
       maybe_computer_use_supervisor(role),
@@ -651,6 +649,8 @@ defmodule FermixCore.Application do
       # The invocations the server waits on (M97 §6.1), primary-only: a
       # crash loses only its waiters' routing, and they time out.
       FermixCore.Computers.Calls,
+      # Primary-only. The local executor remains available without memory.
+      FermixCore.Coding.Home.Follow,
       # The trip placer (M89 D13 B), primary-only: places the stops a trip
       # keeps waiting for a place search that could not run, when a Mac
       # that offers places connects (told by the registry above), at
@@ -803,7 +803,7 @@ defmodule FermixCore.Application do
   # daemon. The socket starts late in the tree, but the lock beside it that a
   # client asks does not: a daemon boot took it before the first child started
   # (`start_holding_home_lock/3`), and this list is built only after that.
-  defp maybe_daemon_socket do
+  defp maybe_daemon_socket(role) do
     if Application.get_env(:fermix_core, :daemon_socket_enabled, false) do
       # The ownership marker is rewritten by the engine that is actually serving
       # this home, which is exactly the set of boots that can claim it: one that
@@ -812,7 +812,8 @@ defmodule FermixCore.Application do
       :ok = EngineOwner.record()
 
       [
-        ManagementLifecycle,
+        {ManagementLifecycle,
+         coding_store: if(role != :candidate, do: FermixCore.Harness.MachineStore)},
         ManagementDoctor,
         ManagementJobs,
         # Always On's steps (`home.act`), one at a time per engine, after the

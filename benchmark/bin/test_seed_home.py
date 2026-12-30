@@ -33,6 +33,15 @@ def _args(**overrides):
     return argparse.Namespace(**base)
 
 
+def test_the_coding_projects_home_reads_no_coding_agent_profile_of_the_host(tmp_path):
+    home = str(tmp_path / "owner-eval")
+    plain = tomllib.loads(seed.render_machine(home))["fermix_core"]["harness"]
+    assert "codex_home" not in plain
+    seeded = tomllib.loads(seed.render_machine(home, coding_projects=True))["fermix_core"]["harness"]
+    for name in ("codex_home", "claude_config_dir"):
+        assert os.path.commonpath([home, seeded[name]]) == home
+
+
 def test_explicit_spec_builds_an_env_key_provider_block():
     pid, blk = seed.explicit_spec(_args(provider="openai", model="gpt-5.6-luna"))
     assert pid == "openai"
@@ -412,8 +421,8 @@ def test_voice_can_turn_gpt_live_on_with_its_engine_and_no_key():
         "max_session_minutes": 5}
     assert "openai" not in doc["fermix_core"]["providers"]
     assert "api_key" not in cfg and "OPENAI_API_KEY" in cfg
-    # No consent of its own to grant, and none granted: the Realtime-only and
-    # phone-only settings stay at the product's defaults, computer history off.
+    # No consent of its own to grant, and none granted: the camera and screen
+    # switches stay at the product's defaults (on), computer history off.
     realtime = doc["fermix_core"]["realtime"]
     assert "screen_share" not in realtime and "camera_share" not in realtime
     assert "computer_history" not in doc["fermix_core"]
@@ -428,6 +437,9 @@ def test_an_unknown_voice_engine_is_refused():
     (["--voice"], "xai_realtime", "grok-voice-3.0"),
     (["--voice", "--voice-engine", "xai_realtime"], "xai_realtime", "grok-voice-3.0"),
     (["--voice", "--voice-engine", "openai_live"], "openai_live", "gpt-live-1"),
+    # M117 Stage 3: a home whose GPT-Live voice can see.
+    (["--voice", "--voice-engine", "openai_live", "--voice-model", "gpt-live-1.2"],
+     "openai_live", "gpt-live-1.2"),
 ])
 def test_the_voice_engine_is_chosen_at_seed_time(tmp_path, monkeypatch, capsys, flags, engine,
                                                  model):
@@ -437,6 +449,16 @@ def test_the_voice_engine_is_chosen_at_seed_time(tmp_path, monkeypatch, capsys, 
             doc["fermix_core"]["realtime"]["model"]) == (engine, model)
     key_env = seed.VOICE_ENGINES[engine][1]
     assert f"voice: {engine} ({model}) on; {key_env} must be set" in capsys.readouterr().out
+
+
+def test_a_voice_model_needs_voice_and_one_of_its_engines_models(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        _seed_main(monkeypatch, tmp_path / "x-eval", "--voice-model", "gpt-live-1.2")
+    # The default engine is Grok, whose one model this is not.
+    with pytest.raises(SystemExit):
+        _seed_main(monkeypatch, tmp_path / "x-eval", "--voice", "--voice-model", "gpt-live-1.2")
+    with pytest.raises(ValueError, match="voice model must be one of"):
+        seed.voice_lines("openai_live", "chat", "grok-voice-3.0")
 
 
 def test_a_voice_engine_needs_voice(tmp_path, monkeypatch):
@@ -558,7 +580,10 @@ def _machine(home):
 
 # The harness keys that are each computer's own (M98 D5): Fermix reads them from
 # machine.toml only and strips a copy from config.toml at boot.
-_HARNESS_MACHINE_KEYS = {"approved", "codex_home", "claude_config_dir"}
+_HARNESS_MACHINE_KEYS = {"approved", "codex_home", "claude_config_dir",
+                         "claude_terminal_requests"}
+# What every seed says of them: the approval on, a terminal's requests off.
+_HARNESS_KEYS = {"approved": True, "claude_terminal_requests": False}
 
 
 @pytest.mark.parametrize("cues", [None, _cues()])
@@ -571,6 +596,8 @@ def test_the_harness_approval_is_this_computers_own_setting(cues):
     harness = tomllib.loads(seed.render_machine("/tmp/x-eval", cues=cues))["fermix_core"]["harness"]
     assert harness["approved"] is True
     assert set(harness) <= _HARNESS_MACHINE_KEYS
+    # Absent is on in a release: no seed lets a terminal's session ask the eval daemon.
+    assert harness["claude_terminal_requests"] is False
 
 
 def test_a_default_seed_leaves_cues_off_and_no_cue_manifest(tmp_path, monkeypatch):
@@ -600,7 +627,8 @@ def test_cues_ready_codex_and_leave_claude_code_unready_for_the_follow_up_cases(
     # The approval and both sign-in folders are this computer's own (M98 D5).
     assert "harness" not in on["fermix_core"]
     assert _machine(home)["fermix_core"]["harness"] == {
-        "approved": True, "codex_home": str(home / seed.CUE_CODEX_HOME),
+        "approved": True, "claude_terminal_requests": False,
+        "codex_home": str(home / seed.CUE_CODEX_HOME),
         "claude_config_dir": str(home / seed.CUE_CLAUDE_DIR)}
     assert not (home / seed.CUE_CLAUDE_DIR).exists()
 
@@ -619,7 +647,7 @@ def test_cues_ready_codex_and_leave_claude_code_unready_for_the_follow_up_cases(
     # A seed without --cues takes the stubs away, so no other suite finds them.
     off = _seed_main(monkeypatch, home)
     assert "harness" not in off["fermix_core"]
-    assert _machine(home)["fermix_core"]["harness"] == {"approved": True}
+    assert _machine(home)["fermix_core"]["harness"] == _HARNESS_KEYS
     assert not stub.exists() and not (home / seed.CUE_CODEX_HOME / "auth.json").exists()
     assert not (home / seed.CUE_CODEX_HOME / "models_cache.json").exists()
 
@@ -842,12 +870,6 @@ def test_no_seed_writes_the_retired_always_on_switch():
 
 # --- a signed-out Claude Code (M98 D10) ------------------------------------------
 
-# Claude Code's terminal line for a run it cannot sign in for, as `Harness.Run`
-# quotes it; the lines before it are to confirm against a real signed-out CLI.
-_NOT_LOGGED_IN = ('{"type":"result","subtype":"success","is_error":true,'
-                  '"result":"Not logged in · Please run /login"}')
-
-
 def _claude_run(stub):
     """The stub run the way `Adapters.ClaudeHeadless` renders a run."""
     return subprocess.run(
@@ -869,21 +891,25 @@ def test_coding_signed_out_puts_a_claude_first_that_fails_every_run_as_signed_ou
     version = subprocess.run([str(stub), "--version"], capture_output=True, text=True)
     assert version.returncode == 0 and version.stdout.strip()
 
+    # A run prints Claude Code 2.1.353's own stream for a login it could not
+    # refresh, byte for byte: the init event with the session id the adapter
+    # records, the message tagged `authentication_failed` the engine types the
+    # run by, and the error result with Claude Code's words.
     run = _claude_run(stub)
     assert run.returncode == 1
-    lines = run.stdout.splitlines()
-    events = [json.loads(line) for line in lines]
-    # The init event carries the session id the adapter records; the terminal
-    # `result` event, with its words, is the last line.
-    assert events[0]["type"] == "system" and events[0]["subtype"] == "init"
-    assert events[0]["session_id"]
-    assert lines[-1] == _NOT_LOGGED_IN
-    assert [e["type"] for e in events].count("result") == 1
+    with open(seed.CLAUDE_EXPIRED_STREAM, encoding="utf-8") as fh:
+        assert run.stdout == fh.read()
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    assert [e["type"] for e in events] == ["system", "assistant", "result"]
+    assert events[0]["subtype"] == "init" and events[0]["session_id"]
+    assert events[1]["error"] == "authentication_failed"
+    assert events[2]["result"] == seed.CLAUDE_EXPIRED_WORDS
+    assert events[2]["is_error"] is True and events[2]["api_error_status"] is None
 
-    # Nothing else in the home changes: the approval stays the only harness key,
+    # Nothing else in the home changes: the two switches stay the only harness keys,
     # and Claude Code's sign-in folder is the host's own as in any other seed.
     assert "harness" not in on["fermix_core"]
-    assert _machine(home)["fermix_core"]["harness"] == {"approved": True}
+    assert _machine(home)["fermix_core"]["harness"] == _HARNESS_KEYS
 
 
 def test_a_seed_without_coding_signed_out_takes_the_stub_claude_away(tmp_path, monkeypatch):

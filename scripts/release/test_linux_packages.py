@@ -500,6 +500,18 @@ class BuildTest(unittest.TestCase):
         self.assertIn("postinstall: ", config)
         self.assertNotIn("{{", config)
 
+    def test_each_package_requires_the_curl_program_its_own_way(self):
+        """Fermix's plugin in Claude Code calls /usr/bin/curl: a deb names packages,
+        and an rpm the file, which more than one package can bring."""
+        self._build()
+
+        self.assertIn(
+            "\noverrides:\n"
+            "  deb:\n    depends:\n      - curl\n"
+            "  rpm:\n    depends:\n      - /usr/bin/curl\n",
+            self.configs[0],
+        )
+
     def test_the_staged_tree_carries_every_installed_file_at_its_mode(self):
         self._build()
 

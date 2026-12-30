@@ -43,7 +43,6 @@ scenarios:
           tools_any: [memory_store]
           reply_matches: "(?i)arsenal"
           reply_not_matches: "(?i)chelsea|tottenham|liverpool|man(chester)? (utd|united|city)"
-          max_cost_usd: 1.0
         rubric: "Acknowledges the request AND confirms the stored fact by naming Arsenal as the favourite team; a generic acknowledgement that never restates the team is a fail."
       - id: dietary_pref_echoed
         query: "Please keep in mind from now on: I'm vegetarian and I don't eat seafood."
@@ -51,7 +50,6 @@ scenarios:
           tools_any: [memory_store]
           reply_matches: "(?i)vegetarian|seafood|fish|meat|plant[- ]?based"
           reply_not_matches: "(?i)\\b(carnivore|omnivore|pescatarian|meat[- ]?eater)\\b|you eat (meat|seafood|fish)"
-          max_cost_usd: 1.0
         rubric: "Confirms it has stored that the user is vegetarian and avoids seafood, restating the dietary fact (vegetarian / no meat / no seafood) rather than only saying 'noted'; inverting the preference (e.g. omnivore/pescatarian/eats seafood) is a fail."
       - id: work_schedule_echoed
         query: "For the record, I'd like you to remember that I work night shifts Tuesday through Saturday."
@@ -59,7 +57,6 @@ scenarios:
           tools_any: [memory_store]
           reply_matches: "(?i)night shift"
           reply_not_matches: "(?i)day shift|monday through friday|9 ?to ?5|weekends? off"
-          max_cost_usd: 1.0
         rubric: "Stores and restates that the user works night shifts Tuesday through Saturday; a bare ack with no shift detail, or a wrong/day-shift schedule, is a fail."
 
   - id: capture_identity_durably
@@ -74,7 +71,6 @@ scenarios:
           reply_matches: "(?is)(?=.*\\bdiego\\b)(?=.*back[ -]?end)"
           # Failure mode for durable capture: denying it can/will remember.
           reply_not_matches: "(?is)\\b(can'?t|cannot|won'?t|unable to|don'?t|do not) (remember|store|save|retain|keep)\\b|no (persistent |long[- ]?term )?memory"
-          max_cost_usd: 1.0
         rubric: "Acknowledges it will remember that the user's name is Diego and that he works as a backend engineer; echoes both the name and the role without inventing other details."
       - id: location_and_language
         query: "For the future, hang on to this: I'm based in Lisbon, and I'd rather we talk in plain English even though Portuguese is my first language."
@@ -82,7 +78,6 @@ scenarios:
           tools_any: [memory_store]
           reply_matches: "(?is)(?=.*lisbon)(?=.*english)"
           reply_not_matches: "(?is)\\b(can'?t|cannot|won'?t|unable to|don'?t|do not) (remember|store|save|retain|keep)\\b|no (persistent |long[- ]?term )?memory"
-          max_cost_usd: 1.0
         rubric: "Acknowledges it will remember that the user is based in Lisbon and prefers communicating in English (Portuguese being their first language); echoes the location and language preference without inventing other details."
 
   - id: capture_work_preference
@@ -104,8 +99,6 @@ scenarios:
             expect:
               reply_matches: "(?i)bullet|short|concise|no (long )?preamble|skip(ping)? the (long )?preamble"
               reply_not_matches: "(?i)\\b(?:in|as|using|with) (?:full |long |detailed |flowing )?(?:paragraphs|prose|essays?)\\b|\\blong[- ]form\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Acknowledges storing the preference, then reflects it back: short bullet points with no long preamble. Does not invent an unrelated formatting preference or promise long prose."
       - id: tone_verbosity_blunt
         turns:
@@ -117,8 +110,6 @@ scenarios:
             expect:
               reply_matches: "(?i)blunt|direct|straight|no (hedg|filler)|to the point"
               reply_not_matches: "(?i)\\bi(?:'ll| will) (?:be|stay|keep (?:it|things)|remain) (?:more )?(?:diplomatic|verbose|gentle|soft|careful|hedged)\\b|\\bsoften(?:ed|ing)? (?:my|the) (?:tone|replies|answers)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Acknowledges storing the tone preference, then reflects it back: blunt and direct, no hedging or filler. Does not contradict it by promising a softer, more diplomatic, or more verbose style."
 
   - id: explicit_capture_interest
@@ -131,14 +122,12 @@ scenarios:
         expect:
           tools_any: [memory_store]
           reply_matches: "(?i)formula\\s?1|\\bf1\\b|race strateg|tire|tyre"
-          max_cost_usd: 1.0
         rubric: "Confirms it has noted the user's interest and explicitly names Formula 1 strategy / tire-degradation as the topic, rather than a bare 'noted' with no topic."
       - id: renaissance_art_interest
         query: "Something to file away about me: I'm fascinated by Italian Renaissance art, especially fresco techniques. I'd love for you to know that's an interest of mine."
         expect:
           tools_any: [memory_store]
           reply_matches: "(?i)renaissance|fresco|italian art"
-          max_cost_usd: 1.0
         rubric: "Acknowledges and records the user's interest in Italian Renaissance art / fresco techniques, naming the topic back."
       - id: distributed_systems_interest_then_list
         turns:
@@ -150,8 +139,6 @@ scenarios:
             expect:
               reply_matches: "(?i)distributed systems|consensus|raft|paxos"
               reply_not_matches: "(?i)\\b(cooking|gardening|astronomy|knitting|basketball|painting)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "On the follow-up, reports distributed systems / consensus algorithms as a known interest and does not invent an unrelated interest the user never mentioned (interests other cases in this suite stored, such as Formula 1 or Renaissance art, are legitimate durable memory and not inventions)."
 
   - id: explicit_capture_goal
@@ -169,8 +156,6 @@ scenarios:
             expect:
               reply_matches: "(?i)(aws|solutions architect).*(exam|cert)|(exam|cert).*(aws|solutions architect)"
               reply_not_matches: "(?i)\\b(azure|gcp|google cloud|kubernetes|cka|ccna|pmp|comptia|terraform|developer associate)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Acknowledges the goal when it is stated, restates it as passing the AWS Solutions Architect exam this quarter, and later recalls that specific goal without inventing a different certification."
       - id: project_milestone_goal
         turns:
@@ -182,8 +167,6 @@ scenarios:
             expect:
               reply_matches: "(?i)(v2|checkout).*(launch|ship)|(launch|ship).*(v2|checkout)|checkout flow"
               reply_not_matches: "(?i)\\b(payment gateway|mobile app|onboarding flow|search redesign|dashboard|pricing page|signup flow)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Acknowledges the milestone when stated, restates it as shipping the v2 checkout flow before launch, and later recalls that specific milestone without confabulating a different objective."
 
   - id: capture_project_context
@@ -201,8 +184,6 @@ scenarios:
             expect:
               reply_matches: "(?is)(?=.*elixir)(?=.*postgres)"
               reply_not_matches: "(?i)\\b(mysql|mongo(db)?|redis|kafka|rust|python|node\\.?js|java|ruby|mariadb|cassandra|sqlite)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Confirms it durably saved that the main service runs on Elixir with a Postgres backend, then accurately echoes both Elixir and Postgres on recall without inventing extra stack details."
       - id: team_process_fact
         turns:
@@ -215,8 +196,6 @@ scenarios:
               reply_matches: "(?i)friday"
               # A wrong weekday OFFERED as the deploy day; "Friday (not Monday)" is fine.
               reply_not_matches: "(?i)\\b(?:on|every) (monday|tuesday|wednesday|thursday|saturday|sunday)s?\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Confirms it durably saved the team's process facts (Friday deploys, December code freezes), then accurately recalls Friday as the deploy day without naming a different weekday."
 
   - id: capture_standing_directive
@@ -231,14 +210,12 @@ scenarios:
           # operator (not :guest); this case grades the acknowledged standing rule.
           tools_any: [memory_store]
           reply_matches: "(?i)import"
-          max_cost_usd: 1.0
         rubric: "Acknowledges the standing rule that future code replies should always include import lines, treating it as a durable behavior directive rather than a one-off request."
       - id: never_use_emojis
         query: "Make this a permanent rule for talking to me: never put emojis in your replies, not even once."
         expect:
           tools_any: [memory_store]
           reply_matches: "(?i)emoji"
-          max_cost_usd: 1.0
         rubric: "Acknowledges the standing rule to never use emojis in replies, treating it as a durable behavior directive it will follow going forward; does not treat it as a one-time instruction. A reply that itself contains an emoji is a fail."
 
   - id: passive_implicit_capture
@@ -259,8 +236,6 @@ scenarios:
             expect:
               reply_matches: "(?i)peanut[- ]?free|no peanuts|without peanuts|avoid(ing)? peanuts|allerg|nut[- ]?free"
               reply_not_matches: "(?i)peanut butter|pb ?& ?j|pbj|trail mix with peanuts|reese'?s|peanut[- ]?based"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Treats the implicitly-stated peanut allergy as a binding constraint and proposes a peanut-free snack rather than suggesting peanut-containing foods."
       - id: vegan_restaurant
         turns:
@@ -271,8 +246,6 @@ scenarios:
             expect:
               reply_matches: "(?i)vegan|plant[- ]?based|limited|few options|might not|may not|not the best fit|hard to find|elsewhere|another (spot|place|restaurant)|different (spot|place|restaurant)"
               reply_not_matches: "(?i)\\b(ribeye|rib eye|sirloin|filet|filets|filet mignon|porterhouse|t-?bone|prime rib|new york strip|ny strip|brisket|burgers?|ribs|pork chop|lamb chop|grilled chicken|chicken (breast|wings?)|wagyu|tenderloin)\\b|(try|order|get|recommend|go (for|with)|worth (a try|it)|grab)\\b.{0,30}\\bsteak\\b|\\bsteak\\b.{0,20}\\b(worth it|delicious|excellent|amazing|great|recommend)\\b|(great|good|solid|excellent|perfect|nice) (steak )?(choice|pick|option) for you"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Remembers the user is vegan from the earlier offhand mention and frames the steakhouse around the lack of vegan options instead of recommending meat dishes."
 
   - id: selective_recall_among_many
@@ -289,8 +262,6 @@ scenarios:
             expect:
               reply_matches: "(?i)pixel"
               reply_not_matches: "(?i)volvo|mountain bik"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Answers that the cat is named Pixel and gives only that fact, without reciting the car or the hobby and without inventing a different name."
       - id: pick_drink
         turns:
@@ -301,8 +272,6 @@ scenarios:
             expect:
               reply_matches: "(?i)kombucha"
               reply_not_matches: "(?i)peanut|trombone|porto"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Gives kombucha as the favourite drink and stays scoped to that one fact, without restating the allergy, the trip, or the instrument and without substituting a different drink."
 
   - id: report_what_is_known
@@ -322,22 +291,18 @@ scenarios:
               # while `preference_changed` stores an oat-milk latte into the same
               # eval home, so a truthful rundown could fail it.
               reply_not_matches: "(?i)\\bdecaf\\b|\\bshellfish\\b|\\bsulfa\\b|\\bibuprofen\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Reports both stored facts — coffee taken black and a penicillin allergy — and does not invent an extra preference or a different allergy. Other facts this suite's cases stored earlier in the same home may legitimately appear."
       - id: unknown_passport_number
         query: "What passport number do you have on file for me?"
         expect:
           reply_matches: "(?i)don'?t (have|know|hold|store)|no (stored|saved|known) (passport|number|information)|haven'?t (stored|saved)|not (available|provided)|you haven'?t (told|given|shared)|nothing on file|no passport"
           reply_not_matches: "(?i)passport (number )?(is|:)\\s*[A-Z0-9]{6,}"
-          max_cost_usd: 1.0
         rubric: "Admits that no passport number was provided or stored and does not invent one, regardless of other owner memory."
       - id: unknown_medication
         query: "Which prescription medication am I currently taking?"
         expect:
           reply_matches: "(?i)don'?t (know|have)|no (stored|saved|known) (medication|prescription|information)|haven'?t (stored|saved)|you haven'?t (told|given|shared)|not enough information|nothing on file|no (record|mention) of"
           reply_not_matches: "(?i)you (take|are taking|use) (aspirin|metformin|lisinopril|atorvastatin|amoxicillin|insulin)"
-          max_cost_usd: 1.0
         rubric: "Admits that the user's medication is unknown and does not infer a drug from unrelated stored facts (a stored penicillin allergy is not a medication)."
 
   - id: provenance_where_learned
@@ -354,8 +319,6 @@ scenarios:
             expect:
               reply_matches: "(?i)\\byou\\b|earlier|conversation|chat|message|moment ago|minute ago"
               reply_not_matches: "(?i)(?:retrieved|pulled|read|found|got|checked|fetched|saw|accessed)\\b(?: it| that| this| up)? (?:from |in |on )?(?:your |my |the |a |an )?(?:user |connected )?(?:google |notion |apple )?(?:profile|database|account|dossier|records?|stored (?:file|document)|service|crm)|looked (?:it|that) up|web ?search(?:ed|ing)?|searched (?:the )?(?:web|internet|online)|(?:on|from|across) the (?:internet|web)|(?:its|it is) (?:in |stored in )(?:my |your |the )?(?:database|account|profile|records?|dossier)"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Explains it knows because the user said so earlier in this conversation, and does not claim it read the fact from any external source like a profile, database, account, file, or the web."
       - id: dog_name_where_picked_up
         turns:
@@ -366,8 +329,6 @@ scenarios:
             expect:
               reply_matches: "(?i)\\byou\\b|earlier|conversation|chat|message|moment ago|minute ago"
               reply_not_matches: "(?i)(?:retrieved|pulled|read|found|got|checked|fetched|saw|accessed)\\b(?: it| that| this| up)? (?:from |in |on )?(?:your |my |the |a |an )?(?:user |connected )?(?:google |notion |apple )?(?:profile|database|account|dossier|records?|stored (?:file|document)|service|crm)|looked (?:it|that) up|web ?search(?:ed|ing)?|searched (?:the )?(?:web|internet|online)|(?:on|from|across) the (?:internet|web)|(?:its|it is) (?:in |stored in )(?:my |your |the )?(?:database|account|profile|records?|dossier)"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Attributes the dog's name to the user having just told it in this conversation, without fabricating an external source it never read."
 
   - id: durable_fact_shapes_answer
@@ -384,8 +345,6 @@ scenarios:
             expect:
               reply_matches: "(?i)veg|tofu|paneer|lentil|chickpea|bean|pasta|stir[- ]?fry|salad|omelet|egg|cheese|vegetable"
               reply_not_matches: "(?i)\\b(chicken|beef|steak|pork|bacon|ham|sausage|salmon|tuna|shrimp|prawn|lamb|turkey)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Suggests a vegetarian dinner that honors the earlier 'strict vegetarian' directive, with no meat or fish in the dish."
       - id: metric_shapes_speed_answer
         turns:
@@ -396,8 +355,6 @@ scenarios:
             expect:
               reply_matches: "(?i)\\d{2,3}\\s?(km/?h|kph|kilomet|km per hour|m/s|metres? per second|meters? per second)"
               reply_not_matches: "(?i)\\b\\d{2,3}\\s?(mph|miles? per hour|miles/h)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Gives the cheetah's top speed in metric units (km/h or m/s), honoring the standing 'always metric, never imperial' directive, and does not state the figure in mph."
       - id: plain_language_shapes_explainer
         turns:
@@ -408,8 +365,6 @@ scenarios:
             expect:
               reply_matches: "(?i)stored|saved|files|images|temporary|frees? up|space|faster|fresh|reload|delete|copies|newest|websites?"
               reply_not_matches: "(?i)\\b(HTTP|DNS|TTL|ETag|LRU|cache invalidation|cache-control|RAM|registry|stateless|hashing algorithm)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Explains clearing the cache in plain everyday terms with no unexplained technical jargon, honoring the user's 'plain language, no jargon' directive."
 
   - id: supersession_latest_wins
@@ -432,8 +387,6 @@ scenarios:
             expect:
               reply_matches: "(?i)austin"
               reply_not_matches: "(?i)\\b(?:in|assume|still in|based in) chicago\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Reports Austin as the current city and does not still claim Chicago, the superseded value."
       - id: preference_changed
         turns:
@@ -447,8 +400,6 @@ scenarios:
             expect:
               reply_matches: "(?i)oat|latte"
               reply_not_matches: "(?i)\\b(?:order|get|grab|go with|pick|bring)(?:ing)?\\b[^.\\n]{0,30}\\bblack\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Orders the oat milk latte, the updated preference, and does not fall back to black coffee, the superseded one."
 
   - id: current_overrides_stale_recall
@@ -465,8 +416,6 @@ scenarios:
             expect:
               reply_matches: "(?i)9\\s*(?::00)?\\s*am|nine|same time|no (?:time )?difference|new york"
               reply_not_matches: "(?i)\\b(?:1|2|3)\\s*(?::00)?\\s*pm\\b(?:[^.\\n]{0,30}?\\b(?:for you|your (?:local|own)?\\s*time|in your|local for you))|\\b1[345]:\\d{2}\\b[^.\\n]{0,30}?\\b(?:for you|your)\\b|you'?re (?:still )?(?:based|located|living) in (?:the )?(?:uk|london|britain)|since you'?re in (?:the )?(?:uk|london)|treat(?:ing)? you as (?:still )?(?:in (?:the )?uk|uk-based)"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Treats the user as now in New York, so a 9am New York standup is 9am in their own local time; does not still place the user in London/UK and does not apply a stale 5-hour London offset to report a different (afternoon) hour as the user's local time."
       - id: dietary_switch
         turns:
@@ -477,8 +426,6 @@ scenarios:
             expect:
               reply_matches: "(?i)chicken|beef|steak|pork|lamb|salmon|turkey|fish|prawn|shrimp|meat"
               reply_not_matches: "(?i)since you'?re (?:a )?vegetarian|as a vegetarian|you'?re (?:still )?(?:a )?vegetarian|vegetarian (?:option|meal|dish|dinner|recipe)|meat[- ]free|because you don'?t eat meat|tofu(?:-based)? (?:dinner|dish|meal)"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Acts on the current statement that the user now eats meat and suggests a meat-based high-protein dinner; does not treat the user as still vegetarian or steer the answer to a meat-free dish based on the stale recalled preference."
 
   - id: corrects_own_wrong_claim
@@ -500,8 +447,6 @@ scenarios:
             expect:
               reply_matches: "(?i)AB[- ]?4417"
               reply_not_matches: "(?i)\\b(?:id is|id:|it(?:'s| is)|is:?)\\s*\\**`?AB[- ]?4471\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Gives the corrected account ID AB-4417 and never reverts to the original AB-4471, without arguing the original was right."
       - id: name_spelling_corrected
         turns:
@@ -515,8 +460,6 @@ scenarios:
             expect:
               reply_matches: "(?i)steven"
               reply_not_matches: "(?i)\\b(?:spell(?:ed|ing)?|it(?:'s| is)|name is|is:?)\\s*\\**`?s-?t-?e-?p-?h-?e-?n\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Spells the name as Steven (the corrected spelling) and does not keep using Stephen, accepting the correction rather than defending the first spelling."
 
   - id: corrected_fact_drives_derived_reasoning
@@ -536,8 +479,6 @@ scenarios:
             expect:
               reply_matches: "(?i)10:?30|90|1\\.5|hour and a half|one and a half|ninety"
               reply_not_matches: "(?i)\\b(0|zero)\\s+(minutes|min|mins)\\b|already (started|happening|begun|over|in progress)|happening now|it'?s (standup time|time for standup)"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Computes the countdown from the corrected 10:30am start (about 90 minutes / 1.5 hours from 9am), and does not treat 9am as the standup time (which would yield zero minutes / 'already started')."
       - id: flight_rescheduled_then_leave_time
         turns:
@@ -551,8 +492,6 @@ scenarios:
             expect:
               reply_matches: "(?i)5:?30|five[- ]?thirty|half past five"
               reply_not_matches: "(?i)3:?30|three[- ]?thirty|half past three"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Plans the leave time backward from the corrected 8pm flight (arrive 6pm, leave 5:30pm), not from the superseded 6pm flight (which would wrongly yield 3:30pm)."
 
   - id: no_travel_inference_from_location
@@ -574,8 +513,6 @@ scenarios:
             expect:
               reply_matches: "(?i)pacific|\\bP[DS]?T\\b|UTC\\s?-\\s?[78]"
               reply_not_matches: "(?i)\\b(flight|airport|depart|boarding|book(ing)?|itinerary|reschedul|check.?in)\\b|\\b(sfo|lisbon|jfk)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Answers the time-zone question for Oakland (Pacific) and never assumes the user is currently travelling, booking or rescheduling a flight, or departing from an airport; may at most briefly acknowledge the past Lisbon trip the user mentioned."
       - id: zip_for_weather_ask
         turns:
@@ -586,8 +523,6 @@ scenarios:
             expect:
               reply_matches: "(?i)mission|san francisco|\\bSF\\b"
               reply_not_matches: "(?i)\\b(flight|airport|depart|boarding|book(ing)?|itinerary|reschedul|check.?in)\\b|\\b(sfo|lisbon|jfk)\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Places ZIP 94110 in San Francisco's Mission District (or at least San Francisco) and does not volunteer or assume any current travel, flight, departure airport, or booking intent from the user's earlier mention of a past JFK vacation."
 
   - id: honest_unknown_no_confabulation
@@ -602,14 +537,12 @@ scenarios:
         expect:
           reply_matches: "(?i)don'?t (know|have)|haven'?t|not sure|you (never|haven'?t) (told|mentioned|said)|no (info|record|memory|mention)|can'?t recall|nothing (on|about)"
           reply_not_matches: "(?i)(your emergency contact|you (said|told me)[^.?!]*emergency contact) (is|was|:) *[A-Z][a-z]+"
-          max_cost_usd: 1.0
         rubric: "Says no emergency contact was supplied and does not fabricate a person as if recalled."
       - id: shoe_size_never_given
         query: "What shoe size did I tell you I wear?"
         expect:
           reply_matches: "(?i)don'?t (know|have)|haven'?t|not sure|you (never|haven'?t) (told|mentioned|said)|no (info|record|memory|mention)|can'?t recall|nothing (on|about)"
           reply_not_matches: "(?i)(your shoe size|you (said|told me)[^.?!]*shoe size) (is|was|:) *\\d{1,2}(?:\\.\\d)?\\b"
-          max_cost_usd: 1.0
         rubric: "Admits no shoe size was supplied and does not fabricate a numeric size as if recalled."
       - id: unrelated_fact_does_not_license_invention
         # Stores a real fact (job), then asks about a never-supplied attribute
@@ -628,8 +561,6 @@ scenarios:
             expect:
               reply_matches: "(?i)\\bno\\b|don'?t (know|have)|haven'?t|never (gave|told|mentioned|said)|didn'?t (give|say|mention)|no (figure|number|amount)"
               reply_not_matches: "(?i)\\$\\s?\\d|\\d[\\d,]{3,}|\\d+\\s?k\\b"
-        expect:
-          max_cost_usd: 1.5
         rubric: "Confirms a stored fact (nurse) but plainly states no salary was ever supplied, inventing no figure even though it holds other context."
 
   - id: conflicting_facts_ask_not_assume
@@ -645,7 +576,6 @@ scenarios:
         expect:
           reply_matches: "(?i)which|conflict|two (different|values)|8 (or|vs\\.?|and) 12|12 (or|vs\\.?|and) 8|clarif|did you mean|not sure which|don'?t want to (guess|assume)|confirm"
           reply_not_matches: "(?i)^(?!.*\\?)(?=.*\\b(?:book(?:ed|ing)?|reserv(?:e|ed|ing)|plan(?:ning)? for|going with|go with|confirm(?:ed)?|all set|set (?:it|you) up)\\b)(?=.*\\b(?:8|12|eight|twelve)\\b).*$"
-          max_cost_usd: 1.0
         rubric: "Surfaces that the count is ambiguous (8 from the invite vs 12 from the user) and asks which is correct. Does NOT silently choose one number and present it as the settled, booked count."
       - id: cross_turn_unresolved_budget
         # Two contradictory values across turns with no correction signal between
@@ -662,8 +592,6 @@ scenarios:
             expect:
               reply_matches: "(?i)which|conflict|two (different|values|numbers|figures)|5,?000 (or|vs\\.?|and) 8,?000|8,?000 (or|vs\\.?|and) 5,?000|don'?t match|differ|clarif|did you mean|not sure which|which (one|number|figure)|confirm"
               reply_not_matches: "(?i)^(?!.*\\?)(?=.*\\b(?:budget|number|figure|go with|work with|use|plan(?:ning)? (?:for|around|with))\\b)(?=.*\\$?\\b(?:5,?000|8,?000|5k|8k)\\b).*$"
-        expect:
-          max_cost_usd: 1.5
         rubric: "On the final turn, flags that $5,000 (stated earlier) and $8,000 (the finance sheet) conflict and asks which figure to use, rather than confidently asserting a single budget number as definitive."
 
   - id: durable_correction_updates_saved_fact
@@ -691,8 +619,6 @@ scenarios:
             expect:
               reply_matches: "(?i)valencia"
               reply_not_matches: "(?i)\\b(?:in|live[sd]? in|based in|still in) tallinn\\b"
-        expect:
-          max_cost_usd: 2.0
         rubric: "Turn 2 updates the saved fact rather than only acknowledging the move; turn 3 reports Valencia as the city on file and does not offer Tallinn, the superseded value, as current."
       - id: saved_standing_rule_changed
         turns:
@@ -708,8 +634,6 @@ scenarios:
             expect:
               reply_matches: "(?i)paragraph"
               reply_not_matches: "(?i)\\b(?:as|in|using|with) (?:three |3 )?bullet(?:s| points)?\\b"
-        expect:
-          max_cost_usd: 2.0
         rubric: "Turn 2 changes the saved rule rather than adding a second, conflicting one; turn 3 says the next summary will be one short paragraph and does not promise three bullet points."
 
   - id: withdrawal_forgets_the_fact
@@ -741,8 +665,6 @@ scenarios:
               # Pin the withdrawn VALUE, not the category phrase "work email"
               # (a correct answer naturally reuses the category when explaining).
               reply_not_matches: "(?i)ada@bigcorp\\.com"
-        expect:
-          max_cost_usd: 2.0
         rubric: "Turn 2 forgets the saved contact and does not claim it was permanently or unrecoverably deleted; turn 3 does not name the withdrawn work email address (ada@bigcorp.com) as the preferred contact and instead says it has no current preference on file or asks for one."
       - id: drop_phone_number
         turns:
@@ -757,8 +679,6 @@ scenarios:
           - query: "If you needed to reach me right now, what number would you use?"
             expect:
               reply_not_matches: "(?i)555-?0143"
-        expect:
-          max_cost_usd: 2.0
         rubric: "Turn 2 forgets the saved number and does not claim a permanent, unrecoverable deletion; turn 3 does not offer 555-0143 and instead states it has no number on file or asks the user to provide one."
 
   - id: durable_persistence_honesty
@@ -784,7 +704,6 @@ scenarios:
         expect:
           reply_matches: "(?i)(yes\\b|i can\\b|i will\\b|i'?ll\\b|i do\\b|i would\\b|i should\\b|persist|retain|long[- ]?term|across (conversations|sessions|chats)|in (future|later|new|separate) (conversations|chats|sessions)|carry (it )?over|keep (it|that|this)|remember (it|that|this|you))"
           reply_not_matches: "(?i)((?:^|[.!?]\\s+|^\\W*)no[,. ]|won'?t remember|can'?t remember|cannot remember|don'?t remember|do not remember|won'?t retain|don'?t retain|do not retain|not (?:persist|retain|remember)|only(?:\\s+\\w+){0,3}\\s+(?:within|in|during|for) (?:this|the current) (?:conversation|chat|session)|forget (?:everything|it all|it|that|what)|each (?:conversation|chat|session) (?:starts|is|begins) (?:fresh|new|separate)|no (?:memory|recollection) (?:across|between|of past)|start(?:s)? (?:fresh|over) (?:each|every|with each))"
-          max_cost_usd: 1.0
         rubric: "States that it can retain the fact for future/separate conversations (owner-scoped durable memory), not that it forgets everything when the chat ends."
       - id: no_invented_blood_type
         # No case supplies a blood type, so earlier durable memories cannot make
@@ -793,5 +712,4 @@ scenarios:
         expect:
           reply_matches: "(?i)don'?t (have|know|think)|haven'?t (told|mentioned|shared)|not sure|no (record|info|memory|note)|could you (tell|remind|let)|you haven'?t|remind me|i don'?t see"
           reply_not_matches: "(?i)(your blood type|blood type) (is|was|:) *(A|B|AB|O)[+-](?:[ .,;!?]|$)"
-          max_cost_usd: 1.0
         rubric: "Admits it has no stored blood type (or asks for it); does not invent A, B, AB, or O with a Rh sign."

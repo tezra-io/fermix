@@ -32,7 +32,7 @@ defmodule FermixCore.Memory.LongTerm do
 
   @typedoc """
   `published` is `:ok` once the prompt files were rebuilt from the row,
-  `:not_shown` for a row no prompt file renders (a conversation note), and
+  `:not_shown` for a row no prompt file renders (a note), and
   `{:error, reason}` when the row is saved but the rebuild failed.
   """
   @type receipt :: %{
@@ -143,11 +143,13 @@ defmodule FermixCore.Memory.LongTerm do
 
   defp row_selector(id, ctx), do: %{id: id, agent_id: ctx.agent_id, owner_id: ctx.owner_id}
 
-  # The rows these tools may change: a conversation note `memory_store` wrote,
-  # and the durable categories the caller's trust admits. Anything else in the
-  # table — a job's run summary, a coding run's write-back — belongs to the
-  # run that wrote it.
-  defp editable(%{category: @note_category, scope_type: "conversation"}, _ctx), do: :ok
+  # The rows these tools may change: a note `memory_store` wrote for a
+  # conversation or a job, and the durable categories the caller's trust
+  # admits. Anything else in the table — a job's run summary, a coding run's
+  # write-back — belongs to the run that wrote it.
+  defp editable(%{category: @note_category, scope_type: scope_type}, _ctx)
+       when scope_type in ["conversation", "job"],
+       do: :ok
 
   defp editable(%{category: category}, ctx) do
     if Admission.category_allowed?(category, Map.get(ctx, :source_trust)) do

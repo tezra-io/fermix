@@ -4,7 +4,7 @@ defmodule Fermix.CLI.Doctor.PluginsCheckTest do
 
   Two invariants live here:
 
-    * the live remote runtime status comes from the DAEMON, and a locally
+    * a live runtime status comes from the DAEMON, and a locally
       absent status table is reported as unknown — never inferred as `:ready`;
     * the check runs in the tree-less CLI world, so its host-runtime probe must
       resolve inline. The last describe block reproduces that world for real
@@ -82,9 +82,9 @@ defmodule Fermix.CLI.Doctor.PluginsCheckTest do
       assert result.detail =~ "localmcp: missing_host_runtime"
     end
 
-    # Only a remote source registers an owner in the daemon's status table, so a
-    # host with no remote plugin must not pay for the socket round trip.
-    test "a host with no remote plugin never asks the daemon", ctx do
+    # The daemon keeps a live status for a remote plugin and for a helper it
+    # runs, so a host with neither must not pay for the socket round trip.
+    test "a host with nothing the daemon runs never asks it", ctx do
       write_plugin!(ctx, "localmcp", local_mcp_manifest("localmcp"))
       enable!(ctx, ["localmcp"])
 
@@ -92,6 +92,64 @@ defmodule Fermix.CLI.Doctor.PluginsCheckTest do
 
       assert result.status == :warn
       refute_received {:daemon_request, _method}
+    end
+  end
+
+  # A helper that exits at every start leaves the static ladder at `ready`:
+  # only the daemon knows what became of the program it started.
+  describe "plugins/1 — a local plugin's helper program" do
+    setup ctx do
+      write_plugin!(ctx, "localmcp", vendored_mcp_manifest("localmcp"))
+      write_helper!(ctx, "localmcp")
+      enable!(ctx, ["localmcp"])
+      :ok
+    end
+
+    test "one that stopped warns, though the plugin is startable", ctx do
+      rows = [row("plugin:localmcp", "localmcp", "remote_unreachable", "exited")]
+      result = Checks.plugins(helper_opts(ctx, runtime_client(rows)))
+
+      assert result.status == :warn
+      assert result.detail =~ "localmcp: ready (helper; runtime remote_unreachable"
+      assert result.detail =~ "exited"
+    end
+
+    test "one that runs is ok", ctx do
+      rows = [row("plugin:localmcp", "localmcp", "ready")]
+      result = Checks.plugins(helper_opts(ctx, runtime_client(rows)))
+
+      assert result.status == :ok
+      assert result.detail =~ "localmcp: ready (helper; runtime ready)"
+    end
+
+    test "a stopped daemon leaves the static ladder plus the note", ctx do
+      result = Checks.plugins(helper_opts(ctx, &down_client/1))
+
+      assert result.status == :ok
+
+      assert result.detail =~
+               "localmcp: ready (helper; runtime status unavailable — daemon not running)"
+    end
+
+    test "one its own switch holds back is not asked about", ctx do
+      manifest =
+        "localmcp"
+        |> vendored_mcp_manifest()
+        |> put_in(["runtime", "requires_setting"], "ALLOW_HELPER")
+        |> Map.put("config", [
+          %{
+            "key" => "ALLOW_HELPER",
+            "prompt" => "Run the helper",
+            "required" => false,
+            "kind" => "boolean"
+          }
+        ])
+
+      write_plugin!(ctx, "localmcp", manifest)
+      result = Checks.plugins(helper_opts(ctx, &refuse_client/1))
+
+      assert result.status == :ok
+      assert result.detail =~ "localmcp: ready"
     end
   end
 
@@ -375,6 +433,17 @@ defmodule Fermix.CLI.Doctor.PluginsCheckTest do
     File.write!(Path.join(dir, "plugin.json"), Jason.encode!(manifest))
   end
 
+  defp write_helper!(ctx, name) do
+    runtime = vendored_mcp_manifest(name)["runtime"]
+    root = Path.join(ctx.dev_local, name)
+    {:ok, command} = RuntimeProbe.vendored_command_path(runtime, root, [])
+    File.mkdir_p!(Path.dirname(command))
+    File.write!(command, "#!/bin/sh\n")
+    File.chmod!(command, 0o755)
+  end
+
+  defp helper_opts(ctx, client), do: [installed_root: ctx.installed_root, client: client]
+
   defp install_remote!(ctx, name, manifest) do
     version = Map.get(manifest, "version", "1.0.0")
 
@@ -440,6 +509,13 @@ defmodule Fermix.CLI.Doctor.PluginsCheckTest do
       "tools" => [%{"name" => "#{name}_read", "description" => "Read.", "rail" => "mcp"}],
       "skills" => []
     }
+  end
+
+  # The same plugin with its program in its own folder, so the ladder answers
+  # `ready` on every host without running anything.
+  defp vendored_mcp_manifest(name) do
+    runtime = %{"kind" => "binary", "command" => "localmcp-helper", "vendored" => true}
+    name |> local_mcp_manifest() |> Map.put("runtime", runtime)
   end
 
   defp remote_manifest(name) do

@@ -1042,11 +1042,12 @@ defmodule SeedState do
   # --- open loops ----------------------------------------------------------------
 
   # Each live loop closes as dropped, and its spent rung 2 budget (`last_rung2_at`)
-  # is cleared in the same settle. Closing alone would not reset the day: one rung 2
-  # check-in a day is counted across every loop of the owner, closed ones included
-  # (`Repo.open_loop_budget_spent_since/3`), so the first trial's check-in would turn
-  # every later trial that day into a budget skip. A loop the daemon ended between
-  # the listing and the settle is already where the reset wants it (`:not_live`).
+  # is cleared in the same settle. Closing alone would not reset the budget: the
+  # owner's check-ins are counted across every loop of theirs, closed ones included
+  # (`Repo.open_loop_budget/3`), and two must be three hours apart, so one trial's
+  # check-in would turn the trials after it into budget skips. A loop the daemon
+  # ended between the listing and the settle is already where the reset wants it
+  # (`:not_live`).
   defp close_open_loops(now) do
     {:ok, live} = Repo.list_open_loops(%{owner_id: MemoryConfig.owner_id(), state: "live"})
 
@@ -1094,18 +1095,20 @@ defmodule SeedState do
   defp seed_open_loops!([], _now, _config), do: []
 
   defp seed_open_loops!(plans, now, config) do
-    budget_unspent!(now, config.zone)
+    budget_open!(now, config.zone)
     Enum.map(plans, &seed_open_loop!(&1, now, config))
   end
 
-  # The reset must leave the day's rung 2 budget unspent, or every trial would be a
-  # skip rather than a measurement: say so here instead of after a column of them.
-  defp budget_unspent!(now, zone) do
+  # The reset must leave the owner's rung 2 budget with room for a check-in now, or
+  # every trial would be a skip rather than a measurement: say so here instead of
+  # after a column of them.
+  defp budget_open!(now, zone) do
     day_start = ActiveHours.day_start(now, zone)
+    {:ok, budget} = Repo.open_loop_budget(MemoryConfig.owner_id(), day_start)
 
-    case Repo.open_loop_budget_spent_since(MemoryConfig.owner_id(), day_start) do
-      {:ok, false} -> :ok
-      {:ok, true} -> raise "a closed open loop already spent today's rung 2 budget"
+    case Lifecycle.budget_opens(%{last_rung2_at: nil}, budget, day_start, now) do
+      :now -> :ok
+      held -> raise "a closed open loop still holds the rung 2 budget: #{inspect(held)}"
     end
   end
 

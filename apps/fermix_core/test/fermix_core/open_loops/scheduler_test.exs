@@ -266,7 +266,7 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
     row
   end
 
-  # A due loop whose check-in claimed it and spent the owner's day at `at`.
+  # A due loop whose check-in claimed it and spent the owner's budget at `at`.
   defp spent!(ctx, %DateTime{} = at) do
     row = due!(ctx)
     {:ok, claimed} = Repo.claim_open_loop_checkin(row.id, at, server: ctx.repo)
@@ -276,6 +276,31 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
       Repo.spend_open_loop_budget(row.id, claimed.claimed_at, since, at, server: ctx.repo)
 
     spent
+  end
+
+  # A loop whose check-in spent the owner's budget at `at` and was sent.
+  defp spoken!(ctx, %DateTime{} = at) do
+    spent = spent!(ctx, at)
+
+    {:ok, row} =
+      Repo.finalize_open_loop_checkin(
+        spent.id,
+        spent.claimed_at,
+        %{
+          state: "asked",
+          touches: 1,
+          next_touch_at: ~U[2031-06-09 13:00:00Z],
+          last_touch_at: at,
+          last_touch_rung: 2,
+          last_outcome: "spoke",
+          last_outcome_at: at,
+          last_message: "An invented check-in.",
+          last_message_after_outside_content: false
+        },
+        server: ctx.repo
+      )
+
+    row
   end
 
   defp stored(ctx, id) do
@@ -378,9 +403,10 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
       assert %{state: "due", claimed_at: nil} = stored(ctx, row.id)
     end
 
-    test "a spent day's budget is a traced budget skip, once", ctx do
-      # Another loop's check-in spent the day at 10:00 EDT, then its send failed:
-      # no touch is recorded, and the budget is still spent.
+    test "a second loop has its check-in three hours after the day's first", ctx do
+      # Another loop's check-in spent the budget at 10:00 EDT, then its send
+      # failed: no touch is recorded, and the spend still counts as the day's
+      # first.
       failed = spent!(ctx, ~U[2031-06-07 14:00:00Z])
 
       {:ok, _row} =
@@ -400,22 +426,105 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
       capture(row)
       scheduler = start_scheduler(ctx)
 
+      # 13:00 EDT, three hours on.
+      :ok = Scheduler.tick(scheduler, now: @now)
+
+      id = row.id
+      assert_receive {:checkin_started, ^id, _pid, args}
+      assert args.rung == 2
+      refute_received {:telemetry, @skipped, _measurements, _metadata}
+      assert %{state: "due", claimed_at: %DateTime{}} = stored(ctx, row.id)
+    end
+
+    test "inside three hours of the last check-in a loop is a traced budget skip, once, " <>
+           "and is weighed again when they end",
+         ctx do
+      # 11:00 EDT: another loop's check-in is sent.
+      spoken!(ctx, ~U[2031-06-07 15:00:00Z])
+      row = due!(ctx)
+      capture(row)
+      scheduler = start_scheduler(ctx, timer_enabled: true)
+
       :ok = Scheduler.tick(scheduler, now: @now)
       :ok = Scheduler.reconcile(scheduler, now: @now)
 
       id = row.id
       assert_receive {:telemetry, @skipped, _measurements, %{reason: "budget", open_loop_id: ^id}}
-      sync(scheduler)
+      # 14:00 EDT, an hour on, is when the three hours end.
+      assert sync(scheduler).due_delay_ms == 3_600_000
       refute_received {:telemetry, @skipped, _measurements, _metadata}
       refute_received {:checkin_started, _id, _pid, _args}
       assert %{state: "due", claimed_at: nil} = stored(ctx, row.id)
+
+      opened = ~U[2031-06-07 18:00:00Z]
+      set_now(ctx, opened)
+      :ok = Scheduler.tick(scheduler, now: opened)
+
+      assert_receive {:checkin_started, ^id, _pid, args}
+      assert args.rung == 2
     end
 
-    test "a rung 1 raise after the day's rung 2 still blocks a second rung 2", ctx do
-      # 10:00 EDT: one loop's check-in spends the day and is sent; 12:30 EDT:
+    test "two check-ins are the day's most: a third loop is a traced budget skip until " <>
+           "the next day",
+         ctx do
+      # 09:30 and 12:30 EDT: two loops' check-ins are sent.
+      spoken!(ctx, ~U[2031-06-07 13:30:00Z])
+      spoken!(ctx, ~U[2031-06-07 16:30:00Z])
+      row = due!(ctx)
+      capture(row)
+      # 16:00 EDT: hours after both, inside active hours.
+      afternoon = ~U[2031-06-07 20:00:00Z]
+      set_now(ctx, afternoon)
+      scheduler = start_scheduler(ctx, timer_enabled: true)
+
+      :ok = Scheduler.tick(scheduler, now: afternoon)
+
+      id = row.id
+      assert_receive {:telemetry, @skipped, _measurements, %{reason: "budget", open_loop_id: ^id}}
+      refute_received {:checkin_started, _id, _pid, _args}
+      assert %{state: "due", claimed_at: nil} = stored(ctx, row.id)
+      # 09:00 EDT on the 8th, seventeen hours on.
+      assert sync(scheduler).due_delay_ms == 17 * 3_600_000
+    end
+
+    test "a loop that had its check-in today has no second one that day", ctx do
+      # 10:00 EDT: the loop's check-in is sent, and the owner answers with a
+      # time later the same day, so it is due again at 10:30 EDT and its rung 1
+      # window closes at 13:30 EDT.
+      spoken = spoken!(ctx, ~U[2031-06-07 14:00:00Z])
+      again = ~U[2031-06-07 14:30:00Z]
+
+      {:ok, _row} =
+        Repo.settle_open_loop(
+          spoken.id,
+          %{state: "open", last_answer: "plan", plan_at: again, next_touch_at: again},
+          server: ctx.repo
+        )
+
+      {:ok, %{due: [_due]}} = Repo.scan_due_open_loops(again, 50, server: ctx.repo)
+      capture(spoken)
+      # 14:00 EDT: its window has closed, the day has room for one more
+      # check-in and the last was four hours ago.
+      later = ~U[2031-06-07 18:00:00Z]
+      set_now(ctx, later)
+      scheduler = start_scheduler(ctx, timer_enabled: true)
+
+      :ok = Scheduler.tick(scheduler, now: later)
+
+      id = spoken.id
+      assert_receive {:telemetry, @skipped, _measurements, %{reason: "budget", open_loop_id: ^id}}
+      refute_received {:checkin_started, _id, _pid, _args}
+      assert %{state: "due", claimed_at: nil} = stored(ctx, id)
+      # 09:00 EDT on the 8th, nineteen hours on.
+      assert sync(scheduler).due_delay_ms == 19 * 3_600_000
+    end
+
+    test "a rung 1 raise after a check-in does not hide it from the budget", ctx do
+      # 11:00 EDT: one loop's check-in spends the budget and is sent; 12:30 EDT:
       # the owner chats inside that loop's rung 1 window and the main agent
-      # raises it, which rewrites its touch columns.
-      spoken = spent!(ctx, ~U[2031-06-07 14:00:00Z])
+      # raises it, which rewrites its touch columns. At 13:00 EDT the check-in
+      # is two hours old.
+      spoken = spent!(ctx, ~U[2031-06-07 15:00:00Z])
 
       {:ok, _row} =
         Repo.finalize_open_loop_checkin(
@@ -425,10 +534,10 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
             state: "asked",
             touches: 1,
             next_touch_at: ~U[2031-06-07 16:00:00Z],
-            last_touch_at: ~U[2031-06-07 14:00:00Z],
+            last_touch_at: ~U[2031-06-07 15:00:00Z],
             last_touch_rung: 2,
             last_outcome: "spoke",
-            last_outcome_at: ~U[2031-06-07 14:00:00Z],
+            last_outcome_at: ~U[2031-06-07 15:00:00Z],
             last_message: "An invented check-in.",
             last_message_after_outside_content: false
           },
@@ -462,30 +571,14 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
 
     test "the day is counted in the loop's own zone, so a loop made in another zone has its own",
          ctx do
-      # 10:00 EDT on the 7th: a New York loop's check-in spends the day and is
-      # sent. In Tokyo that instant is 23:00 on the 7th.
-      spoken = spent!(ctx, ~U[2031-06-07 14:00:00Z])
-
-      {:ok, _row} =
-        Repo.finalize_open_loop_checkin(
-          spoken.id,
-          spoken.claimed_at,
-          %{
-            state: "asked",
-            touches: 1,
-            next_touch_at: ~U[2031-06-09 13:00:00Z],
-            last_touch_at: ~U[2031-06-07 14:00:00Z],
-            last_touch_rung: 2,
-            last_outcome: "spoke",
-            last_outcome_at: ~U[2031-06-07 14:00:00Z],
-            last_message: "An invented check-in.",
-            last_message_after_outside_content: false
-          },
-          server: ctx.repo
-        )
+      # 10:00 and 14:00 EDT on the 7th: two New York loops' check-ins are sent,
+      # the day's two. In Tokyo those instants are 23:00 on the 7th and 03:00
+      # on the 8th.
+      spoken!(ctx, ~U[2031-06-07 14:00:00Z])
+      spoken!(ctx, ~U[2031-06-07 18:00:00Z])
 
       # 20:30 EDT, still the 7th in New York and inside its active hours: a
-      # second New York loop is held by the day already spent.
+      # third New York loop is held, the day's two being used.
       evening = ~U[2031-06-08 00:30:00Z]
       home = due!(ctx)
       capture(home)
@@ -502,10 +595,11 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
       refute_received {:checkin_started, _id, _pid, _args}
 
       # The same instant is 09:30 on the 8th in Tokyo. A loop whose dates were
-      # resolved there counts from its own midnight (15:00Z on the 7th), after
-      # the spend, so its check-in starts: one owner can be sent two check-ins
-      # inside one New York day, each about a different loop. That is the rule
-      # as chosen, not an accident of where the day's start is read.
+      # resolved there counts from its own midnight (15:00Z on the 7th), which
+      # only the second check-in follows, so its check-in starts: one owner can
+      # be sent a third check-in inside one New York day, each about a different
+      # loop. That is the rule as chosen, not an accident of where the day's
+      # start is read.
       away = due!(ctx, %{timezone: "Asia/Tokyo"})
 
       :ok = Scheduler.tick(scheduler, now: evening)
@@ -875,7 +969,7 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
 
     test "a failed rung 2 read is a traced scan fault naming its loop and the read", ctx do
       row = due!(ctx)
-      {repo, _class} = selective_faults(ctx, [:open_loop_budget_spent_since])
+      {repo, _class} = selective_faults(ctx, [:open_loop_budget])
       TelemetryCapture.attach([@fault], open_loop_id: row.id)
       scheduler = start_scheduler(ctx, repo: repo, timer_enabled: true)
 

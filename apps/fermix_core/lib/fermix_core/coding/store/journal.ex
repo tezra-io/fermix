@@ -1,0 +1,198 @@
+defmodule FermixCore.Coding.Store.Journal do
+  @moduledoc """
+  Transactional change log for the execution computer. The primary commits
+  each contiguous change before acknowledging it. Only the receipt, the
+  outcome and a session's recap cross this path. A dropped acknowledgement cannot relaunch a CLI.
+  The home drains it through `Coding.Home.Sync`.
+  """
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.StoreSql, as: DB
+
+  # The most changes of one page, and the most bytes of their recaps but for a
+  # single longer one: as JSON within JSON, twice as long, a page stays within
+  # what a linked computer may answer (`Protocol.line_bytes/0`).
+  @page 100
+  @page_bytes 262_144
+  @account Protocol.account_failures()
+  @keys ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at recap)a
+  @columns Enum.join(@keys, ",")
+
+  @doc """
+  Record `change` as the next one its home is told. `agent` and `at` are the
+  session's agent and when its turn ended, its question was asked or its
+  sign-in was found missing, and nil for a change that only withdraws.
+  `recap` is JSON a `recap` change carries (`Store.Recaps`), and no other.
+  """
+  @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
+  def append(conn, %{home: home, kind: kind} = change)
+      when is_binary(home) and
+             kind in ~w(result request resolved forgotten login login_cleared recap) do
+    change = Map.put_new(change, :recap, nil)
+
+    sql = """
+    INSERT INTO coding_offsets(home,last_seq) VALUES(?,1)
+    ON CONFLICT(home) DO UPDATE SET last_seq=last_seq+1 RETURNING last_seq
+    """
+
+    with {:ok, [[seq]]} <- DB.query_all(conn, sql, [home]) do
+      event = Map.merge(change, %{event_id: Protocol.digest(change), seq: seq})
+      save(conn, event)
+    end
+  end
+
+  @spec outcome(term(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def outcome(conn, change, receipt) when is_map(change) and is_map(receipt) do
+    with {:ok, event} <- append(conn, change),
+         :ok <- login(conn, change, receipt),
+         do: {:ok, event}
+  end
+
+  defp login(conn, e, %{failure: reason, thread_id: thread}) when reason in @account do
+    sql = "SELECT vendor FROM coding_threads WHERE thread_id=? AND task_id=?"
+
+    with {:ok, [[vendor]]} when vendor in ~w(codex claude) <-
+           DB.query_all(conn, sql, [thread, e.task_id]) do
+      source = %{home: e.home, owner: e.owner, vendor: vendor}
+      LoginStatus.issue(conn, source, e.task_id, e.turn_id)
+    else
+      {:ok, _} -> {:error, :invalid_thread}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp login(_, _, _), do: :ok
+
+  defp save(conn, event) do
+    sql = """
+    INSERT INTO coding_changes(home,seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,recap,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,unixepoch())
+    """
+
+    params = [
+      event.home,
+      event.seq,
+      event.event_id,
+      event.owner,
+      event.kind,
+      event.task_id,
+      event.turn_id,
+      event.subject,
+      event.revision,
+      event.outcome,
+      event.agent,
+      event.at,
+      event.recap
+    ]
+
+    with :ok <- DB.execute(conn, sql, params), do: {:ok, event}
+  end
+
+  @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:pending, home}) when is_binary(home) do
+    sql = "SELECT #{@columns} FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]),
+         do: {:ok, rows |> Enum.map(&event/1) |> page()}
+  end
+
+  # Whether any change waits after `seq`, which is the end of a page or 0.
+  def execute(conn, {:waiting, home, seq}) when is_binary(home) and is_integer(seq) do
+    sql = "SELECT EXISTS(SELECT 1 FROM coding_changes WHERE home=? AND seq>?)"
+    with {:ok, [[n]]} <- DB.query_all(conn, sql, [home, seq]), do: {:ok, n == 1}
+  end
+
+  def execute(conn, {:ack, %{home: home, seq: seq, event_id: id}})
+      when is_binary(home) and is_integer(seq) and seq > 0 and is_binary(id) do
+    DB.in_transaction(conn, fn -> acknowledge(conn, home, seq, id) end)
+  end
+
+  def execute(conn, {:through, home, seq, event_id})
+      when is_binary(home) and is_integer(seq) and seq > 0 and is_binary(event_id) do
+    DB.in_transaction(conn, fn -> through(conn, home, seq, event_id) end)
+  end
+
+  def execute(_conn, _op), do: {:error, :invalid_change}
+
+  defp page(events) do
+    {page, _bytes} =
+      Enum.reduce_while(events, {[], 0}, fn event, {page, bytes} ->
+        bytes = bytes + byte_size(event.recap || "")
+
+        if page != [] and bytes > @page_bytes,
+          do: {:halt, {page, bytes}},
+          else: {:cont, {[event | page], bytes}}
+      end)
+
+    Enum.reverse(page)
+  end
+
+  @doc """
+  Give every waiting change the ID its fields have, once a migration added
+  to them: the home checks a linked computer's change against them.
+  """
+  @spec identify(term()) :: :ok | {:error, term()}
+  def identify(conn) do
+    with {:ok, rows} <- DB.query_all(conn, "SELECT #{@columns} FROM coding_changes", []),
+         do: Enum.reduce_while(rows, :ok, &identify(conn, event(&1), &2))
+  end
+
+  defp identify(conn, e, :ok) do
+    id = e |> Map.drop([:seq, :event_id]) |> Protocol.digest()
+    sql = "UPDATE coding_changes SET event_id=? WHERE home=? AND seq=?"
+
+    case DB.execute(conn, sql, [id, e.home, e.seq]) do
+      :ok -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp event(row), do: Map.new(Enum.zip(@keys, row))
+
+  # The primary advances only across a contiguous committed page. Its last
+  # event id proves that it received this exact page on this link.
+  defp through(conn, home, seq, id) do
+    sql = """
+    SELECT ack,(SELECT event_id FROM coding_changes WHERE home=?1 AND seq=?2),
+      (SELECT COUNT(*) FROM coding_changes WHERE home=?1 AND seq>o.ack AND seq<=?2)
+    FROM coding_offsets o WHERE home=?1
+    """
+
+    case DB.query_all(conn, sql, [home, seq]) do
+      {:ok, [[ack, _, _]]} when ack >= seq ->
+        {:ok, :acknowledged}
+
+      {:ok, [[ack, ^id, n]]} when seq - ack == n and n <= @page ->
+        with :ok <- DB.execute(conn, "UPDATE coding_offsets SET ack=? WHERE home=?", [seq, home]),
+             :ok <-
+               DB.execute(conn, "DELETE FROM coding_changes WHERE home=? AND seq<=?", [home, seq]),
+             do: {:ok, :acknowledged}
+
+      {:ok, _} ->
+        {:error, :unconfirmed_change}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp acknowledge(conn, home, seq, id) do
+    sql = """
+    UPDATE coding_offsets SET ack=? WHERE home=? AND ack=? AND EXISTS (
+      SELECT 1 FROM coding_changes WHERE home=? AND seq=? AND event_id=?)
+    """
+
+    case DB.execute_changes(conn, sql, [seq, home, seq - 1, home, seq, id]) do
+      {:ok, 1} ->
+        with :ok <-
+               DB.execute(conn, "DELETE FROM coding_changes WHERE home=? AND seq=?", [home, seq]),
+             do: {:ok, :acknowledged}
+
+      {:ok, 0} ->
+        {:error, :unconfirmed_change}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+end

@@ -40,6 +40,7 @@ defmodule FermixCore.Management.Settings do
   alias FermixCore.Management.Settings.Source
   alias FermixCore.Management.Settings.ThisComputer
   alias FermixCore.Management.Settings.Tools
+  alias FermixCore.Management.Settings.Traces
   alias FermixCore.Management.Settings.Voice
   alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.PhoneCalls.Config, as: PhoneCallsConfig
@@ -55,6 +56,8 @@ defmodule FermixCore.Management.Settings do
   @families [
     Providers,
     Assistant,
+    # Right after Assistant, whose Memory section it follows in the memory pane.
+    Traces,
     Channels,
     Mobile,
     CuesSection,
@@ -69,6 +72,17 @@ defmodule FermixCore.Management.Settings do
     Secrets,
     Snapshots,
     ThisComputer
+  ]
+
+  # The host the coding section's words name, which rows a client asks for and who
+  # asks, whether it is a draw, and what a test has the terminal requests' switch say.
+  @coding_machine_opts [
+    :macos?,
+    :server_primary?,
+    :coding_v,
+    :actor,
+    :look?,
+    :terminal_requests
   ]
 
   @type section :: %{id: String.t(), pane: String.t(), title: String.t()}
@@ -143,6 +157,10 @@ defmodule FermixCore.Management.Settings do
   (M94 §12): off stops new calls, ends what has not dialed and asks a live
   call to end, on reopens admission; `:phone_calls_switch` replaces it in a
   test, and `:phone_calls` names the call facts' seams for the section's rows.
+
+  Terminal requests are turned on and off by the process that owns them, which can
+  take minutes: the write answers with what came of it, or that it goes on, inside
+  the time an app waits (`Settings.TerminalRequests`).
   """
   @spec apply(String.t(), map(), keyword()) :: {:ok, map()} | {:error, write_error()}
   def apply(section, values, opts \\ [])
@@ -244,7 +262,10 @@ defmodule FermixCore.Management.Settings do
     snapshot = snapshot(opts)
     %{id: id, title: title} = Enum.find(family_sections(module, opts), &(&1.id == section))
 
-    %{"id" => id, "title" => title, "rows" => family_rows(module, section, snapshot, opts)}
+    # A read is a draw, unless who reads says that nobody is shown it.
+    drawn = Keyword.put_new(opts, :look?, true)
+
+    %{"id" => id, "title" => title, "rows" => family_rows(module, section, snapshot, drawn)}
   end
 
   defp answers(section, rows, values) do
@@ -271,18 +292,21 @@ defmodule FermixCore.Management.Settings do
   defp write(section, answers, keys, opts) do
     before = ConfigStore.current_snapshot()
 
-    case guarded_commit(AnswerMap.writer(section), answers, field(section, keys)) do
+    case guarded_commit(AnswerMap.writer(section), answers, field(section, keys), opts) do
+      {:ok, {:said, sentences}} -> {:ok, said(applied(keys, before, opts), sentences)}
       {:ok, _report} -> {:ok, applied(keys, before, opts)}
       {:error, reason} -> {:error, write_error(section, reason)}
     end
   end
 
+  defp said(applied, sentences), do: Map.update!(applied, "side_effects", &(&1 ++ sentences))
+
   # The browser writer checks the merged block before it writes and answers a
   # value it refuses in the browser's own sentence, which names the control the
   # operator used exactly as a normalizer's raised message does. The cues
   # writer names the row its refusal is about, which a multi-key write cannot.
-  defp guarded_commit(writer, answers, field) do
-    case commit(writer, answers) do
+  defp guarded_commit(writer, answers, field, opts) do
+    case commit(writer, answers, opts) do
       {:error, {:invalid_value, sentence}} -> {:error, {:refused, field, sentence}}
       {:error, {:invalid_value, row, sentence}} -> {:error, {:refused, row, sentence}}
       result -> result
@@ -297,6 +321,14 @@ defmodule FermixCore.Management.Settings do
   # under that control; a multi-key write can only honestly name the section.
   defp field(_section, [key]), do: key
   defp field(section, _keys), do: section
+
+  # The one writer whose words name the host, and that waits for something.
+  defp commit(:coding_machine, answers, opts) do
+    kept = [:macos?, :server_primary?, :save_ms, :terminal_requests_switch]
+    CodingMachine.save(answers, Keyword.take(opts, kept))
+  end
+
+  defp commit(writer, answers, _opts), do: commit(writer, answers)
 
   defp commit(:wizard, answers) do
     state = Wizard.report().wizard
@@ -494,8 +526,8 @@ defmodule FermixCore.Management.Settings do
   # both are real: choosing a transcription backend snaps the shared model key to
   # that backend's default (the key is shared across backends and an
   # OpenAI-shaped model on Deepgram fails at the provider), and choosing a voice
-  # model of another engine moves the engine, the voice, the reasoning effort
-  # and, onto Grok, screen sharing with it.
+  # model of another engine moves the engine, the voice, the reasoning effort,
+  # the conversation and the camera switch with it.
   defp side_effects(before, current, switch) do
     transcription_side_effects(before, current) ++ engine_side_effects(switch)
   end
@@ -524,7 +556,6 @@ defmodule FermixCore.Management.Settings do
         Keyword.has_key?(previous, :conversation),
         Keyword.has_key?(now, :conversation)
       ) ++
-      screen_share_sentence(screen_share?(previous), screen_share?(now), realtime_engine(now)) ++
       camera_share_sentence(camera_share(previous), camera_share(now))
   end
 
@@ -555,37 +586,14 @@ defmodule FermixCore.Management.Settings do
 
   defp conversation_sentence(_previous, _now), do: []
 
-  # Grok has no continuous screen perception, so the journey onto it turns the
-  # switch off and the journey off it turns it back on. Only Realtime shares the
-  # screen, so the switch coming back on is news only there: a task engine
-  # takes no images whatever it says.
-  defp screen_share_sentence(true, false, _engine),
-    do: ["Screen sharing during calls was turned off because this engine does not support it."]
-
-  defp screen_share_sentence(false, true, engine) do
-    if RealtimeConfig.hands_off_tasks?(%RealtimeConfig{engine: engine}),
-      do: [],
-      else: ["Screen sharing during calls was turned back on."]
-  end
-
-  defp screen_share_sentence(_previous, _now, _engine), do: []
-
-  # An absent key is the struct default, which is on.
-  defp screen_share?(block),
-    do: Keyword.get(block, :screen_share, %RealtimeConfig{}.screen_share?) == true
-
-  # A task-engine setting (M87 Phase 2): the journey onto the Realtime engine,
-  # which takes no calls from the phone, drops it, and the journey back puts it
+  # A task-engine setting (M87 Phase 2, M117): the journey onto the Realtime
+  # engine, whose calls show no camera, drops it, and the journey back puts it
   # on. A switch the owner turned off on Live stays off on Grok and is no news.
   defp camera_share_sentence(previous, nil) when is_boolean(previous),
-    do: [
-      "Sharing the phone's camera was removed because this engine takes no calls from the phone."
-    ]
+    do: ["Camera sharing during calls was removed because this engine does not use it."]
 
   defp camera_share_sentence(nil, true),
-    do: [
-      "Sharing the phone's camera was turned on because this engine takes calls from the phone."
-    ]
+    do: ["Camera sharing during calls was turned on because this engine uses it."]
 
   defp camera_share_sentence(_previous, _now), do: []
 
@@ -658,13 +666,27 @@ defmodule FermixCore.Management.Settings do
   # This machine's coding approval and This computer's rows follow the host
   # (`macos?:`), which a test names.
   defp family_rows(Tools, section, snapshot, opts),
-    do: Tools.rows(section, snapshot, Keyword.take(opts, [:host, :promise, :computers_opts]))
+    do:
+      Tools.rows(
+        section,
+        snapshot,
+        Keyword.take(opts, [:host, :promise, :computers_opts, :coding_v])
+      )
 
   defp family_rows(CodingMachine, section, snapshot, opts),
-    do: CodingMachine.rows(section, snapshot, Keyword.take(opts, [:macos?, :server_primary?]))
+    do:
+      CodingMachine.rows(
+        section,
+        snapshot,
+        Keyword.take(opts, @coding_machine_opts)
+      )
 
   defp family_rows(ThisComputer, section, snapshot, opts),
-    do: ThisComputer.rows(section, snapshot, Keyword.take(opts, [:macos?]))
+    do: ThisComputer.rows(section, snapshot, Keyword.take(opts, [:macos?, :coding_v]))
+
+  # The switch's footer says more on an Always On server, which a test names.
+  defp family_rows(Traces, section, snapshot, opts),
+    do: Traces.rows(section, snapshot, Keyword.take(opts, [:server_primary?]))
 
   # The status row reads the call records, the call manager and the clock,
   # which a test names (`:phone_calls`).

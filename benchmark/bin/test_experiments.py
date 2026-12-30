@@ -22,6 +22,7 @@ import os
 import sys
 import threading
 import urllib.error
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -223,6 +224,132 @@ def test_a_server_that_cannot_be_reached_or_read_raises_the_writers_own_error(
     with pytest.raises(ex.OpikWriteError) as raised:
         ex.ExperimentWriter("http://opik.invalid/api/v1/private").dataset_id("cap tasks")
     assert raised.value.__cause__ is failure
+
+
+# --- a capability run, described once, written to the run's store ----------------
+
+T1, T2, T3 = "0196e4a1-0000-7000-8000-00000000000a", "0196e4a1-0000-7000-8000-00000000000b", \
+    "0196e4a1-0000-7000-8000-00000000000c"
+
+
+def _record(**changes) -> ex.ExperimentRecord:
+    """harbor_walk, both trials traced, and ferry_note, whose trials left no trace."""
+    walk = ex.TaskRecord(item_id=ex.stable_id("cap_tide:harbor_walk"), trace_id=T1,
+                         data={"input": "plan a harbor walk", "expected": "07:40",
+                               "suite": "cap_tide", "method": "contains"},
+                         task_success=0.5, pass_hat_k=0.0,
+                         trials=(ex.TrialTrace(0, T1, 1.0, 2000.0),
+                                 ex.TrialTrace(1, T2, 0.0, 1500.0)))
+    ferry = ex.TaskRecord(item_id=ex.stable_id("cap_judged:ferry_note"), trace_id=None,
+                          data={"input": "draft a ferry note", "expected": "rubric",
+                                "suite": "cap_judged", "method": "judge"},
+                          task_success=0.0, pass_hat_k=0.0, trials=())
+    fields = dict(dataset="fermix-capability",
+                  description="Fermix capability tasks (ground-truth scored)",
+                  config_id="openai/gpt-x/high", run_id="20261219T080000Z0000abcd",
+                  repetitions=2, tasks=(walk, ferry))
+    fields.update(changes)
+    return ex.ExperimentRecord(**fields)
+
+
+def test_the_record_names_its_experiment_for_the_configuration_and_the_run():
+    record = _record()
+    assert record.name == "openai/gpt-x/high"
+    assert record.metadata == {"run_id": "20261219T080000Z0000abcd",
+                               "config_id": "openai/gpt-x/high"}
+    assert list(record.metadata) == ["run_id", "config_id"]   # Opik's body, key for key
+
+
+@pytest.mark.parametrize("build, words", [
+    (lambda: ex.TrialTrace(-1, T1, 1.0, 1.0), "trial"),
+    (lambda: ex.TrialTrace(0, "", 1.0, 1.0), "trace_id"),
+    (lambda: ex.TaskRecord(item_id="i", trace_id=None, data={"input": "q"},
+                           task_success=0.0, pass_hat_k=0.0, trials=()), "expected"),
+    (lambda: _record(repetitions=0), "repetitions"),
+    (lambda: _record(config_id=""), "config_id"),
+    (lambda: _record(tasks=_record().tasks[:1] * 2), "item ids"),
+])
+def test_a_record_that_could_not_be_written_whole_is_refused_where_it_is_built(build, words):
+    with pytest.raises(ValueError, match=words):
+        build()
+
+
+def test_write_hands_the_record_to_the_writer_of_the_runs_store(monkeypatch):
+    from evallib import arize_phoenix_experiments
+    calls = []
+    monkeypatch.setattr(ex, "write_opik", lambda cfg, record: calls.append(
+        ("opik", cfg, record)) or "opik-experiment")
+    monkeypatch.setattr(arize_phoenix_experiments, "write", lambda cfg, record: calls.append(
+        ("arize_phoenix", cfg, record)) or "phoenix-experiment")
+    record = _record()
+    opik, phoenix = SimpleNamespace(backend="opik"), SimpleNamespace(backend="arize_phoenix")
+    assert ex.write(opik, record) == "opik-experiment"
+    assert ex.write(phoenix, record) == "phoenix-experiment"
+    assert calls == [("opik", opik, record), ("arize_phoenix", phoenix, record)]
+    with pytest.raises(ValueError, match="trace backend must be one of"):
+        ex.write(SimpleNamespace(backend="langfuse"), record)
+
+
+def _opik_cfg(server):
+    return SimpleNamespace(backend="opik", project="cap-proj", api_key=None, workspace=None,
+                           base_url=f"http://127.0.0.1:{server.server_address[1]}{PREFIX}")
+
+
+def test_the_opik_write_sends_what_it_always_sent(opik, capsys):
+    # The requests write_opik sent from bin/run_capability.py, before the write-back
+    # took a store-neutral record: same endpoints, ids, score names, values and order.
+    opik.answers += [(201, None), (201, None), (204, None), (204, None), (204, None),
+                     (204, None)]
+    record = _record()
+    experiment_id = ex.stable_id("cap:openai/gpt-x/high:20261219T080000Z0000abcd")
+    assert ex.write(_opik_cfg(opik), record) == experiment_id
+    assert capsys.readouterr().err == ""
+    walk, ferry = record.tasks
+    [dataset, experiment, walk_item, link, ferry_item, scores] = opik.seen
+    assert dataset == ("POST", f"{PREFIX}/datasets", {
+        "name": "fermix-capability",
+        "description": "Fermix capability tasks (ground-truth scored)"})
+    assert experiment == ("POST", f"{PREFIX}/experiments", {
+        "id": experiment_id, "name": "openai/gpt-x/high", "dataset_name": "fermix-capability",
+        "metadata": {"run_id": "20261219T080000Z0000abcd", "config_id": "openai/gpt-x/high"}})
+    assert walk_item == ("PUT", f"{PREFIX}/datasets/items", {
+        "dataset_name": "fermix-capability",
+        "items": [{"id": walk.item_id, "source": "sdk", "data": walk.data}]})
+    [item] = link[2]["experiment_items"]
+    assert link[:2] == ("POST", f"{PREFIX}/experiments/items") and item["id"][14] == "7"
+    assert {k: v for k, v in item.items() if k != "id"} == {
+        "experiment_id": experiment_id, "dataset_item_id": walk.item_id, "trace_id": T1}
+    assert ferry_item == ("PUT", f"{PREFIX}/datasets/items", {
+        "dataset_name": "fermix-capability",
+        "items": [{"id": ferry.item_id, "source": "sdk", "data": ferry.data}]})
+    assert scores == ("PUT", f"{PREFIX}/traces/feedback-scores", {"scores": [
+        {"id": T1, "name": "cap_task_success", "value": 0.5, "source": "sdk",
+         "project_name": "cap-proj"},
+        {"id": T1, "name": "cap_pass_hat_k", "value": 0.0, "source": "sdk",
+         "project_name": "cap-proj"},
+        {"id": T1, "name": "cap_trial_success", "value": 1.0, "source": "sdk",
+         "project_name": "cap-proj"},
+        {"id": T2, "name": "cap_trial_success", "value": 0.0, "source": "sdk",
+         "project_name": "cap-proj"}]})
+
+
+def test_an_opik_failure_before_the_experiment_exists_returns_no_id_and_says_so(opik, capsys):
+    opik.answers += [(500, OPIK_500)]
+    assert ex.write(_opik_cfg(opik), _record()) is None
+    err = capsys.readouterr().err
+    assert err.startswith("  ! Opik writeback failed (scores still local): POST /datasets: "
+                          "HTTP 500") and err.count("\n") == 1
+    assert len(opik.seen) == 1
+
+
+def test_an_opik_scores_failure_after_the_experiment_exists_keeps_its_id(opik, capsys):
+    opik.answers += [(201, None), (201, None), (204, None), (204, None), (204, None),
+                     (500, OPIK_500)]
+    experiment_id = ex.stable_id("cap:openai/gpt-x/high:20261219T080000Z0000abcd")
+    assert ex.write(_opik_cfg(opik), _record()) == experiment_id
+    err = capsys.readouterr().err
+    assert err.startswith("  ! 4 feedback scores dropped: PUT /traces/feedback-scores: "
+                          "HTTP 500") and err.count("\n") == 1
 
 
 # --- what the live check leaves behind, with no Opik ---------------------------

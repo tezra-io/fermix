@@ -1,0 +1,334 @@
+{
+  "about": "Cross-language contract for the Arize Phoenix trace export. `closed` is one closed trace exactly as FermixOpik.Aggregation hands it to a destination (an agent:main turn: its wrapper span, two LLM calls, one with cache counts, a tool call, a subagent and its failed tool call). `spans` is what FermixOpik.ArizePhoenix.Spans.from_closed/1 sends to Phoenix for it, root span first. Ids and times are invented and fixed. Read by apps/fermix_opik/test/fermix_opik/arize_phoenix/contract_test.exs and by the eval harness's Phoenix reader tests; change both sides together.",
+  "closed": {
+    "spans": [
+      {
+        "end_time": "2026-12-19T09:15:09.480Z",
+        "id": "01a28d95-4df0-74b2-ad3e-4f5a6b7c8d9e",
+        "input": {
+          "text": "Which of my lists mention the hardware store, and is it open on Saturday?"
+        },
+        "metadata": {
+          "iterations": 3,
+          "success": true
+        },
+        "name": "agent:main",
+        "project_name": "fermix",
+        "start_time": "2026-12-19T09:15:02.000Z",
+        "trace_id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+        "type": "general"
+      },
+      {
+        "end_time": "2026-12-19T09:15:04.020Z",
+        "id": "01a28d95-4e68-75c3-be4f-5a6b7c8d9eaf",
+        "input": {
+          "value": {
+            "messages": [
+              {
+                "content": "Which of my lists mention the hardware store, and is it open on Saturday?",
+                "role": "user"
+              }
+            ]
+          }
+        },
+        "metadata": {
+          "reasoning_effort": "medium",
+          "status": "ok"
+        },
+        "model": "claude-opus-5-5",
+        "name": "llm:claude-opus-5-5",
+        "output": {
+          "text": "I'll read your lists, and ask a helper to check the store's hours."
+        },
+        "parent_span_id": "01a28d95-4df0-74b2-ad3e-4f5a6b7c8d9e",
+        "project_name": "fermix",
+        "provider": "anthropic",
+        "start_time": "2026-12-19T09:15:02.120Z",
+        "trace_id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+        "type": "llm",
+        "usage": {
+          "cache_creation_input_tokens": 400,
+          "cached_input_tokens": 1800,
+          "completion_tokens": 180,
+          "prompt_tokens": 2400,
+          "total_tokens": 2580
+        }
+      },
+      {
+        "end_time": "2026-12-19T09:15:04.090Z",
+        "id": "01a28d95-55f2-76d4-8f5a-6b7c8d9eafb0",
+        "input": {
+          "value": {
+            "scope": "all"
+          }
+        },
+        "metadata": {
+          "result_count": 2
+        },
+        "name": "checklist_read",
+        "output": {
+          "text": "Weekend errands: hardware store (hinges), bakery. Porch repair: hardware store (stain), sandpaper."
+        },
+        "parent_span_id": "01a28d95-4df0-74b2-ad3e-4f5a6b7c8d9e",
+        "project_name": "fermix",
+        "start_time": "2026-12-19T09:15:04.050Z",
+        "trace_id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+        "type": "tool"
+      },
+      {
+        "end_time": "2026-12-19T09:15:08.100Z",
+        "id": "01a28d95-5688-77e5-9a6b-7c8d9eafb0c1",
+        "input": {
+          "text": "Find the hardware store's Saturday opening hours."
+        },
+        "metadata": {
+          "iterations": 2,
+          "success": true
+        },
+        "name": "subagent:researcher",
+        "parent_span_id": "01a28d95-4df0-74b2-ad3e-4f5a6b7c8d9e",
+        "project_name": "fermix",
+        "start_time": "2026-12-19T09:15:04.200Z",
+        "trace_id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+        "type": "general"
+      },
+      {
+        "end_time": "2026-12-19T09:15:05.400Z",
+        "id": "01a28d95-56ba-78f6-ab7c-8d9eafb0c1d2",
+        "metadata": {
+          "status": "ok"
+        },
+        "model": "gpt-5.2",
+        "name": "llm:gpt-5.2",
+        "parent_span_id": "01a28d95-5688-77e5-9a6b-7c8d9eafb0c1",
+        "project_name": "fermix",
+        "provider": "openai",
+        "start_time": "2026-12-19T09:15:04.250Z",
+        "trace_id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+        "type": "llm",
+        "usage": {
+          "completion_tokens": 120,
+          "prompt_tokens": 900,
+          "total_tokens": 1020
+        }
+      },
+      {
+        "end_time": "2026-12-19T09:15:08.000Z",
+        "error_info": {
+          "exception_type": "navigation_timeout",
+          "message": "the page did not load within 30 s"
+        },
+        "id": "01a28d95-5b6a-7907-bc8d-9eafb0c1d2e3",
+        "input": {
+          "value": {
+            "action": "navigate",
+            "url": "https://hardware.example/hours"
+          }
+        },
+        "metadata": {
+          "action": "navigate",
+          "backend": "cdp"
+        },
+        "name": "browser",
+        "parent_span_id": "01a28d95-5688-77e5-9a6b-7c8d9eafb0c1",
+        "project_name": "fermix",
+        "start_time": "2026-12-19T09:15:05.450Z",
+        "trace_id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+        "type": "tool"
+      }
+    ],
+    "trace": {
+      "end_time": "2026-12-19T09:15:09.480Z",
+      "id": "01a28d95-4df0-73a1-9c2d-3e4f5a6b7c8d",
+      "input": {
+        "text": "Which of my lists mention the hardware store, and is it open on Saturday?"
+      },
+      "metadata": {
+        "case_id": "lists-hardware-store",
+        "channel": "cli",
+        "chat_id": "eval-quartz-07",
+        "eval_run_id": "eval_20261219T091455_7qx2",
+        "iterations": 3,
+        "run_id": "run_20261219T091500_k3v9",
+        "sender": "eval-runner",
+        "total_tokens": 3600,
+        "turn_index": 0
+      },
+      "name": "agent:main",
+      "output": {
+        "text": "Two lists mention it: Weekend errands and Porch repair. I could not load its hours page, so I can't confirm Saturday."
+      },
+      "project_name": "fermix",
+      "start_time": "2026-12-19T09:15:02.000Z",
+      "tags": [
+        "main"
+      ],
+      "thread_id": "cli:eval-quartz-07"
+    }
+  },
+  "spans": [
+    {
+      "attributes": {
+        "fermix.span_count": 6,
+        "input.mime_type": "text/plain",
+        "input.value": "Which of my lists mention the hardware store, and is it open on Saturday?",
+        "metadata": "{\"case_id\":\"lists-hardware-store\",\"channel\":\"cli\",\"chat_id\":\"eval-quartz-07\",\"eval_run_id\":\"eval_20261219T091455_7qx2\",\"iterations\":3,\"run_id\":\"run_20261219T091500_k3v9\",\"sender\":\"eval-runner\",\"total_tokens\":3600,\"turn_index\":0}",
+        "output.mime_type": "text/plain",
+        "output.value": "Two lists mention it: Weekend errands and Porch repair. I could not load its hours page, so I can't confirm Saturday.",
+        "session.id": "cli:eval-quartz-07",
+        "tag.tags": [
+          "main"
+        ]
+      },
+      "context": {
+        "span_id": "9c2d3e4f5a6b7c8d",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:09.480Z",
+      "events": [],
+      "name": "agent:main",
+      "parent_id": null,
+      "span_kind": "CHAIN",
+      "start_time": "2026-12-19T09:15:02.000Z",
+      "status_code": "OK",
+      "status_message": ""
+    },
+    {
+      "attributes": {
+        "input.mime_type": "text/plain",
+        "input.value": "Which of my lists mention the hardware store, and is it open on Saturday?",
+        "metadata": "{\"iterations\":3,\"success\":true}"
+      },
+      "context": {
+        "span_id": "ad3e4f5a6b7c8d9e",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:09.480Z",
+      "events": [],
+      "name": "agent:main",
+      "parent_id": "9c2d3e4f5a6b7c8d",
+      "span_kind": "CHAIN",
+      "start_time": "2026-12-19T09:15:02.000Z",
+      "status_code": "OK",
+      "status_message": ""
+    },
+    {
+      "attributes": {
+        "input.mime_type": "application/json",
+        "input.value": "{\"messages\":[{\"content\":\"Which of my lists mention the hardware store, and is it open on Saturday?\",\"role\":\"user\"}]}",
+        "llm.model_name": "claude-opus-5-5",
+        "llm.provider": "anthropic",
+        "llm.token_count.completion": 180,
+        "llm.token_count.prompt": 2400,
+        "llm.token_count.prompt_details.cache_read": 1800,
+        "llm.token_count.prompt_details.cache_write": 400,
+        "llm.token_count.total": 2580,
+        "metadata": "{\"reasoning_effort\":\"medium\",\"status\":\"ok\"}",
+        "output.mime_type": "text/plain",
+        "output.value": "I'll read your lists, and ask a helper to check the store's hours."
+      },
+      "context": {
+        "span_id": "be4f5a6b7c8d9eaf",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:04.020Z",
+      "events": [],
+      "name": "llm:claude-opus-5-5",
+      "parent_id": "ad3e4f5a6b7c8d9e",
+      "span_kind": "LLM",
+      "start_time": "2026-12-19T09:15:02.120Z",
+      "status_code": "OK",
+      "status_message": ""
+    },
+    {
+      "attributes": {
+        "input.mime_type": "application/json",
+        "input.value": "{\"scope\":\"all\"}",
+        "metadata": "{\"result_count\":2}",
+        "output.mime_type": "text/plain",
+        "output.value": "Weekend errands: hardware store (hinges), bakery. Porch repair: hardware store (stain), sandpaper."
+      },
+      "context": {
+        "span_id": "8f5a6b7c8d9eafb0",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:04.090Z",
+      "events": [],
+      "name": "checklist_read",
+      "parent_id": "ad3e4f5a6b7c8d9e",
+      "span_kind": "TOOL",
+      "start_time": "2026-12-19T09:15:04.050Z",
+      "status_code": "OK",
+      "status_message": ""
+    },
+    {
+      "attributes": {
+        "input.mime_type": "text/plain",
+        "input.value": "Find the hardware store's Saturday opening hours.",
+        "metadata": "{\"iterations\":2,\"success\":true}"
+      },
+      "context": {
+        "span_id": "9a6b7c8d9eafb0c1",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:08.100Z",
+      "events": [],
+      "name": "subagent:researcher",
+      "parent_id": "ad3e4f5a6b7c8d9e",
+      "span_kind": "CHAIN",
+      "start_time": "2026-12-19T09:15:04.200Z",
+      "status_code": "OK",
+      "status_message": ""
+    },
+    {
+      "attributes": {
+        "llm.model_name": "gpt-5.2",
+        "llm.provider": "openai",
+        "llm.token_count.completion": 120,
+        "llm.token_count.prompt": 900,
+        "llm.token_count.total": 1020,
+        "metadata": "{\"status\":\"ok\"}"
+      },
+      "context": {
+        "span_id": "ab7c8d9eafb0c1d2",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:05.400Z",
+      "events": [],
+      "name": "llm:gpt-5.2",
+      "parent_id": "9a6b7c8d9eafb0c1",
+      "span_kind": "LLM",
+      "start_time": "2026-12-19T09:15:04.250Z",
+      "status_code": "OK",
+      "status_message": ""
+    },
+    {
+      "attributes": {
+        "input.mime_type": "application/json",
+        "input.value": "{\"action\":\"navigate\",\"url\":\"https://hardware.example/hours\"}",
+        "metadata": "{\"action\":\"navigate\",\"backend\":\"cdp\"}"
+      },
+      "context": {
+        "span_id": "bc8d9eafb0c1d2e3",
+        "trace_id": "01a28d954df073a19c2d3e4f5a6b7c8d"
+      },
+      "end_time": "2026-12-19T09:15:08.000Z",
+      "events": [
+        {
+          "attributes": {
+            "exception.message": "the page did not load within 30 s",
+            "exception.type": "navigation_timeout"
+          },
+          "name": "exception",
+          "timestamp": "2026-12-19T09:15:08.000Z"
+        }
+      ],
+      "name": "browser",
+      "parent_id": "9a6b7c8d9eafb0c1",
+      "span_kind": "TOOL",
+      "start_time": "2026-12-19T09:15:05.450Z",
+      "status_code": "ERROR",
+      "status_message": "navigation_timeout: the page did not load within 30 s"
+    }
+  ]
+}

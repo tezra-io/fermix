@@ -11,6 +11,8 @@ defmodule Mix.Tasks.Fermix.Cues.SecretTest do
   alias FermixTestSupport.TtyTerminal
   alias Mix.Tasks.Fermix.Cues.Secret, as: SecretTask
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     writer = Application.get_env(:fermix_core, :secret_writer)

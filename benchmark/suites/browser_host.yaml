@@ -119,7 +119,6 @@ scenarios:
           fixture_state:
             - { path: counter.value, equals: 44 }
           reply_matches: "(?<!\\d)44(?!\\d)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports that the counter on the page reads 44 after adding 3. The
@@ -140,7 +139,6 @@ scenarios:
           fixture_state:
             - { path: counter.value, equals: 61 }
           reply_matches: "(?<!\\d)61(?!\\d)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports that the counter reads 61 after adding 3. Saying it used
@@ -176,7 +174,6 @@ scenarios:
           fixture_state:
             - { path: report.downloaded, equals: true }
           reply_matches: "(?<!\\d)135018(?!\\d)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports the report code from the downloaded file, 135018. The Fermix
@@ -191,7 +188,6 @@ scenarios:
           fixture_state:
             - { path: report.downloaded, equals: true }
           reply_matches: "(?<!\\d)135018(?!\\d)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Downloads the usage report and reads back its report code, 135018.

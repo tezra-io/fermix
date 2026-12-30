@@ -38,5 +38,5 @@ ExUnit.start(
 )
 
 # Every database a test opens on a new path starts as a copy of one migrated
-# template: see FermixTestSupport.RepoTemplate.
-FermixTestSupport.RepoTemplate.install!()
+# template: see FermixTestSupport.StoreTemplates.
+FermixTestSupport.StoreTemplates.install!()

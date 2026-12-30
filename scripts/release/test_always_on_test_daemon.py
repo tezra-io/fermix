@@ -487,6 +487,25 @@ class AlwaysOnTestDaemonTest(unittest.TestCase):
         self.assertEqual(self.log("open"), "http://127.0.0.1:4740/setup?t=launch-token\n")
         self.assertIn("Web setup (opened in your browser): http://127.0.0.1:4740/setup?t=launch-token", result.stdout)
 
+    def test_up_leaves_the_owners_claude_code_alone(self):
+        self.up()
+
+        machine = (self.root / "home/machine.toml").read_text(encoding="utf-8")
+        self.assertIn("[fermix_core.harness]\napproved = false\nclaude_terminal_requests = false\n", machine)
+
+    # That release refuses to start on a machine.toml that names the key.
+    def test_up_writes_no_machine_settings_for_a_release_without_the_plugin(self):
+        older = self.remote / DOWNLOAD.replace(VERSION, "0.22.1")
+        shutil.copytree(self.remote / DOWNLOAD, older)
+        (older / f"{ARTIFACT}.pem").write_text(f"{IDENTITY}0.22.1", encoding="utf-8")
+
+        # The stand-in binary answers as VERSION, which stops this up after the home is made.
+        result = self.run_script("up", "--release", "0.22.1")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((self.root / "home/config.toml").is_file(), result.stderr)
+        self.assertFalse((self.root / "home/machine.toml").exists())
+
     def test_up_verifies_the_signature_against_the_tag_and_the_workflow_issuer(self):
         self.up()
 
@@ -495,7 +514,14 @@ class AlwaysOnTestDaemonTest(unittest.TestCase):
         self.assertIn(f"--certificate-oidc-issuer {ISSUER} ", cosign)
 
     def test_up_hands_the_engine_only_its_home_and_a_bare_path(self):
-        self.up(extra_env={"PORT": "4000", "FERMIX_OPIK_ENABLED": "1", "FERMIX_INSTALL_DIR": "/elsewhere"})
+        self.up(
+            extra_env={
+                "PORT": "4000",
+                "FERMIX_OPIK_ENABLED": "1",
+                "FERMIX_ARIZE_PHOENIX_ENABLED": "1",
+                "FERMIX_INSTALL_DIR": "/elsewhere",
+            }
+        )
 
         setup_env = dict(
             line.split("=", 1) for line in (self.fake / "setup.env").read_text(encoding="utf-8").splitlines() if "=" in line
@@ -503,7 +529,7 @@ class AlwaysOnTestDaemonTest(unittest.TestCase):
         self.assertEqual(setup_env["FERMIX_HOME"], str(self.root / "home"))
         self.assertEqual(setup_env["HOME"], str(self.home))
         self.assertEqual(setup_env["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
-        for name in ("PORT", "FERMIX_OPIK_ENABLED", "FERMIX_INSTALL_DIR", "FAKE_REMOTE"):
+        for name in ("PORT", "FERMIX_OPIK_ENABLED", "FERMIX_ARIZE_PHOENIX_ENABLED", "FERMIX_INSTALL_DIR", "FAKE_REMOTE"):
             self.assertNotIn(name, setup_env)
 
     def test_up_without_a_release_installs_the_latest(self):

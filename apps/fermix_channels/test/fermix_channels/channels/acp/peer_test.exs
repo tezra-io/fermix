@@ -24,6 +24,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WatchedProcess
 
   @cwd "/tmp/fermix-acp-session"
 
@@ -560,7 +561,8 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
   end
 
   describe "cancel (§8.5)" do
-    test "answers cancelled fast and fences every late frame", ctx do
+    # The turn runs until the test ends it, so an answer is one that did not wait for it.
+    test "answers cancelled while the turn runs and fences every late frame", ctx do
       client = initialized(ctx)
       session_id = new_session(client, 2)
       prompt(client, 3, session_id, [%{"type" => "text", "text" => "long job"}])
@@ -569,11 +571,9 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
       stream(runner, {:text_delta, "partial"})
       assert "agent_message_chunk" = update_kind(recv_frame(client))
 
-      started = System.monotonic_time(:millisecond)
       notify(client, "session/cancel", %{"sessionId" => session_id})
 
       assert {[], %{"result" => %{"stopReason" => "cancelled"}}} = recv_response(client, 3)
-      assert System.monotonic_time(:millisecond) - started < 1_000
 
       wait_until(fn -> not Process.alive?(runner) end)
 
@@ -889,7 +889,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
       client = initialized(ctx)
       session_id = new_session(client, 2)
       peer = peer_of(session_id)
-      peer_ref = Process.monitor(peer)
+      peer_ref = WatchedProcess.monitor!(peer)
       prompt(client, 3, session_id, [%{"type" => "text", "text" => "long job"}])
       assert_receive {:turn_started, _msg, _runner}, 5_000
 

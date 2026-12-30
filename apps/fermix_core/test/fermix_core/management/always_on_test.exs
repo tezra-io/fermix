@@ -28,8 +28,8 @@ defmodule FermixCore.Management.AlwaysOnTest do
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Protocol
   alias FermixCore.Management.Router
+  alias FermixTestSupport.ManagementJob
   alias FermixTestSupport.SafeRm
-  alias FermixTestSupport.TelemetryCapture
 
   @at ~U[2031-05-04 12:00:00Z]
   @primary %{role: :primary, primary: nil}
@@ -1905,20 +1905,10 @@ defmodule FermixCore.Management.AlwaysOnTest do
   defp settle!(_ctx, 0), do: flunk("a job of the family still runs after three rounds")
 
   defp settle!(ctx, rounds) do
-    for %{"status" => "running"} = job <- jobs(ctx), do: finished(job, ctx.opts[:jobs])
+    for %{"status" => "running", "job_id" => id} <- jobs(ctx),
+        do: ManagementJob.ended!(id, ctx.opts[:jobs])
+
     if Enum.any?(jobs(ctx), &(&1["status"] == "running")), do: settle!(ctx, rounds - 1)
     :ok
-  end
-
-  defp finished(%{"job_id" => id}, jobs) do
-    TelemetryCapture.attach([[:fermix, :management_job, :complete]], session_id: id)
-
-    case Jobs.get(id, jobs) do
-      {:ok, %{"status" => "running"}} ->
-        assert_receive {:telemetry, _event, _measurements, %{session_id: ^id}}, 10_000
-
-      {:ok, _view} ->
-        :ok
-    end
   end
 end

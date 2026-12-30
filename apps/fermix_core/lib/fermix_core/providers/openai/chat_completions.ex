@@ -191,9 +191,13 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
     correlation = Keyword.take(opts, [:agent, :session_id, :parent_session])
     {req_options, _opts} = Keyword.pop(opts, :req_options, [])
 
+    # An explicit `temperature: nil` sends no sampling setting at all, so the
+    # model's own default stands; leaving the opt out keeps the default above.
     body =
-      %{model: model, messages: format_messages(messages), temperature: temperature}
+      %{model: model, messages: format_messages(messages)}
+      |> maybe_put(:temperature, temperature)
       |> Map.merge(provider_body(provider))
+      |> Map.merge(conversation_body(provider, Keyword.get(opts, :conversation_ref)))
       |> maybe_put_tools(to_provider_tools(capabilities))
       |> maybe_put(:response_format, response_format)
       |> maybe_put_reasoning_effort(provider, reasoning_effort)
@@ -224,7 +228,7 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
       )
       |> Req.merge(req_options)
       |> HttpClient.request("#{ctx.provider} ChatCompletions")
-      |> handle_response(ctx.provider, ctx.model, ctx.prior_messages, ctx.capabilities)
+      |> handle_response(ctx)
 
     duration_ms = System.monotonic_time(:millisecond) - start
 
@@ -255,51 +259,42 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
     end
   end
 
-  defp handle_response(
-         {:ok, %Req.Response{status: 200, body: body}},
-         provider,
-         model,
-         prior_messages,
-         capabilities
-       ) do
-    case body do
-      %{"choices" => [_ | _]} ->
-        build_turn(body, model, prior_messages, capabilities)
-
-      _ ->
-        Logger.error("Unexpected #{provider} Chat Completions response: #{inspect(body)}")
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`). An answer without `usage` is
+  # one this adapter cannot read, as much as one without choices.
+  defp handle_response({:ok, %Req.Response{status: 200, body: body}}, ctx) do
+    with %{"choices" => [_ | _], "usage" => _usage} <- body,
+         {:ok, turn} <- build_turn(body, ctx.model, ctx.prior_messages, ctx.capabilities) do
+      {:ok, turn}
+    else
+      _unread ->
+        shown = ProviderTelemetry.log_body(body, ctx.correlation[:agent], :unexpected_response)
+        Logger.error("Unexpected #{ctx.provider} Chat Completions response: 200 - #{shown}")
         {:error, "Unexpected response format"}
     end
   end
 
-  defp handle_response(
-         {:ok, %Req.Response{status: status, body: body}},
-         provider,
-         _model,
-         _prior,
-         _caps
-       ) do
-    if context_length_error?(provider, body) do
+  defp handle_response({:ok, %Req.Response{status: status, body: body}}, ctx) do
+    if context_length_error?(ctx.provider, body) do
       {:error, :context_length_exceeded}
     else
-      Logger.error("#{provider} Chat Completions error: #{status} - #{inspect(body)}")
-      {:error, ProviderError.api(provider, :chat_completions, status, body)}
+      {:provider_error, %{kind: kind}} =
+        error = ProviderError.api(ctx.provider, :chat_completions, status, body)
+
+      shown = ProviderTelemetry.log_body(body, ctx.correlation[:agent], kind)
+      Logger.error("#{ctx.provider} Chat Completions error: #{status} - #{shown}")
+      {:error, error}
     end
   end
 
-  defp handle_response(
-         {:error, %Req.TransportError{reason: reason}},
-         provider,
-         _model,
-         _prior,
-         _caps
-       ) do
-    Logger.error("#{provider} Chat Completions transport error: #{inspect(reason)}")
-    {:error, ProviderError.transport(provider, :chat_completions, reason)}
+  defp handle_response({:error, %Req.TransportError{reason: reason}}, ctx) do
+    Logger.error("#{ctx.provider} Chat Completions transport error: #{inspect(reason)}")
+    {:error, ProviderError.transport(ctx.provider, :chat_completions, reason)}
   end
 
-  defp handle_response({:error, reason}, provider, _model, _prior, _caps) do
-    Logger.error("#{provider} Chat Completions request failed: #{inspect(reason)}")
+  defp handle_response({:error, reason}, ctx) do
+    shown = ProviderTelemetry.log_body(reason, ctx.correlation[:agent], :request_failed)
+    Logger.error("#{ctx.provider} Chat Completions request failed: #{shown}")
     {:error, reason}
   end
 
@@ -330,29 +325,54 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
   defp gateway_attempt_errors(_body), do: []
 
   defp build_turn(
-         %{"choices" => [choice | _], "usage" => usage},
+         %{"choices" => [choice | _], "usage" => usage} = body,
          model,
          prior_messages,
          capabilities
        ) do
     message = choice["message"]
-    raw_tool_calls = message["tool_calls"] || []
-    normalized = Enum.map(raw_tool_calls, &normalize_tool_call/1)
-    assistant_message = build_assistant_message(message, raw_tool_calls)
 
-    {:ok,
-     %{
-       content: message["content"] || "",
-       tool_calls: normalized,
-       provider_state: %{
-         messages: prior_messages,
-         assistant: assistant_message,
-         capabilities: capabilities
-       },
-       usage: usage_map(usage),
-       model: choice["model"] || model
-     }}
+    with {:ok, text} <- answer_text(message["content"]) do
+      raw_tool_calls = message["tool_calls"] || []
+      normalized = Enum.map(raw_tool_calls, &normalize_tool_call/1)
+      assistant_message = build_assistant_message(message, raw_tool_calls)
+
+      {:ok,
+       %{
+         content: text,
+         tool_calls: normalized,
+         provider_state: %{
+           messages: prior_messages,
+           assistant: assistant_message,
+           capabilities: capabilities
+         },
+         usage: usage_map(usage),
+         model: body["model"] || choice["model"] || model
+       }}
+    end
   end
+
+  # The answer's text, which `Adapter.provider_turn` holds a string. Mistral's
+  # own API sends `content` as a list of parts: its reasoning (`thinking`)
+  # before the answer (`text`), and citation markers (`reference`) between the
+  # answer's text parts. The answer is the text parts, joined; the reasoning and
+  # the markers are no part of it. Content of any other shape is no answer this
+  # adapter reads (`:error`, the unexpected-response error).
+  defp answer_text(nil), do: {:ok, ""}
+  defp answer_text(text) when is_binary(text), do: {:ok, text}
+
+  defp answer_text(parts) when is_list(parts) do
+    if Enum.all?(parts, &answer_part?/1),
+      do: {:ok, Enum.join(for(%{"type" => "text", "text" => text} <- parts, do: text))},
+      else: :error
+  end
+
+  defp answer_text(_content), do: :error
+
+  defp answer_part?(%{"type" => "text", "text" => text}), do: is_binary(text)
+  defp answer_part?(%{"type" => "thinking"}), do: true
+  defp answer_part?(%{"type" => "reference"}), do: true
+  defp answer_part?(_part), do: false
 
   # `prompt_tokens_details.cached_tokens` is the cache-READ subset of
   # `prompt_tokens`, so it rides ALONGSIDE the totals rather than being
@@ -499,8 +519,32 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
   # those models is cached without it.
   defp provider_body(:vercel), do: %{providerOptions: %{gateway: %{caching: "auto"}}}
 
+  # OpenRouter caches a prompt on Anthropic's models only when asked: with this
+  # marker at the request root it places the cache breakpoint itself and moves
+  # it as the conversation grows. Measured on a Claude tool loop, no later step
+  # read the cache without it and every one did with it (97% of their prompt);
+  # a model whose host caches by itself reads as it did before.
+  defp provider_body(:openrouter), do: %{cache_control: %{type: "ephemeral"}}
+
   # Other providers add nothing.
   defp provider_body(_provider), do: %{}
+
+  # The conversation the caller names, under the provider's own name for one.
+  # OpenRouter and Venice serve a model from several hosts, and a request reads
+  # only the cache of the host it lands on: both keep the requests that carry
+  # one name together. Measured on a tool loop: OpenRouter's later steps read
+  # the cache 55 times in 56 with the name and 28 in 35 without, and Venice's
+  # read 87% of their prompt with it and 78% without. Mistral reads the same
+  # either way, so it is sent none.
+  defp conversation_body(provider, ref) when is_binary(ref) and ref != "" do
+    case provider do
+      :openrouter -> %{session_id: ref}
+      :venice -> %{prompt_cache_key: ref}
+      _other -> %{}
+    end
+  end
+
+  defp conversation_body(_provider, nil), do: %{}
 
   # OpenRouter parses a PDF with a paid OCR engine unless told otherwise (M67):
   # a request that carries one pins the model's own file reading, so no OCR runs
