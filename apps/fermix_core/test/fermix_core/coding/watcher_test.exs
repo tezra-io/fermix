@@ -96,14 +96,14 @@ defmodule FermixCore.Coding.WatcherTest do
 
       # The move names the folder alone, none of the sessions in it.
       File.rename!(Path.dirname(repo), Path.join(ctx.source.dir, "garden"))
-      assert :overflow = told(port, ctx.source, :overflow)
+      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
       :ok = Watcher.close([port])
     end
 
     test "a store that is removed asks for a full scan", ctx do
       port = started(ctx.source)
       SafeRm.rm_rf!(ctx.source.dir)
-      assert :overflow = told(port, ctx.source, :overflow)
+      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
       :ok = Watcher.close([port])
     end
 
@@ -112,14 +112,14 @@ defmodule FermixCore.Coding.WatcherTest do
       away = ctx.root <> "-away"
       on_exit(fn -> SafeRm.rm_rf!(away) end)
       File.rename!(ctx.root, away)
-      assert :overflow = told(port, ctx.source, :overflow)
+      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
       :ok = Watcher.close([port])
     end
 
     test "a session file whose path is no single line asks for a full scan", ctx do
       port = started(ctx.source)
       File.write!(Path.join(ctx.source.dir, "two\nlines.jsonl"), "{}\n")
-      assert :overflow = told(port, ctx.source, :overflow)
+      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
       :ok = Watcher.close([port])
     end
   end
@@ -182,7 +182,7 @@ defmodule FermixCore.Coding.WatcherTest do
 
   # What the listener says until it says the wanted thing. A busy computer may
   # drop the change and ask for a full scan instead: `again` makes it once more.
-  defp told(port, source, wanted, again \\ fn -> :ok end, lines \\ 50)
+  defp told(port, source, wanted, again, lines \\ 50)
   defp told(_port, _source, _wanted, _again, 0), do: :never_told
 
   defp told(port, source, wanted, again, lines) do
