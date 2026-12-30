@@ -236,6 +236,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and its Always On server, now agree their connection's keys with a
   post-quantum key exchange (X25519MLKEM768). A phone or a computer on an
   earlier iroh connects as before.
+- **The computer use helper's menu bar item is its icon.** While Fermix works
+  inside one window on a Mac, the helper's item at the right of the menu bar is
+  now its own icon in one ink, the Fermix pet at its laptop, where it was a
+  plain character: two bars cut into the laptop when paused, lighter when the
+  window cannot be reached. Its menu still has **Pause** and **Stop**. This
+  comes with the computer use helper compux 0.13.4.
 
 ### Fixed
 
