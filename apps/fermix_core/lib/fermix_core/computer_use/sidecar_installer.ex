@@ -46,9 +46,15 @@ defmodule FermixCore.ComputerUse.SidecarInstaller do
   still on disk, so one an upgrade left behind could keep its old name in System
   Settings. A copy that cannot be removed is logged and changes nothing about the
   install, whose helper is already in place.
+
+  One at a time in this engine: two would unpack into the same place. The boot's
+  own fetch (`ComputerUse.HelperFetch`) can still run when the person presses
+  Install, whose install then finds the helper there.
   """
   @spec install() :: {:ok, Path.t()} | {:error, term()}
-  def install do
+  def install, do: :global.trans({__MODULE__, self()}, &install_alone/0, [node()])
+
+  defp install_alone do
     cache_dir = cache_root()
 
     with {:ok, path} <- Compux.Binary.path(cache_dir: cache_dir, fetcher: &fetch_release/1) do

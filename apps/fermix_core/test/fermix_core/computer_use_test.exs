@@ -7,7 +7,7 @@ defmodule FermixCore.ComputerUseTest do
 
   # A stand-in for `SidecarInstaller` so these tests never touch the network.
   # Behaviour is driven by an Agent set up per test; `install/0` records that it
-  # was called and can be told to delay (to exercise the boot-time timeout) or
+  # was called and can be told to delay (to exercise the bound) or
   # return an error (to exercise fail-soft).
   defmodule InstallerStub do
     use Agent
@@ -54,7 +54,7 @@ defmodule FermixCore.ComputerUseTest do
     enable_cu(false)
     :ok = start_stub(%{installed?: false, install_result: {:ok, "/unused"}})
 
-    assert :ok == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
+    assert :unwanted == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
     assert InstallerStub.install_calls() == 0
   end
 
@@ -62,7 +62,7 @@ defmodule FermixCore.ComputerUseTest do
     enable_cu(true)
     :ok = start_stub(%{installed?: true, install_result: {:ok, "/unused"}})
 
-    assert :ok == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
+    assert :present == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
     assert InstallerStub.install_calls() == 0
   end
 
@@ -70,23 +70,23 @@ defmodule FermixCore.ComputerUseTest do
     enable_cu(true)
     :ok = start_stub(%{installed?: false, install_result: {:ok, "/cache/0.5.1/compux"}})
 
-    assert :ok == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
+    assert :installed == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
     assert InstallerStub.install_calls() == 1
   end
 
-  test "stays fail-soft (returns :ok, does not raise) when the download errors" do
+  test "stays fail-soft (says it failed, does not raise) when the download errors" do
     enable_cu(true)
     :ok = start_stub(%{installed?: false, install_result: {:error, :network_unreachable}})
 
-    assert :ok == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
+    assert :failed == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
     assert InstallerStub.install_calls() == 1
   end
 
-  test "stays fail-soft (returns :ok, does not raise) when the download itself raises" do
+  test "stays fail-soft (says it failed, does not raise) when the download itself raises" do
     enable_cu(true)
     :ok = start_stub(%{installed?: false, install_result: {:ok, "/unused"}, install_raise: true})
 
-    assert :ok == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
+    assert :failed == ComputerUse.ensure_sidecar_installed(installer: InstallerStub)
     assert InstallerStub.install_calls() == 1
   end
 
@@ -103,7 +103,7 @@ defmodule FermixCore.ComputerUseTest do
     log =
       capture_log(fn ->
         opts = [installer: InstallerStub, timeout_ms: 100]
-        assert ComputerUse.ensure_sidecar_installed(opts) == :ok
+        assert ComputerUse.ensure_sidecar_installed(opts) == :failed
       end)
 
     assert log =~ "timed out at boot"

@@ -18,6 +18,9 @@ defmodule FermixCore.ComputerUse.SidecarInstallerTest do
 
   alias FermixCore.ComputerUse.SidecarInstaller
 
+  # What arrives returns at once, so the bound costs a passing test nothing.
+  @arrival_ms 10_000
+
   setup do
     prev_home = System.get_env("FERMIX_HOME")
     prev_plugins = Application.get_env(:fermix_core, :plugins)
@@ -153,6 +156,41 @@ defmodule FermixCore.ComputerUse.SidecarInstallerTest do
       assert log =~ "an older Computer Use helper could not be removed"
       assert log =~ version_dir(home, "0.13.0")
     end
+
+    # Two at once would unpack into the same place. The lock is named here as
+    # another install in this engine holds it.
+    test "an install waits for the one already running", %{
+      home: home,
+      target: target,
+      version: version
+    } do
+      binary = cache_binary(home, version, target, 0o755)
+      older = cache_binary(home, "0.13.0", target, 0o755)
+      running = {SidecarInstaller, self()}
+      true = :global.set_lock(running, [node()])
+
+      second = Task.async(fn -> SidecarInstaller.install() end)
+      eventually(fn -> waits_for_a_lock?(second.pid) end)
+      assert File.regular?(older), "the second install did not wait"
+
+      true = :global.del_lock(running, [node()])
+      assert {:ok, ^binary} = Task.await(second, @arrival_ms)
+      refute File.exists?(version_dir(home, "0.13.0"))
+    end
+  end
+
+  defp waits_for_a_lock?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, frames} -> Enum.any?(frames, &match?({:global, _, _, _}, &1))
+      nil -> false
+    end
+  end
+
+  defp eventually(check, left \\ div(@arrival_ms, 10))
+  defp eventually(_check, 0), do: flunk("it never came to hold")
+
+  defp eventually(check, left) do
+    check.() || (Process.sleep(10) && eventually(check, left - 1))
   end
 
   test "the checksum gate passes for this host now that compux shipped", %{home: home} do

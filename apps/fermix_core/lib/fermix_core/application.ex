@@ -27,7 +27,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Companion.OriginBackfill
   alias FermixCore.ComputerHistory
   alias FermixCore.ComputerHistory.Supervisor, as: ComputerHistorySupervisor
-  alias FermixCore.ComputerUse
+  alias FermixCore.ComputerUse.HelperFetch
   alias FermixCore.ComputerUse.Seat, as: ComputerUseSeat
   alias FermixCore.ComputerUse.Supervisor, as: ComputerUseSupervisor
   alias FermixCore.Cues
@@ -95,8 +95,8 @@ defmodule FermixCore.Application do
   alias FermixCore.Tools.WebFetch.EvalFixture
   alias FermixCore.Trace
 
-  # Compile-time env: the boot-time computer-use sidecar ensure is a network
-  # side effect, so it is gated OUT of `:test` here (never in `mix test`).
+  # Compile-time env: a test build is never the home's daemon (`daemon_boot?/1`),
+  # so `mix test` runs none of a daemon's work: no fetch, no timer, no sweep.
   @compiled_env Mix.env()
 
   # The engine's own source checkout, which a development build runs from, and
@@ -295,7 +295,6 @@ defmodule FermixCore.Application do
     redact_default_logger()
     Trace.TelemetryHandler.attach()
     DecisionTelemetry.attach()
-    maybe_ensure_sidecar(Role.current())
 
     opts = [strategy: :rest_for_one, name: FermixCore.Supervisor]
 
@@ -623,8 +622,11 @@ defmodule FermixCore.Application do
       maybe_daemon_socket(role),
       maybe_native_host(),
       maybe_realtime_supervisor(),
-      maybe_computer_use_supervisor(role),
-      maybe_screen_seat(role),
+      computer_use_children(role),
+      # The screen helper a feature that is on lacks, after the socket and what
+      # it tells once the helper is here. `:temporary`, so a crash restarts
+      # nothing after it.
+      HelperFetch,
       maybe_computer_history_supervisor(role),
       maybe_skill_curation_scheduler(),
       # Says where a scheduled job's or a cue's message came from on the
@@ -891,29 +893,14 @@ defmodule FermixCore.Application do
     end
   end
 
-  # Same gate as tool registration (`ComputerUse.ready?/0`): the session
-  # infrastructure boots when computer use is enabled and the sidecar is
-  # installed; and on an engine that may drive a computer's screen or have its
-  # own driven by its server (M97 §6.4), which spawns no helper until asked.
-  # Off (the default) starts nothing — no OS-driver process is ever spawned.
-  defp maybe_computer_use_supervisor(role) do
-    if ComputerUse.ready?() or computer_screens?(role) do
-      [ComputerUseSupervisor]
-    else
-      []
-    end
-  end
-
-  defp computer_screens?(role),
-    do: ComputerUse.drives_computers?(role: role) or ComputerUse.driven?(role: role)
-
-  # This computer's screen while its server drives it (M97 §6.4,
-  # `ComputerUse.Seat`): only on a linked computer with the helper installed.
-  defp maybe_screen_seat(role) do
-    if ComputerUse.driven?(role: role),
-      do: [ComputerUseSeat],
-      else: []
-  end
+  # The session infrastructure, on an engine that may drive a computer's screen
+  # or its own (the primary) or have its own driven by its server (a linked
+  # computer, M97 §6.4), whose screen the seat holds meanwhile
+  # (`ComputerUse.Seat`). None of it waits for the helper, which `HelperFetch`
+  # or an install in Settings may bring later, and none spawns it until asked.
+  defp computer_use_children(:primary), do: [ComputerUseSupervisor]
+  defp computer_use_children(:device), do: [ComputerUseSupervisor, ComputerUseSeat]
+  defp computer_use_children(:candidate), do: []
 
   # Computer History (MILESTONE_32 §6.3; M97 §8.1): the inert supervisor of both
   # halves, offered on every home and on a computer only where this system has
@@ -979,26 +966,6 @@ defmodule FermixCore.Application do
       [CuesSupervisor]
     else
       []
-    end
-  end
-
-  # Only in a real daemon boot: if a feature that needs the compux sidecar is
-  # enabled but the sidecar for the compiled-in version isn't installed — the
-  # state a fermix upgrade that bumped the compux ref lands in — download it now,
-  # before the readiness gates (tool registration + supervisor boot) run, so the
-  # upgrade transparently keeps those features working. The one binary is shared,
-  # so EITHER computer-use or computer-history wanting it triggers the download.
-  # Fail-soft and bounded; see `ComputerUse.ensure_sidecar_installed/1`.
-  # A candidate installs nothing: it is a fresh host waiting for a move.
-  defp maybe_ensure_sidecar(:candidate), do: :ok
-
-  defp maybe_ensure_sidecar(_role) do
-    if daemon_boot?() do
-      ComputerUse.ensure_sidecar_installed(
-        wanted?: ComputerUse.enabled?() or ComputerHistory.operative?()
-      )
-    else
-      :ok
     end
   end
 

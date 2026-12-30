@@ -22,10 +22,10 @@ defmodule FermixCore.ComputerUse do
 
   require Logger
 
-  # Boot-time bound on the one-shot sidecar ensure below: a slow or offline
-  # download is killed after this so it never blocks the daemon's boot, and
-  # computer-use stays off (fail-closed) until the next boot.
-  @sidecar_boot_ensure_timeout_ms 30_000
+  # The bound on the one-shot sidecar ensure below. Nothing waits for it, so it
+  # leaves a slow line the time to finish; past it the download is killed and
+  # what needs the sidecar stays off (fail-closed) until the next boot.
+  @sidecar_ensure_timeout_ms 600_000
 
   @spec enabled?() :: boolean()
   def enabled?, do: Config.enabled?()
@@ -36,41 +36,40 @@ defmodule FermixCore.ComputerUse do
   version) downloads the matching sidecar at boot instead of silently losing the
   features that need it until the operator re-runs setup. The one binary is
   shared by computer-use AND computer-history, so `:wanted?` decides whether the
-  sidecar is needed at all (default: computer-use enabled); the boot caller ORs
-  in computer-history so either feature triggers the download.
+  sidecar is needed at all (default: computer-use enabled); the boot caller
+  (`ComputerUse.HelperFetch`) ORs in computer-history so either feature triggers
+  the download.
 
-  Returns `:ok` immediately with NO network when the sidecar is not wanted or is
-  already installed, so the common boot path is untouched. Otherwise it downloads
-  once, BOUNDED by `:timeout_ms` and FAIL-SOFT: a slow, failed, or crashing
-  download is logged and leaves the dependent features off (the existing
-  fail-closed state, retried on the next boot or via the setup card) — it never
-  blocks or crashes boot. `:installer` (default `SidecarInstaller`) is injectable
-  for tests.
+  Answers `:unwanted` or `:present` at once with NO network when the sidecar is
+  not wanted or is already installed. Otherwise it downloads once, BOUNDED by
+  `:timeout_ms` and FAIL-SOFT, and answers `:installed`, or `:failed` for a
+  slow, failed, or crashing download, which is logged and leaves the dependent
+  features off (the existing fail-closed state, retried on the next boot or via
+  the setup card). `:installer` (default `SidecarInstaller`) is injectable for
+  tests.
   """
-  @spec ensure_sidecar_installed(keyword()) :: :ok
+  @spec ensure_sidecar_installed(keyword()) :: :unwanted | :present | :installed | :failed
   def ensure_sidecar_installed(opts \\ []) when is_list(opts) do
     installer = Keyword.get(opts, :installer, SidecarInstaller)
-    timeout = Keyword.get(opts, :timeout_ms, @sidecar_boot_ensure_timeout_ms)
+    timeout = Keyword.get(opts, :timeout_ms, @sidecar_ensure_timeout_ms)
     wanted? = Keyword.get_lazy(opts, :wanted?, fn -> Config.current().enabled? end)
 
     cond do
-      not wanted? -> :ok
-      installer.installed?() -> :ok
+      not wanted? -> :unwanted
+      installer.installed?() -> :present
       true -> download_sidecar(installer, timeout)
     end
   end
 
   defp download_sidecar(installer, timeout) do
     task = Task.async(fn -> safe_install(installer) end)
-
-    (Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill))
-    |> log_ensure_result()
-
-    :ok
+    result = Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill)
+    :ok = log_ensure_result(result)
+    if match?({:ok, {:ok, _path}}, result), do: :installed, else: :failed
   end
 
-  # The task body must never raise: `Task.async` links to the boot process, so an
-  # install exception here would otherwise crash the daemon's startup.
+  # The task body must never raise: `Task.async` links to its caller, so an
+  # install exception here would otherwise end it with no word of why.
   defp safe_install(installer) do
     installer.install()
   rescue
@@ -98,8 +97,7 @@ defmodule FermixCore.ComputerUse do
   defp log_ensure_result(nil),
     do: Logger.warning("compux sidecar ensure timed out at boot; features needing it stay off")
 
-  # Catch-all so an unexpected install return can never raise a FunctionClauseError
-  # in the boot process — the never-crash-boot guarantee holds even off-contract.
+  # Catch-all so an unexpected install return is logged too, never raised.
   defp log_ensure_result(other),
     do:
       Logger.warning(
@@ -167,8 +165,8 @@ defmodule FermixCore.ComputerUse do
     do: Keyword.get_lazy(opts, :role, &Role.current/0) == :primary
 
   @doc """
-  Whether this engine's own screen may be driven by its server (M97 §6.4): a
-  linked computer (the device role) with the helper installed. Its switch is
+  Whether this engine's own screen can be driven by its server now (M97 §6.4):
+  a linked computer (the device role) with the helper installed. Its switch is
   read at each request, so it can be turned on without a restart. Seams:
   `:role`, `:installed?`.
   """

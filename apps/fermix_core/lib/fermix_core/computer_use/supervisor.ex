@@ -9,11 +9,11 @@ defmodule FermixCore.ComputerUse.Supervisor do
   action enum is built from (and, on a linked computer, its offer to its
   server, M97 §6.4).
 
-  Started from the application tree when computer-use is enabled AND ready, on
-  a primary that may drive a computer's screen (`ComputerUse.drives_computers?/1`)
-  and on a linked computer whose screen its server may drive
-  (`ComputerUse.driven?/1`); otherwise nothing here boots — and no OS-driver
-  process is ever spawned. A session or a seat spawns a helper only when asked.
+  Started from the application tree of every primary, which may drive a
+  computer's screen (`ComputerUse.drives_computers?/1`), and of every linked
+  computer, whose screen its server may drive (`ComputerUse.driven?/1`), whether
+  the helper is there yet or not. A session or a seat spawns a helper only when
+  asked.
   """
 
   use Supervisor

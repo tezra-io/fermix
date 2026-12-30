@@ -74,17 +74,13 @@ defmodule FermixCore.Home.RoleChildrenTest do
   defp full_tree(role), do: CoreApplication.supervision_children(Egress.new([]), role, true)
   defp command_tree(role), do: CoreApplication.supervision_children(Egress.new([]), role, false)
 
-  # The tree less the children whose presence this host decides, so the trees
-  # compare alike on any host: the history rail, where a recorder runs, and on
-  # a linked computer the computer-use rail and its screen seat, where the
-  # helper is installed (each asserted below where a host cannot change it).
-  @host_decided [
-    ComputerHistorySupervisor,
-    FermixCore.ComputerUse.Supervisor,
-    FermixCore.ComputerUse.Seat
-  ]
+  # The tree less the history rail, whose presence this host decides (where a
+  # recorder runs), so the trees compare alike on any host, and less a linked
+  # computer's screen seat, the one child only a device starts (each asserted
+  # below).
+  @compared_apart [ComputerHistorySupervisor, FermixCore.ComputerUse.Seat]
 
-  defp tree(role), do: Enum.reject(full_tree(role), &(module(&1) in @host_decided))
+  defp tree(role), do: Enum.reject(full_tree(role), &(module(&1) in @compared_apart))
 
   test "only a primary daemon follows other executors, independently of personal turn restarts" do
     follow = FermixCore.Coding.Home.Follow
@@ -297,6 +293,33 @@ defmodule FermixCore.Home.RoleChildrenTest do
 
     assert FermixCore.ComputerUse.Supervisor in primary
     refute FermixCore.ComputerUse.Seat in primary
+  end
+
+  # A linked computer starts both whether its helper is installed or not: the
+  # helper can come after the boot, and nothing restarts then. A candidate
+  # drives nothing and is driven by nothing.
+  test "a linked computer starts the rail and its seat without waiting for the helper" do
+    rail = [FermixCore.ComputerUse.Supervisor, FermixCore.ComputerUse.Seat]
+
+    assert Enum.filter(modules(full_tree(:device)), &(&1 in rail)) == rail
+    refute Enum.any?(modules(full_tree(:candidate)), &(&1 in rail))
+  end
+
+  # The fetch tells the holder of what a helper offers, so it starts after it,
+  # and only the home's daemon fetches: a candidate is a fresh host waiting for
+  # a move.
+  test "only a serving daemon fetches a missing helper, after what it tells" do
+    fetch = FermixCore.ComputerUse.HelperFetch
+
+    for role <- [:primary, :device] do
+      order = modules(full_tree(role))
+      told = Enum.find_index(order, &(&1 == FermixCore.ComputerUse.Supervisor))
+
+      assert told < Enum.find_index(order, &(&1 == fetch))
+      refute fetch in modules(command_tree(role))
+    end
+
+    refute fetch in modules(full_tree(:candidate))
   end
 
   # A device's database is a retired copy, which a return replaces in place
