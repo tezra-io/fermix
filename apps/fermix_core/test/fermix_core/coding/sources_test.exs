@@ -632,6 +632,22 @@ defmodule FermixCore.Coding.SourcesTest do
         do: assert(Folders.main_checkout(other) == nil, other)
   end
 
+  # Moved or copied by hand, its repository names another folder. Claude Code
+  # (2.1.358) reads no main checkout's settings there.
+  test "a worktree its repository does not point back at has no main checkout", ctx do
+    {:ok, main} = PathPolicy.resolve_links(ctx.project)
+    [linked, copied] = for name <- ~w(other copied), do: Path.join(Path.dirname(main), name)
+    metadata = Path.join(main, ".git/worktrees/other")
+    for dir <- [linked, copied, metadata], do: File.mkdir_p!(dir)
+    for dir <- [linked, copied], do: File.write!(Path.join(dir, ".git"), "gitdir: #{metadata}\n")
+    File.write!(Path.join(metadata, "commondir"), "../..\n")
+    File.write!(Path.join(metadata, "gitdir"), Path.join(linked, ".git"))
+
+    assert Folders.main_checkout(linked) == main
+    assert Folders.main_checkout(copied) == nil
+    assert {:ok, %{root: ^copied}} = Folders.folder(copied, ctx.source, ctx.opts)
+  end
+
   test "a folder inside a git submodule is a repository of its own", ctx do
     sub = Path.join(ctx.project, "vendor/lib")
     modules = Path.join(ctx.project, ".git/modules/lib")

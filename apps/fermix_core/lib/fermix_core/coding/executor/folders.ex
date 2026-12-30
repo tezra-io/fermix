@@ -124,7 +124,9 @@ defmodule FermixCore.Coding.Executor.Folders do
 
   @doc """
   The main checkout of the repository a linked worktree at `root` belongs to:
-  nil for any other folder, a submodule among them. Reads git's own files.
+  nil for any other folder, a submodule among them, and a worktree the repository
+  does not point back at, where Claude Code looks for none either. Reads git's own
+  files.
   """
   @spec main_checkout(String.t()) :: String.t() | nil
   def main_checkout("/" <> _ = root) do
@@ -214,9 +216,10 @@ defmodule FermixCore.Coding.Executor.Folders do
     end
   end
 
-  # A linked worktree names its repository's shared directory and points
-  # back at this folder. Without `commondir` the metadata is a repository
-  # of its own, as a submodule's is, once it holds a `HEAD`.
+  # A linked worktree names its repository's shared directory, which points
+  # back at this folder. One moved or copied by hand, which it does not point
+  # back at, is a repository of its own. So is metadata without `commondir`, as
+  # a submodule's is, once it holds a `HEAD`.
   defp common_dir(metadata, dot) do
     commondir = Path.join(metadata, "commondir")
 
@@ -230,8 +233,8 @@ defmodule FermixCore.Coding.Executor.Folders do
     with {:ok, target} <- bounded_read(commondir),
          {:ok, common} <- physical(Path.expand(String.trim(target), metadata)),
          {:ok, reverse} <- bounded_read(Path.join(metadata, "gitdir")),
-         {:ok, ^dot} <- PathPolicy.resolve_links(Path.expand(String.trim(reverse), metadata)) do
-      {:ok, common}
+         {:ok, back} <- PathPolicy.resolve_links(Path.expand(String.trim(reverse), metadata)) do
+      {:ok, if(back == dot, do: common, else: metadata)}
     end
   end
 
