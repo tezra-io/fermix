@@ -2897,7 +2897,10 @@ When a row has `configuration_pending` or an operation returns
 `folder_id`. The executor returns `revision`, `pending`, `changes` and a
 `digest`. Each change names a project-relative file or group, its source
 and whether it was created, modified or removed. No settings contents,
-credentials or machine paths are returned. Review the named files on
+credentials or machine paths are returned. For a folder in a linked git
+worktree the personal settings of the repository's main checkout count too,
+since Claude Code reads them in every worktree. That one file is named
+`.claude/settings.local.json (main checkout)`. Review the named files on
 the computer. An exact revert clears the warning on inspection.
 For `config_unverifiable` or `config_too_large`, resolve unreadable files,
 out-of-project links, or an incomplete scan on the host, then inspect again.

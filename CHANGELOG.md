@@ -228,6 +228,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   seconds that a terminal opened or closed a session, whichever screen you are
   on, and within half a minute that a turn there ended, where a short one used
   to read as running for a minute more.
+- **Work in a git worktree is checked against the main checkout's settings
+  too.** Claude Code reads one file of a repository's main checkout,
+  `.claude/settings.local.json`, in every worktree of it. Fermix looked only at
+  the worktree's own files, so a hook written there could run in the next
+  worktree session unseen. A changed one now waits for your review before a Code
+  session, or a coding run from a chat or a job, starts in a worktree. A rule you
+  always allow in a Fermix app asks for none. Fermix only reads that file.
 - **Reach from anywhere runs on iroh 1.7.0.** The `fermix-iroh` helper every
   build carries is now 0.5.0. Two ends that both run it, such as a computer
   and its Always On server, now agree their connection's keys with a

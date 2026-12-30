@@ -30,7 +30,6 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Watcher
@@ -82,7 +81,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   defp key(s, t, vendor_opts) do
     source = Watcher.source(%{vendor: t.agent}, vendor_opts)
     mark = Keyword.get(s.opts, :profile_mark, &Host.mark(&1, vendor_opts))
-    files = Vendors.settings_files(t.agent, vendor_opts) ++ shared(t)
+    files = Vendors.settings_files(t.agent, vendor_opts)
 
     %{
       whose: {s.home, s.owner, t.agent},
@@ -96,17 +95,6 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       settings: for(file <- files, do: {file, VendorConfig.entry(file)})
     }
   end
-
-  # A linked worktree's personal project settings are its main checkout's,
-  # which no fingerprint of the worktree's own files covers.
-  defp shared(%{agent: "claude", root: root}) do
-    case Folders.main_checkout(root) do
-      nil -> []
-      main -> [Path.join(main, ".claude/settings.local.json")]
-    end
-  end
-
-  defp shared(_codex), do: []
 
   @impl true
   def init(opts) do

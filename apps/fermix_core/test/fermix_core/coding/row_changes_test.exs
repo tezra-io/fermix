@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.RowChangesTest do
 
   # Earlier than any time SQLite's own clock gives a turn or a close here.
   @now 1_765_432_100
+  @personal ".claude/settings.local.json"
 
   setup do
     home = SafeRm.make_tmp_dir!("code-row-changes")
@@ -223,6 +224,18 @@ defmodule FermixCore.Coding.RowChangesTest do
 
   test "settings a turn changed, for the other sessions in its folder", ctx do
     settings = &%{ctx.dir => %{".claude/settings.json" => &1}}
+    r = running(ctx, settings.("before"))
+    assert 1 = seen(ctx, %{native_id: "native-2"})
+    r = Map.put(r, :after_config, settings.("after"))
+    learns(ctx, :named, fn -> machine(ctx, {:turn, {:settle, r, "completed", :idle}}) end)
+    {rows, _} = page(ctx)
+    assert ["vendor_config_changed", "vendor_config_changed"] = restrictions(rows)
+  end
+
+  test "settings a turn changed in its main checkout, for the other sessions in its worktree",
+       ctx do
+    main = Path.join(Path.dirname(ctx.dir), "main")
+    settings = &%{main => %{"only" => @personal, @personal => &1}}
     r = running(ctx, settings.("before"))
     assert 1 = seen(ctx, %{native_id: "native-2"})
     r = Map.put(r, :after_config, settings.("after"))

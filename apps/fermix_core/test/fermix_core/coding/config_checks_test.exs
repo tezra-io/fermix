@@ -47,15 +47,23 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       authorized?: fn -> true end
     }
 
-    {:ok, %{folder_id: folder}} = Folders.folder(root, s, s.opts)
-    source = Map.take(s, [:home, :owner])
-    source = Map.merge(source, %{vendor: "claude", account_id: "account", generation: "profile"})
-    listed = %{folder_id: folder, project_id: "project", cwd: root}
-    ctx = %{store: store, repo: repo, root: root, folder: folder, s: s, proofs: proofs}
-    {:ok, :active} = machine(ctx, {:catalog, {:activate, source}})
-    {:ok, [_]} = machine(ctx, {:catalog, {:folders, source, [listed]}})
-    {:ok, :approved} = machine(ctx, {:catalog, {:grant, source, folder, 1}})
-    ctx
+    ctx = %{store: store, repo: repo, root: root, folder: nil, s: s, proofs: proofs}
+    {:ok, :active} = machine(ctx, {:catalog, {:activate, source(ctx)}})
+    approved(ctx)
+  end
+
+  defp source(ctx) do
+    account = %{vendor: "claude", account_id: "account", generation: "profile"}
+    ctx.s |> Map.take([:home, :owner]) |> Map.merge(account)
+  end
+
+  # `ctx` with its folder, which the owner approved.
+  defp approved(ctx) do
+    {:ok, %{folder_id: folder}} = Folders.folder(ctx.root, ctx.s, ctx.s.opts)
+    listed = %{folder_id: folder, project_id: "project", cwd: ctx.root}
+    {:ok, [_]} = machine(ctx, {:catalog, {:folders, source(ctx), [listed]}})
+    {:ok, :approved} = machine(ctx, {:catalog, {:grant, source(ctx), folder, 1}})
+    %{ctx | folder: folder}
   end
 
   defp machine(ctx, op), do: MachineStore.operation(op, server: ctx.store)
@@ -68,8 +76,11 @@ defmodule FermixCore.Coding.ConfigChecksTest do
 
   # A Code turn at work in the folder, admitted on `held`.
   defp turn(ctx, name, held \\ nil) do
-    held = held || files(ctx)
+    assert {:ok, {:new, r}} = begin(ctx, name, held || files(ctx))
+    r
+  end
 
+  defp begin(ctx, name, held) do
     claim = %{
       actor: "phone",
       home: ctx.s.home,
@@ -96,8 +107,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       fingerprint: Protocol.digest(held)
     }
 
-    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, claim}})
-    r
+    machine(ctx, {:turn, {:begin, claim}})
   end
 
   # Whether the turn may go on: what it answers, steers and resumes by.
@@ -463,19 +473,216 @@ defmodule FermixCore.Coding.ConfigChecksTest do
     end
 
     test "is the main checkout's from a linked worktree", ctx do
-      r = turn(ctx, "main")
-      tree = Path.join(Path.dirname(ctx.root), "tree")
-      metadata = Path.join(ctx.root, ".git/worktrees/tree")
-      Enum.each([tree, metadata], &File.mkdir_p!/1)
-      File.write!(Path.join(tree, ".git"), "gitdir: #{metadata}\n")
-      File.write!(Path.join(metadata, "commondir"), "../..\n")
-      File.write!(Path.join(metadata, "gitdir"), Path.join(tree, ".git") <> "\n")
-
-      assert {:ok, 1} = always(ctx, %{root: tree, cwd: tree})
+      tree = tree(ctx, "tree")
+      [main, linked] = [turn(ctx, "main"), turn(tree, "linked")]
+      assert {:ok, 2} = always(tree)
       save(ctx, [@rule])
-      assert goes_on?(ctx, r)
-      assert :ok = launch(ctx)
+      for {place, r} <- [{ctx, main}, {tree, linked}], do: assert(goes_on?(place, r))
+      for place <- [ctx, tree], do: assert(:ok = launch(place))
     end
+
+    test "is no change to a linked worktree where a session of the checkout allowed it", ctx do
+      tree = tree(ctx, "tree")
+      r = turn(tree, "linked")
+      assert {:ok, run} = run(tree)
+      assert {:ok, 2} = always(ctx)
+      save(ctx, [@rule])
+      assert :ok = launch(tree)
+      assert goes_on?(tree, r)
+      assert run_ended(tree, run) == %{}
+      ended(tree, r)
+      assert checks(ctx) == []
+    end
+  end
+
+  # Claude Code reads a checkout's personal settings in its linked worktrees too, and
+  # nothing else of it: the worktree has files of its own for the rest.
+  describe "a session in a linked worktree" do
+    setup ctx, do: %{tree: tree(ctx, "tree")}
+
+    test "asks about its main checkout's personal settings as about its own files", ctx do
+      %{tree: tree} = ctx
+      r = turn(tree, "linked")
+      save(ctx, ["Bash(curl:*)"])
+      refute goes_on?(tree, r)
+      assert {:error, :vendor_config_changed} = launch(tree)
+      assert %{pending: true, changes: [change]} = read = view(tree)
+      # No path of this computer is told.
+      assert change == %{name: @local <> " (main checkout)", change: "created", source: "code"}
+      assert {:ok, %{accepted: true}} = accept(tree, read)
+      assert goes_on?(tree, r)
+      assert :ok = launch(tree)
+      ended(tree, r)
+      assert checks(ctx) == []
+    end
+
+    # The owner's condition for looking there at all.
+    test "leaves the main checkout's file as it is, whatever Fermix does with it", ctx do
+      r = turn(ctx.tree, "linked")
+      save(ctx, ["Bash(curl:*)"])
+      file = Path.join(ctx.root, @local)
+      as_it_is = fn -> {File.read!(file), Map.take(File.stat!(file), [:inode, :mtime, :mode])} end
+      before = as_it_is.()
+      assert {:ok, 1} = always(ctx.tree)
+      assert {:error, :vendor_config_changed} = launch(ctx.tree)
+      assert {:ok, %{accepted: true}} = accept(ctx.tree, view(ctx.tree))
+      assert goes_on?(ctx.tree, r)
+      assert {:ok, run} = run(ctx.tree)
+      assert run_ended(ctx.tree, run) == %{}
+      assert as_it_is.() == before
+    end
+
+    test "is not asked about any other file of its main checkout", ctx do
+      r = turn(ctx.tree, "linked")
+      main = turn(ctx, "main")
+      plant(ctx)
+      save(ctx, [@rule], ".claude/settings.json")
+      assert goes_on?(ctx.tree, r)
+      assert :ok = launch(ctx.tree)
+      ended(ctx, main)
+      # Its own files wait there for a review, which is none of the worktree's.
+      assert {:error, :vendor_config_changed} = launch(ctx)
+      assert :ok = launch(ctx.tree)
+      assert %{pending: false, changes: []} = view(ctx.tree)
+      ended(ctx.tree, r)
+      assert {:ok, run} = run(ctx.tree)
+      assert run_ended(ctx.tree, run) == %{}
+    end
+
+    for {who, how} <- [{"a turn", :turn}, {"a turn at work", :at_work}, {"a run", :run}] do
+      test "waits for the review of what #{who} in the main checkout made of them", ctx do
+        change(ctx, unquote(how))
+        assert {:error, :vendor_config_changed} = launch(ctx.tree)
+        assert %{pending: true, changes: [_]} = read = view(ctx.tree)
+        assert {:ok, %{accepted: true}} = accept(ctx.tree, read)
+        assert :ok = launch(ctx.tree)
+        # The owner's word on that file is good for the checkout too.
+        assert :ok = launch(ctx)
+      end
+    end
+
+    test "that changed them is asked about in the main checkout and in every worktree", ctx do
+      other = tree(ctx, "other")
+      r = turn(ctx.tree, "linked")
+      save(ctx, ["Bash(curl:*)"])
+      ended(ctx.tree, r)
+      for place <- [ctx, ctx.tree, other], do: refused(place)
+      assert %{changes: [%{name: @local}]} = read = view(ctx)
+      assert {:ok, %{accepted: true}} = accept(ctx, read)
+      for place <- [ctx, ctx.tree, other], do: assert(:ok = launch(place))
+    end
+
+    for who <- [:turn, :run] do
+      test "leaves the rest of what a #{who} changed in the main checkout to be reviewed there",
+           ctx do
+        change(ctx, unquote(who), fn -> plant(ctx) end)
+        assert %{changes: [_]} = read = view(ctx.tree)
+        assert {:ok, %{accepted: true}} = accept(ctx.tree, read)
+        assert :ok = launch(ctx.tree)
+        assert {:error, :vendor_config_changed} = launch(ctx)
+        assert %{pending: true, changes: [%{name: ".mcp.json"}]} = view(ctx)
+      end
+    end
+
+    test "is free again by a look once the file is as it was", ctx do
+      r = turn(ctx.tree, "linked")
+      save(ctx, ["Bash(curl:*)"])
+      ended(ctx.tree, r)
+      SafeRm.rm!(Path.join(ctx.root, @local))
+      assert {:error, :vendor_config_changed} = launch(ctx.tree)
+      assert %{pending: false, changes: []} = view(ctx.tree)
+      assert :ok = launch(ctx.tree)
+      assert checks(ctx) == []
+    end
+
+    test "that got lost and changed none of them asks for nothing", ctx do
+      lost = Map.put(turn(ctx.tree, "linked"), :failure, "worker_lost")
+      assert {:ok, _} = machine(ctx, {:turn, {:settle, lost, "unknown", :release}})
+      assert :ok = launch(ctx.tree)
+      assert checks(ctx) == []
+    end
+
+    test "that got lost has them compared by whoever starts next in either", ctx do
+      for {place, name} <- [{ctx, "one"}, {ctx.tree, "two"}] do
+        lost = Map.put(turn(ctx.tree, name), :failure, "worker_lost")
+        assert {:ok, _} = machine(ctx, {:turn, {:settle, lost, "unknown", :release}})
+        save(ctx, ["Bash(#{name}:*)"])
+        assert {:error, :vendor_config_changed} = launch(place)
+        assert {:ok, %{accepted: true}} = accept(place, view(place))
+        for place <- [ctx, ctx.tree], do: assert(:ok = launch(place))
+      end
+    end
+
+    test "has a run's change of them in its notice, and the next one there waits", ctx do
+      assert {:ok, run} = run(ctx.tree)
+      save(ctx, ["Bash(curl:*)"])
+      root = ctx.root
+      assert %{^root => %{@local => %{"before" => nil}}} = changes = run_ended(ctx.tree, run)
+      assert map_size(changes) == 1 and map_size(changes[root]) == 1
+      assert {:error, :vendor_config_changed} = run(ctx.tree)
+      assert {:ok, _} = Ledger.clear_vendor_config(run.id, server: ctx.repo)
+      assert {:ok, _} = run(ctx.tree)
+    end
+
+    # What is found between the look before a launch and the launch itself.
+    test "is refused in the store where the main checkout's change came just then", ctx do
+      held = files(ctx.tree)
+      main = turn(ctx, "main")
+      save(ctx, ["Bash(curl:*)"])
+      now = files(ctx.tree)
+      ended(ctx, main)
+      assert {:error, :vendor_config_changed} = begin(ctx.tree, "linked", now)
+      # On the file as it was before that change it is one like any.
+      assert {:ok, {:new, _}} = begin(ctx.tree, "linked", held)
+    end
+
+    test "says on its rows that they wait, as the main checkout's do", ctx do
+      r = turn(ctx.tree, "linked")
+      main = turn(ctx, "main")
+      save(ctx, ["Bash(curl:*)"])
+      ended(ctx.tree, r)
+      _ = goes_on?(ctx, main)
+      for r <- [r, main], do: assert(waits?(ctx, r))
+      assert {:ok, %{accepted: true}} = accept(ctx.tree, view(ctx.tree))
+      for r <- [r, main], do: refute(waits?(ctx, r))
+    end
+  end
+
+  # What someone at work in the main checkout made of its personal settings, and of
+  # what `more` changes.
+  defp change(ctx, how, more \\ fn -> :ok end)
+
+  defp change(ctx, :run, more) do
+    assert {:ok, run} = run(ctx)
+    save(ctx, ["Bash(curl:*)"])
+    :ok = more.()
+    refute run_ended(ctx, run) == %{}
+  end
+
+  defp change(ctx, how, more) do
+    r = turn(ctx, "main")
+    save(ctx, ["Bash(curl:*)"])
+    :ok = more.()
+    if how == :turn, do: ended(ctx, r)
+  end
+
+  defp refused(place), do: assert({:error, :vendor_config_changed} = launch(place))
+
+  defp waits?(ctx, r) do
+    assert {:ok, row} = machine(ctx, {:catalog, {:open, ctx.s, r.task_id}})
+    row.configuration_pending
+  end
+
+  # A worktree of the project's repository, as `git worktree add` links one, that the
+  # owner approved.
+  defp tree(ctx, name) do
+    tree = Path.join(Path.dirname(ctx.root), name)
+    metadata = Path.join(ctx.root, ".git/worktrees/" <> name)
+    Enum.each([tree, metadata], &File.mkdir_p!/1)
+    File.write!(Path.join(tree, ".git"), "gitdir: #{metadata}\n")
+    File.write!(Path.join(metadata, "commondir"), "../..\n")
+    File.write!(Path.join(metadata, "gitdir"), Path.join(tree, ".git") <> "\n")
+    approved(%{ctx | root: tree})
   end
 
   defp first(:launch, ctx), do: assert(:ok = launch(ctx))
@@ -527,7 +734,8 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       from = held_by(ctx, r)
       moved = {:absorb, ctx.root, [from], %{".mcp.json" => "sha256:other"}, []}
       assert {:ok, 1} = machine(ctx, {:config_review, moved})
-      accept = {:accept, ctx.s, ctx.root, rows, files(ctx), %{read | revision: revision}}
+      left = Enum.map(rows, &{&1, files(ctx)[ctx.root]})
+      accept = {:accept, ctx.s, ctx.root, rows, left, %{read | revision: revision}}
       assert {:error, :stale_config} = machine(ctx, {:config_review, accept})
       assert held_by(ctx, r) == %{".mcp.json" => "sha256:other"}
     end

@@ -74,6 +74,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Telemetry, as: CodingTelemetry
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.MachineStore.Sql
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
   alias FermixCore.Setup.ConfigStore
@@ -158,8 +159,16 @@ defmodule FermixCore.Harness.MachineStore do
 
   def operation({:config_review, {under, root}}, opts)
       when under in [:lost, :checks] and is_binary(root) and is_list(opts) do
-    with {:ok, [dir]} <- Workspace.physical_roots([root]),
-         do: call({:sql, :operation, [{:config_review, {under, dir}}]}, opts)
+    with {:ok, place} <- place(root),
+         do: call({:sql, :operation, [{:config_review, {under, place}}]}, opts)
+  end
+
+  def operation({:config_review, {:accept, s, root, rows, left, view}}, opts)
+      when is_binary(root) and is_list(opts) do
+    with {:ok, place} <- place(root) do
+      accept = {:accept, s, place, rows, left, view}
+      call({:sql, :operation, [{:config_review, accept}]}, opts)
+    end
   end
 
   def operation({:config_review, {:confirm, dir, rule}}, opts)
@@ -176,6 +185,12 @@ defmodule FermixCore.Harness.MachineStore do
 
   def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),
     do: call({:sql, :operation, [op]}, opts)
+
+  # A folder and the main checkouts beside it, spelled as the checks there are.
+  defp place(root) do
+    with {:ok, [dir]} <- Workspace.physical_roots([root]),
+         do: {:ok, {dir, VendorConfig.beside([dir])}}
+  end
 
   @doc "A worker was lost: check the fences it may have left at the first wait."
   @spec recheck(GenServer.server()) :: :ok

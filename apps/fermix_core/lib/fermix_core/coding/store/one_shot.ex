@@ -110,7 +110,10 @@ defmodule FermixCore.Coding.Store.OneShot do
     end
   end
 
+  # Its settings are the ones it was admitted on (`ConfigReview.eligible/2`).
   defp start(conn, run, claim) do
+    claim = Map.put(claim, :vendor_config, run[:vendor_config])
+
     with :ok <- recheck(conn, run),
          {:ok, {:new, _}} <- Admission.reserve(conn, claim),
          :ok <- insert(conn, run, claim),

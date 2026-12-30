@@ -21,6 +21,13 @@ defmodule FermixCore.Harness.VendorConfig do
       (`unresolved/2`) until the owner acknowledges it once through the sandbox
       `/confirm` flow, or the file is reverted or committed.
 
+  Claude Code reads one file more in a linked worktree: the personal settings of
+  the repository's main checkout (seen with 2.1.358), where it keeps them once for
+  all its worktrees. So a worktree's run or turn watches that checkout too, for
+  that file alone (`personal/1`). Who starts or ends there asks for the same review
+  as in the checkout itself, and no other file of the checkout is any concern of
+  the worktree's, which has its own.
+
   Whole files, never keys. A key-level allowlist would go stale with every
   vendor release. Several Code sessions and a run may work in one folder at
   once, so a change is no proof of who made it: whoever ends or starts there
@@ -42,7 +49,9 @@ defmodule FermixCore.Harness.VendorConfig do
   A fingerprint is `%{dir => %{relative_path => entry}}`, where an entry is a
   content hash for a regular file (a symlink is followed, as the CLI follows it)
   or a marker for anything else; an absent file has no entry. A directory with
-  no vendor config maps to `%{}`, so the terminal pass still covers it.
+  no vendor config maps to `%{}`, so the terminal pass still covers it. A main
+  checkout watched from a worktree says so in its entry (`"only"`), wherever the
+  fingerprint is kept, and is compared by that file alone (`as_seen/2`).
 
   The names under `.agents` are the child's own choosing, and what is shown of a
   change reaches the agent outside the untrusted-content frame and the owner in
@@ -52,6 +61,7 @@ defmodule FermixCore.Harness.VendorConfig do
 
   require Logger
 
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.GitCommand
@@ -64,12 +74,16 @@ defmodule FermixCore.Harness.VendorConfig do
   @files ~w(.claude/settings.json .claude/settings.local.json .mcp.json .codex/config.toml
             .codex/hooks.json .vscode/tasks.json .vscode/settings.json)
   @trees ~w(.agents)
+  # The settings Claude Code keeps once for a checkout and its linked worktrees.
+  @personal ".claude/settings.local.json"
+  # In the files of a directory that is watched for one of them alone: which one.
+  @only "only"
   # Where Claude Code saves an "Always allow" rule, by the destination its own
   # permission update names: in which directory of `rule_dirs`, and in which file.
   # Its other destinations, this session and the user's own settings, are no
   # project file.
   @rule_files %{
-    "localSettings" => {:personal, ".claude/settings.local.json"},
+    "localSettings" => {:personal, @personal},
     "projectSettings" => {:shared, ".claude/settings.json"}
   }
 
@@ -98,35 +112,95 @@ defmodule FermixCore.Harness.VendorConfig do
 
   @doc """
   Fingerprints the auto-executing vendor config a run in `cwd` could obey: in
-  each lock root and in every directory from a lock root down to `cwd`. Reads
-  files.
+  each lock root and in every directory from a lock root down to `cwd`, and the
+  personal settings of the checkouts `beside/1` them. Reads files.
   """
   @spec fingerprint([String.t()], String.t()) :: fingerprint()
   def fingerprint(lock_roots, cwd) when is_list(lock_roots) and is_binary(cwd) do
     (lock_roots ++ cwd_chain(lock_roots, cwd))
     |> Enum.uniq()
     |> Map.new(fn dir -> {dir, dir_fingerprint(dir)} end)
+    |> Map.merge(Map.new(beside(lock_roots), &{&1, personal(&1)}))
   end
 
   @doc """
+  The main checkouts whose personal settings Claude Code reads in `roots`: those of
+  the linked worktrees among them. One inside `roots` is watched whole there and is
+  none of these. Reads git's own files.
+  """
+  @spec beside([String.t()]) :: [String.t()]
+  def beside(roots) when is_list(roots) do
+    for root <- roots,
+        main = Folders.main_checkout(root),
+        not Enum.any?(roots, &inside?(main, &1)),
+        uniq: true,
+        do: main
+  end
+
+  @doc """
+  The files of the main checkout `dir` as a linked worktree watches them. A link is
+  followed and a file too large to read counts by its size, as for a run, so none
+  keeps a worktree from starting that the CLI itself would let start. Reads one file.
+  """
+  @spec personal(String.t()) :: files()
+  def personal(dir) when is_binary(dir) do
+    case entry(Path.join(dir, @personal)) do
+      nil -> %{@only => @personal}
+      entry -> %{@only => @personal, @personal => entry}
+    end
+  end
+
+  @doc """
+  `files` of a directory as who has `seen` of it watches them: the personal settings
+  alone where that is all they saw, else all of `files`. Pure.
+  """
+  @spec as_seen(files(), files()) :: files()
+  def as_seen(files, %{@only => _}) when is_map(files),
+    do: files |> Map.take([@personal]) |> Map.put(@only, @personal)
+
+  def as_seen(files, seen) when is_map(files) and is_map(seen), do: files
+
+  @doc "`files` of a directory with the personal settings that `now` has, and no others. Pure."
+  @spec with_personal(map(), map()) :: map()
+  def with_personal(files, now) when is_map(files) and is_map(now),
+    do: files |> Map.delete(@personal) |> Map.merge(Map.take(now, [@personal]))
+
+  @doc """
+  How the owner is told of file `name` of `dir`, whose place is `root`: by its path
+  in it. The one file watched outside it is the main checkout's, whose own path is
+  not told. Pure.
+  """
+  @spec told(String.t(), String.t(), String.t()) :: String.t()
+  def told(root, dir, name) when is_binary(root) and is_binary(dir) and is_binary(name) do
+    if inside?(dir, root),
+      do: Path.relative_to(Path.join(dir, name), root),
+      else: name <> " (main checkout)"
+  end
+
+  @doc "Whether `dir` is `root` or in it. Pure."
+  @spec inside?(String.t(), String.t()) :: boolean()
+  def inside?(dir, root) when is_binary(dir) and is_binary(root),
+    do: dir == root or under?(dir, root)
+
+  @doc """
   A settings review must bind whole, readable files inside the approved checkout.
-  A size marker or a partial tree cannot identify the changes being accepted.
+  A size marker or a partial tree cannot identify the changes being accepted. A
+  linked worktree's main checkout is with them (`beside/1`).
   """
   @spec project(String.t(), String.t() | [String.t()]) :: {:ok, fingerprint()} | {:error, atom()}
   def project(root, cwd) when is_binary(root) and is_binary(cwd) do
     case cwd_chain([root], cwd) do
-      [^root | _] = dirs -> project(root, dirs)
+      [^root | _] = dirs -> project(root, dirs ++ beside([root]))
       _ -> {:error, :config_unverifiable}
     end
   end
 
   def project(root, dirs) when is_binary(root) and is_list(dirs) and length(dirs) <= 128 do
+    beside = beside([root])
+
     Enum.reduce_while(dirs, {:ok, %{}}, fn dir, {:ok, acc} ->
-      with true <- dir == root or under?(dir, root),
-           {:ok, ^dir} <- PathPolicy.resolve_links(dir),
-           {:ok, files} <- project_files(root, dir) do
-        {:cont, {:ok, Map.put(acc, dir, files)}}
-      else
+      case project_dir(root, beside, dir) do
+        {:ok, files} -> {:cont, {:ok, Map.put(acc, dir, files)}}
         {:error, :config_too_large} -> {:halt, {:error, :config_too_large}}
         _ -> {:halt, {:error, :config_unverifiable}}
       end
@@ -134,6 +208,16 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   def project(_, _), do: {:error, :config_too_large}
+
+  defp project_dir(root, beside, dir) do
+    if dir in beside do
+      {:ok, personal(dir)}
+    else
+      with true <- inside?(dir, root),
+           {:ok, ^dir} <- PathPolicy.resolve_links(dir),
+           do: project_files(root, dir)
+    end
+  end
 
   defp project_files(root, dir) do
     Enum.reduce_while(entries(dir), {:ok, %{}}, fn
@@ -318,10 +402,15 @@ defmodule FermixCore.Harness.VendorConfig do
     |> Map.new()
   end
 
-  @doc "Whether any changed file lies under one of `roots`. Pure."
+  @doc """
+  Whether any changed file is one a run in `roots` could obey: it lies under one of
+  them, or is the personal settings of a checkout `beside/1` them. Reads git's own
+  files.
+  """
   @spec touches?(changes(), [String.t()]) :: boolean()
   def touches?(changes, roots) when is_map(changes) and is_list(roots) do
-    Enum.any?(paths(changes), fn path -> Enum.any?(roots, &under?(path, &1)) end)
+    places = roots ++ Enum.map(beside(roots), &Path.join(&1, @personal))
+    Enum.any?(paths(changes), fn path -> Enum.any?(places, &inside?(path, &1)) end)
   end
 
   @doc """
@@ -515,7 +604,7 @@ defmodule FermixCore.Harness.VendorConfig do
   # --- Changes ------------------------------------------------------------
 
   defp changed_files(dir, before) do
-    now = dir_fingerprint(dir)
+    now = dir |> dir_fingerprint() |> as_seen(before)
 
     (Map.keys(before) ++ Map.keys(now))
     |> Enum.uniq()

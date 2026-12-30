@@ -253,24 +253,6 @@ defmodule FermixCore.Coding.AgentFactsTest do
     refute_received {:read, _, _}
   end
 
-  # Claude Code keeps an "Always allow" given in a linked worktree in its main
-  # checkout, which no fingerprint of the worktree's own files covers.
-  test "a change of the main checkout's personal settings asks Claude Code again", ctx do
-    tree = Path.join(ctx.root, "tree")
-    metadata = Path.join(ctx.claude.root, ".git/worktrees/tree")
-    write(ctx.root, "tree/.git", "gitdir: #{metadata}\n")
-    write(metadata, "commondir", "../..\n")
-    write(metadata, "gitdir", "#{Path.join(tree, ".git")}\n")
-    task = %{ctx.claude | root: tree, cwd: tree}
-    assert {:ok, _} = current(ctx, task)
-    assert_received {:read, _, _}
-    write(ctx.root, "work/.claude/settings.local.json", ~s({"model":"other"}))
-    assert {:ok, _} = current(ctx, task)
-    assert_received {:read, _, _}
-    assert {:ok, _} = current(ctx, task)
-    refute_received {:read, _, _}
-  end
-
   test "a failure is given and never kept", ctx do
     for reason <- [:unverified_cli, :worker_unavailable] do
       say(ctx, {:error, reason})

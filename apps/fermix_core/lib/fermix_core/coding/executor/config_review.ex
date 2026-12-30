@@ -7,7 +7,12 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   no reason against a launch or a review. A rule an owner confirmed is no
   change to anyone there: whoever reads the files first takes it into every
   open check. It reaches the records only through `Harness.MachineStore`; the
-  records themselves are `Coding.Store.ConfigReview`.
+  records themselves, and what one says of the files there now, are
+  `Coding.Store.ConfigReview`.
+
+  A linked worktree obeys its main checkout's personal settings too
+  (`Harness.VendorConfig`), so what is asked in either is asked of the checks of
+  both, there for that one file. Fermix reads it and never writes it.
 
   What is compared are files on a disk others write to. A hook written between
   the last look before a launch and the CLI's own read of it is met only at the
@@ -21,6 +26,7 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ConfigReview, as: Checks
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
@@ -51,20 +57,25 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     with :ok <- settle(store, root),
          {:ok, compared} <- compare(store, root),
          {:ok, checks} <- command(%{store: store}, {:checks, root}) do
-      if Enum.all?(checks, &untouched?/1),
+      if Enum.all?(checks, &clear?/1),
         do: {:ok, :clear, compared},
         else: {:ok, :changed, compared}
     end
   end
 
+  # Whether a check says nothing against a launch in the folder it was read for: of
+  # the main checkout's own, that its personal settings are as the check saw them.
+  defp clear?(%{"own" => true} = row), do: row["open"] and untouched?(row)
+
+  defp clear?(%{"directory" => main} = row),
+    do: Checks.changed(row, VendorConfig.personal(main)) == []
+
   # Read the way each check was: a run watches files a Code turn would refuse.
-  defp untouched?(%{"open" => false}), do: false
-
-  defp untouched?(%{"source" => "one_shot", "directory" => directory, "baseline" => baseline}),
-    do: VendorConfig.files(directory) == baseline
-
-  defp untouched?(%{"directory" => directory, "root" => root, "baseline" => baseline}),
-    do: files(root, [directory]) == %{directory => baseline}
+  defp untouched?(%{"source" => source, "directory" => directory, "baseline" => baseline} = row) do
+    if source == "code" and VendorConfig.inside?(directory, row["root"]),
+      do: files(row["root"], [directory]) == %{directory => baseline},
+      else: VendorConfig.as_seen(VendorConfig.files(directory), baseline) == baseline
+  end
 
   @doc """
   Whether the check of the running Code turn `turn` holds exactly `files`, as
@@ -148,10 +159,17 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     end
   end
 
-  # Each check that saw what the directory holds now without one of the rules.
+  # The checks that watch the directory whole, and those that watch one file of it.
   defp take_saved(s, directory, open, rules) do
-    now = VendorConfig.files(directory)
+    files = VendorConfig.files(directory)
 
+    open
+    |> Enum.group_by(&VendorConfig.as_seen(files, &1["baseline"]))
+    |> each(fn {now, same} -> take_saved(s, directory, same, rules, now) end)
+  end
+
+  # Each check that saw what the directory holds now without one of the rules.
+  defp take_saved(s, directory, open, rules, now) do
     found =
       for %{"baseline" => before} <- open,
           before != now,
@@ -202,20 +220,24 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   end
 
   # Read as the folder the lost turn ran in holds them, as before it began: a
-  # link that leads out of that folder is no more verified from one around it.
+  # link that leads out of that folder is no more verified from one around it. The
+  # main checkout beside it is read by itself, whatever became of that folder.
   defp compare_in(s, {root, lost}, {:ok, n}) do
     directories = for [_turn, directory, _root] <- lost, uniq: true, do: directory
+    {inside, beside} = Enum.split_with(directories, &VendorConfig.inside?(&1, root))
+    files = Map.merge(files(root, inside), Map.new(beside, &{&1, VendorConfig.personal(&1)}))
 
-    case command(s, {:compared, lost, files(root, directories)}) do
+    case command(s, {:compared, lost, files}) do
       {:ok, :compared} -> {:cont, {:ok, n + length(lost)}}
       {:error, reason} -> {:halt, {:error, reason}}
     end
   end
 
+  # The files of `directories` in `root`, of none where one cannot be verified.
   defp files(root, directories) do
     case VendorConfig.project(root, directories) do
       {:ok, files} -> files
-      {:error, reason} -> {:unverified, reason}
+      {:error, _reason} -> %{}
     end
   end
 
@@ -228,7 +250,7 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
          {:ok, rows} <- command(s, {:checks, dir.root}),
          {:ok, review} <- summarize(s, folder, dir.root, rows),
          true <- s.authorized?.() do
-      decide(s, dir.root, review, req)
+      decide(s, review, req)
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :access_required}
@@ -248,7 +270,12 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   defp review(s, folder, root, rows, current) do
     shown = Map.new(rows, &{&1, changes(&1, current, root)})
     changes = shown |> Map.values() |> Enum.concat() |> Enum.uniq() |> Enum.sort()
-    waiting = for {row, changed} <- shown, changed != [] or not row["open"], do: row["directory"]
+
+    waiting =
+      for {row, changed} <- shown,
+          changed != [] or (row["own"] and not row["open"]),
+          do: row["directory"]
+
     principal = Map.take(s, [:actor, :owner, :home, :executor_id, :binding_revision])
 
     # What the owner is shown and takes, not who works there: a session that
@@ -270,30 +297,14 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     }
 
     if byte_size(Jason.encode!(view)) <= 28_000,
-      do: {:ok, %{rows: rows, current: current, view: view}},
+      do: {:ok, %{root: root, rows: rows, current: current, view: view}},
       else: {:error, :config_too_large}
   end
 
-  # A run that ended left only the files it changed, each as it was before.
-  defp seen(%{"source" => "one_shot", "open" => false, "baseline" => left}, now) do
-    before = Map.new(left, fn {key, change} -> {key, change["before"]} end)
-    {before, Map.take(now, Map.keys(before))}
-  end
-
-  defp seen(%{"baseline" => baseline}, now), do: {baseline, now}
-
   defp changes(%{"directory" => dir, "source" => source} = row, current, root) do
-    {before, now} = seen(row, current[dir])
-
-    for name <- Enum.uniq(Map.keys(before) ++ Map.keys(now)), before[name] != now[name] do
-      relative = Path.relative_to(Path.join(dir, name), root)
-
-      path =
-        if String.starts_with?(name, ".agents/"),
-          do: Path.relative_to(Path.join(dir, ".agents"), root),
-          else: relative
-
-      %{name: path, change: difference(before[name], now[name]), source: source}
+    for {name, before, now} <- Checks.changed(row, current[dir]) do
+      name = if String.starts_with?(name, ".agents/"), do: ".agents", else: name
+      %{name: VendorConfig.told(root, dir, name), change: difference(before, now), source: source}
     end
   end
 
@@ -301,26 +312,50 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   defp difference(_, nil), do: "removed"
   defp difference(_, _), do: "modified"
 
-  defp decide(s, root, %{view: %{pending: true, changes: []} = view} = review, %{
+  defp decide(s, %{view: %{pending: true, changes: []} = view} = review, %{
          "type" => "coding_configuration"
        }) do
     # The folder is free again, which is news to the rows of every session in it.
-    with {:ok, %{accepted: true}} <- accept(s, root, review) do
+    with {:ok, %{accepted: true}} <- accept(s, review) do
       :ok = Activity.announce(s, {:coding_index, s.executor_id})
       {:ok, %{view | pending: false}}
     end
   end
 
-  defp decide(_, _, review, %{"type" => "coding_configuration"}), do: {:ok, review.view}
+  defp decide(_, review, %{"type" => "coding_configuration"}), do: {:ok, review.view}
 
-  defp decide(s, root, %{view: v} = review, %{"type" => "coding_acknowledge"} = req) do
+  defp decide(s, %{view: v} = review, %{"type" => "coding_acknowledge"} = req) do
     cond do
       v.revision != req["expected_rev"] -> {:error, {:stale_revision, v.revision}}
       not v.pending or v.digest != req["digest"] -> {:error, :stale_config}
-      true -> accept(s, root, review)
+      true -> accept(s, review)
     end
   end
 
-  defp accept(s, root, review),
-    do: command(s, {:accept, s, root, review.rows, review.current, review.view})
+  defp accept(s, %{root: root, rows: rows} = review) do
+    left =
+      for %{"directory" => dir} = row <- rows,
+          now = review.current[dir],
+          row["own"] or Checks.changed(row, now) != [],
+          do: {row, left(row, now)}
+
+    command(s, {:accept, s, root, rows, left, review.view})
+  end
+
+  # What is left of a check once the owner takes the files as they are `now`: what
+  # an open one goes on from, nil for a change that is resolved. Of the main
+  # checkout's own, seen from a worktree, they take the one file they were shown,
+  # and what else it found waits there on.
+  defp left(%{"own" => true, "open" => open, "baseline" => baseline}, now),
+    do: if(open, do: VendorConfig.as_seen(now, baseline))
+
+  defp left(%{"source" => "one_shot", "open" => false, "baseline" => found}, _now) do
+    rest = VendorConfig.with_personal(found, %{})
+    if rest != %{}, do: rest
+  end
+
+  defp left(%{"directory" => dir, "open" => open, "baseline" => baseline}, now) do
+    held = VendorConfig.with_personal(baseline, now)
+    if open or held != VendorConfig.as_seen(VendorConfig.files(dir), held), do: held
+  end
 end

@@ -12,6 +12,11 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   which no row shows, until the next launch in the folder makes that comparison
   (`:lost`, `:compared`).
 
+  Work in a linked worktree has a check on the repository's main checkout too, for
+  its personal settings alone (`Harness.VendorConfig`). So a launch in a worktree
+  goes by the checks of that checkout as well, whoever's they are, as far as they
+  say something of that one file (`changed/2`).
+
   Open checks go on from what the owner takes: the settings of a review they
   accepted (`:accept`), a run's change they confirmed in the chat
   (`:resolve_run`), and a rule they told Claude Code to always allow, which is
@@ -25,18 +30,20 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Catalog
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Workspace
   alias FermixCore.StoreSql, as: DB
 
   @limit 128
   # Checks of one folder, each worker there times the directories it watches.
   @checks 1_024
+  # The checks under the folders `?1`, and those of the checkouts `?2` themselves.
   @under """
   FROM coding_config_reviews c
-  WHERE state IN ('pending','watching') AND EXISTS (
+  WHERE state IN ('pending','watching') AND (EXISTS (
     SELECT 1 FROM json_each(?1) p WHERE c.directory=p.value
        OR substr(c.directory,1,length(p.value)+1)=p.value||'/' OR p.value='/'
-  )
+  ) OR c.directory IN (SELECT value FROM json_each(?2)))
   """
 
   # The folder the turn of check `c` ran in.
@@ -76,14 +83,49 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   Inside the same transaction as the reservation for either path: a change
   that waits for a review refuses the launch. What work still going on has
   made of the files is the executor's to read, just before
-  (`Coding.Executor.ConfigReview.check/2`).
+  (`Coding.Executor.ConfigReview.check/2`). Of a main checkout's own changes only
+  one of the file that the launch was admitted on counts, as its claim read it.
   """
   @spec eligible(term(), map()) :: :ok | {:error, term()}
-  def eligible(conn, %{source: source, roots: roots}) when source in [:one_shot, :code] do
-    with {:ok, rows} <- checks(conn, roots) do
-      if Enum.all?(rows, & &1["open"]), do: :ok, else: {:error, :vendor_config_changed}
+  def eligible(conn, %{source: source, roots: roots} = claim)
+      when source in [:one_shot, :code] do
+    files = claim[:vendor_config] || %{}
+    beside = for {dir, _} <- files, not Enum.any?(roots, &VendorConfig.inside?(dir, &1)), do: dir
+
+    with {:ok, rows} <- checks(conn, roots, beside) do
+      if Enum.any?(rows, &waits?(&1, files)),
+        do: {:error, :vendor_config_changed},
+        else: :ok
     end
   end
+
+  defp waits?(%{"open" => true}, _files), do: false
+  defp waits?(%{"own" => true}, _files), do: true
+  defp waits?(%{"directory" => dir} = row, files), do: changed(row, files[dir]) != []
+
+  @doc """
+  The files that check `row` saw otherwise than they are `now`, each as it was and as
+  it is: of those that both the check and `now` are about. Pure.
+  """
+  @spec changed(map(), VendorConfig.files()) ::
+          [{String.t(), String.t() | nil, String.t() | nil}]
+  def changed(%{"baseline" => _} = row, now) when is_map(now) do
+    {before, now} = seen(row, now)
+
+    for name <- Enum.uniq(Map.keys(before) ++ Map.keys(now)), before[name] != now[name] do
+      {name, before[name], now[name]}
+    end
+  end
+
+  # A run that ended left only the files it changed, each as it was before.
+  defp seen(%{"source" => "one_shot", "open" => false, "baseline" => left}, now) do
+    before = Map.new(left, fn {key, change} -> {key, change["before"]} end)
+    before = VendorConfig.as_seen(before, now)
+    {before, Map.take(now, Map.keys(before))}
+  end
+
+  defp seen(%{"baseline" => baseline}, now),
+    do: {VendorConfig.as_seen(baseline, now), VendorConfig.as_seen(now, baseline)}
 
   @doc "Open the checks of a Code turn or of a run, on what each directory holds."
   @spec watch(term(), :code | :one_shot, String.t(), map()) :: :ok | {:error, term()}
@@ -106,7 +148,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     do: finish(conn, r, "c.source='code' AND c.state='watching' AND c.operation=?", [id])
 
   defp finish(conn, r, waiting, args) do
-    sql = "SELECT c.directory,c.baseline FROM coding_config_reviews c WHERE #{waiting}"
+    sql = "SELECT c.directory,#{@ran_in},c.baseline FROM coding_config_reviews c WHERE #{waiting}"
 
     with {:ok, rows} <- DB.query_all(conn, sql, args) do
       Enum.reduce_while(rows, :ok, &compare(&1, r, &2, conn))
@@ -122,9 +164,9 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     end
   end
 
-  defp compare([dir, json], r, :ok, conn) do
+  defp compare([dir, root, json], r, :ok, conn) do
     with {:ok, before} <- Jason.decode(json),
-         :ok <- record(conn, [r.turn_id, dir], before, seen(r[:after_config], dir)) do
+         :ok <- record(conn, {r.turn_id, dir, root}, before, after_turn(r[:after_config], dir)) do
       {:cont, :ok}
     else
       {:error, why} -> {:halt, {:error, why}}
@@ -133,24 +175,24 @@ defmodule FermixCore.Coding.Store.ConfigReview do
 
   # What a directory held after the turn: its files, `:unverified` when they
   # could not be read, nil while nobody has looked.
-  defp seen(nil, _dir), do: nil
-  defp seen(%{} = files, dir), do: Map.get(files, dir, :unverified)
-  defp seen({:unverified, _reason}, _dir), do: :unverified
+  defp after_turn(nil, _dir), do: nil
+  defp after_turn(%{} = files, dir), do: Map.get(files, dir, :unverified)
+  defp after_turn({:unverified, _reason}, _dir), do: :unverified
 
-  defp record(conn, args, before, before) do
+  defp record(conn, {id, dir, _root}, before, before) do
     DB.execute(
       conn,
       "DELETE FROM coding_config_reviews WHERE source='code' AND operation=? AND directory=?",
-      args
+      [id, dir]
     )
   end
 
-  defp record(conn, [_id, dir] = args, _, after_files) do
+  defp record(conn, {id, dir, root}, _, after_files) do
     sql =
       "UPDATE coding_config_reviews SET state='pending',observed=? WHERE source='code' AND operation=? AND directory=?"
 
-    with :ok <- DB.execute(conn, sql, [observed(after_files) | args]),
-         do: held_rows(conn, [dir])
+    with :ok <- DB.execute(conn, sql, [observed(after_files), id, dir]),
+         do: held_rows(conn, [dir, root])
   end
 
   defp observed(nil), do: nil
@@ -159,7 +201,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
 
   # The row of a session whose folder is or holds one of these directories
   # says that its settings wait for a review, so it moves as one begins to
-  # wait or stops.
+  # wait or stops. A turn's own folder is one of them, whatever it changed.
   defp held_rows(conn, dirs) do
     sql = """
     SELECT DISTINCT t.task_id FROM coding_tasks t JOIN json_each(?) d ON d.value=t.worktree_root
@@ -193,22 +235,28 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   end
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
-  # Every check under `root`, the open ones too: what its directory held
-  # before that work, whoever works there now, and the folder a turn ran in.
-  def execute(conn, {:checks, root}) when is_binary(root), do: checks(conn, [root])
+  # Every check under `root` and of the checkouts `beside` it, the open ones too:
+  # what its directory held before that work, whoever works there now, and the
+  # folder a turn ran in. It is the folder's own (`own`) by that, or by its directory.
+  # Any other counts there only for what it says of that checkout's personal settings
+  # (`changed/2`).
+  def execute(conn, {:checks, {root, beside}}) when is_binary(root) and is_list(beside),
+    do: checks(conn, [root], beside)
 
-  # The checks under `root` nobody has compared and whose turn's own process
+  # The checks there nobody has compared and whose turn's own process
   # is proven gone, each with the folder that turn ran in. Until then the
   # process may still write there, whether or not its session is still listed.
-  def execute(conn, {:lost, root}) when is_binary(root) do
+  def execute(conn, {:lost, {root, beside}}) when is_binary(root) and is_list(beside) do
     sql = """
     SELECT c.operation,c.directory,#{@ran_in} #{@under} AND #{uncompared("c")} AND NOT EXISTS (
       SELECT 1 FROM coding_requests q JOIN coding_reservations g
         ON g.holder=q.holder AND g.generation=q.generation WHERE q.turn_id=c.operation)
-    ORDER BY c.directory,c.operation LIMIT ?2
+    ORDER BY c.directory,c.operation LIMIT ?3
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!([root]), @limit + 1]) do
+    args = [Jason.encode!([root]), Jason.encode!(beside), @limit + 1]
+
+    with {:ok, rows} <- DB.query_all(conn, sql, args) do
       if length(rows) <= @limit, do: {:ok, rows}, else: {:error, :config_too_large}
     end
   end
@@ -311,18 +359,20 @@ defmodule FermixCore.Coding.Store.ConfigReview do
          do: {:ok, MapSet.new(rows, fn [operation] -> operation end)}
   end
 
-  # The owner takes the settings `now` holds, each directory's files as read
-  # for the view they saw. A change that waited is resolved. An open check
-  # goes on from them, so a turn still at work is not asked about them again.
-  def execute(conn, {:accept, s, root, rows, now, view})
-      when is_binary(root) and is_list(rows) and is_map(now) do
+  # The owner takes the settings they were shown. `left` is what that leaves of each
+  # check it is about: the files one goes on from, or nil for a change that waited and
+  # is resolved whole. So a turn still at work is not asked about them again, and what
+  # a check found beside them waits on. `rows` are the checks there as they were read.
+  def execute(conn, {:accept, s, {root, beside}, rows, left, view})
+      when is_binary(root) and is_list(beside) and is_list(rows) and is_list(left) do
+    {resolved, moved} = Enum.split_with(left, fn {_row, files} -> is_nil(files) end)
+
     DB.in_transaction(conn, fn ->
       with {:ok, %{approved: true, revision: rev}} when rev == view.revision <-
              Catalog.execute(conn, {:folder, s, view.folder_id}),
-           {:ok, ^rows} <- checks(conn, [root]),
-           {open, found} = Enum.split_with(rows, & &1["open"]),
-           :ok <- resolve(conn, found, s.actor, view),
-           :ok <- move_all(conn, Enum.map(open, &{&1, Map.fetch!(now, &1["directory"])})),
+           {:ok, ^rows} <- checks(conn, [root], beside),
+           :ok <- resolve(conn, Enum.map(resolved, &elem(&1, 0)), s.actor, view),
+           :ok <- move_all(conn, moved),
            :ok <- DB.execute(conn, "UPDATE coding_index SET revision=revision+1", []) do
         {:ok, %{accepted: true}}
       else
@@ -372,19 +422,20 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     end)
   end
 
-  defp checks(conn, roots) do
+  defp checks(conn, roots, beside \\ []) do
     sql = """
     SELECT c.source,c.operation,c.directory,c.baseline,c.confirmed,#{open("c")},#{@ran_in}
-    #{@under} ORDER BY c.directory,c.source,c.operation LIMIT ?2
+    #{@under} ORDER BY c.directory,c.source,c.operation LIMIT ?3
     """
 
-    with {:ok, json} <- Jason.encode(roots),
-         {:ok, rows} <- DB.query_all(conn, sql, [json, @checks + 1]) do
-      if length(rows) <= @checks, do: decode(rows), else: {:error, :config_too_large}
+    args = [Jason.encode!(roots), Jason.encode!(beside), @checks + 1]
+
+    with {:ok, rows} <- DB.query_all(conn, sql, args) do
+      if length(rows) <= @checks, do: decode(rows, roots), else: {:error, :config_too_large}
     end
   end
 
-  defp decode(rows) do
+  defp decode(rows, roots) do
     Enum.reduce_while(rows, {:ok, []}, fn [source, op, dir, json, rules, open, root],
                                           {:ok, all} ->
       case {Jason.decode(json), Jason.decode(rules || "[]")} do
@@ -396,7 +447,8 @@ defmodule FermixCore.Coding.Store.ConfigReview do
             "baseline" => files,
             "confirmed" => confirmed,
             "open" => open == 1,
-            "root" => root
+            "root" => root,
+            "own" => root in roots or Enum.any?(roots, &VendorConfig.inside?(dir, &1))
           }
 
           {:cont, {:ok, [row | all]}}
@@ -407,11 +459,12 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     end)
   end
 
-  # Open checks go on, each from the files it is given, with its row's rules.
+  # Checks go on, each from the files it is given, with its row's rules: read in the
+  # same transaction, so each is as it was read.
   defp move_all(conn, moves) do
     sql = """
     UPDATE coding_config_reviews AS c SET baseline=?,confirmed=?
-    WHERE c.source=? AND c.operation=? AND c.directory=? AND #{open("c")}
+    WHERE c.source=? AND c.operation=? AND c.directory=? AND c.state IN ('pending','watching')
     """
 
     Enum.reduce_while(moves, :ok, fn {row, files}, :ok ->

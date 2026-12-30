@@ -119,7 +119,9 @@ defmodule FermixCore.Coding.Store.Pages do
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending'
       AND NOT #{ConfigReview.uncompared("g")} AND
-      (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
+      (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/'
+       OR EXISTS (SELECT 1 FROM coding_turns x JOIN coding_tasks y ON y.task_id=x.task_id
+         WHERE x.turn_id=g.operation AND y.worktree_root=t.worktree_root))),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,

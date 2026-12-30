@@ -447,16 +447,25 @@ defmodule FermixCore.Harness.Manager do
     with {:ok, rows} <- Ledger.unresolved_vendor_config(server: state.repo) do
       rows
       |> Enum.filter(&VendorConfig.touches?(&1.vendor_config_changes, lock_roots))
-      |> Enum.reduce_while(:ok, fn row, :ok -> settle_vendor_config(row, state) end)
+      |> Enum.reduce_while(:ok, fn row, :ok -> settle_vendor_config(row, lock_roots, state) end)
     end
   end
 
   # A change the owner has since reverted or committed resolves on its own, and
   # is marked resolved, so a later edit of that file by the owner never revives it.
-  defp settle_vendor_config(row, state) do
-    case VendorConfig.unresolved(row.vendor_config_changes) do
-      pending when map_size(pending) == 0 -> clear_vendor_config(row, state)
-      pending -> {:halt, {:error, {:vendor_config_changed, %{run_id: row.id, changes: pending}}}}
+  # One left of files this run could not obey is for the runs that could.
+  defp settle_vendor_config(row, lock_roots, state) do
+    pending = VendorConfig.unresolved(row.vendor_config_changes)
+
+    cond do
+      pending == %{} ->
+        clear_vendor_config(row, state)
+
+      VendorConfig.touches?(pending, lock_roots) ->
+        {:halt, {:error, {:vendor_config_changed, %{run_id: row.id, changes: pending}}}}
+
+      true ->
+        {:cont, :ok}
     end
   end
 
