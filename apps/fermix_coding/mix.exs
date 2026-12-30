@@ -4,7 +4,7 @@ defmodule FermixCoding.MixProject do
   def project do
     [
       app: :fermix_coding,
-      version: "0.22.1",
+      version: "0.23.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
