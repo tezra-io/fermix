@@ -421,8 +421,8 @@ the checks that show a rule needs it):
   (`Queue.stop_turn`, `stop_named_in`, `queue.ex:185`, `:1048-1085`). `FALSE`
   is the conversation stop.
 - `CancelMarksRequest`: a cancel is recorded on its request first
-  (`Requests.cancel`, `requests.ex:192-208`; `cancel_request`,
-  `mobile_sql.ex:978-997`). `Turns` reads the mark and enqueues in one step
+  (`Requests.cancel`, `requests.ex:197-213`; `cancel_request`,
+  `mobile_sql.ex:1061-1080`). `Turns` reads the mark and enqueues in one step
   (`hand_off`, `turns.ex:394-408`), and sends every stop of a turn it handed
   off itself, after the enqueue (`turns.ex:309-312`, `stop_in_queue`,
   `:525-536`). `FALSE` is the code before 431d5663: the Connection called
@@ -431,7 +431,7 @@ the checks that show a rule needs it):
   `Turns`; the cancel writes nothing.
 - `SettleAfterIngest`: once ingest returned, the request worker casts the
   request's settlement to `Turns` (`settle_after_ingest`,
-  `requests.ex:346-350`). `FALSE` is the code before: a message the gateway
+  `requests.ex:488-492`). `FALSE` is the code before: a message the gateway
   answered without a turn stayed `running`, and the next boot ran it again.
 - `SettleUnlessHandedOff`: `Turns` settles that request only if no turn was
   handed off for it (`handle_cast({:settle_unless_handed_off, ...})`,
@@ -441,13 +441,13 @@ the checks that show a rule needs it):
 - `FailsUnsettled`: a settlement that fails is followed by one failure write
   for the attempt and by `error{request_failed, client_msg_id}` to the client
   that sent the request (`settle_inline`, `run_settle`, `turns.ex:435-470`;
-  `fail_attempt`, `report_failure`, `requests.ex:383-403`), through the
+  `fail_attempt`, `report_failure`, `requests.ex:525-545`), through the
   transport's `report_failure`, which the connection writes as a failed
   worker's error (`connection.ex:1383-1390`, `:392-393`). `FALSE` only logs the
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
-  transaction (`append_in_tx`, `mobile_sql.ex:1213-1220`). `FALSE`: a writer
+  transaction (`append_in_tx`, `mobile_sql.ex:1296-1303`). `FALSE`: a writer
   reads the counter, then inserts in a second call.
 - `SilenceGate`: a turn may end with no reply only if every client joined
   when it started declared version 2 (`MainAgent.live_call`,
@@ -1432,3 +1432,22 @@ session another app has open takes no turn, whichever agent it is, that an app
 tells work elsewhere from a session only open there by `activity` and `holder`,
 and that a list can leave out what a program started. All of it is said of the
 `code` scope's list and sessions, so nothing in the spec changed.
+
+Re-read on 2026-12-29 for an answered approval that keeps its card
+(`b4a7f2ae6`), which staled `PROTOCOL.md`, `approvals.ex` and the `requests.ex`
+and `output.ex` pins. `ingest_span` hands its ingest to `ingest_answer`, which
+reads the waiting cards first (`Approvals.pending` and `ended/2`, reads) and,
+when the row's text is one's route and this answer ended it, writes that card and
+its end into the row's metadata: once when ingest returns, and once more when a
+deferred command reports, after that command's own finish. `resolve/5` takes the
+name of the answer that ended the card, so of two answers only the first one's
+row keeps it; which answer ends the card is decided where it was. The settlement is cast by `settle_after_ingest` after
+ingest as before, with the same result, so no step the spec orders moved. The
+approvals store notes each end in the call that forgets the card and in the
+expiry's own step, and answers `ended/2` from it; no card lives longer and no
+answer is applied twice for it. The write assigns no `server_seq`, moves no
+cursor and is announced as `row_updated`, which *Not modelled* already leaves
+out, and a read or a write that fails is logged and changes nothing the request
+does. The spec's account of what it leaves out says so, and its line citations of
+`requests.ex`, `approvals.ex`, `sandbox.ex` and `mobile_sql.ex` name the
+functions' lines as they are now. No step, variable or check changed.

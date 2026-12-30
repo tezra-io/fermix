@@ -309,6 +309,16 @@ keeps its lists in memory and writes nothing in the home, so it settles
 nothing an ended engine left and holds no rail's row. A command's tree
 still ends at `MainAgent`, so no step this spec models changed.
 
+Re-read on 2026-12-29 for an answered approval that keeps its card
+(`b4a7f2ae6`), which staled the channels application's pin: `boot_plan/4` ends
+with `Companion.ApprovalBackfill` (`approval_backfill/1`), after the call-row
+sweep. Like the sweep it starts in a daemon's boot alone, so behind the home's
+lock, and a primary's alone. It adds the card an old answer answered to that
+answer's row, from a proposal that has already ended, and tells the Macs
+connected by then that the row changed: it settles nothing an
+ended engine left, claims no row and changes no rail's, and a pass cut short is
+finished at a later start. No step this spec models changed.
+
 ## Not modelled
 
 - What each rail's sweep writes: the rails' own specs.

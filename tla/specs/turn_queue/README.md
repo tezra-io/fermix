@@ -44,7 +44,7 @@ the checks that show a property needs it):
   fires `{:failed, _}` (`queue.ex:920-928`).
 - `TurnsShareQueueFate`: turn tasks run under a `Task.Supervisor` that
   `QueueSupervisor` (`:one_for_all`) terminates before it restarts the Queue
-  (`queue_supervisor.ex:46-51`, `application.ex:244`).
+  (`queue_supervisor.ex:46-51`, `application.ex:247`).
 - `CrashClosesUserMessage`: a crashed turn's `:DOWN` writes the stopped marker
   before the next message starts (`queue.ex:879`, `:893-899`).
 - `StopSparesClaimedTurn`: a stop leaves a turn that has claimed its outcome
@@ -261,7 +261,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
     while the new Queue's turn ran, and nobody could stop it.
 - **Fix:** `FermixChannels.Gateway.QueueSupervisor` (`queue_supervisor.ex`)
   runs `{Task.Supervisor, name: FermixChannels.Gateway.TurnTasks}` and the
-  Queue, in that order, `:one_for_all`; `application.ex:244` starts it in the
+  Queue, in that order, `:one_for_all`; `application.ex:247` starts it in the
   Queue's slot. `:task_supervisor` is a required Queue option
   (`queue.ex:199`), so no Queue runs turns under a supervisor that outlives
   it. When the Queue dies, the supervisor terminates the task supervisor, and
@@ -899,3 +899,11 @@ was `:201`) and `commit_turn/4` `:237-283` (`:210-256`).
 ends the coding turns too, before any child stops. The channels' children,
 their order and `QueueSupervisor`'s place among them (`:244`) are as they
 were, and nothing here models the engine's stop.
+
+## Re-read for an answered approval that keeps its card (2026-12-29)
+
+`b4a7f2ae6` staled the `application.ex` pin: `boot_plan/4` starts one more child
+in a daemon's boot, `Companion.ApprovalBackfill`, last of all, a task that writes
+into rows of the timeline and hands no turn to the Queue. `QueueSupervisor`'s
+place among the children (`:247`) and everything started before it are as they
+were. No claim, start, stop, result or answer the spec models changed.

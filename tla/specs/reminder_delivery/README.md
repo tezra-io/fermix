@@ -25,7 +25,7 @@ mechanism check.
 **Environment switches** (set per check):
 - `PlatformDedupes`: the platform drops a second message with the same
   `proactive_key`. Only the companion timeline does, for the mobile and
-  companion channels (`output.ex:352-354` → `mobile_sql.ex:434-444`), and
+  companion channels (`output.ex:397-399` → `mobile_sql.ex:509-519`), and
   neither is a reminder platform (see the plan hypotheses).
 - `PlatformCanBeSlow`: the platform can answer after the watchdog fired, and can
   still show a message Fermix gave up on.
@@ -213,7 +213,7 @@ still holds.
   reminder runs in that configuration. Reminder targets are limited to
   `telegram slack discord signal whatsapp` (`registry.ex:48`, enforced at
   `:1442` and `:1487`). The only adapters that read `proactive_key` are mobile
-  and companion, both through `output.ex:352-354`. The `temporal:<id>` key that
+  and companion, both through `output.ex:397-399`. The `temporal:<id>` key that
   `delivery.ex:53` attaches to every send is ignored by every platform a
   reminder can reach.
 - **Never attempt six, never two workers:** both hold (check 01), each covered
@@ -741,6 +741,16 @@ reminder's send, its row and its proactive dedupe are as before, and the spec
 models no push, so no delivery path the spec models changed. The
 `delivered_effects` citation above moved down with the code and now names the
 function's own lines (`:575-582` is `:624-628`).
+
+Re-read on 2026-12-29 for an answered approval that keeps its card
+(`b4a7f2ae6`), which staled the `mobile_sql.ex` and `output.ex` pins, both
+pinned whole. `mobile_sql.ex` gains `record_answered_approval`, which writes
+into the metadata of a user's row already there, and the read of the answers
+that have none yet (`unrecorded_skill_answers`), and chat search leaves such
+rows out. `output.ex` gains the shape of that record and hands it to a history
+message. A reminder's row is Fermix's, never the user's, so neither touches one,
+and `append_proactive` and its unique index, which are the dedupe the spec
+cites, are as before. No delivery path the spec models changed.
 
 ## Code and doc drift
 
