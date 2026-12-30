@@ -159,6 +159,27 @@ defmodule FermixCore.Coding.RepairTest do
     assert req["params"]["cursor"] == nil
   end
 
+  # Codex moves an archived session's rollout to another folder: the old path
+  # is gone and the session is not.
+  test "a rollout Codex archived is no deleted session, and one that is gone is", ctx do
+    assert {:ok, %{changed: 1, deleted: false}} = repair(ctx, [row(ctx)])
+    archive = Path.join(ctx.source.dir, "archived_sessions")
+    File.mkdir!(archive)
+    moved = Path.join(archive, Path.basename(ctx.rollout))
+    File.rename!(ctx.rollout, moved)
+
+    File.write!(
+      Path.join(ctx.source.dir, "reply"),
+      Jason.encode!(%{data: [%{row(ctx) | "path" => moved}]})
+    )
+
+    look = &Repair.run(ctx.source, ctx.store, ctx.opts, &1, nil)
+    assert {:ok, %{reads: 1, deleted: false}} = look.(MapSet.new([ctx.rollout, moved]))
+    SafeRm.rm!(moved)
+    assert {:ok, %{changed: 0, reads: 0, deleted: true}} = look.(MapSet.new([moved]))
+    assert {:ok, %{changed: 0, reads: 0, deleted: true}} = look.(:repair)
+  end
+
   test "a rollout Codex keeps writing while it is looked up registers at once", ctx do
     File.write!(Path.join(ctx.source.dir, "grow"), ctx.rollout)
     assert {:ok, %{changed: 1, reads: 1}} = repair(ctx, [row(ctx)])

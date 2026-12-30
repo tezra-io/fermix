@@ -3,9 +3,13 @@ defmodule FermixCore.Coding.Executor.Repair do
   Refresh at most one page of metadata. A quiet tick never starts a provider.
   Claude headers are local. For Codex a new or changed rollout is verified
   against the account-scoped native index before it can acquire an identity.
+  `deleted` says that a listed session's transcript is gone: whether its agent
+  deleted it only a complete scan can tell (`Discovery`), which is the caller's
+  to start.
   """
   require Logger
 
+  alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
@@ -15,9 +19,22 @@ defmodule FermixCore.Coding.Executor.Repair do
           {:ok, map()} | {:error, term()}
   def run(source, store, opts, work, cursor) when is_map(source) and is_list(opts) do
     with {:ok, files, after_file} <- paths(source, work, cursor),
-         {:ok, marks} <- catalog(store, {:marks, source, files}) do
-      changed = changed_files(files, marks)
-      refresh(source, store, opts, changed, after_file)
+         {:ok, marks} <- catalog(store, {:marks, source, files}),
+         changed = changed_files(files, marks),
+         {:ok, seen} <- refresh(source, store, opts, changed, after_file),
+         {:ok, deleted} <- deleted(source, store, work, files) do
+      {:ok, Map.put(seen, :deleted, deleted)}
+    end
+  end
+
+  # Looked for once the changes are saved, among them the new place of a
+  # transcript that moved: at every regular check, and when a named file is
+  # no longer there.
+  defp deleted(source, store, work, files) do
+    if work == :repair or Enum.any?(files, &match?({:error, :enoent}, File.lstat(&1))) do
+      with {:ok, gone} <- Discovery.gone(source, store), do: {:ok, gone != []}
+    else
+      {:ok, false}
     end
   end
 

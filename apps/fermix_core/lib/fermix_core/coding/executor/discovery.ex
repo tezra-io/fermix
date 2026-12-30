@@ -62,12 +62,22 @@ defmodule FermixCore.Coding.Executor.Discovery do
     end
   end
 
+  @doc """
+  The sessions `source` lists that only the agent wrote and whose transcript
+  is gone from disk, each with its revision. Outside a complete pass one may
+  have moved, as a rollout Codex archives does.
+  """
+  @spec gone(map(), GenServer.server()) :: {:ok, [[term()]]} | {:error, term()}
+  def gone(source, store) when is_map(source) do
+    with {:ok, known} <- catalog(store, {:transcripts, source}),
+         do: {:ok, for([id, revision, path] <- known, deleted?(path), do: [id, revision])}
+  end
+
   # A complete pass saw every session the agent keeps, each at its current
   # transcript. A session it knows of whose transcript is gone from disk
   # was deleted by the agent and leaves the list.
   defp finish(job, :complete, changed, paged) do
-    with {:ok, known} <- catalog(job.store, {:transcripts, job.source}),
-         gone = for([id, revision, path] <- known, deleted?(path), do: [id, revision]),
+    with {:ok, gone} <- gone(job.source, job.store),
          {:ok, n} <- catalog(job.store, {:vanished, job.source, gone}) do
       {:ok, %{changed: changed + n, cursor: nil, coverage: :complete, paged: paged}}
     end

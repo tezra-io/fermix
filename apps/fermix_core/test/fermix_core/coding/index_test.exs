@@ -180,6 +180,34 @@ defmodule FermixCore.Coding.IndexTest do
     assert Index.status(ctx.index) == %{}
   end
 
+  # The regular check looks at the files there are, so a session whose own is
+  # gone is what it has to look for, and only a full scan may take it away.
+  for {how, look} <- [{"a hint", :hint}, {"the regular check alone", :repair}] do
+    test "a session its agent deleted leaves the list after #{how}", ctx do
+      s = ctx.source
+      File.write!(file(ctx), initial(ctx))
+      assert :ok = Index.activate(signed_in(s), ctx.index)
+      assert_receive {:scan, ^s}, 10_000
+      assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+      assert [_] = list(ctx)
+      SafeRm.rm!(file(ctx))
+
+      case unquote(look) do
+        :hint -> Index.hint(ctx.index, s, file(ctx))
+        :repair -> Index.repair(ctx.index)
+      end
+
+      assert_receive {:scan, ^s}, 10_000
+      assert_receive {:reported, ^s, {:ok, %{changed: 1, coverage: :complete}}}, 10_000
+      assert list(ctx) == []
+
+      # Nothing is missing any more, so the next check is a quiet one.
+      Index.repair(ctx.index)
+      assert_receive {:reported, ^s, {:ok, %{changed: 0, reads: 0}}}, 10_000
+      refute_received {:scan, _}
+    end
+  end
+
   test "a sign-out unloads the retained sessions of that profile", ctx do
     s = ctx.source
     registry = :"index_registry_#{System.unique_integer([:positive])}"

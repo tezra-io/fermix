@@ -857,7 +857,7 @@ defmodule FermixCore.Coding.Executor.Index do
   end
 
   defp progress(item, {:ok, data}) do
-    pending = if data[:cursor], do: :full, else: item.pending
+    pending = if data[:cursor] || data[:deleted], do: :full, else: item.pending
 
     %{
       item
