@@ -505,12 +505,8 @@ defmodule FermixCore.Coding.Executor.Index do
   end
 
   defp watch_state([port]) when is_port(port) do
-    if :os.type() == {:unix, :linux} do
-      Process.send_after(self(), {:watch_deadline, port}, @watch_start_ms)
-      :starting
-    else
-      :native
-    end
+    Process.send_after(self(), {:watch_deadline, port}, @watch_start_ms)
+    :starting
   end
 
   defp watch_state(_), do: :native

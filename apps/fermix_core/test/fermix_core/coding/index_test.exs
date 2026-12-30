@@ -527,7 +527,8 @@ defmodule FermixCore.Coding.IndexTest do
   end
 
   # A watch whose results the test queues: `:port` opens a listener that
-  # says it is ready and waits, anything else is the watch's answer.
+  # says it is ready and waits, `:silent` one that says nothing, anything else
+  # is the watch's answer.
   defp watching(ctx, results) do
     test = self()
     queued = start_supervised!({Agent, fn -> results end}, id: :watch_results)
@@ -545,11 +546,12 @@ defmodule FermixCore.Coding.IndexTest do
   defp next_watch([]), do: {:port, []}
 
   defp answer(:port), do: {:ok, [listener()]}
+  defp answer(:silent), do: {:ok, [listener("exec cat")]}
   defp answer(result), do: result
 
-  defp listener do
-    args = ["-c", "echo '!ready' 2>/dev/null; exec cat"]
-    Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, line: 8192, args: args])
+  defp listener(script \\ "echo '!ready' 2>/dev/null; exec cat") do
+    opts = [:binary, :exit_status, line: 8192, args: ["-c", script]]
+    Port.open({:spawn_executable, "/bin/sh"}, opts)
   end
 
   defp watched(index) do
@@ -572,6 +574,40 @@ defmodule FermixCore.Coding.IndexTest do
     send(index, {port, {:data, {:eol, line}}})
     assert %{timer: nil, active: nil, pending: nil} = watched(index)
     assert_received {:"$gen_cast", {:changed, {"h", "owner", _}, ^processes}}
+  end
+
+  # Read sooner, a session written between the reading and the listener's start
+  # would stay unseen on any system.
+  test "the sessions are read only once the listener says that it started", ctx do
+    s = ctx.source
+    index = watching(ctx, [:silent])
+    assert :ok = Index.activate(signed_in(s), index)
+    assert_receive {:watched, ^s, {:ok, [port]}}, 10_000
+    assert %{watching: :starting, active: nil} = watched(index)
+    refute_received {:reported, ^s, _}
+    send(index, {port, {:data, {:eol, "!ready"}}})
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    assert %{watching: :native} = watched(index)
+  end
+
+  test "a listener that never says it started is given up and started again", ctx do
+    s = ctx.source
+    index = watching(ctx, [:silent, :port])
+    assert :ok = Index.activate(signed_in(s), index)
+    assert_receive {:watched, ^s, {:ok, [port]}}, 10_000
+
+    log =
+      capture_log(fn ->
+        send(index, {:watch_deadline, port})
+        assert %{watching: :unavailable, rewatch: {_, _}} = watched(index)
+      end)
+
+    assert log =~ "Code lost its watch on claude session files: :not_ready"
+    %{rewatch: {token, _}} = watched(index)
+    send(index, {:rewatch, {"h", "owner", "claude"}, token})
+    assert_receive {:watched, ^s, {:ok, [_]}}, 10_000
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    assert %{watching: :native, lost: false} = watched(index)
   end
 
   test "a lost listener starts again after a short wait, and the list says why until it reads what was missed",

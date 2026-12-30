@@ -3259,8 +3259,9 @@ HTTP and UI boundary over core APIs.
 Native helpers are built with `elixir_make`. The NIF exposes process-group
 signalling and existence checks, terminal echo control and a bounded
 directory listing on a dirty I/O scheduler. Code uses the latter for folder
-and file browsing. On Linux, `fermix_watch` reports session directory changes
-and explicitly reports partial coverage if inotify cannot watch the full tree.
+and file browsing. `fermix_watch`, one program for each system, reports session
+directory changes: FSEvents on macOS, inotify on Linux, which explicitly reports
+partial coverage when it cannot watch the full tree.
 The app also builds `disclaim`, a macOS-only exec shim. A
 process spawned through it becomes its own TCC "responsible process" instead of
 inheriting the daemon's. Chrome and the meetings sign-in and sidecar launch

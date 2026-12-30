@@ -16,25 +16,25 @@ set -- "$root"/erts-*/bin/erlexec
 launcher=$1
 bindir=$(dirname "$launcher")
 
-# Load the engine's actual worker manager in an isolated process. Its own
+# Start the packaged session directory listener first: without it, or with the
+# one of another system under its name, the Code list sees no change by itself.
+# Then load the engine's actual worker manager in an isolated process. Its own
 # production WorkerBoot.open/0 must start a second VM from this release,
 # validate its identity and applications, and receive a real group exit.
 check=$(cat <<'ERLANG'
 [Expected] = init:get_plain_arguments(),
 Product = unicode:characters_to_binary(Expected),
 #{product_version := Product} = 'Elixir.FermixCore.BuildInfo':identity(),
-case os:type() of
-  {unix,linux} ->
-    Root = code:priv_dir(fermix_nif),
-    Watch = filename:join(Root, "fermix_watch"),
-    Port = open_port({spawn_executable,Watch},
-                     [binary,use_stdio,exit_status,{line,8192},{args,[Root]}]),
-    receive
-      {Port,{data,{eol,<<"!ready">>}}} -> true = port_close(Port);
-      {Port,{exit_status,_}} -> error(listener_start)
-    after 10000 -> error(listener_timeout)
-    end;
-  {unix,darwin} -> ok
+Root = code:priv_dir(fermix_nif),
+Watch = filename:join(Root, "fermix_watch"),
+Port = try open_port({spawn_executable,Watch},
+                     [binary,use_stdio,exit_status,{line,8192},{args,[Root]}])
+       catch error:Why -> error({fermix_watch_cannot_start,Why})
+       end,
+receive
+  {Port,{data,{eol,<<"!ready">>}}} -> true = port_close(Port);
+  {Port,{exit_status,Status}} -> error({fermix_watch_ended,Status})
+after 10000 -> error(fermix_watch_never_started)
 end,
 Spec = #{id => <<"release">>, vendor => <<"codex">>, mode => <<"probe">>,
          source => <<"setup">>, program => <<"/bin/echo">>, argv => [<<"ready">>],

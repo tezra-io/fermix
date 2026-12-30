@@ -359,7 +359,7 @@ fermix/ (umbrella)
 ├── apps/fermix_channels/   # Telegram, WhatsApp, Slack, Discord, Signal, iMessage, ACP, companion, mobile, voice, CLI
 ├── apps/fermix_web/        # Phoenix: setup LiveView, health, webhook ingress
 ├── apps/fermix_opik/       # Telemetry → trace exporter (Opik, Arize Phoenix)
-└── apps/fermix_nif/        # C NIF (elixir_make): kill_pgid process-group signal shim, macOS disclaim exec shim and accessory serial helper, Linux Landlock exec shim; the macOS Apple Maps helper (Swift)
+└── apps/fermix_nif/        # C NIF (elixir_make): kill_pgid process-group signal shim, macOS disclaim exec shim and accessory serial helper, Linux Landlock exec shim, the session directory listener of each; the macOS Apple Maps helper (Swift)
 ```
 
 The Mac app ([fermix.ai/download](https://fermix.ai/download/)) talks to the daemon over the local management, Realtime and companion sockets.

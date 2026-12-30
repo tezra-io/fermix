@@ -6,14 +6,16 @@ defmodule FermixCore.Coding.Executor.Watcher do
   file for each one while it runs. A file there names no session to read: it
   says that who holds which session may have changed (`Shown.changed/2`). A
   missing listener is visible as unavailable and never starts an idle CLI poll.
+
+  The listener is `fermix_watch` from `fermix_nif`, a small program of ours for
+  each system: inotify on Linux, FSEvents on macOS. Both print the same lines:
+  `!ready` once changes are reported, a file's path when it changed,
+  `!overflow` when only a full scan finds what changed and, on Linux,
+  `!limited` when some directories stay unwatched.
   """
   alias FermixCoding.Wire
   alias FermixCore.Harness.Identity
   alias FermixCore.Sandbox.PathPolicy
-
-  # The flags the Mac listener prints when FSEvents could not name every
-  # change (`FSEVENTSBITS` in its common.h): only a full scan finds the rest.
-  @missed ~w(mustscansubdirs userdropped kerneldropped rootchanged)
 
   @spec source(map(), keyword()) :: map()
   def source(s, opts \\ [])
@@ -33,11 +35,13 @@ defmodule FermixCore.Coding.Executor.Watcher do
   @spec open(map()) :: {:ok, [port()]} | {:error, term()}
   def open(source) when is_map(source) do
     with {:ok, dirs} <- roots(directories(source)),
-         {:ok, program, args} <- listener(:os.type(), with_live(dirs, source)),
-         {:ok, exe, argv} <- Wire.command(program, args),
+         [_ | _] = watched <- with_live(dirs, source),
+         program = Application.app_dir(:fermix_nif, "priv/fermix_watch"),
+         {:ok, exe, argv} <- Wire.command(program, watched),
          true <- File.regular?(program) do
       listen(exe, argv)
     else
+      [] -> {:error, :no_session_directory}
       false -> {:error, :listener_unavailable}
       {:error, reason} -> {:error, reason}
     end
@@ -71,22 +75,7 @@ defmodule FermixCore.Coding.Executor.Watcher do
   def hint(source, "!limited") when is_map(source), do: :limited
   def hint(source, "!overflow") when is_map(source), do: :overflow
 
-  def hint(source, line) when is_map(source) and is_binary(line) do
-    case :binary.split(line, "\t", [:global]) do
-      [_id, flags, path] ->
-        if String.contains?(flags, @missed),
-          do: :overflow,
-          else: named(source, path)
-
-      [path] ->
-        named(source, path)
-
-      _ ->
-        :ignore
-    end
-  end
-
-  defp named(source, path) do
+  def hint(source, path) when is_map(source) and is_binary(path) do
     if live_file?(source, path), do: :holds, else: check(source, path)
   end
 
@@ -148,15 +137,4 @@ defmodule FermixCore.Coding.Executor.Watcher do
   end
 
   defp with_live(dirs, _source), do: dirs
-
-  defp listener(_, []), do: {:error, :no_session_directory}
-
-  defp listener({:unix, :darwin}, dirs) do
-    {:ok, Application.app_dir(:file_system, "priv/mac_listener"), ["--latency=0.25", "-F" | dirs]}
-  end
-
-  defp listener({:unix, :linux}, dirs),
-    do: {:ok, Application.app_dir(:fermix_nif, "priv/fermix_watch"), dirs}
-
-  defp listener(_os, _dirs), do: {:error, :unsupported_platform}
 end

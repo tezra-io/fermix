@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.WatcherTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -17,23 +18,6 @@ defmodule FermixCore.Coding.WatcherTest do
     assert :limited = Watcher.hint(ctx.source, "!limited")
     assert :ignore = Watcher.hint(ctx.source, Path.join(ctx.root, "private.jsonl"))
     assert :ignore = Watcher.hint(ctx.source, Path.join(ctx.source.dir, "not-a-session"))
-  end
-
-  test "a Mac event that says changes were missed asks for a full scan, whatever its path", ctx do
-    folder = Path.join(ctx.source.dir, "orchard")
-    File.mkdir!(folder)
-    file = Path.join(folder, "first.jsonl")
-    File.write!(file, "{}\n")
-    line = &"889092880\t0x00011000=[#{&1}]\t#{&2}"
-
-    for flags <- ~w(mustscansubdirs mustscansubdirs,userdropped mustscansubdirs,kerneldropped
-                    rootchanged) do
-      assert :overflow = Watcher.hint(ctx.source, line.(flags, ctx.source.dir))
-    end
-
-    assert {:ok, seen} = Watcher.hint(ctx.source, line.("created,modified,isfile", file))
-    assert Path.basename(seen) == "first.jsonl"
-    assert :ignore = Watcher.hint(ctx.source, line.("created,isdir", folder))
   end
 
   test "a CLI history directory that is a link to another tree is never watched", ctx do
@@ -57,7 +41,7 @@ defmodule FermixCore.Coding.WatcherTest do
       file = Path.join(ctx.processes, "4242.json")
       assert :holds = Watcher.hint(ctx.claude, file)
       File.write!(file, "{}")
-      assert :holds = Watcher.hint(ctx.claude, "889092880\t0x00011000=[created,isfile]\t#{file}")
+      assert :holds = Watcher.hint(ctx.claude, file)
       assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.processes, "4242.json.tmp"))
       assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.processes, "deeper/4242.json"))
       assert :ignore = Watcher.hint(ctx.claude, Path.join(ctx.claude.dir, "orchard/tool.json"))
@@ -69,79 +53,74 @@ defmodule FermixCore.Coding.WatcherTest do
 
     test "is seen by the bundled listener, and one that is missing or a link leaves the rest watched",
          ctx do
-      assert {:ok, [port]} = Watcher.open(ctx.claude)
-      assert :holds = sign(port, ctx.claude, Path.join(ctx.processes, "4242.json"), 40)
+      port = started(ctx.claude)
+      write = fn -> File.write!(Path.join(ctx.processes, "4242.json"), "{}") end
+      write.()
+      assert :holds = told(port, ctx.claude, :holds, write)
       :ok = Watcher.close([port])
 
       SafeRm.rm_rf!(ctx.processes)
-      assert {:ok, [port]} = Watcher.open(ctx.claude)
-      :ok = Watcher.close([port])
+      :ok = Watcher.close([started(ctx.claude)])
       File.ln_s!(ctx.root, ctx.processes)
-      assert {:ok, [port]} = Watcher.open(ctx.claude)
-      :ok = Watcher.close([port])
+      :ok = Watcher.close([started(ctx.claude)])
 
       # With no session kept yet there is nothing to watch, as before.
       SafeRm.rm_rf!(ctx.claude.dir)
       assert {:error, :no_session_directory} = Watcher.open(ctx.claude)
     end
+  end
 
-    # FSEvents names no start: the file is written again until it is seen.
-    defp sign(_port, _source, _file, 0), do: :never_seen
-
-    defp sign(port, source, file, tries) do
-      File.write!(file, "{}")
-
-      receive do
-        {^port, {:data, {:eol, line}}} -> signed(port, source, file, tries, line)
-        {^port, {:exit_status, status}} -> {:exited, status}
-      after
-        500 -> sign(port, source, file, tries - 1)
-      end
-    end
-
-    defp signed(port, source, file, tries, line) do
-      if Watcher.hint(source, line) == :holds,
-        do: :holds,
-        else: sign(port, source, file, tries - 1)
-    end
+  test "the bundled listener says that it started, then names a session file that changes", ctx do
+    repo = Path.join(ctx.source.dir, "orchard")
+    File.mkdir!(repo)
+    port = started(ctx.source)
+    File.write!(Path.join(repo, "notes.txt"), "no session\n")
+    write = fn -> File.write!(Path.join(repo, "first.jsonl"), "{}\n") end
+    write.()
+    seen = Path.join(real(ctx.source.dir), "orchard/first.jsonl")
+    assert {:ok, ^seen} = told(port, ctx.source, {:ok, seen}, write)
+    :ok = Watcher.close([port])
+    assert Port.info(port) == nil
   end
 
   if match?({:unix, :darwin}, :os.type()) do
-    # FSEvents names no start: the file is written again until it is seen.
-    test "the bundled Mac listener names a session file written under the store, then stops",
+    test "the bundled Mac listener follows new folders, and asks for a full scan when a folder moves",
          ctx do
-      assert {:ok, [port]} = Watcher.open(ctx.source)
+      port = started(ctx.source)
+      repo = Path.join(ctx.source.dir, "orchard/deeper")
+      File.mkdir_p!(repo)
+      write = fn -> File.write!(Path.join(repo, "first.jsonl"), "{}\n") end
+      write.()
+      file = Path.join(real(ctx.source.dir), "orchard/deeper/first.jsonl")
+      assert {:ok, ^file} = told(port, ctx.source, {:ok, file}, write)
 
-      try do
-        repo = Path.join(ctx.source.dir, "orchard")
-        File.mkdir!(repo)
-        assert {:ok, seen} = written(port, ctx.source, Path.join(repo, "first.jsonl"), 40)
-        assert Path.basename(seen) == "first.jsonl"
-      after
-        :ok = Watcher.close([port])
-      end
-
-      assert Port.info(port) == nil
+      # The move names the folder alone, none of the sessions in it.
+      File.rename!(Path.dirname(repo), Path.join(ctx.source.dir, "garden"))
+      assert :overflow = told(port, ctx.source, :overflow)
+      :ok = Watcher.close([port])
     end
 
-    defp written(_port, _source, _file, 0), do: :never_seen
-
-    defp written(port, source, file, tries) do
-      File.write!(file, "{}\n", [:append])
-
-      receive do
-        {^port, {:data, {:eol, line}}} -> named(port, source, file, tries, line)
-        {^port, {:exit_status, status}} -> {:exited, status}
-      after
-        500 -> written(port, source, file, tries - 1)
-      end
+    test "a store that is removed asks for a full scan", ctx do
+      port = started(ctx.source)
+      SafeRm.rm_rf!(ctx.source.dir)
+      assert :overflow = told(port, ctx.source, :overflow)
+      :ok = Watcher.close([port])
     end
 
-    defp named(port, source, file, tries, line) do
-      case Watcher.hint(source, line) do
-        {:ok, seen} -> {:ok, seen}
-        _other -> written(port, source, file, tries - 1)
-      end
+    test "a store whose folder moves away asks for a full scan", ctx do
+      port = started(ctx.source)
+      away = ctx.root <> "-away"
+      on_exit(fn -> SafeRm.rm_rf!(away) end)
+      File.rename!(ctx.root, away)
+      assert :overflow = told(port, ctx.source, :overflow)
+      :ok = Watcher.close([port])
+    end
+
+    test "a session file whose path is no single line asks for a full scan", ctx do
+      port = started(ctx.source)
+      File.write!(Path.join(ctx.source.dir, "two\nlines.jsonl"), "{}\n")
+      assert :overflow = told(port, ctx.source, :overflow)
+      :ok = Watcher.close([port])
     end
   end
 
@@ -193,5 +172,34 @@ defmodule FermixCore.Coding.WatcherTest do
 
       assert Port.info(port) == nil
     end
+  end
+
+  defp started(source) do
+    assert {:ok, [port]} = Watcher.open(source)
+    assert_receive {^port, {:data, {:eol, "!ready"}}}, 10_000
+    port
+  end
+
+  # What the listener says until it says the wanted thing. A busy computer may
+  # drop the change and ask for a full scan instead: `again` makes it once more.
+  defp told(port, source, wanted, again \\ fn -> :ok end, lines \\ 50)
+  defp told(_port, _source, _wanted, _again, 0), do: :never_told
+
+  defp told(port, source, wanted, again, lines) do
+    assert_receive {^port, {:data, {:eol, line}}}, 10_000
+
+    case Watcher.hint(source, line) do
+      ^wanted ->
+        wanted
+
+      other ->
+        if other == :overflow, do: again.()
+        told(port, source, wanted, again, lines - 1)
+    end
+  end
+
+  defp real(dir) do
+    {:ok, path} = PathPolicy.resolve_links(dir)
+    path
   end
 end

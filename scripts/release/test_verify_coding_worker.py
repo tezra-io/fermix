@@ -50,10 +50,13 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("coding worker", result.stdout)
 
-    def test_the_production_probe_checks_a_real_linux_directory_listener(self):
+    # A standalone Mac binary once shipped the Linux listener under this name
+    # and passed, since only Linux was asked to start it.
+    def test_the_production_probe_starts_the_directory_listener_on_every_system(self):
         body = CHECK.read_text()
         self.assertIn("fermix_watch", body)
         self.assertIn("!ready", body)
+        self.assertNotIn("os:type", body)
 
     def test_missing_boot_script_cannot_pass(self):
         self.boot.unlink()
