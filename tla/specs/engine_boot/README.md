@@ -340,7 +340,8 @@ finished at a later start. No step this spec models changed.
   left: a second copy of what it serves (an MCP server, a transport, the
   companion and browser-host sockets, a link to another computer, the
   accessories watcher), the enrollment window and its file, the reinstall of
-  a move's plugins, and the transports held for setup. No boot but the
+  a move's plugins, the fetch of a missing screen helper, and the transports
+  held for setup. No boot but the
   daemon's does any of it; ExUnit holds that, not this model:
   `application_command_tree_test.exs` (core's tree) and
   `application_daemon_boot_test.exs` (the channels application's plan, and
