@@ -123,6 +123,7 @@ defmodule FermixCore.Coding.Executor.Shown do
        task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
        list: Keyword.get(opts, :list, fn -> held(vendor) end),
        now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
+       send_after: Keyword.get(opts, :send_after, &Process.send_after/3),
        every_ms: Keyword.get(opts, :every_ms, @every_ms)
      }}
   end
@@ -178,7 +179,7 @@ defmodule FermixCore.Coding.Executor.Shown do
 
   defp arm(%{tick: nil, leases: leases} = state) when map_size(leases) > 0 do
     token = make_ref()
-    %{state | tick: {token, Process.send_after(self(), {:tick, token}, state.every_ms)}}
+    %{state | tick: {token, state.send_after.(self(), {:tick, token}, state.every_ms)}}
   end
 
   defp arm(state), do: state
@@ -195,7 +196,7 @@ defmodule FermixCore.Coding.Executor.Shown do
 
   defp look_in(state, ms) do
     token = make_ref()
-    timer = Process.send_after(self(), {:look, token}, ms)
+    timer = state.send_after.(self(), {:look, token}, ms)
     %{state | look: {token, timer, state.now.() + ms}}
   end
 

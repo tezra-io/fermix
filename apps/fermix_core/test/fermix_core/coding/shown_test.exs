@@ -55,19 +55,21 @@ defmodule FermixCore.Coding.ShownTest do
     test = self()
 
     shown =
-      start_supervised!(
-        {Shown,
-         name: nil,
-         store: store,
-         registry: registry,
-         task_supervisor: start_supervised!(Task.Supervisor),
-         list: fn ->
-           send(test, {:listed, self()})
-           Agent.get(live, & &1)
-         end,
-         now: fn -> :atomics.get(clock, 1) end,
-         every_ms: @lease_ms * 2}
-      )
+      start_supervised!({
+        Shown,
+        # No timer runs: a look and a tick come when the test sends them.
+        name: nil,
+        store: store,
+        registry: registry,
+        task_supervisor: start_supervised!(Task.Supervisor),
+        list: fn ->
+          send(test, {:listed, self()})
+          Agent.get(live, & &1)
+        end,
+        now: fn -> :atomics.get(clock, 1) end,
+        send_after: fn _to, _message, _ms -> make_ref() end,
+        every_ms: @lease_ms * 2
+      })
 
     %{
       store: store,
