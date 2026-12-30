@@ -114,6 +114,9 @@ defmodule FermixCore.Home.Role do
        "local Mac primary, and a device runs no realtime session"},
     {FermixChannels.Voice.CallRowSweep,
      "settles the rows and detached tasks the primary's calls owe"},
+    {FermixChannels.Companion.ApprovalBackfill,
+     "gives earlier approval answers their card on memory.db's timeline, which a device " <>
+       "does not open"},
     {FermixCore.Auth.TokenSupervisor,
      "the token file here is a retired copy; refreshing it would invalidate the primary's"},
     {FermixCore.Realtime.Supervisor,

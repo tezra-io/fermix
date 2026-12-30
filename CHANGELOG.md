@@ -204,6 +204,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code to say which account it is signed in to. They now show at once
   while Fermix checks the account, and are read again if it is another or
   signed out. A message still waits for a check of its own before it runs.
+- **An approval you answered in the app stays readable.** Answering a card in
+  a Fermix app wrote the command behind the button into the chat, such as
+  `/skills approve` and a code, and the card was gone, so later nothing said
+  what you had approved. Your answer now keeps the card: what was asked, its
+  details, and whether it was approved, always allowed, denied or expired. An
+  app that draws it shows that in place of the command, today and after a
+  restart, on whichever device you answered. The code is not kept, and chat
+  search no longer finds these commands. Answers to skill proposals given
+  before this release get their card at the first start, since the proposal is
+  still on record; for the other kinds nothing was kept, so they stay as they
+  are. No protocol version: an app that does not read it (`answers_approval`
+  on a history message) shows the command as before.
+- **The card for a change to your Soul file says only what it asks.** In the
+  apps it still carried sentences written for a chat without buttons, such as
+  "tap the command below". It now shows the change and how long it waits.
 - **A session a terminal has open is that terminal's.** Code used to let you
   write in a Claude Code session that a terminal had open at its prompt. The
   terminal never showed what you sent and went on from its own conversation, so

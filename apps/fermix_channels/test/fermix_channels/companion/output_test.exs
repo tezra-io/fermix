@@ -2,8 +2,10 @@ defmodule FermixChannels.Companion.OutputTest do
   use ExUnit.Case, async: true
 
   alias FermixChannels.Companion.Output
+  alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Companion.Protocol
   alias FermixCore.SkillCuration.AppCard
+  alias FermixCore.Tools.RequestDirectoryAccess
 
   # M106 §8, D12: a heal's proposal is the approval card every app draws: its
   # lines are its text, its detail apart, its routes the heal's id, its
@@ -388,6 +390,82 @@ defmodule FermixChannels.Companion.OutputTest do
     for event <- [message, Output.row("main", row), Output.text_done("turn-1", row, "Hello")] do
       refute Map.has_key?(event, "echoes_approval")
     end
+  end
+
+  # The card the user's row answered is stored in its metadata and shipped
+  # beside it: what was asked and how it ended, cut to a bound, no token.
+  test "a row that answered a card ships the card beside its metadata, never the token" do
+    card =
+      Output.approval(%{
+        kind: :sandbox,
+        text: "Allow /tmp/echo?",
+        token: "TOK12345",
+        detail: "cat notes.txt",
+        lines: AccessGate.always_card_lines("Allow /tmp/echo?"),
+        actions: %{always_allow: "Always allow"}
+      })
+
+    assert card["text"] =~ "Always allow"
+    answer = Output.answered_approval(card, "approved", true)
+
+    assert answer == %{
+             "approval_id" => Output.approval_id(:sandbox, "TOK12345"),
+             "kind" => "sandbox",
+             "text" => "Allow /tmp/echo?",
+             "detail" => "cat notes.txt",
+             "outcome" => "approved",
+             "always" => true
+           }
+
+    assert :ok = Protocol.validate_answered_approval(answer)
+
+    row = %{row_at(%{server_seq: 8, content: "/always TOK12345"}) | role: "user"}
+
+    assert {:ok, %{"answers_approval" => ^answer} = message} =
+             Output.timeline_message(Map.put(row, :metadata, %{"answers_approval" => answer}))
+
+    refute Map.has_key?(message, "metadata")
+    {:ok, plain} = Output.timeline_message(row)
+    refute Map.has_key?(plain, "answers_approval")
+  end
+
+  # The prompt's last line tells a chat how to answer. A card has buttons, so
+  # it says only how long it waits; a row that was answered says neither.
+  test "a card says how long it waits, and the row that answered it only what was asked" do
+    line = RequestDirectoryAccess.approval_line("TOK12345", %{chat_type: "private"})
+    asked = "Let me read /tmp/echo?\n\nReason: a test"
+    spec = %{kind: :sandbox, text: asked <> "\n\n" <> line, token: "TOK12345"}
+
+    card = Output.approval(spec)
+
+    assert card["text"] ==
+             asked <> "\n\nExpires in 60s. Once you confirm, I'll resume automatically."
+
+    assert Output.answered_approval(card, "denied")["text"] == asked
+  end
+
+  test "a card's text never names its token, whatever else it says of it" do
+    text = "Apply it?\n\nSee it again with `/soul diff TOK12345`."
+    card = Output.approval(%{kind: :soul, text: text, token: "TOK12345"})
+    refute card["text"] =~ "TOK12345"
+  end
+
+  test "what a row keeps of a long card is cut, and what it lacks is left out" do
+    card = %{
+      "t" => "approval",
+      "approval_id" => "soul-1",
+      "kind" => "soul",
+      "text" => String.duplicate("é", 5_000),
+      "detail" => String.duplicate("d", 9_000)
+    }
+
+    answer = Output.answered_approval(card, "denied")
+    assert byte_size(answer["text"]) == 8_192
+    assert byte_size(answer["detail"]) == 8_192
+    refute Map.has_key?(answer, "always")
+
+    refute Map.has_key?(Output.answered_approval(Map.delete(card, "detail"), "denied"), "detail")
+    refute Map.has_key?(Output.answered_approval(%{card | "detail" => ""}, "denied"), "detail")
   end
 
   test "an echo that names no card writes nothing" do

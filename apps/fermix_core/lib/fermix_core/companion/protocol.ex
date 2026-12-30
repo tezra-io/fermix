@@ -378,6 +378,11 @@ defmodule FermixCore.Companion.Protocol do
   @origin_kinds ~w(job cue)
   @origin_keys ~w(kind name)
 
+  # How an approval card ends, on its `approval_resolved` and on the user's
+  # row that answered it, whose `metadata.answers_approval` keeps the card.
+  @approval_outcomes ~w(approved denied expired)
+  @answered_approval_keys ~w(approval_id kind text detail outcome always)
+
   # The chat events whose payload the mobile wire carries verbatim. `history_pull`
   # and `history_page` are not among them: this wire's version 1 adds the
   # backward cursor (`before_seq`, `next_before_seq`) the mobile wire lacks.
@@ -780,6 +785,36 @@ defmodule FermixCore.Companion.Protocol do
     end
   end
 
+  @doc """
+  Validate the `answers_approval` map the user's row that answered an approval
+  card keeps in its `metadata`, string keyed as the timeline stores it: the
+  card's `approval_id`, `kind` and `text` as its `approval` event carried
+  them, and the `outcome` its `approval_resolved` carried, with the card's
+  `detail` when it had one and `always`, true alone, when the answer was
+  Always allow. A key outside these is refused. The timeline's writer
+  validates here, the one place the shape is held.
+  """
+  @spec validate_answered_approval(term()) :: :ok | {:error, term()}
+  def validate_answered_approval(answer) when is_map(answer) do
+    with :ok <- known_answer_keys(answer),
+         :ok <- strings(answer, ~w(approval_id kind text)),
+         :ok <- enum(answer, "outcome", @approval_outcomes),
+         :ok <- optional_nonempty(answer, "detail") do
+      if Map.get(answer, "always", true) == true,
+        do: :ok,
+        else: {:error, {:invalid_field, "always"}}
+    end
+  end
+
+  def validate_answered_approval(_answer), do: {:error, {:invalid_field, "answers_approval"}}
+
+  defp known_answer_keys(answer) do
+    case Enum.find(Map.keys(answer), &(&1 not in @answered_approval_keys)) do
+      nil -> :ok
+      key -> {:error, {:unknown_field, "answers_approval.#{key}"}}
+    end
+  end
+
   # `client_hello` is transport, not chat: it has no payload rules beyond the
   # version, whose two errors are the Realtime socket's, verbatim, the oldest
   # version the client still speaks (at most its own, M97 §3.4), the
@@ -1085,7 +1120,7 @@ defmodule FermixCore.Companion.Protocol do
 
   defp validate_server("approval_resolved", payload) do
     with :ok <- nonempty(payload, "approval_id") do
-      enum(payload, "outcome", ~w(approved denied expired))
+      enum(payload, "outcome", @approval_outcomes)
     end
   end
 

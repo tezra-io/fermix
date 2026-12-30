@@ -1441,6 +1441,43 @@ defmodule FermixCore.Companion.ProtocolTest do
 
   # PROTOCOL.md, *Where a message came from*: a scheduled job's or a cue's
   # message names its source by kind and name, and nothing else.
+  describe "validate_answered_approval/1" do
+    @answer %{
+      "approval_id" => "sandbox-1",
+      "kind" => "sandbox",
+      "text" => "Allow /tmp/echo?",
+      "outcome" => "approved"
+    }
+
+    test "takes a card with how it ended, its detail and Always allow when it has them" do
+      assert :ok = Protocol.validate_answered_approval(@answer)
+
+      for outcome <- ~w(approved denied expired),
+          do: assert(:ok = Protocol.validate_answered_approval(%{@answer | "outcome" => outcome}))
+
+      full = Map.merge(@answer, %{"detail" => "cat notes.txt", "always" => true})
+      assert :ok = Protocol.validate_answered_approval(full)
+    end
+
+    test "refuses a missing or wrong field, one it does not know, and what is no map" do
+      for key <- Map.keys(@answer) do
+        assert {:error, _reason} = Protocol.validate_answered_approval(Map.delete(@answer, key))
+        assert {:error, _reason} = Protocol.validate_answered_approval(Map.put(@answer, key, ""))
+      end
+
+      for {key, bad} <- [{"outcome", "maybe"}, {"always", false}, {"always", nil}, {"detail", ""}] do
+        assert {:error, {:invalid_field, ^key}} =
+                 Protocol.validate_answered_approval(Map.put(@answer, key, bad))
+      end
+
+      assert {:error, {:unknown_field, "answers_approval.token"}} =
+               Protocol.validate_answered_approval(Map.put(@answer, "token", "TOK"))
+
+      assert {:error, {:invalid_field, "answers_approval"}} =
+               Protocol.validate_answered_approval("approved")
+    end
+  end
+
   describe "validate_origin_metadata/1" do
     test "a job's message names the job and a cue's the watcher" do
       assert :ok =

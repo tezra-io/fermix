@@ -544,7 +544,7 @@ in a fixed order:
 | `turn_error` | `turn_id`, `code`, `message` | The turn's terminal failure: `code` is `cancelled` after a `cancel`, `interrupted` when the daemon lost the turn, `uncertain_after_restart` when the request may have run before the daemon restarted (see *Delivery and the outbox*). `message` is at most 512 bytes. |
 | `turn_done` | `turn_id` | Version 2. The turn completed and wrote no reply: it ends the turn, and nothing of its draft is kept. Sent only to a connection on version 2 or later; see *Version 2*. |
 | `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `client_msg_id?`, `kind?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `echoes_approval?` | A timeline row this socket did not stream, announced to every connection as it is written: the sender's own message (with its `client_msg_id`, to match the outbox), a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, and a Live call's row. `kind`, `metadata`, `media_refs`, `link_previews`, `blocks` and `echoes_approval` are the history message's, as a `history_page` carries them (see *Timeline shapes*); a Live call's row carries `metadata.call` (see *A Live call's rows*), a message a scheduled job's or a cue's run sent carries `metadata.origin` (see *Where a message came from*), and an answer that only repeats how an approval card ended carries `echoes_approval` (see *Approvals*). |
-| `row_updated` | `profile_id`, `server_seq` | Version 3. A row already written changed: its text, its media refs or its link previews. Carries no content; see *When a row changes*. Sent only to a connection on version 3 or later. |
+| `row_updated` | `profile_id`, `server_seq` | Version 3. A row already written changed: its text, its media refs, its link previews or the card it answered. Carries no content; see *When a row changes*. Sent only to a connection on version 3 or later. |
 | `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?`, `always_command?` | An owner-approval card raised by a turn on this socket, or asked in the Fermix app with no turn. The token is submitted, never rendered. Routes are nonempty and at most 1,024 characters; `always_command` is sent only on a card that offers Always allow. Sent again after `server_hello` while it waits; see *Approvals*. |
 | `approval_resolved` | `approval_id`, `outcome` | `approved` or `denied` when the owner answered, `expired` when its `ttl_s` ran out. |
 | `read_state` | `profile_id`, `read_up_to_seq` | The read frontier, sent to every connection, whichever client (the Mac or a phone) moved it. |
@@ -571,9 +571,10 @@ in a fixed order:
 A `history_page` message is the exported timeline row and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind`, `client_msg_id`, `in_reply_to`, `metadata`,
-`link_previews[]`, `blocks[]` (see *Blocks under a reply*) and
+`link_previews[]`, `blocks[]` (see *Blocks under a reply*),
 `echoes_approval`, the `approval_id` of the card an answer only repeats the
-end of (see *Approvals*), which never sits inside `metadata`. A
+end of, and `answers_approval`, the card the user's row answered and how it
+ended (see *Approvals* for both), which never sit inside `metadata`. A
 `media_refs[]` entry carries `ref`, `kind`, `mime`, and
 `size_bytes`, plus optional `sha256`, `filename`, and `caption`. A
 `link_previews[]` entry is a link preview stored on the row once it was
@@ -792,7 +793,9 @@ watching the profile:
 - when a phone's voice note's transcript replaces its user row's text, and
   only when the stored text did change: a Mac message, which has nothing to
   transcribe, passes through the same step unchanged and sends none;
-- when a link preview is stored on a row, after it is stored.
+- when a link preview is stored on a row, after it is stored;
+- when the user's row that answered an approval card keeps that card
+  (`answers_approval`, see *Approvals*), after the card's `approval_resolved`.
 
 The phones are not sent it: their wire has `link_preview`, which reaches them
 as before. A notice sent while a client was disconnected is lost, so a client
@@ -1359,6 +1362,27 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
   `search_results` hit carries no `echoes_approval`: a client hides a hit only
   through the row it holds at the hit's `server_seq`. `echoes_approval` needs
   no version: a client that does not read it draws the row, as before.
+- The user's row that answered a card, typed or tapped, on this wire or the
+  other, holds only the command that carried the answer (`/confirm TOKEN`,
+  `/skills approve TOKEN`), and the card is gone once it has ended. So the
+  daemon keeps the card on the row: its `history_page` message carries
+  `answers_approval`, `{approval_id, kind, text, outcome}` with optional
+  `detail` and `always`. `approval_id`, `kind`, `text` and `detail` are what
+  the `approval` event carried, `text` without the last paragraph that said
+  how to answer or until when, `text` and `detail` cut to 8,192 bytes each;
+  `outcome` is what its `approval_resolved` carried; `always` is `true` when
+  the answer was Always allow and absent otherwise. The token is not in it. A
+  client may draw the row as the card it answered, with what was asked and how
+  it ended, in place of the command, and may then hide the row that echoes that
+  card: `always` says what that reply says. The daemon writes it once the card
+  has ended, after the row's own `row` event, which never carries it, and says
+  so with a `row_updated`, sent after the card's `approval_resolved`. An answer
+  that ended no card (its token was unknown or spent, or nothing waited)
+  carries none, and no other row does. A row written before the daemon kept its
+  card carries one only when its card was a skill proposal's, whose record
+  outlives its answer. `history_search` finds no row that carries it: its text
+  is a command. `answers_approval` needs no version: a client that does not
+  read it draws the command, as before.
 
 ## Proposals
 

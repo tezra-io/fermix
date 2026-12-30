@@ -771,9 +771,10 @@ A `history_page` message is the exported timeline shape and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind` (`text` or `media`), `client_msg_id`, `in_reply_to`,
 `metadata`, `link_previews[]`, `blocks[]`, `echoes_approval` (the
-`approval_id` of the card an answer only repeats the end of, never inside
-`metadata`; see *Approvals*) and `truncated`. Internal storage columns are
-never shipped, and `metadata` never holds a null.
+`approval_id` of the card an answer only repeats the end of),
+`answers_approval` (the card the user's row answered and how it ended; see
+*Approvals* for both, which never sit inside `metadata`) and `truncated`.
+Internal storage columns are never shipped, and `metadata` never holds a null.
 
 A `media_refs[]` entry carries `ref`, `kind`, `mime`, and `size_bytes`, plus
 optional `sha256`, `filename`, and `caption`.
@@ -1170,6 +1171,27 @@ rendered.
   `hello_ack`, or never had it) draws the row, and no client refuses one.
   `echoes_approval` needs no version and no capability: a phone that does not
   read it draws the row, as before.
+- The user's row that answered a card, typed or tapped, on this wire or the
+  other, holds only the command that carried the answer (`/confirm TOKEN`,
+  `/skills approve TOKEN`), and the card is gone once it has ended. So the
+  daemon keeps the card on the row: its `history_page` message carries
+  `answers_approval`, `{approval_id, kind, text, outcome}` with optional
+  `detail` and `always`. `approval_id`, `kind`, `text` and `detail` are what
+  the `approval` event carried, `text` without the last paragraph that said
+  how to answer or until when, `text` and `detail` cut to 8,192 bytes each;
+  `outcome` is what its `approval_resolved` carried; `always` is `true` when
+  the answer was Always allow and absent otherwise. The token is not in it. A
+  client may draw the row as the card it answered, with what was asked and how
+  it ended, in place of the command, and may then hide the row that echoes that
+  card: `always` says what that reply says. The daemon writes it once the card
+  has ended, after the row's own `row` event, which never carries it, so a
+  phone reads it with its next `history_pull` that covers the row. An answer
+  that ended no card (its token was unknown or spent, or nothing waited)
+  carries none, and no other row does. A row written before the daemon kept its
+  card carries one only when its card was a skill proposal's, whose record
+  outlives its answer. `history_search` finds no row that carries it: its text
+  is a command. `answers_approval` needs no version and no capability: a client
+  that does not read it draws the command, as before.
 
 ## Attachments
 

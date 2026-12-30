@@ -1764,6 +1764,23 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert {true, "Approved. Fermix will not ask this again."} in shown
   end
 
+  # The user's row that answered a card carries it on its history message
+  # (the goldens are held to the cards by the companion's contract test).
+  test "documentation says how a phone learns what a row answered", %{protocol: protocol} do
+    [_before, approvals] = String.split(protocol, "## Approvals", parts: 2)
+    [approvals | _rest] = String.split(approvals, "\n## ", parts: 2)
+    approvals = String.replace(approvals, ~r/\s+/, " ")
+
+    assert approvals =~ "its `history_page` message carries `answers_approval`"
+    assert approvals =~ "The token is not in it"
+    assert approvals =~ "a phone reads it with its next `history_pull` that covers the row"
+    assert approvals =~ "`answers_approval` needs no version and no capability"
+
+    for header <- server_headers(), header["t"] == "row" do
+      refute Map.has_key?(header, "answers_approval"), "a golden row carries what it answered"
+    end
+  end
+
   # What is wrong with a golden reply that echoes card `id` in `text`: no
   # golden card, no golden end, or words that do not repeat its end.
   defp echo_problems(id, text, cards, ends) do

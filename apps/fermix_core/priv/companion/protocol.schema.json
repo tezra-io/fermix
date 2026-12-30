@@ -1218,7 +1218,21 @@
           "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
         },
-        "echoes_approval": { "type": "string", "minLength": 1 }
+        "echoes_approval": { "type": "string", "minLength": 1 },
+        "answers_approval": { "$ref": "#/$defs/answeredApproval" }
+      }
+    },
+    "answeredApproval": {
+      "type": "object",
+      "description": "The approval card the user's row answered, kept on the row once the card ended (the companion PROTOCOL.md, Approvals): approval_id, kind, text and detail as its approval event carried them, outcome as its approval_resolved did, and always, true alone, when the answer was Always allow. Never the token. The bounds are bytes of UTF-8 (x-max-bytes).",
+      "required": ["approval_id", "kind", "text", "outcome"],
+      "properties": {
+        "approval_id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8192, "x-max-bytes": 8192 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 8192, "x-max-bytes": 8192 },
+        "outcome": { "enum": ["approved", "denied", "expired"] },
+        "always": { "const": true }
       }
     },
     "replyBlock": {

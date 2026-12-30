@@ -25,6 +25,12 @@ defmodule FermixChannels.Companion.Output do
   # wires takes the first bound (`error_message/1`).
   @max_error_message_bytes 512
   @max_tool_detail_bytes 512
+  # What the row that answered a card keeps of its text and of its detail,
+  # each: a card's own are bounded where they are made, a stored one here.
+  @max_answered_bytes 8_192
+  # What is left of "Approve with `/confirm TOKEN` (expires in 60s)."
+  # (`RequestDirectoryAccess.approval_line/5`) once its command is scrubbed.
+  @emptied_approve_line ~r/Approve with `` \(expires in ([^)\n]*)\)\./
 
   @typedoc "A `FermixCore.Companion.Timeline`-shaped store module."
   @type store :: module()
@@ -205,7 +211,8 @@ defmodule FermixChannels.Companion.Output do
   sent, the image and icon as their refs, and its blocks (M72) as they were
   stored. The card a reply only echoes, which its metadata stores
   (`persist_text/4`), ships beside the metadata as `echoes_approval`, never
-  inside it.
+  inside it, and so does the card the user's row answered, as
+  `answers_approval` (`answered_approval/3`).
   Nothing ships as an explicit null.
   """
   @spec timeline_message(map()) :: {:ok, map()} | {:error, term()}
@@ -226,10 +233,11 @@ defmodule FermixChannels.Companion.Output do
       |> maybe_put("kind", Map.get(row, :kind))
       |> maybe_put("client_msg_id", Map.get(row, :client_msg_id))
       |> maybe_put("in_reply_to", Map.get(row, :in_reply_to))
-      |> maybe_put("metadata", metadata |> without_echo() |> present_metadata())
+      |> maybe_put("metadata", metadata |> without_approvals() |> present_metadata())
       |> maybe_put("link_previews", preview_cards(Map.get(row, :link_previews)))
       |> maybe_put("blocks", present_list(Map.get(row, :blocks)))
       |> maybe_put("echoes_approval", echoed_approval(metadata))
+      |> maybe_put("answers_approval", kept_answer(metadata))
 
     {:ok, message}
   end
@@ -242,7 +250,8 @@ defmodule FermixChannels.Companion.Output do
 
   @doc """
   An owner-approval card with its exact approve and deny command routes. The
-  routes are scrubbed from the display text, which already names them. A
+  routes, and the token wherever else it stands, are scrubbed from the display
+  text, which names them for a chat that has no buttons. A
   card whose `actions` name Always allow (a question waiting in its call
   that offers it, `Capabilities.AccessGate.ask_in_call/4`) carries that
   answer's route too, as `always_command`, so an app draws all three as
@@ -257,7 +266,9 @@ defmodule FermixChannels.Companion.Output do
     clean_text =
       [approve, deny, always]
       |> Enum.reject(&is_nil/1)
-      |> Enum.reduce(shown_text(spec), &scrub_command(&2, &1))
+      |> Enum.reduce(shown_text(spec), &scrub(&2, &1))
+      |> scrub(token)
+      |> String.replace(@emptied_approve_line, "Expires in \\1.")
       |> String.trim()
 
     %{
@@ -273,6 +284,40 @@ defmodule FermixChannels.Companion.Output do
     |> maybe_put("always_command", always)
     |> maybe_put("detail", Map.get(spec, :detail))
   end
+
+  @doc """
+  The card `card` (`approval/1`) as the user's row that answered it keeps it,
+  once it ended as `outcome`: what was asked and how it ended, `always` when
+  the answer was Always allow, and neither the token nor the last paragraph
+  that said how to answer, or until when
+  (`Protocol.validate_answered_approval/1`).
+  """
+  @spec answered_approval(event(), String.t(), boolean()) :: map()
+  def answered_approval(%{"t" => "approval"} = card, outcome, always? \\ false)
+      when is_binary(outcome) and is_boolean(always?) do
+    %{
+      "approval_id" => card["approval_id"],
+      "kind" => card["kind"],
+      "text" => card |> asked() |> Text.truncate_utf8(@max_answered_bytes),
+      "outcome" => outcome
+    }
+    |> maybe_put("detail", bounded_detail(card["detail"]))
+    |> maybe_put("always", if(always?, do: true))
+  end
+
+  # A question that offers Always allow ends with the sentence on that answer
+  # (`AccessGate.always_card_lines/1`); any other prompt with the line that
+  # says how long it waits (`RequestDirectoryAccess.approval_line/5`, as
+  # `approval/1` leaves it), where it has one.
+  defp asked(%{"always_command" => _route, "text" => text}),
+    do: String.replace(text, ~r/\n\n[^\n]*\z/, "")
+
+  defp asked(%{"text" => text}), do: String.replace(text, ~r/\n\nExpires in [^\n]*\z/, "")
+
+  defp bounded_detail(detail) when is_binary(detail) and detail != "",
+    do: Text.truncate_utf8(detail, @max_answered_bytes)
+
+  defp bounded_detail(_none), do: nil
 
   @doc "How an approval ended."
   @spec approval_resolved(approval_kind(), String.t(), atom()) :: event()
@@ -488,15 +533,11 @@ defmodule FermixChannels.Companion.Output do
 
   defp always_route(_spec), do: nil
 
-  # The card's text: a heal's proposal and a skill proposal show their lines
-  # alone, since the app draws the detail and the buttons apart; a question
-  # that offers Always allow its lines too, a paragraph each (the question,
-  # then the sentence on the third answer), since its text ends with a chat's
-  # line on how to type an answer; every other card its text.
-  defp shown_text(%{kind: kind, lines: [_first | _rest] = lines})
-       when kind in [:job_change, :skill],
-       do: Enum.join(lines, "\n")
-
+  # The card's text: a card that has lines shows them alone, since the app
+  # draws the detail and the buttons apart and its text is written for a chat,
+  # with how to type an answer; those of a question that offers Always allow a
+  # paragraph each (the question, then the sentence on the third answer). Every
+  # other card shows its text.
   defp shown_text(%{
          kind: :sandbox,
          lines: [_first | _rest] = lines,
@@ -504,9 +545,10 @@ defmodule FermixChannels.Companion.Output do
        }),
        do: Enum.join(lines, "\n\n")
 
+  defp shown_text(%{lines: [_first | _rest] = lines}), do: Enum.join(lines, "\n")
   defp shown_text(%{kind: kind, text: text}) when kind in [:sandbox, :soul], do: text
 
-  defp scrub_command(text, command), do: String.replace(text, command, "", global: true)
+  defp scrub(text, words), do: String.replace(text, words, "", global: true)
 
   defp error_code(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp error_code(_reason), do: "turn_failed"
@@ -528,8 +570,14 @@ defmodule FermixChannels.Companion.Output do
 
   defp echoed_approval(_metadata), do: nil
 
-  defp without_echo(metadata) when is_map(metadata), do: Map.delete(metadata, "echoes_approval")
-  defp without_echo(metadata), do: metadata
+  # The card the user's row answered, stored and shipped the same way.
+  defp kept_answer(%{"answers_approval" => answer}) when is_map(answer), do: answer
+  defp kept_answer(_metadata), do: nil
+
+  defp without_approvals(metadata) when is_map(metadata),
+    do: Map.drop(metadata, ["echoes_approval", "answers_approval"])
+
+  defp without_approvals(metadata), do: metadata
 
   defp preview_cards(previews) when is_list(previews) and previews != [] do
     Enum.map(previews, fn preview ->

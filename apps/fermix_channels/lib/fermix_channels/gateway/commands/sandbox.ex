@@ -213,6 +213,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
           %{
             kind: :sandbox,
             text: "Confirm sandbox change with /confirm #{token}\n#{diff}",
+            lines: ["Change the sandbox settings?"],
             detail: diff,
             token: token,
             ttl_s: div(@ttl_ms, 1_000)

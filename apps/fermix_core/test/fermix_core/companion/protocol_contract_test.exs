@@ -29,6 +29,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   @client_fixtures Path.join(@priv_dir, "fixtures/client_events.jsonl")
   @server_fixtures Path.join(@priv_dir, "fixtures/server_events.jsonl")
   @mobile_schema_path Application.app_dir(:fermix_core, "priv/mobile/protocol.schema.json")
+  @mobile_server_fixtures Application.app_dir(
+                            :fermix_core,
+                            "priv/mobile/fixtures/server_events.jsonl"
+                          )
   @mobile_protocol_path Application.app_dir(:fermix_core, "priv/mobile/PROTOCOL.md")
   @inert_keywords ~w($schema $id $defs title description)
   # The fields the phone's wire requires of a shared event beyond this wire's.
@@ -878,6 +882,73 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert approvals =~ "says more than the card's end"
     assert approvals =~ "`echoes_approval` needs no version"
     assert section(protocol, "### Timeline shapes") =~ "`echoes_approval`"
+  end
+
+  # The user's row that answered a card names the card it answered: the
+  # card's own words and its end, on a history message alone, on both wires
+  # alike, with goldens that name a golden card and repeat its golden end.
+  test "a row that answered a card carries the card, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    shape = schema["$defs"]["answeredApproval"]
+    assert mobile["$defs"]["answeredApproval"] == shape
+
+    for wire <- [schema, mobile] do
+      message = wire["$defs"]["historyMessage"]
+
+      assert message["properties"]["answers_approval"] == %{
+               "$ref" => "#/$defs/answeredApproval"
+             }
+
+      refute "answers_approval" in message["required"]
+      refute Map.has_key?(wire["$defs"]["row"]["properties"], "answers_approval")
+
+      assert shape["properties"]["outcome"] ==
+               wire["$defs"]["approval_resolved"]["properties"]["outcome"]
+    end
+
+    refute Map.has_key?(shape["properties"], "token")
+
+    for {path, type} <- [{@server_fixtures, "type"}, {@mobile_server_fixtures, "t"}] do
+      goldens = jsonl(path)
+
+      cards =
+        for %{^type => "approval"} = card <- goldens, into: %{}, do: {card["approval_id"], card}
+
+      ends =
+        for %{^type => "approval_resolved"} = ended <- goldens,
+            do: {ended["approval_id"], ended["outcome"]}
+
+      answered =
+        for %{^type => "history_page", "messages" => messages} <- goldens,
+            %{"answers_approval" => answer} = message <- messages,
+            do: {message, answer}
+
+      assert Enum.sort(for {_message, answer} <- answered, do: answer["kind"]) ==
+               ["sandbox", "skill"]
+
+      for {message, answer} <- answered do
+        card = Map.fetch!(cards, answer["approval_id"])
+        assert message["role"] == "user"
+        assert :ok = Protocol.validate_answered_approval(answer)
+
+        assert Map.take(answer, ~w(kind text detail)) == Map.take(card, ~w(kind text detail))
+        assert {answer["approval_id"], answer["outcome"]} in ends
+        assert Map.get(answer, "always", false) == (message["content"] == card["always_command"])
+        refute Jason.encode!(answer) =~ card["token"]
+      end
+    end
+
+    approvals = section(protocol, "## Approvals")
+    assert approvals =~ "its `history_page` message carries `answers_approval`"
+    assert approvals =~ "The token is not in it"
+    assert approvals =~ "says so with a `row_updated`, sent after the card's `approval_resolved`"
+    assert approvals =~ "`history_search` finds no row that carries it"
+    assert approvals =~ "`answers_approval` needs no version"
+    assert section(protocol, "### Timeline shapes") =~ "`answers_approval`"
+    assert section(protocol, "## When a row changes") =~ "`answers_approval`"
   end
 
   # M56 §6: additive and optional on version 1, as a history message carries

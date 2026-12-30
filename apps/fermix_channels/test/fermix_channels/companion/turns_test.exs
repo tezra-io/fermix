@@ -11,6 +11,7 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   alias FermixChannels.Channels.Companion
   alias FermixChannels.Channels.Mobile
+  alias FermixChannels.Companion.ApprovalBackfill
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Connection
   alias FermixChannels.Companion.Fanout
@@ -20,6 +21,7 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixChannels.Companion.Turns
   alias FermixChannels.Gateway
   alias FermixChannels.Gateway.Commands.Sandbox
+  alias FermixChannels.Gateway.Commands.Sandbox.Confirmations
   alias FermixChannels.Gateway.DraftStream
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.WorkRegistry
@@ -35,12 +37,15 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
   alias FermixCore.Companion.Timeline
+  alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Continuation, as: PhoneCallContinuation
   alias FermixCore.Realtime.CallRegistry
   alias FermixCore.Realtime.DeviceIdentity
   alias FermixCore.ReplyBlocks
+  alias FermixCore.SkillCuration.Proposals
+  alias FermixTestSupport.HealCards
 
   @repo :companion_turns_test_repo
   @work_registry :companion_turns_test_work
@@ -63,6 +68,9 @@ defmodule FermixChannels.Companion.TurnsTest do
 
     def attach_link_preview(p, seq, preview, o),
       do: Timeline.attach_link_preview(p, seq, preview, o ++ @opts)
+
+    def record_answered_approval(p, seq, answer, o),
+      do: Timeline.record_answered_approval(p, seq, answer, o ++ @opts)
 
     def get_client_request(p, id, o), do: Timeline.get_client_request(p, id, o ++ @opts)
     def cancel_client_request(p, id, o), do: Timeline.cancel_client_request(p, id, o ++ @opts)
@@ -138,8 +146,38 @@ defmodule FermixChannels.Companion.TurnsTest do
         approval_resolution_fn: Keyword.get(opts, :approval_resolution_fn)
       }
 
+      # The command runs in the test's own process, which may name the stores a
+      # skill's or a job's answer goes to.
+      context = Map.merge(context, Process.get(:command_context, %{}))
       Commands.dispatch(Commands.parse(message), reply_fn, context)
     end
+  end
+
+  # Another answer lands once this request has read its card as waiting, and
+  # before its command runs: `:other_answer`, run here in the test's process.
+  defmodule BeatenGateway do
+    def ingest(messages, opts) do
+      Process.get(:other_answer).()
+      CommandGateway.ingest(messages, opts)
+    end
+  end
+
+  # Takes the command and ends no card with it.
+  defmodule NothingEndsGateway do
+    def ingest(_messages, _opts), do: :ok
+  end
+
+  # The request path's store, too slow to keep a card within its call.
+  defmodule SlowToKeepStore do
+    defdelegate claim_client_request(p, id, type, payload, o), to: RepoTimeline
+    defdelegate append_client_message(p, id, a, o), to: RepoTimeline
+    defdelegate update_client_message(p, id, n, a, o), to: RepoTimeline
+    defdelegate get_client_request(p, id, o), to: RepoTimeline
+    defdelegate complete_client_request(p, id, n, f, o), to: RepoTimeline
+    defdelegate fail_client_request(p, id, n, f, o), to: RepoTimeline
+
+    def record_answered_approval(_p, _seq, _answer, _o),
+      do: exit({:timeout, {GenServer, :call, [:memory_repo, :record, 5_000]}})
   end
 
   # A background run that tells the test it started, then answers what the
@@ -1534,6 +1572,208 @@ defmodule FermixChannels.Companion.TurnsTest do
     end
   end
 
+  # The user's row that answered a card holds only the command that carried the
+  # answer, so it keeps what was asked and how it ended (`answers_approval`):
+  # in either transport's history from then on, never with the token, and told
+  # to the Mac as a row that changed.
+  describe "a row that answered a card" do
+    test "a phone's tap keeps the card it denied, on both transports", ctx do
+      {token, approval_id} = card_on_both!(ctx, "mobile")
+      command = decoded("command", command_payload(unique(), "deny", token))
+
+      assert :ok = EventRouter.route(command, mobile_context(ctx), command_opts(ctx))
+
+      seq = user_row()
+      assert_receive {:companion_event, %{"t" => "row_updated", "server_seq" => ^seq}}
+
+      for message <- history_messages(ctx, seq) do
+        assert message["content"] == "/deny #{token}"
+
+        assert message["answers_approval"] == %{
+                 "approval_id" => approval_id,
+                 "kind" => "sandbox",
+                 "text" => "Allow /tmp/echo?",
+                 "outcome" => "denied"
+               }
+
+        refute Map.has_key?(message, "metadata")
+      end
+    end
+
+    test "the Mac hears the card's end before the row that keeps it changed", ctx do
+      {token, _approval_id} = card_on_both!(ctx, "companion")
+      typed = %{type: "msg", payload: msg_payload(unique(), "  /deny   #{token} ")}
+
+      assert :ok = Requests.request(typed, companion_transport(), command_opts(ctx))
+
+      assert ["approval_resolved", "row_updated"] = changes_told_to_mac()
+      assert %{"outcome" => "denied"} = kept_answer(ctx)
+    end
+
+    # A command with no token answers the one card that waits in its chat, so
+    # what the tests before this one left waiting there is taken first.
+    test "a /deny that names no token keeps the one card it answered", ctx do
+      for {token, _record} <- Confirmations.list(), do: Confirmations.take(token)
+      Process.put(:command_context, %{cue_proposal_opts: [repo: @repo]})
+      {_token, approval_id} = card_on_both!(ctx, "companion")
+      typed = %{type: "msg", payload: msg_payload(unique(), "/deny")}
+
+      assert :ok = Requests.request(typed, companion_transport(), command_opts(ctx))
+      assert %{"approval_id" => ^approval_id, "outcome" => "denied"} = kept_answer(ctx)
+    end
+
+    test "an answer that finds no card, and a command that answers none, keep none", ctx do
+      {token, _approval_id} = card_on_both!(ctx, "mobile")
+      deny = &decoded("command", command_payload(unique(), "deny", &1))
+      assert :ok = EventRouter.route(deny.(token), mobile_context(ctx), command_opts(ctx))
+      _first = user_row()
+
+      for content <- ["/deny #{token}", "/deny NO-SUCH-TOKEN", "/help"] do
+        typed = %{type: "msg", payload: msg_payload(unique(), content)}
+        assert :ok = Requests.request(typed, companion_transport(), command_opts(ctx))
+        assert kept_answer(ctx) == nil, "#{content} kept a card"
+      end
+    end
+
+    test "a skill proposal's card is kept with its detail, denied from the Mac", ctx do
+      {ctx, token} = skill_card!(ctx)
+      deny = fn -> answer_skill(ctx, "deny #{token}") end
+
+      deny.()
+
+      assert kept_answer(ctx) == %{
+               "approval_id" => Output.approval_id(:skill, token),
+               "kind" => "skill",
+               "text" => "Add the skill tide_tables?",
+               "detail" => "Why: You ask before every sail.",
+               "outcome" => "denied"
+             }
+
+      # The same words again end nothing, and the next start gives them no
+      # card either.
+      deny.()
+      assert kept_answer(ctx) == nil
+      assert {:ok, _earlier} = ApprovalBackfill.run(repo: @repo)
+      assert kept_answer(ctx) == nil
+    end
+
+    # A card that was offered again waits with an end behind it, which is not
+    # the end of the answer given now.
+    test "a card offered again keeps the end of its last answer, told once", ctx do
+      {ctx, token} = skill_card!(ctx)
+      :ok = Approvals.skill_card_ended("main", token, :expired)
+      _before = received_by_mac()
+
+      answer_skill(ctx, "deny #{token}")
+
+      assert ["approval_resolved", "row_updated"] = changes_told_to_mac()
+      assert %{"outcome" => "denied"} = kept_answer(ctx)
+    end
+
+    test "an answer that ends nothing keeps no card, whatever end the card had before", ctx do
+      {ctx, token} = skill_card!(ctx)
+      :ok = Approvals.skill_card_ended("main", token, :expired)
+
+      answer_skill(ctx, "deny #{token}", NothingEndsGateway)
+
+      assert kept_answer(ctx) == nil
+    end
+
+    # Two answers to one card: another device's lands after this request read
+    # the card as waiting, and before its command took the token.
+    test "an answer that another one beat keeps no card, whichever way it asked", ctx do
+      for {typed, outcome} <- [deny: :approved, confirm: :approved, deny: :denied] do
+        {token, _approval_id} = card_on_both!(ctx, "companion")
+
+        Process.put(:other_answer, fn ->
+          {:ok, _record} = Confirmations.take(token)
+          resolved = Output.approval_resolved(:sandbox, token, outcome)
+          :ok = Approvals.resolve(ctx.approvals, "main", resolved, :all, {"the phone's", 1})
+        end)
+
+        event = %{type: "msg", payload: msg_payload(unique(), "/#{typed} #{token}")}
+        opts = Keyword.put(command_opts(ctx), :gateway, BeatenGateway)
+
+        assert :ok = Requests.request(event, companion_transport(), opts)
+        assert kept_answer(ctx) == nil, "/#{typed} kept the end #{outcome} of another answer"
+      end
+    end
+
+    test "a skill's answer that another one beat the other way keeps no card", ctx do
+      {ctx, token} = skill_card!(ctx)
+
+      Process.put(:other_answer, fn ->
+        {:ok, _row} = Proposals.decline(token, ~U[2031-03-04 07:20:00Z], repo: @repo)
+        :ok = Approvals.skill_card_ended("main", token, :denied)
+      end)
+
+      answer_skill(ctx, "approve #{token}", BeatenGateway)
+
+      assert kept_answer(ctx) == nil
+    end
+
+    test "a command's word is read in any case, as the gateway reads it", ctx do
+      {token, _approval_id} = card_on_both!(ctx, "companion")
+      typed = %{type: "msg", payload: msg_payload(unique(), "/Deny #{token}")}
+
+      assert :ok = Requests.request(typed, companion_transport(), command_opts(ctx))
+      assert %{"outcome" => "denied"} = kept_answer(ctx)
+    end
+
+    # The answer was given and carried out: a store too slow to keep the card
+    # is logged, and the request ends as it did.
+    test "a row that cannot keep its card fails nothing", ctx do
+      {token, _approval_id} = card_on_both!(ctx, "companion")
+      id = unique()
+      typed = %{type: "msg", payload: msg_payload(id, "/deny #{token}")}
+      opts = Keyword.put(command_opts(ctx), :store, SlowToKeepStore)
+
+      log =
+        capture_log(fn ->
+          assert :ok = Requests.request(typed, companion_transport(), opts)
+        end)
+
+      assert log =~ "could not keep the approval it answered"
+      refute log =~ token
+      assert Confirmations.peek(token) == :error
+      drain(ctx)
+      assert {:ok, %{status: "completed"}} = request(id)
+      assert kept_answer(ctx) == nil
+    end
+
+    # A job's change is made after ingest returned, so its card ends then.
+    test "a job's change approved from the phone is kept once it was made", ctx do
+      listener = Application.fetch_env(:fermix_core, :app_approval_listener)
+      Application.put_env(:fermix_core, :app_approval_listener, Approvals)
+
+      on_exit(fn ->
+        case listener do
+          {:ok, value} -> Application.put_env(:fermix_core, :app_approval_listener, value)
+          :error -> Application.delete_env(:fermix_core, :app_approval_listener)
+        end
+      end)
+
+      %{heal: heal} = HealCards.waiting_card!(@repo, OwnerInbox.app_origin("main"))
+      now = DateTime.add(HealCards.delivered_at(), 600, :second)
+      ctx = offered_from_records(ctx, &Approvals.job_change_cards(&1, repo: @repo, now: now))
+      [%{"text" => question}] = Approvals.pending(ctx.approvals, "main", :mobile)
+
+      Process.put(:command_context, %{
+        cue_proposal_opts: [repo: @repo, now: now, scheduler: nil]
+      })
+
+      command = decoded("command", command_payload(unique(), "confirm", heal.id))
+      assert :ok = EventRouter.route(command, mobile_context(ctx), command_opts(ctx))
+
+      assert_receive {:companion_event, %{"t" => "row_updated", "server_seq" => seq}}, 10_000
+
+      for message <- history_messages(ctx, seq) do
+        assert %{"kind" => "job_change", "text" => ^question, "outcome" => "approved"} =
+                 message["answers_approval"]
+      end
+    end
+  end
+
   # M56 §4.3: during a Live call in the chat, a message typed in the chat and
   # the chat's answer to it are told to the call, which this test process
   # stands in for: it holds the claim in Core's call registry, so the casts a
@@ -2186,6 +2426,66 @@ defmodule FermixChannels.Companion.TurnsTest do
     origin = %{channel: channel, chat_id: "main", thread_ts: nil, user_id: nil, resume: nil}
     {:ok, token, :new} = Sandbox.store_pending_grant(request, origin)
     token
+  end
+
+  # A store that offers what `durable` reads from a record, as a real boot's
+  # does, reached by the request path and by the commands alike.
+  defp offered_from_records(ctx, durable) do
+    approvals = start_supervised!({Approvals, name: nil, durable: durable}, id: :from_records)
+    Application.put_env(:fermix_channels, :companion_approvals, approvals)
+    %{ctx | approvals: approvals}
+  end
+
+  # The newest row the user wrote.
+  defp user_row do
+    {:ok, %{messages: rows}} = RepoTimeline.history_page("main", limit: 50)
+    rows |> Enum.filter(&(&1.role == "user")) |> List.last() |> Map.fetch!(:server_seq)
+  end
+
+  # What that row keeps of the card it answered, as the Mac's history gives it.
+  defp kept_answer(ctx) do
+    [_phone, mac] = history_messages(ctx, user_row())
+    mac["answers_approval"]
+  end
+
+  # A skill proposal waiting on its card in the app, and its token.
+  defp skill_card!(ctx) do
+    {:ok, row} =
+      Proposals.insert(
+        %{
+          cycle_session_id: "skill_curation:test",
+          kind: "new_skill",
+          skill_name: "tide_tables",
+          task_signature: "sig-#{unique()}",
+          summary: "Skill proposal: tide_tables (new skill)\nWhy: You ask before every sail.",
+          status: "pending",
+          created_at: ~U[2031-03-04 07:00:00Z]
+        },
+        repo: @repo
+      )
+
+    now = ~U[2031-03-04 07:10:00Z]
+    {:ok, _bound} = Proposals.stamp_origin(row.token, "companion", "main", now, repo: @repo)
+    Process.put(:command_context, %{skill_curation_opts: [repo: @repo]})
+    {offered_from_records(ctx, &Approvals.skill_cards(&1, repo: @repo)), row.token}
+  end
+
+  defp answer_skill(ctx, args, gateway \\ CommandGateway) do
+    typed = %{type: "command", payload: command_payload(unique(), "skills", args)}
+    opts = Keyword.put(command_opts(ctx), :gateway, gateway)
+    assert :ok = Requests.request(typed, companion_transport(), opts)
+  end
+
+  defp changes_told_to_mac do
+    for %{"t" => t} <- received_by_mac(), t in ["approval_resolved", "row_updated"], do: t
+  end
+
+  defp received_by_mac do
+    receive do
+      {:companion_event, event} -> [event | received_by_mac()]
+    after
+      0 -> []
+    end
   end
 
   # Row `seq` as each transport's history page gives it: the phone's, then

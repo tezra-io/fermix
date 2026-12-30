@@ -278,7 +278,7 @@ defmodule FermixChannels.Application do
       album_buffers() ++
       accessories(daemon?) ++
       transports(daemon?, readiness, request_boot_epoch) ++
-      code_dispatch(daemon?) ++ call_row_sweep(daemon?)
+      code_dispatch(daemon?) ++ call_row_sweep(daemon?) ++ approval_backfill(daemon?)
   end
 
   # What carries the home to and from another computer, before the companion
@@ -338,6 +338,11 @@ defmodule FermixChannels.Application do
   # home's daemon runs it; a test tree runs the pass each test drives.
   defp call_row_sweep(true), do: [FermixChannels.Voice.CallRowSweep]
   defp call_row_sweep(false), do: []
+
+  # The card an answer given before rows kept one answered, on the home's
+  # timeline: the daemon's to write, as every other row there is.
+  defp approval_backfill(true), do: [Companion.ApprovalBackfill]
+  defp approval_backfill(false), do: []
 
   # One non-blocking album buffer per channel that delivers a multi-image album
   # as separate inbound messages (Telegram media groups across poll cycles;

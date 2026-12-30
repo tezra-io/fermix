@@ -180,6 +180,7 @@ defmodule FermixChannels.Gateway.Commands.Soul do
     reply_approval(reply_fn, %{
       kind: :soul,
       text: proposal_text(proposal, token),
+      lines: proposal_lines(proposal),
       detail: proposal.diff,
       token: token,
       ttl_s: div(@ttl_ms, 1_000)
@@ -211,6 +212,7 @@ defmodule FermixChannels.Gateway.Commands.Soul do
             text:
               "Confirm reverting SOUL.md to revision #{number}. Tap the command below to copy it, " <>
                 "then send:\n" <> apply_command(token),
+            lines: ["Revert SOUL.md to revision #{number}?"],
             token: token,
             ttl_s: div(@ttl_ms, 1_000)
           }
@@ -231,6 +233,10 @@ defmodule FermixChannels.Gateway.Commands.Soul do
         text:
           "Confirm resetting SOUL.md to the shipped default (itself versioned and revertable). " <>
             "Tap the command below to copy it, then send:\n" <> apply_command(token),
+        lines: [
+          "Reset SOUL.md to the shipped default?",
+          "The reset is a revision too, so it can be reverted."
+        ],
         token: token,
         ttl_s: div(@ttl_ms, 1_000)
       }
@@ -433,6 +439,20 @@ defmodule FermixChannels.Gateway.Commands.Soul do
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
+  end
+
+  # The same proposal on a Fermix app's card, which draws the diff and its two
+  # answers itself.
+  defp proposal_lines(%Proposal{} = proposal) do
+    Enum.reject(
+      [
+        "Apply this SOUL.md edit?",
+        if(proposal.diff == nil, do: diff_block(nil), else: ""),
+        rationale_block(proposal.rationale),
+        suspect_block(proposal.provenance)
+      ],
+      &(&1 == "")
+    )
   end
 
   defp diff_block(nil), do: "(no textual diff available)"

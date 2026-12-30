@@ -1793,6 +1793,34 @@ defmodule FermixCore.Memory.Repo do
   end
 
   @doc """
+  Keep the approval card the user's row answered, and how it ended, on that
+  row (`MobileSql.record_answered_approval/4`).
+  """
+  @spec record_mobile_answered_approval(
+          mobile_profile_selector(),
+          pos_integer(),
+          map(),
+          keyword()
+        ) :: {:ok, mobile_timeline_row()} | {:error, term()}
+  def record_mobile_answered_approval(selector, server_seq, answer, opts \\ [])
+      when is_map(selector) and is_sqlite_seq(server_seq) and server_seq > 0 and
+             is_map(answer) do
+    call({:record_mobile_answered_approval, selector, server_seq, answer}, opts)
+  end
+
+  @doc """
+  At most `limit` (1 to 1,000) of the user's timeline rows that answered a
+  skill proposal's card and do not keep it yet, each with its proposal's
+  token, summary and status (`MobileSql.unrecorded_skill_answers/2`). Only
+  `FermixChannels.Companion.ApprovalBackfill` reads it.
+  """
+  @spec mobile_unrecorded_skill_answers(pos_integer(), keyword()) ::
+          {:ok, [map()]} | {:error, term()}
+  def mobile_unrecorded_skill_answers(limit, opts \\ []) when limit in 1..1_000 do
+    call({:mobile_unrecorded_skill_answers, limit}, opts)
+  end
+
+  @doc """
   At most `limit` (1 to 1,000) timeline rows a scheduled job's or a cue's
   run sent that carry no `metadata.origin` yet, after rowid `after_rowid`,
   oldest first, each beside what its run's record names
@@ -4772,6 +4800,21 @@ defmodule FermixCore.Memory.Repo do
         &MobileSql.attach_link_preview(&1, selector, server_seq, preview)
       )
 
+    {:reply, reply, state}
+  end
+
+  def handle_call({:record_mobile_answered_approval, selector, server_seq, answer}, _from, state) do
+    reply =
+      with_connection(
+        state,
+        &MobileSql.record_answered_approval(&1, selector, server_seq, answer)
+      )
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:mobile_unrecorded_skill_answers, limit}, _from, state) do
+    reply = with_connection(state, &MobileSql.unrecorded_skill_answers(&1, limit))
     {:reply, reply, state}
   end
 
