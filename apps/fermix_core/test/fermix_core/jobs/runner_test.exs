@@ -734,6 +734,50 @@ defmodule FermixCore.Jobs.RunnerTest do
     assert memory.run_id == run.id
   end
 
+  # The context a real run hands the memory tools is the one they find the job's
+  # own memory by: a note saved in a run and the run's own rows come back by key
+  # and all at once, where each of these calls used to raise.
+  test "a run keeps a note in its job's memory and recalls it by key and with no key", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    for tool <- [FermixCore.Tools.MemoryStore, FermixCore.Tools.MemoryRecall] do
+      :ok =
+        CapabilityRegistry.register(capability_registry, BuiltinCapability.from_tool_module(tool))
+    end
+
+    assert {:ok, {job, run}} =
+             create_claimed_job(repo,
+               name: "Price watch",
+               allowed_tools: ["memory_store", "memory_recall"]
+             )
+
+    save = ~s({"key": "last_price", "value": "412"})
+    by_key = ~s({"key": "last_price"})
+
+    assert_runner_exits_normally(job, run,
+      repo: repo,
+      capability_registry: capability_registry,
+      output_base_dir: output_base_dir,
+      script: [
+        %{tool_calls: [%{scripted_call("call_1", "memory_store") | arguments: save}]},
+        %{tool_calls: [%{scripted_call("call_2", "memory_recall") | arguments: by_key}]},
+        %{tool_calls: [scripted_call("call_3", "memory_recall")]},
+        %{content: "The price is still 412."}
+      ]
+    )
+
+    assert_receive {:adapter_continue, [%{output: "Saved as a note for this job only" <> _}]}
+    assert_receive {:adapter_continue, [%{output: "412"}]}
+    assert_receive {:adapter_continue, [%{output: "last_price: 412"}]}
+
+    assert {:ok, %{status: "ok", tool_failures: failures}} =
+             Repo.get_job_run(run.id, server: repo)
+
+    assert failures in [0, nil]
+  end
+
   test "passes job allowlist to AgentLoop and records max iteration failure", %{
     repo: repo,
     capability_registry: capability_registry,

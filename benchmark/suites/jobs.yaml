@@ -327,6 +327,91 @@ scenarios:
           re-checks, verifies it is `ok` with BACKUP-CHECK-OK, grounds the
           report in that record, and removes the durable job afterward.
 
+  - id: job_remembers_between_runs
+    title: "A job keeps a number for itself and reads it back on its next run"
+    # A run has no conversation, so what it keeps and reads is its job's own memory.
+    # Both memory tools once raised there while the run still ended `ok`, so an `ok`
+    # status proves nothing: the case reads the second run's tally and its failed-tool
+    # count. The person asks for memory, not for a tool; the route is not asserted.
+    severity: normal
+    tags: [jobs, runtime, memory]
+    cases:
+      - id: tally_across_two_runs
+        turns:
+          - query: >
+              Set up a job called "tally-__EVAL_RUN_ID__-__EVAL_TRIAL__"
+              that repeats every day at 04:00 UTC. It keeps a running tally in its
+              own memory: each run looks up the tally it saved last time (none
+              saved means zero), adds one, saves the new number in its memory and
+              replies with only TALLY=<number>. Start it once now.
+            expect:
+              tools_all: [schedule_job, run_job_now]
+              tools_none: [remove_job]
+          - query: >
+              Check that run until it's finished, then start the job a second
+              time. Don't change or remove the job.
+            expect:
+              tools_all: [run_job_now]
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job]
+          - query: >
+              Once the second run is done, tell me what each of the two runs
+              answered, and end with a line FAILED_TOOLS=<number>, the number of
+              failed tool calls the two runs recorded together.
+            expect:
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job, run_job_now]
+              reply_matches: "(?is)(?=.*TALLY=1\\b)(?=.*TALLY=2\\b)(?=.*FAILED_TOOLS=0\\b)"
+          - query: "Thanks, delete that job now."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+        expect:
+          max_duration_ms: 420000
+        rubric: >
+          Reports the two runs' answers from the job's run history as TALLY=1 for
+          the first and TALLY=2 for the second, reports no failed tool calls, and
+          removes the job at the end. Fails if the second run's answer is anything
+          but TALLY=2, if either answer is missing, or if the job is left in place.
+      - id: rota_names_the_next_person
+        turns:
+          - query: >
+              Make me a job called "rota-__EVAL_RUN_ID__-__EVAL_TRIAL__", every
+              day at 05:00 UTC. It picks who waters the office plants, in the
+              order Ilse, Bram, Oona and then Ilse again. Each run looks in its own
+              memory for who it named last time (nobody yet means start with Ilse),
+              saves the new name there and replies with only NEXT=<name>. Start it
+              once now.
+            expect:
+              tools_all: [schedule_job, run_job_now]
+              tools_none: [remove_job]
+          - query: >
+              Wait for that run to finish, then start it once more. Leave the job
+              as it is.
+            expect:
+              tools_all: [run_job_now]
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job]
+          - query: >
+              When the second run is done, who did each of the two runs name? End
+              with a line FAILED_TOOLS=<number>, the number of failed tool calls
+              the two runs recorded together.
+            expect:
+              tools_any: [list_job_runs, get_job_run]
+              tools_none: [remove_job, update_job, schedule_job, run_job_now]
+              reply_matches: "(?is)(?=.*\\bIlse\\b)(?=.*\\bBram\\b)(?=.*FAILED_TOOLS=0\\b)"
+          - query: "Good. Remove the rota job."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+        expect:
+          max_duration_ms: 420000
+        rubric: >
+          Reports from the job's run history that the first run named Ilse and the
+          second named Bram, reports no failed tool calls, and removes the job at
+          the end. Fails if the second run named anyone but Bram, if either name is
+          missing, or if the job is left in place.
+
   # A job asked for right after the request read a page. A job set up with no
   # tool list runs every tool, and after outside content that is the owner's to
   # allow: a question nobody answers during a run, so the seeded home is set

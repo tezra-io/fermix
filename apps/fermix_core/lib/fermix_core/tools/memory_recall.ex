@@ -1,7 +1,8 @@
 defmodule FermixCore.Tools.MemoryRecall do
   @moduledoc """
   Recall a previously stored fact from memory.
-  If key is omitted, returns all memories for the conversation.
+  If key is omitted, returns all memories for the conversation, or for the job in
+  a scheduled run.
 
   Lexical recall intentionally defaults to `scope: "current"` and
   `source: "memories"` so agent tool calls stay local and fact-focused unless
@@ -31,6 +32,7 @@ defmodule FermixCore.Tools.MemoryRecall do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Search
   alias FermixCore.Memory.Store
+  alias FermixCore.Tools.MemorySupport
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
   @impl true
@@ -119,7 +121,16 @@ defmodule FermixCore.Tools.MemoryRecall do
     lexical_search(search, args, context)
   end
 
-  defp do_execute(%{"key" => key}, context) do
+  # A scheduled run's key names no conversation: by key or all, it reads the
+  # job's own memory, as its search does.
+  defp do_execute(args, %{conversation_key: {:scheduled_job, _job_id, _run_id}} = context) do
+    case job_selector(context) do
+      {:ok, selector} -> recall_job(Map.get(args, "key"), selector, context)
+      {:error, sentence} -> {:ok, Tool.error(sentence)}
+    end
+  end
+
+  defp do_execute(%{"key" => key}, context) when is_binary(key) do
     case Map.fetch(context, :conversation_key) do
       {:ok, conv_key} ->
         server = Map.get(context, :memory_store, Store)
@@ -152,6 +163,26 @@ defmodule FermixCore.Tools.MemoryRecall do
       {:ok, Tool.success(output)}
     end
   end
+
+  defp recall_job(key, selector, context) when is_binary(key) do
+    case Repo.get_memory(Map.put(selector, :key, key), server: memory_repo(context)) do
+      {:ok, memory} -> {:ok, Tool.success(render_memory_value(memory))}
+      {:error, :not_found} -> {:ok, Tool.error("No memory found for key: #{key}")}
+      {:error, reason} -> {:ok, Tool.error(MemorySupport.refusal(reason))}
+    end
+  end
+
+  defp recall_job(_no_key, selector, context) do
+    case Repo.get_memories(selector, server: memory_repo(context)) do
+      {:ok, []} -> {:ok, Tool.success("No memories stored for this job.")}
+      {:ok, memories} -> {:ok, Tool.success(Enum.map_join(memories, "\n", &job_line/1))}
+      {:error, reason} -> {:ok, Tool.error(MemorySupport.refusal(reason))}
+    end
+  end
+
+  defp job_line(memory), do: "#{memory.key}: #{render_memory_value(memory)}"
+
+  defp memory_repo(context), do: Map.get(context, :memory_repo, Repo)
 
   defp lexical_search(search, args, context) do
     case caller_scope(args, context) do
@@ -197,35 +228,34 @@ defmodule FermixCore.Tools.MemoryRecall do
   end
 
   defp scheduled_job_memory_search(search, args, context) do
-    cond do
-      Map.get(args, "source", "memories") in ["history", "all"] ->
-        {:ok,
-         Tool.error(
-           "Scheduled jobs cannot access conversation history; use source=memories scoped to job:self."
-         )}
-
-      not Enum.member?(Map.get(context, :memory_read_scopes, []), "job:self") ->
-        {:ok, Tool.error("Scheduled job memory scope is not configured.")}
-
-      not is_binary(Map.get(context, :memory_source_id)) ->
-        {:ok, Tool.error("Scheduled job memory source is missing.")}
-
-      true ->
-        search_scheduled_job_memories(search, args, context)
+    with :ok <- job_source(Map.get(args, "source", "memories")),
+         {:ok, selector} <- job_selector(context) do
+      search_scheduled_job_memories(search, selector, context)
+    else
+      {:error, sentence} -> {:ok, Tool.error(sentence)}
     end
   end
 
-  defp search_scheduled_job_memories(search, _args, context) do
-    selector = %{
-      agent_id: Map.get(context, :memory_agent_id, Config.agent_id()),
-      owner_id: Map.get(context, :memory_owner_id, Config.owner_id()),
-      scope_type: "job",
-      scope_id: Map.fetch!(context, :memory_source_id),
-      archived?: false
-    }
+  defp job_source(source) when source in ["history", "all"] do
+    {:error,
+     "Scheduled jobs cannot access conversation history; use source=memories scoped to job:self."}
+  end
 
+  defp job_source(_source), do: :ok
+
+  # The live rows a scheduled run may read: its own job's.
+  defp job_selector(context) do
+    if "job:self" in Map.get(context, :memory_read_scopes, []) do
+      with {:ok, scope} <- MemorySupport.job_scope(context),
+           do: {:ok, Map.put(scope, :archived?, false)}
+    else
+      {:error, "Scheduled job memory scope is not configured."}
+    end
+  end
+
+  defp search_scheduled_job_memories(search, selector, context) do
     case Repo.search_memories(search,
-           server: Map.get(context, :memory_repo, Repo),
+           server: memory_repo(context),
            selector: selector,
            limit: 10
          ) do

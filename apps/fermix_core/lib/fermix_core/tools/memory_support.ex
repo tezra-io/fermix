@@ -1,7 +1,8 @@
 defmodule FermixCore.Tools.MemorySupport do
   @moduledoc """
   What the memory tools share: the `Memory.LongTerm` context a tool call runs
-  under, and the words a refusal or a receipt is reported in.
+  under, the scope of a scheduled job's own memory, and the words a refusal or a
+  receipt is reported in.
   """
 
   alias FermixCore.Agents.MainAgent
@@ -10,6 +11,34 @@ defmodule FermixCore.Tools.MemorySupport do
   alias FermixCore.Memory.Config
   alias FermixCore.Memory.LongTerm
   alias FermixCore.Memory.Repo
+
+  @no_job_source "Scheduled job memory source is missing."
+
+  @typedoc "Where a scheduled job's own rows live in the memory table."
+  @type job_scope :: %{
+          agent_id: String.t(),
+          owner_id: String.t(),
+          scope_type: String.t(),
+          scope_id: String.t()
+        }
+
+  @doc """
+  The scope of a scheduled run's job, from the context `Jobs.Runner` gives its
+  tools. A run's conversation key names no conversation, so its notes and its
+  reads go here, where the job's run summary also is.
+  """
+  @spec job_scope(Tool.context()) :: {:ok, job_scope()} | {:error, String.t()}
+  def job_scope(%{memory_source_id: source_id} = context) when is_binary(source_id) do
+    {:ok,
+     %{
+       agent_id: Map.get(context, :memory_agent_id) || Config.agent_id(),
+       owner_id: Map.get(context, :memory_owner_id) || Config.owner_id(),
+       scope_type: "job",
+       scope_id: source_id
+     }}
+  end
+
+  def job_scope(context) when is_map(context), do: {:error, @no_job_source}
 
   @spec long_term_context(Tool.context()) :: LongTerm.context()
   def long_term_context(context) when is_map(context) do

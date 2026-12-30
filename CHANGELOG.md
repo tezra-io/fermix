@@ -273,6 +273,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that failed to sign in, Settings and doctor went on saying signed out until
   another run worked or you pressed **Check again**. A check that Code makes
   now settles it too.
+- **A scheduled job can read back what it remembers.** When a job's run looked
+  up one of its notes by name, asked for all of them, or saved one, the memory
+  tool failed with `no function clause matching in
+  FermixCore.Memory.Store.assert_scope!/1`; only a search worked. A job now has
+  notes of its own: what one run saves, its later runs read, and no other job
+  does. A long-term fact saved from a job reaches every conversation, as before.
 - **A scheduled job that waits its turn is no longer skipped.** Fermix runs
   four scheduled jobs at once and the rest wait. A repeating job that waited
   more than an hour was treated as missed: it was skipped to its next time with
