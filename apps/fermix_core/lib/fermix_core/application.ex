@@ -177,12 +177,12 @@ defmodule FermixCore.Application do
       {:ok, _pid, _state} = start_supervision_tree()
     end
 
-    System.halt(run_cli(argv))
+    System.halt(run_verb(argv))
   end
 
   defp cli_dispatch(_profile, ["memory" | _] = argv) do
     {:ok, _pid, _state} = start_supervision_tree()
-    System.halt(run_cli(argv))
+    System.halt(run_verb(argv))
   end
 
   # version / help / start / stop / pair / devices / unknown — no local tree.
@@ -192,7 +192,7 @@ defmodule FermixCore.Application do
   # Halt before any sibling app starts so there is no file logger, no
   # `Memory.Repo`, no token manager, and no port bind.
   defp cli_dispatch(_profile, argv) do
-    System.halt(run_cli(argv))
+    System.halt(run_verb(argv))
   end
 
   defp run_daemon(profile, argv) do
@@ -790,10 +790,48 @@ defmodule FermixCore.Application do
   defp run_cli(argv) do
     Fermix.CLI.main(argv)
   rescue
+    error -> unexpected_error(error, __STACKTRACE__)
+  end
+
+  defp run_verb(argv) do
+    :ok = :logger.add_primary_filter(:closed_pipe, {&closed_pipe_report/2, []})
+    run_verb(Process.whereis(:user), fn -> Fermix.CLI.main(argv) end)
+  end
+
+  # `:user`'s own error report as a closed pipe ends it: no news to a person who
+  # closed it, and it would stand between the lines of their shell.
+  defp closed_pipe_report(%{msg: {~c"Writer crashed (~p)", [:epipe]}}, _extra), do: :stop
+  defp closed_pipe_report(_event, _extra), do: :ignore
+
+  # 128 + SIGPIPE.
+  @closed_pipe_status 141
+
+  # Runs a verb that ends this process, and answers its exit status.
+  # `stdout` is `:user`, the process that writes to stdout. It ends when the
+  # reader of a pipe goes away (`fermix devices | head -1`), while the
+  # application master, the group leader here, lives on and passes each print to
+  # it unanswered. So the verb prints to `stdout` itself, where a print fails
+  # once it is gone, and then ends quietly with the status a shell gives a
+  # program a closed pipe ended. Public (@doc false) so tests pass a stdout.
+  @doc false
+  @spec run_verb(pid(), (-> non_neg_integer())) :: non_neg_integer()
+  def run_verb(stdout, verb) when is_pid(stdout) and is_function(verb, 0) do
+    true = Process.group_leader(self(), stdout)
+    verb.()
+  rescue
     error ->
-      IO.puts(:stderr, "fermix: unexpected error — #{Exception.message(error)}")
-      IO.puts(:stderr, Exception.format_stacktrace(__STACKTRACE__))
-      1
+      if stdout_gone?(error, stdout),
+        do: @closed_pipe_status,
+        else: unexpected_error(error, __STACKTRACE__)
+  end
+
+  defp stdout_gone?(%ErlangError{original: :terminated}, stdout), do: not Process.alive?(stdout)
+  defp stdout_gone?(_error, _stdout), do: false
+
+  defp unexpected_error(error, stacktrace) do
+    IO.puts(:stderr, "fermix: unexpected error — #{Exception.message(error)}")
+    IO.puts(:stderr, Exception.format_stacktrace(stacktrace))
+    1
   end
 
   # The management operations the socket routes to are owned by long-lived

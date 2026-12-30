@@ -204,6 +204,27 @@ class VerifyStandaloneTest(unittest.TestCase):
             result.stdout, r"closed working directory: (?:shell-init: [^\n]*\n)?fermix: Fermix cannot start in "
         )
 
+    # The class this stage exists for: a verb that waits for ever on a print
+    # nobody answers, once its reader has gone (`fermix devices | head -1`).
+    def test_a_verb_whose_output_nobody_reads_ends_quietly(self):
+        self._write_artifact(create_disclaim=True)
+
+        result = self._run("macos_aarch64")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("unread output: exit 141", result.stdout)
+
+    def test_rejects_a_verb_that_fails_when_nobody_reads_its_output(self):
+        for unread, said in (("crashes", "(it was: exit 1)"), ("talks", "Writer crashed")):
+            with self.subTest(unread=unread):
+                self._write_artifact(create_disclaim=True, unread=unread)
+
+                result = self._run("macos_aarch64")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("with nobody reading its output, --version must end quietly", result.stderr)
+                self.assertIn(said, result.stderr)
+
     def test_rejects_unknown_target_before_running_artifact(self):
         marker = self.base / "ran"
         self._write_artifact(create_disclaim=False, marker=marker)
@@ -1632,6 +1653,7 @@ class VerifyStandaloneTest(unittest.TestCase):
         landlock_shim="answers",
         closed_cwd="refuses",
         serial_helper="answers",
+        unread="ends",
     ):
         setup = self._disclaim_setup(create_disclaim, disclaim_executable, disclaim_exit, version)
         setup += self._serial_helper_setup(create_disclaim, serial_helper, version)
@@ -1695,10 +1717,21 @@ class VerifyStandaloneTest(unittest.TestCase):
             'if [ "${1:-}" = "run" ]; then\n'
             f"{self._run_behaviour(run)}"
             "fi\n"
-            f"printf 'fermix {version}\\n'\n",
+            f"{self._version_behaviour(unread, version)}",
             encoding="utf-8",
         )
         self.artifact.chmod(0o755)
+
+    # The version line, and how the verb ends when nobody reads it. The BEAM
+    # ignores SIGPIPE, so the print fails in it rather than ending it.
+    @staticmethod
+    def _version_behaviour(unread, version):
+        end = {
+            "ends": "exit 141",
+            "crashes": "exit 1",
+            "talks": "{ echo 'Writer crashed (:epipe)' >&2; exit 141; }",
+        }[unread]
+        return f"trap '' PIPE\nprintf 'fermix {version}\\n' 2>/dev/null || {end}\n"
 
     # Run from a directory this account cannot search: the wrapper's plugin
     # refuses in its one sentence before anything starts, or, without it, the

@@ -154,6 +154,36 @@ if [ "$closed_status" -ne 1 ] || [ "$closed_refused" -ne 1 ]; then
 fi
 printf 'closed working directory: %s\n' "$closed_output"
 
+# ── output nobody reads any more ────────────────────────────────────────────
+# `fermix devices | head -1` closes the pipe while the verb still prints. The
+# process that writes to stdout ends then, and a verb that went on printing
+# through the release's application master was never answered and never ended
+# (`FermixCore.Application.run_verb/2`). Only a packaged binary runs a verb
+# under that master. Here the reader is gone before the verb starts, so its
+# first print finds the pipe closed: it must end by itself, with the status a
+# shell gives a program a closed pipe ended, and say nothing on stderr. It is
+# ended after 20 seconds at most.
+unread_err="$runtime_root/unread.err"
+unread="$(HOME="$home" FERMIX_HOME="$fermix_home" uv run --no-project python -c '
+import os, subprocess, sys
+reader, writer = os.pipe()
+os.close(reader)
+with open(sys.argv[1], "wb") as err:
+    child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=writer, stderr=err)
+os.close(writer)
+try:
+    print(f"exit {child.wait(timeout=20)}")
+except subprocess.TimeoutExpired:
+    child.kill()
+    child.wait()
+    print("still running")
+' "$unread_err" "$artifact" --version)"
+if [ "$unread" != "exit 141" ] || [ -s "$unread_err" ]; then
+  cat "$unread_err" >&2
+  fail "with nobody reading its output, --version must end quietly with exit 141 (it was: $unread)"
+fi
+printf 'unread output: %s\n' "$unread"
+
 # ── the bundled pinned helpers ──────────────────────────────────────────────
 # Reach from anywhere runs fermix-iroh and a Grok phone call runs fermix-sip,
 # and a release without one reports its feature as unavailable on every
