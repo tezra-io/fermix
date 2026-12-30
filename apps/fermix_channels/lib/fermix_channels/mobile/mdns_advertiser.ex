@@ -108,7 +108,14 @@ defmodule FermixChannels.Mobile.MdnsAdvertiser do
   end
 
   defp stop_owned_mdns(%{owns_mdns?: false}), do: :ok
-  defp stop_owned_mdns(state), do: state.stop_mdns.()
+
+  # While the whole engine stops, the application controller stops every
+  # application itself, `mdns_lite` with them, and refuses to be asked.
+  defp stop_owned_mdns(state) do
+    state.stop_mdns.()
+  catch
+    :exit, :terminating -> :ok
+  end
 
   defp shutdown_advertising(state) do
     removal = state.remove_service.(@service_id)
