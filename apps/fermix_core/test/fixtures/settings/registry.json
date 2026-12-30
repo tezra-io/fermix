@@ -432,8 +432,7 @@
         "enabled",
         "max_actions",
         "max_retained_screenshots",
-        "screenshot_after",
-        "window_planner"
+        "screenshot_after"
       ],
       "fermix_core.harness": [
         "approved",

@@ -122,18 +122,6 @@ defmodule FermixCore.ComputerUse.Background do
   end
 
   @doc """
-  Whether the installed helper can bind a window by its controls alone, with
-  nothing of it captured (compux protocol 13): it can carry a bound target
-  (`available?/1`), and its `hello` lists `"semantic"` among its
-  `target_modes`. X11, and a macOS without the private function that names
-  an accessibility window's window, bind visual only.
-  """
-  @spec semantic?(map()) :: boolean()
-  def semantic?(capabilities) when is_map(capabilities) do
-    available?(capabilities) and "semantic" in capabilities.target_modes
-  end
-
-  @doc """
   Why the helper cannot carry a bound target, for the operator sentence that has
   to name it. `nil` when it can.
   """

@@ -173,14 +173,7 @@ of the owner's turn is composed: it derives its whole context itself, keeps
 no history, starts no memory review, and runs at a low reasoning effort of its
 own whatever the owner's routes carry (`Providers.RoutingOverrides.apply_effort/2`,
 clamped per provider and model), since someone waits on the line for its
-answer. So is a window task (`Agents.WindowControlTurn`), a trusted voice
-hand-off that carries a scope handle: it runs `Tools.ComputerTask` once
-through `Capability.execute/3` with no turn-loop model call (only the
-planner model the owner chose may be asked, once, behind the matcher), tells its call the
-outcome's codes on the raw stream callback, answers with the checked
-sentence, and its commit stores the request and that sentence and nothing
-else (no review, no compaction, the carried context-token count left as it
-was). `Agents.RequestIdentity` mints one
+answer. `Agents.RequestIdentity` mints one
 owner request's identity once per turn (and once per function call on a
 Realtime session), which a tool whose effect outlives the turn records, so a
 repeated call inside that request finds what it already started; a call the
@@ -2105,53 +2098,6 @@ holds or the primary may drive a linked computer's screen, as a GUI-control
 capability that guests never get. Computer history
 reaches a model only when every hop in the provider chain is local or granted.
 
-### `FermixCore.ComputerTask`
-
-`ComputerTask` is the pure half of window control (M119): a spoken command
-that changes one window the owner picked, read by the matcher first. Its
-`SurfacePolicy` names, per app as its window's process proved it (the dev
-fixture alone by the name the helper reports), the window and the view-only
-controls that may change, and `validate/1` refuses any label the matcher could
-misread or the helper would not report as written; `Choice.listing_request/0`
-is the one `elements` request to send, and `Choice.offer/2` turns the policy and
-that listing into at most 24 opaque per-request choices (no element ref,
-coordinate or pixel); `Matcher` reads the instruction into a `Plan` of one to
-four `{choice, state}` goals or a stop `{reason, detail, about}` (a closed
-reason, a countable detail, and the policy's own labels for the sentence), and
-`Plan.validate/2` holds every plan to the offered choices; `Outcome` is the
-typed result and its spoken sentence. Nothing in it does I/O but the planner
-model's one provider call; the executor and the tool call into it.
-
-The planner model sits behind the matcher (decision 14 A): `Planning` hands
-it a command only when the owner chose an entry in Computer use settings
-(`[fermix_core.computer_use] window_planner`, None by default), the matcher
-refused it for a reason a model may read (`Planning.plannable/0`), nothing
-withholds it (`Planning.withheld/3`: the matcher's stops for a question, a
-condition, a negation or a reference, a question said without its mark,
-the planner path's own wider negations, conditions and reasons, no offered
-control named, no state word a named control takes), and
-an admission check just before the call finds the entry still
-offered and its provider set up (`PlannerModels.chosen/3`, the same test
-the settings row offers by). `Planner` then makes that one call; its plan
-meets the same validator and `Backing`'s check that the owner's words back
-each goal. `PlannerModels` holds the candidates and the offered list, screened
-entries the owner chose.
-
-`ComputerTask.Executor` is the effectful half: it admits, offers, plans,
-resolves and acts goal by goal, and verifies against a final fresh view, every
-request through `ComputerUse.Primitive` (the one classify-stamp-execute path
-`Tools.ComputerUse` uses too) on the scope's own computer-use session, which
-`SessionManager.ensure_scope/3` opens, keyed by the scope and owned by the
-call's process. That session admits only the turn its owner names
-(`ComputerUse.Scope`), counts each task's 16 requests and 4 mutations apart
-from the conversation's budget, and checks the turn again on its dispatch
-path. `Tools.ComputerTask` is the one capability around it: operator-only,
-hidden, held by no registry.
-
-Architecture Invariant: a build compiled for anything but `:dev` or `:test`
-admits no window-control surface (`SurfacePolicy.admits_any?/0` is false), and
-the matcher refuses whole any instruction with a word or symbol it cannot place.
-
 ### `FermixCore.Transcription` and `Meetings`
 
 `Transcription` sends audio to the configured backend (`openai`, `xai`,
@@ -2539,39 +2485,6 @@ the settled cost and what the call owes the chat, then `CallGist` makes the
 gist in a task the session never waits on and writes the call's one chat row
 through the bridge, rendered from the record by `CallRow`. An owner's turn is
 told the last gists (`RecentCalls`).
-
-A task-engine call from the Mac may offer window control (Realtime v7,
-M119). `WindowControl` is the one state machine both task-engine servers
-hold: the offer is decided once at `call_ready` (the Mac's own call, a hello
-that says it has the picker, Computer Use on and not look-only, a helper that
-reports window targets and its badge, macOS, `SurfacePolicy.admits_any?/0`)
-and read again only when a Computer Use change is applied:
-`ConfigStore.apply_snapshot/2` pushes it to every task-engine call
-(`Realtime.SessionSupervisor.computer_use_changed/1`), and nothing polls.
-Each list and each bind runs in a monitored task under
-`FermixCore.TaskSupervisor`, bounded by a deadline the server delivers to
-itself, so the server never waits on the helper; every bind lets the scope
-go first, so a session a given-up bind left behind is ended by the next
-pick. `ComputerUse.WindowPicker` reads the helper's `windows` afresh,
-keeps the apps the policy admits less Fermix's own, and binds through
-`SessionManager.ensure_scope/3` with the call's process as owner, the
-call's UUID as the scope and the call's id as the session's parent. Ids are minted per list and mapped back to the
-helper's only inside the call's process; titles stay in memory
-(`WindowControl.printable/1` redacts them). The server watches the scope
-session and ends control with one closed reason; its settle ends control
-first, and silently.
-While control is on, `CallTasks.window_control/4` binds the call's tasks to
-the scope: each task records the binding it was raised under
-(`LiveDelegation`), runs on the owner's own words since control started and
-since the previous task, carries no picture, names its turn on the scope's
-session and reads the generation there, and goes to the bridge with
-`computer_task_scope`, which `Voice.Bridge` puts in the trusted `voice_call`
-map. A task's turn is closed on the scope's session before its cancel or its
-replacement; control's end cancels every task raised under it, the call's end
-cancels rather than hands over a window task, and an outcome of
-`target_lost` ends control `window_closed` once its task has settled. The
-voice is told once as control starts and once as it ends (`LivePrompt`'s
-window-control notes, a quiet instruction on Live and a system item on Grok).
 
 `Companion.Protocol` owns the chat vocabulary, served to the Mac app on
 `FERMIX_HOME/companion.sock` (newline-delimited JSON with the Realtime socket's

@@ -4,7 +4,6 @@ defmodule FermixCore.Providers.TelemetryTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.ComputerHistory.Summarizer
-  alias FermixCore.ComputerTask.Planner
   alias FermixCore.Providers.Anthropic.Messages
   alias FermixCore.Providers.OpenAI
   alias FermixCore.Providers.OpenAI.ChatCompletions
@@ -115,25 +114,6 @@ defmodule FermixCore.Providers.TelemetryTest do
     refute Map.has_key?(meta, :tool_calls)
   end
 
-  # M119: the window planner's request is the owner's spoken words and the
-  # window's control names, and its answer quotes those words back.
-  test "a window planner call never carries its content, capture on or not" do
-    set_capture_content(true)
-    agent = Planner.agent()
-    assert agent in ProviderTelemetry.content_withheld()
-
-    ProviderTelemetry.emit_call(%{provider: :mistral, model: "mistral-5-flash", agent: agent}, 10,
-      session_id: "voice_delegation_3",
-      input: "Instruction: Turn on Grid.",
-      output: ~s({"goals":[],"stop":"ambiguous"})
-    )
-
-    assert_receive {:provider_call, %{duration_ms: 10}, meta}
-    assert meta.content_withheld == true
-    refute Map.has_key?(meta, :input)
-    refute Map.has_key?(meta, :output)
-  end
-
   test "the roll-up, which reads notes and never raw activity, keeps the capture setting" do
     set_capture_content(true)
 
@@ -170,7 +150,7 @@ defmodule FermixCore.Providers.TelemetryTest do
           |> Plug.Conn.send_resp(200, "Your request: #{@echo}")
         end)
 
-        {result, log} = with_log(fn -> chat(adapter, Planner.agent()) end)
+        {result, log} = with_log(fn -> chat(adapter, Summarizer.summarizer_agent()) end)
 
         assert log =~ "200 - #{kind(result)} (body withheld)", inspect(adapter)
         refute log =~ @echo, inspect(adapter)
@@ -187,7 +167,7 @@ defmodule FermixCore.Providers.TelemetryTest do
         })
       end)
 
-      {result, log} = with_log(fn -> chat(ChatCompletions, Planner.agent()) end)
+      {result, log} = with_log(fn -> chat(ChatCompletions, Summarizer.summarizer_agent()) end)
 
       assert result == {:error, "Unexpected response format"}
       assert log =~ "200 - unexpected_response (body withheld)"
@@ -197,7 +177,7 @@ defmodule FermixCore.Providers.TelemetryTest do
     test "a 422 that echoes its input, for a withheld agent, logs its status and kind, not its body" do
       for adapter <- [Messages, Responses, ChatCompletions] do
         stub_echo(422)
-        {result, log} = with_log(fn -> chat(adapter, Planner.agent()) end)
+        {result, log} = with_log(fn -> chat(adapter, Summarizer.summarizer_agent()) end)
 
         assert {:error, {:provider_error, %{status: 422}}} = result
         assert log =~ "422 - #{kind(result)} (body withheld)", inspect(adapter)
@@ -208,7 +188,7 @@ defmodule FermixCore.Providers.TelemetryTest do
     test "the xAI Responses and OpenAI base adapters log a withheld agent's 422 by status and kind" do
       for {name, call} <- [{"xAI", &xai_chat/1}, {"OpenAI base", &openai_base_chat/1}] do
         stub_echo(422)
-        {result, log} = with_log(fn -> call.(Planner.agent()) end)
+        {result, log} = with_log(fn -> call.(Summarizer.summarizer_agent()) end)
 
         assert log =~ "422 - #{kind(result)} (body withheld)", name
         refute log =~ @echo, name
@@ -221,7 +201,7 @@ defmodule FermixCore.Providers.TelemetryTest do
 
     test "the OpenAI base adapter logs a withheld agent's unreadable 200 by status and kind" do
       Req.Test.stub(__MODULE__, &Req.Test.json(&1, %{"answer" => @echo}))
-      {result, log} = with_log(fn -> openai_base_chat(Planner.agent()) end)
+      {result, log} = with_log(fn -> openai_base_chat(Summarizer.summarizer_agent()) end)
 
       assert result == {:error, "Unexpected response format"}
       assert log =~ "unexpected_response (body withheld)"
@@ -241,9 +221,11 @@ defmodule FermixCore.Providers.TelemetryTest do
     test "a 422 that echoes its input, for a withheld agent, gives the event's error the kind only" do
       for adapter <- [Messages, Responses, ChatCompletions] do
         stub_echo(422)
-        {result, _log} = with_log(fn -> chat(adapter, Planner.agent()) end)
+        {result, _log} = with_log(fn -> chat(adapter, Summarizer.summarizer_agent()) end)
 
-        assert_receive {:provider_call, _measurements, %{agent: "window_planner"} = meta}
+        assert_receive {:provider_call, _measurements,
+                        %{agent: "computer_history_summarizer"} = meta}
+
         assert %{status: :error, error_status: 422, content_withheld: true} = meta
         assert meta.error == "#{kind(result)} (body withheld)", inspect(adapter)
         refute inspect(meta) =~ @echo, inspect(adapter)

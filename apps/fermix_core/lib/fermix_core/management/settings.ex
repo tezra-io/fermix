@@ -670,7 +670,7 @@ defmodule FermixCore.Management.Settings do
       Tools.rows(
         section,
         snapshot,
-        Keyword.take(opts, [:host, :promise, :computers_opts, :coding_v, :planner_offered])
+        Keyword.take(opts, [:host, :promise, :computers_opts, :coding_v])
       )
 
   defp family_rows(CodingMachine, section, snapshot, opts),

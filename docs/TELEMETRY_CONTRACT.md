@@ -2160,55 +2160,6 @@ emits nothing on the home and rides on the computer only as its `inv_` run's
 `parent_session` correlation, so it is not a run kind and the exporter needs no
 clause for it.
 
-## Window planner (one provider call inside a delegation)
-
-M119's planner model (`ComputerTask.Planner.plan/5`) makes **one** provider
-call for a window-control request, when an owner has chosen a planner model
-and the matcher refused the command for a reason a model may read
-(`ComputerTask.Planning`, decision 14 A): no tools, no history, no retry. A
-command the matcher reads, a task with None chosen, a command
-`Planning.withheld/3` keeps (a stop, no offered control named, no state
-word a named control takes) and a task whose chosen entry fails the
-admission check before the call make none. It is **not a run kind**: it mints no session
-id and emits no lifecycle bookends. Its one `[:fermix, :provider, :call]`
-event is the entry's adapter's, through the standard provider emitter, with
-`agent: "window_planner"` (`Planner.agent/0`) and the `session_id` and
-`parent_session` the caller passes, the voice delegation's
-(`voice_delegation_<n>`, parented to the call), so the span nests under that
-delegation and the exporter needs no change. `plan/5` raises without a
-session id. An entry of the model list (`ComputerTask.PlannerModels`) is one
-provider and one model, so the event's `provider` and `model` name the entry;
-it carries the tokens and duration the adapter measured, and `stop_reason`
-where the adapter reports one (Anthropic's `refusal`).
-
-**Its content is never captured.** The call's input is the owner's instruction
-and a window's control names, and its output is a plan over them, so
-`window_planner` is in `Providers.Telemetry.content_withheld/0`: no `input`,
-`output` or `tool_calls`, whatever `capture_content` says, and
-`content_withheld: true` instead; a failed call's `error` text names only its
-kind.
-
-**Failures.** A provider error is the adapter's `status: :error` event, as for
-any call; for a withheld agent the adapter's log line names the status and the
-error kind, never the vendor's body, which can echo the request, and the
-event's `error` text the kind alone. The call runs
-in a task under one 5-second wall bound, connect included; a call still open
-then is killed, or one whose adapter exits or raises before it answers, and the
-adapter emits nothing, so the planner emits that call's one `status: :error` event
-itself through the same emitter, with the entry's provider and model, empty
-`tokens` and `error_kind: :timeout` or `:provider`; of a raise only the
-exception's module is logged. (A call killed in the instant after the adapter
-emitted, before its reply arrived, can leave two events; the benchmark screen
-counts that trial as one failed trial.) A failure the planner finds in an answer the adapter accepted (a
-malformed answer, a refusal, a tool call, an answer that spent the whole
-output budget) is logged as a warning naming the entry and the code alone, and
-comes back to the caller as `{:stop, :planner_failed, code, []}` for the
-task's outcome to carry. No instruction, label, choice id or plan reaches a
-trace or a log. The benchmark screen
-(`benchmark/bin/run_planner_screen.py`) calls the same function in a bare
-`mix run --no-start`, where no trace handler is attached and the screen starts
-the task supervisor the bound runs under.
-
 ## Management socket runs (Doctor sessions and management jobs)
 
 The management wire has two **run kinds** and no others. A Doctor session mints
@@ -2276,10 +2227,7 @@ clean stop, or a sidecar exit with status 75. Every **fault** stop — a sidecar
 timeout and the poison reset it triggers, any other sidecar exit status, a failed
 probe, a lost check — closes with `session_error` and a bounded `reason`
 (previewed at the emitter, never a raw term). A session that died is therefore
-never reported as one that finished. A window-control task's own budget
-running out at the helper is not a sidecar timeout: it fires
-`timeout:cu_task_budget`, the session asks for the barrier and lives, and no
-bookend is written for it.
+never reported as one that finished.
 
 The run is **always a root, and `parent_session` rides as correlation metadata,
 never as a parent**. The session is keyed by conversation and reused across
@@ -2372,58 +2320,6 @@ application name, no control label, no typed text, no value a `set_value`
 carried, no image data — whatever the content-capture posture. Those are content:
 they ride the model's side of the wire and the capture gate, never always-on
 metadata.
-
-### What a `computer_task` exec row may carry
-
-Window control on a voice call (M119) is one capability, `computer_task`,
-which Fermix carries out itself on the call's scope: `ComputerTask.Executor`
-reads the window, sends each change and checks it; a model is called only
-when the planner model the owner chose reads a command the matcher refused
-(M119 S6b), at most once. Its
-scope has a computer-use session of its own, a `cua_…` run like any other
-(the lifecycle above, `agent: "computer_task"`, a Stop recorded as its
-`session_pause`). One invocation is exactly **one** `[:fermix, :tool, :exec]`
-under the name `computer_task`, emitted by `Tools.ComputerTask.execute/2`
-through `Tools.Telemetry.exec/5` under the turn that invoked it, refusals
-and crashes included. The executor's own requests to the helper are not exec rows and
-not model calls: they are the counts below. The only
-`[:fermix, :provider, :call]` on its path is the planner model's one call,
-when it is made (*Window planner*, above): `agent: "window_planner"`, under
-the turn's own `voice_delegation_<n>` session and the call's
-`parent_session`, so it nests under the delegation. The turn ends as every
-hand-off does: one `[:fermix, :agent, :message]` on its
-`voice_delegation_<n>` session, which closes the delegation's root under the
-call, with `iterations` 0 and `total_tokens` 0 (the turn's own loop called no
-model; a planner call's tokens are on its own provider event), its own
-`duration_ms`, `silent` false, and its input and reply content-gated as every
-turn's.
-
-The row carries no `:input` or `:output` preview, whatever the capture
-posture: the instruction is the owner's words and the result sentence names
-the window's controls, and may carry a planner model's refusal or its
-provider's error in the vendor's own words, which can echo both. Every field below is a closed word, a boolean, a
-count or an opaque id, and every one is named in both allowlists
-(`Mapper.tool_span/3` and `TraceFile.normalize("tool_exec", …)`). The words
-are atoms on the live path and strings after replay, as `outcome` is above.
-
-| Field | Values | Present when | Means |
-|---|---|---|---|
-| `dispatched_by` | `engine` | every invocation | the engine carried it out, not a model's tool loop |
-| `error_code` | `crashed` | the task raised or exited before it had an outcome; the call then raises on | no outcome was reached, so no `ct_*` field is present |
-| `ct_status` | `verified \| needs_owner \| partial \| blocked \| stopped \| failed` | every invocation that reached an outcome | the outcome's status (`ComputerTask.Outcome`) |
-| `ct_reason` | an `Outcome.reasons/0` code, or `nil` when verified | every invocation that reached an outcome | why it is not verified |
-| `ct_helper_code` | a compux refusal code (`Compux.Protocol.refusals/0`), e.g. `control_surface_unavailable` | `ct_reason` is `helper_failed` and a helper's refusal ended the task; absent on every other reason, which says why itself | which refusal the vague bucket holds; a fixed protocol word, never the refusal's detail, which names the window |
-| `ct_goals` / `ct_done` | non-negative integers | every invocation that reached an outcome | goals in the plan (0 before there was one), and goals carried out |
-| `ct_reads` / `ct_writes` | non-negative integers | every invocation that reached an outcome | requests the executor handed to the scope's session, by kind |
-| `ct_refusals` | non-negative integer | every invocation that reached an outcome | of those, how many the session or the helper refused |
-| `ct_verifications` | non-negative integer | every invocation that reached an outcome | goals a positive read-back confirmed |
-| `ct_stops` | non-negative integer | every invocation that reached an outcome | requests a Stop, a new revision, the scope's end or its owner's ended |
-| `ct_read_ms` / `ct_write_ms` | non-negative integers | every invocation that reached an outcome | time spent reading and writing, on one monotonic clock |
-| `ct_any_input` | boolean | every invocation that reached an outcome | whether any input may have gone out |
-| `ct_last_dispatch` | `not_sent \| sent \| partial \| unknown` | every invocation that reached an outcome | what the helper said of the last input that matters (`Outcome`) |
-| `ct_planner` | `matcher`, or a planner model's entry ID (`PlannerModels`, e.g. `openrouter_qwen_4_35b`) | an invocation whose command was read; absent when the request ended before anything read it (refused at the executor's admission, a scope that stopped, an instruction that is not text) | who read the command: the matcher, its refusal included whatever is saved, or the entry the owner chose once the command went to it, whether it was refused at the planner's admission check, sent nothing for lack of time, or asked (`ComputerTask.Planning`) |
-| `ct_planner_ms` | non-negative integer | a planner model was asked | the planner call's latency, on the planner's clock |
-| `cu_session` | `cua_…` string | the request reached the scope's session while it was registered | which session drove it |
 
 ## Computer invocations
 

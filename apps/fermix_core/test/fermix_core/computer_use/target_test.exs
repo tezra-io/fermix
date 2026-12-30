@@ -13,7 +13,6 @@ defmodule FermixCore.ComputerUse.TargetTest do
   alias FermixCore.ComputerUse.ActionWorker
   alias FermixCore.ComputerUse.CaptureHealth
   alias FermixCore.ComputerUse.Config
-  alias FermixCore.ComputerUse.Primitive
   alias FermixCore.ComputerUse.Session
   alias FermixTestSupport.ComputerUseObservations
   alias FermixTestSupport.ComputerUseReceipts
@@ -148,7 +147,7 @@ defmodule FermixCore.ComputerUse.TargetTest do
   }
 
   defp start_session(opts \\ []) do
-    {session_opts, opts} = Keyword.split(opts, [:computer, :scope])
+    {session_opts, opts} = Keyword.split(opts, [:computer])
     driver_opts = Keyword.merge([test_pid: self(), capabilities: @capable], opts)
 
     start_supervised!(
@@ -205,10 +204,10 @@ defmodule FermixCore.ComputerUse.TargetTest do
       refute Map.has_key?(request, "mode")
     end
 
-    # The mode a session asks for is what its promises rest on (a scope captures
-    # nothing of a window bound semantic), so a helper that answers with another
-    # mode, or none, has broken the contract: the caller gets the fault, nothing
-    # is bound, and the session stops with its helper, as for a missing receipt.
+    # The mode a session asks for is what its pictures rest on, so a helper that
+    # answers with another mode, or none, has broken the contract: the caller
+    # gets the fault, nothing is bound, and the session stops with its helper, as
+    # for a missing receipt.
     test "a window bound in another mode than asked is a protocol fault, and nothing is bound" do
       for {answered, fault} <- [
             {"semantic", :target_mode_mismatch},
@@ -274,8 +273,7 @@ defmodule FermixCore.ComputerUse.TargetTest do
   # A linked computer behind this server (`Computers.Versions`' `:behind`,
   # served as current) may still run a protocol-12 helper: it ignores `mode`,
   # binds visual as it always did and names no `target_mode`. On a linked
-  # computer that reply is its visual binding; a semantic selection that names
-  # no mode is still a fault there, as a visual one is on this machine.
+  # computer that reply is its visual binding.
   describe "a linked computer's protocol-12 helper" do
     @computer %{device_id: "device-loft", name: "loft Mac"}
 
@@ -307,31 +305,6 @@ defmodule FermixCore.ComputerUse.TargetTest do
       here = start_session()
       {_request, {:ok, %{image: _}}} = run(here, %{"action" => "screenshot"})
       assert CaptureHealth.status() == :ok
-    end
-
-    test "a semantic selection with no target_mode is a protocol fault there too" do
-      session =
-        start_session(
-          computer: @computer,
-          scope: %{key: "scope-loft-7", owner: self()},
-          target_mode: :none
-        )
-
-      ref = Process.monitor(session)
-      :ok = Session.name_turn(session, "turn-loft-7")
-      select = %{"action" => "select_target", "window_id" => 7}
-
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          {:executed, request, reply} =
-            Primitive.run(session, select, %{session_id: "turn-loft-7"})
-
-          assert request["mode"] == "semantic"
-          assert {:error, {:protocol_error, :target_mode_missing}} = reply
-          assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :protocol_error}}
-        end)
-
-      assert log =~ "did not bind the window in the mode asked (target_mode_missing)"
     end
   end
 

@@ -1503,54 +1503,6 @@ uv run bin/run_screen_eval.py                 # every provider with a key (make 
 uv run bin/run_screen_eval.py --provider openai
 ```
 
-### The planner screen (`make capability-planner-screen`)
-
-A planner model may read a window command in the matcher's place (M119 step 6), and an
-entry joins the planner model list (`ComputerTask.PlannerModels`) only once this screen
-has measured it, in a reviewed change that cites the run.
-`bin/run_planner_screen.py` sends each command of a frozen, versioned manifest
-(`suites/capability/fixtures/window_control/planner_cases.yaml`: the first look's 43
-commands over three invented windows, 14 over the reviewed fixture window, and 8
-must-stop commands the product sends on which a wrong plan passes the planner's checks,
-so only the model stands between the words and a write, each labelled with the plan
-meant or `stop`, a family and a dev or held-out split; its
-`digest`, the sha256 of its data, is checked at validation, so an edit without a new
-digest and version is refused) through the product's own call,
-`ComputerTask.Planner.plan/5`, on every entry whose key is in the environment,
-interleaved by command and entry, with the matcher (`ComputerTask.plan/3`) as a control
-arm that must make no provider call. The dry run proves every labelled plan reachable
-(some answer with it passes `Planner.check/4`), and each of those 8 sent with its wrong
-plan reachable, and stops otherwise. A command the
-product withholds from the planner (`Planning.withheld/3`, the engine's own rule: a
-question, said with its mark or without, a condition, a reason, a negation or a
-reference, no offered control named, or no state word a named control takes) asks no
-model and is reported as withheld with the engine's reason,
-counted apart from every entry's answers; one the planner's request refuses before it
-is sent asks none either. Each answer is right, a wrong plan, a stop where a plan was
-right, refused by the check, or failed; each entry gets those over the whole suite, by
-family and split, and over the commands the product sends a chosen planner (a matcher
-refusal a model may read that nothing withholds, `Planning.sent?/4`), nearest-rank p50
-and p95 latency (a
-failed trial counts as infinitely slow), the share within the 5-second budget, the list
-price of what the providers reported, and the model that answered beside the one
-asked. The scorer is held to known answers (scores, each of those 8 wrong plans as a
-wrong plan, an entry's denominator, a failed trial's latency and an entry's standing),
-and every deliberately broken scorer must
-fail the same check, before any mode runs. The live run is refused when its worst case
-(each request at its rendered size in bytes, a bound on its input tokens, and the whole
-output budget) is over the runner's predeclared spend ceiling, and the repeat is
-capped. Each answer is written to the run directory as it lands, and every output names
-the manifest digest, the engine revision and the request-wording digest. It needs no
-daemon: the engine half (`bin/planner_screen.exs`) runs in a temporary `FERMIX_HOME`,
-the test build for the dry run and the dev build for the live one, with only the asked
-entries' keys. `risk: host_readonly`.
-
-```sh
-make capability-planner-screen-dry                       # self-check, validate, render, plan; spends nothing
-uv run bin/run_planner_screen.py --self-check            # the scorer's own check alone
-uv run bin/run_planner_screen.py --entry mistral_5_flash --repeat 3
-```
-
 ---
 
 ## 5e. Configuration arms (`make arms`)
@@ -1711,20 +1663,6 @@ the fixtures' `text_alpha.png` and `text_bravo.png` (`sips -s format jpeg`).
 (the default above) and once on one whose calls are private, where each task's
 answer is only said: stop the daemon, reseed with `--voice --voice-conversation
 private`, restart it and run the suite again.
-
-`suites/voice_window_control.yaml` (M119: while the call controls one window, a
-task the voice hands over changes only that window, with no model call) is risk
-`desktop_input` throughout and attended only, on a disposable desktop (a VM or a
-throwaway macOS account nobody is using). Build and launch the fixture
-(`bin/build_window_control_fixture.sh <dir>`, then `<dir>/WindowControlFixture
---state-file <dir>/wcf.json`, on a fresh state file before every case), reseed
-with `--voice --window-control` (Computer Use on and a standard sandbox, which a
-selection of `desktop_input` alone may keep), give the daemon's helper
-Accessibility and Screen Recording, and run one named case at a time with
-`--profile desktop_input --case <id> --confirm-private-data` beside the usual
-attestations. Without that seed every case is held out as NOT EVALUATED. The cases
-grade what the voice said and the wire; read `wcf.json` by hand for the fixture's
-own state.
 
 `--judge` needs the judge's credential as in §1 (`ANTHROPIC_API_KEY`, else an
 `ant auth login` profile, for the configured `anthropic` judge). Before a run, the

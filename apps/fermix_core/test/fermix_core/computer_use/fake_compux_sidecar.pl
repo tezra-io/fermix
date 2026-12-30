@@ -67,9 +67,6 @@
 #   hang        sleep, never reply           (the action deadline)
 #   boom        exit 7                       (a sidecar that dies mid-request)
 #   defer       record the id, answer only once a control releases it
-#   late        record the id, answer it (with "late":true) only when the
-#               NEXT request arrives, just before answering that one: a
-#               request the helper finished after its caller stopped waiting
 #   refuse      ok:false + error + a not_sent receipt (a refused mutation)
 #   no_receipt  ok:true with NO receipt on a mutating action (the protocol fault)
 #   cancel_check  ok:false + "cancelled" with a SENT receipt carrying no check:
@@ -176,7 +173,6 @@ my %VIEWING = map { $_ => 1 } qw(screenshot elements wait_for_change);
 # consumer reads the ack's number instead of assuming one.
 my $AUTH = 1;
 my $deferred;
-my $late;
 
 # Mirrors Compux.Protocol's read-only set, plus the operational verbs that are not
 # model actions: only a mutating action carries a receipt.
@@ -607,7 +603,6 @@ sub request {
     elsif ($action eq 'hang')  { sleep 10; }
     elsif ($action eq 'boom')  { exit 7; }
     elsif ($action eq 'defer') { $deferred = $id; }
-    elsif ($action eq 'late')  { $late = $id; }
     elsif ($action eq 'refuse') {
         print qq({"type":"response",) . envelope($id)
             . qq(,"ok":false,"error":"paused","detail":"a pause is installed",)
@@ -645,12 +640,6 @@ while (my $line = <STDIN>) {
     $id     = '' unless defined $id;
     $action = '' unless defined $action;
 
-    if ($type eq 'control') { control($id, $action); next; }
-
-    # The lapsed request's answer goes out first, carrying its own id.
-    if (defined $late) {
-        print qq({"type":"response",) . envelope($late) . qq(,"ok":true,"late":true}\n);
-        undef $late;
-    }
-    request($id, $action, $line);
+    if ($type eq 'control') { control($id, $action); }
+    else                    { request($id, $action, $line); }
 }

@@ -18,7 +18,6 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.PhoneCalls.OpenAILive.Sideband, as: PhoneCallSideband
   alias FermixCore.PhoneCalls.Readiness, as: PhoneCallReadiness
   alias FermixCore.Plugins.Registry, as: PluginRegistry
-  alias FermixCore.Realtime.WindowControl
   alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixCore.Temporal.Registry, as: TemporalRegistry
   alias FermixCore.Trace
@@ -910,78 +909,6 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
         ] do
       refute reference =~ stale, "the voice reference still says #{stale}"
     end
-  end
-
-  # M119: a call from the Mac offers window control, so "can you work in that
-  # window?" is answered with the picker, where it is offered and what ends
-  # it, every reason the app can show being one the reference explains.
-  test "documents window control in a call from the Mac" do
-    voice = File.read!(reference_path("voice"))
-    computer_use = File.read!(reference_path("computer_use"))
-    [_before, section] = String.split(computer_use, "## Window control in a voice call", parts: 2)
-
-    for reason <- WindowControl.reasons() do
-      assert voice =~ "`#{reason}`", "the voice reference does not explain #{reason}"
-    end
-
-    for required <- ["**Window control from the Mac**", "**End window control**", "at most 40"] do
-      assert voice =~ required, "the voice reference does not say #{required}"
-    end
-
-    assert voice =~ "no window control"
-    assert section =~ ~s(file: "voice"), "the computer_use section does not point at voice"
-    assert section =~ "not `strict`"
-    assert File.read!(self_knowledge_path()) =~ "window control"
-  end
-
-  # M119 S2b: while a call controls a window, a task it hands over is a
-  # change in that window, read by Fermix itself, and anything else waits,
-  # so "why didn't you send the file while you had my window?" has an answer.
-  # S6b: a planner model the owner chose may read what Fermix could not; it
-  # is None by default, which the reference says.
-  test "says what a task does while a call controls a window" do
-    voice = File.read!(reference_path("voice"))
-    computer_use = File.read!(reference_path("computer_use"))
-    [_before, picker] = String.split(voice, "**Window control from the Mac**", parts: 2)
-    [picker | _rest] = String.split(picker, "\n- ", parts: 2)
-    [_before, section] = String.split(computer_use, "## Window control in a voice call", parts: 2)
-
-    refute voice =~ "runs as any other task does, not confined to that window"
-
-    # The planner model list is no longer empty, so no self-knowledge text may
-    # tell the owner that none can be chosen.
-    for {name, text} <- [
-          {"SKILL.md", File.read!(self_knowledge_path())},
-          {"voice", voice},
-          {"computer_use", computer_use}
-        ] do
-      refute text =~ ~r/none (is )?offered yet|none has passed yet/i,
-             "the #{name} self-knowledge still says no planner model is offered"
-    end
-
-    for required <- [
-          "checkbox",
-          "section",
-          "read by Fermix itself",
-          "**Planner model**",
-          "until window control ends"
-        ] do
-      assert picker =~ required, "the voice reference's window control does not say #{required}"
-    end
-
-    assert picker =~ "cancelled", "the voice reference does not say what ends a window task"
-    assert section =~ "read by Fermix itself"
-
-    for required <- [
-          "**Planner model**",
-          "None by default",
-          "at most once per task",
-          "Fermix's planner benchmark"
-        ] do
-      assert section =~ required, "the computer_use reference does not say #{required}"
-    end
-
-    assert File.read!(self_knowledge_path()) =~ "only that window's"
   end
 
   # After the first provider, the primary moves only by an explicit action; a

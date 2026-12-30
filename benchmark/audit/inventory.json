@@ -249,10 +249,6 @@
       "name": "computer_use",
       "family": "F26"
     },
-    "ComputerTask": {
-      "name": "computer_task",
-      "family": "F26"
-    },
     "CodexRun": {
       "name": "codex_run",
       "family": "F21"

@@ -16,10 +16,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.PrimaryConfig
   alias FermixCore.Realtime.Config, as: RealtimeConfig
-  alias FermixCore.Realtime.GrokSessionServer
-  alias FermixCore.Realtime.LiveSessionServer
-  alias FermixCore.Realtime.SessionServer
-  alias FermixCore.Realtime.SessionSupervisor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
   alias FermixCore.Setup.SettingsGeneration
@@ -3579,55 +3575,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert Keyword.get(realtime, :max_session_minutes) == 7
   end
 
-  defmodule FakeCall do
-    @moduledoc false
-    # A voice session under the session supervisor, which says what it is told.
-    use GenServer, restart: :temporary
-
-    def start_link(test), do: GenServer.start_link(__MODULE__, test)
-
-    @impl true
-    def init(test), do: {:ok, test}
-
-    @impl true
-    def handle_cast(message, test) do
-      send(test, {:told, self(), message})
-      {:noreply, test}
-    end
-  end
-
-  # M119: a call's window control reads Computer Use again when a change is
-  # applied, pushed to it, never polled. Every task-engine call is told, after
-  # the sandbox's mode (Computer Use's `access`) is applied too; a Realtime
-  # session has no window control and is not.
-  test "apply_snapshot tells every task-engine call that Computer Use may have changed" do
-    start_supervised!(SessionSupervisor)
-
-    [live, grok, realtime] =
-      for module <- [LiveSessionServer, GrokSessionServer, SessionServer] do
-        {:ok, pid} =
-          DynamicSupervisor.start_child(SessionSupervisor, %{
-            id: module,
-            start: {FakeCall, :start_link, [self()]},
-            restart: :temporary,
-            modules: [module]
-          })
-
-        pid
-      end
-
-    ConfigStore.apply_snapshot(%{
-      fermix_core: [computer_use: [enabled: false]],
-      fermix_channels: [],
-      fermix_web: []
-    })
-
-    assert_receive {:told, ^live, :computer_use_changed}
-    assert_receive {:told, ^grok, :computer_use_changed}
-    _state = :sys.get_state(realtime)
-    refute_received {:told, ^realtime, _message}
-  end
-
   test "save/load round-trips computer_use config" do
     tmp_home =
       Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
@@ -3673,67 +3620,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     # advertised in setup and dead on the next boot.
     assert contents =~ "background = true"
     assert Keyword.get(computer_use, :background) == true
-  end
-
-  # M119 S6b: the planner model choice is a machine setting. Seeded with the
-  # normalized app-env shape setup writes, it must survive save, load and
-  # apply, None must stay absent, and a choice no release offers any more
-  # must load rather than stop the daemon at boot.
-  test "save/load/apply round-trips the window planner choice" do
-    tmp_home =
-      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
-
-    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
-    System.put_env("FERMIX_HOME", tmp_home)
-
-    seeded =
-      [enabled: true, window_planner: "vercel_qwen_4_35b"]
-      |> FermixCore.ComputerUse.Config.normalize()
-      |> FermixCore.ComputerUse.Config.to_keyword()
-
-    snapshot = %{
-      fermix_core: [providers: [openai: []], computer_use: seeded],
-      fermix_channels: [],
-      fermix_web: []
-    }
-
-    assert :ok = ConfigStore.save_snapshot(snapshot)
-    contents = File.read!(Path.join(tmp_home, "machine.toml"))
-    assert contents =~ ~s(window_planner = "vercel_qwen_4_35b")
-
-    assert {:ok, loaded} = ConfigStore.load_runtime_config()
-    computer_use = Keyword.get(loaded.fermix_core, :computer_use, [])
-    assert Keyword.get(computer_use, :window_planner) == "vercel_qwen_4_35b"
-
-    ConfigStore.apply_snapshot(loaded)
-    assert FermixCore.ComputerUse.Config.current().window_planner == "vercel_qwen_4_35b"
-  end
-
-  test "None is never written, and a dropped planner choice still loads" do
-    tmp_home =
-      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
-
-    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
-    System.put_env("FERMIX_HOME", tmp_home)
-
-    none = %{
-      fermix_core: [providers: [openai: []], computer_use: [enabled: true, window_planner: ""]],
-      fermix_channels: [],
-      fermix_web: []
-    }
-
-    assert :ok = ConfigStore.save_snapshot(none)
-    refute File.read!(Path.join(tmp_home, "machine.toml")) =~ "window_planner"
-
-    File.write!(Path.join(tmp_home, "machine.toml"), """
-    [fermix_core.computer_use]
-    enabled = true
-    window_planner = "retired_entry_9"
-    """)
-
-    assert {:ok, loaded} = ConfigStore.load_runtime_config()
-    computer_use = Keyword.get(loaded.fermix_core, :computer_use, [])
-    assert Keyword.get(computer_use, :window_planner) == "retired_entry_9"
   end
 
   # Every key this section has ever persisted and since retired is still sitting

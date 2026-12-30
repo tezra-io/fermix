@@ -3966,37 +3966,6 @@ defmodule FermixOpik.AggregationTest do
       assert state.traces == %{}
     end
 
-    # M119: a task a call raised while it controls a window makes no model
-    # call, so the turn's first event is its one tool span. It nests under the
-    # call the same way, and its close is the same run's end.
-    test "a window task's turn nests its one tool span and ends under the call" do
-      {state, closed} =
-        run([
-          {@voice_live_start, %{}, voice_live_meta(%{max_duration_ms: 900_000})},
-          {@voice_live_delegation_start, %{}, hand_off_phase(%{})},
-          {[:fermix, :tool, :exec], %{duration_ms: 300},
-           Map.merge(@hand_off, %{tool: "computer_task", success: true})},
-          {[:fermix, :agent, :message], %{iterations: 0, total_tokens: 0},
-           hand_off_closes(%{output: "I turned off Sidebar."})},
-          {@voice_live_delegation_stop, %{duration_ms: 400},
-           hand_off_phase(%{status: "completed"})},
-          {@voice_live_stop, call_ledger(), voice_live_meta(%{reason: "call_stop"})}
-        ])
-
-      assert [%{trace: trace, spans: spans}] = closed
-      assert trace.name == @voice_live_call
-      assert trace.metadata.voice_seconds == 15
-
-      delegation = span_named(spans, @voice_delegation_session)
-      assert delegation.end_time == at_second(3)
-      assert delegation.output == %{text: "I turned off Sidebar."}
-
-      [tool] = spans_of_type(spans, "tool")
-      assert tool.parent_span_id == delegation.id
-      assert state.dropped_after_close == 0
-      assert state.traces == %{}
-    end
-
     test "a failed hand-off turn marks its own run errored, and the call still ships whole" do
       {state, closed} =
         run([

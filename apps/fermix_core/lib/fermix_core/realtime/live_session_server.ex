@@ -72,14 +72,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   the seconds a source is on are priced at `LiveLedger`'s shown rate. That
   connection's end reaches the owner and the trace in its own words.
 
-  The Mac's own call may offer window control (M119, Realtime v7): this
-  process holds the call's `WindowControl`, decided at `call_ready`, hands it
-  the owner's asks, its own messages and Computer Use's pushed changes, and
-  sends the frames it answers with; the settle ends control first. Each move
-  of control reaches the call's tasks (`CallTasks.window_control/4`): while a
-  window is controlled every task is a desktop task for it, and the voice is
-  told as control starts and ends, in one quiet instructions item each.
-
   A call in the chat leaves a gist and one chat row (M56 §4.2): the settle
   closes the record with the settled cost and what the call owes the chat,
   then hands a snapshot of what was said and the tasks to `CallGist`, under
@@ -119,7 +111,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   alias FermixCore.Realtime.OpenAILiveRtc
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.VoiceBridge
-  alias FermixCore.Realtime.WindowControl
 
   require Logger
 
@@ -319,9 +310,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       # The sources this call can show (M117): what the endpoint offered and
       # the owner's settings allow, `CallClient`'s to name; `[]` shows nothing.
       shows: shows,
-      # Window control (M119): offered or not at `call_ready`, the owner's
-      # asks, and the scope of the window controlled.
-      window_control: window_control(opts, call_id, call_uuid),
       reply_open?: false,
       greeting: nil,
       provider_ready?: false,
@@ -365,13 +353,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       reply_timer: nil,
       goodbye_timer: nil
     }
-  end
-
-  # One scope per call, named by the call's UUID, whichever window it holds.
-  defp window_control(opts, call_id, call_uuid) do
-    [endpoint: Keyword.fetch!(opts, :endpoint), scope: call_uuid, call_id: call_id]
-    |> Keyword.merge(Keyword.take(opts, [:window_control, :window_control_deps]))
-    |> WindowControl.new()
   end
 
   @impl true
@@ -426,15 +407,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {:reply, :ok, tell_sharing(state, source)}
   end
 
-  # The owner's window control asks (M119), each answered by its own frame,
-  # now or once the helper answers; the helper's work never runs here.
-  def handle_call({:window_control, ask}, _from, state) do
-    {window_control, frames} =
-      WindowControl.ask(state.window_control, ask, CallTasks.busy?(state.tasks))
-
-    {:reply, :ok, window_moved(state, window_control, frames)}
-  end
-
   # `SessionControl` waits for `cancel_task` and `call_stop` with no timeout, so
   # both must stay bounded. A cancel is one bridge cancel (the Queue's stop of
   # that hand-off's turn, however long a busy Queue takes to reach it) and then
@@ -487,15 +459,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   def handle_cast({:frame, frame}, state) do
     tasks = CallTasks.put_frame(state.tasks, frame)
     {:noreply, show_voice(%{state | tasks: tasks}, state.tasks.frame)}
-  end
-
-  # Computer Use may have changed (pushed by the config's apply, M119): window
-  # control reads it again.
-  def handle_cast(:computer_use_changed, state) do
-    {window_control, frames} =
-      WindowControl.computer_use_changed(state.window_control, CallTasks.busy?(state.tasks))
-
-    {:noreply, window_moved(state, window_control, frames)}
   end
 
   def handle_cast({:audio_chunk, audio}, state) do
@@ -599,13 +562,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {:noreply, tell(%{state | tasks: tasks}, told)}
   end
 
-  # Window control's own: a helper task's answer, deadline or end, the
-  # controlled window's session ending, the read of Computer Use.
-  def handle_info({:window_control, _event} = message, state), do: window_message(message, state)
-
-  def handle_info({:window_control, _ref, :process, _pid, _reason} = message, state),
-    do: window_message(message, state)
-
   # A confirmed access-sensitive command finished, or crashed: its outcome
   # answers the task that carried the owner's yes, like any task's result.
   def handle_info({ref, _outcome} = message, state) when is_reference(ref),
@@ -622,7 +578,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   @impl true
   def terminate(_reason, %{companion: _companion} = state) do
     state = cancel_timers(state)
-    WindowControl.end_call(state.window_control)
     tasks = CallTasks.close_bridge_call(state.tasks)
     CallTasks.forward_detached(tasks, @max_forwarded)
     close_socket(state)
@@ -642,13 +597,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   end
 
   defp printable_state(%{tasks: tasks, held_audio_bytes: held} = state) do
-    %{
-      state
-      | api_key: :redacted,
-        tasks: CallTasks.printable(tasks),
-        held_audio: {:bytes, held},
-        window_control: WindowControl.printable(state.window_control)
-    }
+    %{state | api_key: :redacted, tasks: CallTasks.printable(tasks), held_audio: {:bytes, held}}
   end
 
   defp printable_state(state), do: state
@@ -1045,21 +994,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   defp say(:handed_over, state), do: send_thinking(state, nil, @detached_line)
 
-  # Window control started or ended (M119): one quiet item, as the sharing
-  # rule is said.
-  defp say({:window_control, note}, state) do
-    text = LivePrompt.window_control_note(note)
-    event = OpenAILiveClient.instructions_append_event(OpenAILiveClient.new_event_id(), nil, text)
-    send_append(state, event, :instructions, nil)
-  end
-
-  # A window task's outcome said its window went away: control ends.
-  defp say(:window_lost, state) do
-    busy? = CallTasks.busy?(state.tasks)
-    {window_control, frames} = WindowControl.window_closed(state.window_control, busy?)
-    window_moved(state, window_control, frames)
-  end
-
   defp say({:frame, frame}, state) do
     notify(state, frame)
     state
@@ -1087,7 +1021,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   defp settle(state, reason) do
     state =
-      %{state | closing?: true, window_control: WindowControl.end_call(state.window_control)}
+      %{state | closing?: true}
       |> notify_state("idle")
       |> notify_terminal(reason)
       |> leave_tasks()
@@ -1213,10 +1147,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   defp move_turn(state, :thinking), do: notify_state(state, "thinking")
   defp move_turn(state, :listening), do: notify_state(state, "listening")
 
-  # Window control is offered or not here, once (`WindowControl.decide/1`).
   defp notify_call_ready(state) do
-    {window_control, offered} = WindowControl.decide(state.window_control)
-
     notify(
       state,
       LiveFrames.call_ready(
@@ -1226,35 +1157,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
         Config.conversation(state.config),
         state.provider_session_id,
         state.expires_at,
-        seen_by(state),
-        offered
+        seen_by(state)
       )
     )
 
-    %{state | window_control: window_control}
-  end
-
-  defp window_message(message, state) do
-    {window_control, frames} =
-      WindowControl.message(state.window_control, message, CallTasks.busy?(state.tasks))
-
-    {:noreply, window_moved(state, window_control, frames)}
-  end
-
-  # Window control moved (M119): the client hears it first, then the call's
-  # tasks follow it (`CallTasks.window_control/4`), the voice told as control
-  # starts and ends.
-  defp window_moved(state, window_control, frames) do
-    scope = WindowControl.scope(window_control)
-    {tasks, told} = CallTasks.window_control(state.tasks, scope, frames, state.transcript)
-
-    %{state | window_control: window_control, tasks: tasks}
-    |> notify_window(frames)
-    |> tell(told)
-  end
-
-  defp notify_window(state, frames) do
-    Enum.each(frames, &notify(state, &1))
     state
   end
 

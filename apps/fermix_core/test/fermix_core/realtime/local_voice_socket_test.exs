@@ -77,7 +77,6 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
 
     def sharing(pid, source), do: tell_observer(pid, {:sharing, source})
     def frame(pid, frame), do: tell_observer(pid, {:frame, frame})
-    def window_control(pid, ask), do: tell_observer(pid, {:window_control, ask})
 
     def call_stop(pid), do: Agent.stop(pid)
 
@@ -284,7 +283,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     assert Jason.decode!(String.trim(line)) == %{
              "type" => "server_hello",
              "min_version" => 1,
-             "max_version" => 7
+             "max_version" => 6
            }
 
     :gen_tcp.close(conn)
@@ -318,7 +317,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
              "direction" => "client_too_new",
              "client_version" => 99,
              "min_version" => 1,
-             "max_version" => 7
+             "max_version" => 6
            } = Jason.decode!(String.trim(line))
 
     assert {:error, :closed} = :gen_tcp.recv(conn, 0, 1_000)
@@ -954,7 +953,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
              "direction" => "client_too_old",
              "client_version" => 1,
              "min_version" => 2,
-             "max_version" => 7,
+             "max_version" => 6,
              "required_for" => "openai_live"
            }
 
@@ -1084,7 +1083,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
                "direction" => "client_too_old",
                "client_version" => version,
                "min_version" => 3,
-               "max_version" => 7,
+               "max_version" => 6,
                "required_for" => "xai_realtime"
              }
 
@@ -1115,7 +1114,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     {:ok, conn} = connect(socket_path)
     :ok = :gen_tcp.send(conn, ~s({"type":"client_hello","protocol_version":4,"camera":true}\n))
     assert {:ok, line} = recv_line(conn)
-    assert %{"type" => "server_hello", "max_version" => 7} = Jason.decode!(String.trim(line))
+    assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(String.trim(line))
 
     :ok = :gen_tcp.send(conn, ~s({"type":"call_start"}\n))
     assert_receive {:session_started, _session, _opts}
@@ -1175,63 +1174,6 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     :ok = :gen_tcp.send(conn, :binary.copy("x", Protocol.max_line_bytes() + 1))
     assert {:ok, error} = recv_line(conn)
     assert %{"type" => "error", "reason" => "line_too_large"} = Jason.decode!(error)
-  end
-
-  # M119, wire v7: a Mac whose hello says it has the window picker asks for
-  # the list and a window on a task engine; the session is told the call
-  # asked for it, and the asks reach it.
-  test "a v7 Mac with the picker asks for windows, and its asks reach the session", %{
-    socket_path: socket_path
-  } do
-    put_realtime_env(engine: "openai_live")
-    {conn, session, opts} = start_picker_call(socket_path, true)
-    assert Keyword.fetch!(opts, :window_control)
-    observe(session)
-
-    :ok = :gen_tcp.send(conn, ~s({"type":"window_list"}\n))
-    assert_receive {:window_control, :list}
-
-    :ok = :gen_tcp.send(conn, ~s({"type":"window_control","on":true,"window_id":"3-2"}\n))
-    assert_receive {:window_control, {:on, "3-2"}}
-
-    :ok = :gen_tcp.send(conn, ~s({"type":"window_control","on":false}\n))
-    assert_receive {:window_control, :off}
-
-    :gen_tcp.close(conn)
-  end
-
-  # A v7 hello without the flag is a Mac without the picker: the session is
-  # told so, and an ask is the client's bug, refused and closed.
-  test "a v7 Mac without the picker is never offered it, and its ask is refused", %{
-    socket_path: socket_path
-  } do
-    put_realtime_env(engine: "openai_live")
-    {conn, _session, opts} = start_picker_call(socket_path, nil)
-    refute Keyword.fetch!(opts, :window_control)
-
-    :ok = :gen_tcp.send(conn, ~s({"type":"window_list"}\n))
-    assert {:ok, line} = recv_line(conn)
-
-    assert %{"type" => "error", "reason" => "unsupported_by_endpoint"} =
-             Jason.decode!(String.trim(line))
-
-    assert {:error, :closed} = :gen_tcp.recv(conn, 0, 1_000)
-  end
-
-  test "a hello whose window_control flag is not a boolean is refused", %{
-    socket_path: socket_path
-  } do
-    {:ok, conn} = connect(socket_path)
-
-    :ok =
-      :gen_tcp.send(conn, ~s({"type":"client_hello","protocol_version":7,"window_control":1}\n))
-
-    assert {:ok, line} = recv_line(conn)
-
-    assert %{"type" => "error", "reason" => "invalid_window_control"} =
-             Jason.decode!(String.trim(line))
-
-    assert {:error, :closed} = :gen_tcp.recv(conn, 0, 1_000)
   end
 
   test "a hello whose camera flag is not a boolean is refused", %{socket_path: socket_path} do
@@ -1511,7 +1453,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     :ok = :gen_tcp.send(conn, ~s({"type":"client_hello","protocol_version":#{version}}\n))
     assert {:ok, line} = recv_line(conn)
 
-    assert %{"type" => "server_hello", "min_version" => 1, "max_version" => 7} =
+    assert %{"type" => "server_hello", "min_version" => 1, "max_version" => 6} =
              Jason.decode!(String.trim(line))
 
     :ok
@@ -1542,7 +1484,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
       )
 
     assert {:ok, line} = recv_line(conn)
-    assert %{"type" => "server_hello", "max_version" => 7} = Jason.decode!(String.trim(line))
+    assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(String.trim(line))
     :ok = :gen_tcp.send(conn, ~s({"type":"call_start"}\n))
 
     assert_receive {:session_started, session, _opts}
@@ -1550,27 +1492,6 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     assert %{"type" => "state", "state" => "listening"} = Jason.decode!(String.trim(line))
 
     {conn, session}
-  end
-
-  # The Mac's call at v7, its hello carrying the picker flag as given (`nil`
-  # leaves it out), up to its `listening`; returns the session's start opts.
-  defp start_picker_call(socket_path, picker) do
-    {:ok, conn} = connect(socket_path)
-
-    hello =
-      %{"type" => "client_hello", "protocol_version" => 7, "window_control" => picker}
-      |> Map.reject(fn {_key, value} -> is_nil(value) end)
-
-    :ok = :gen_tcp.send(conn, Jason.encode!(hello) <> "\n")
-    assert {:ok, line} = recv_line(conn)
-    assert %{"type" => "server_hello", "max_version" => 7} = Jason.decode!(String.trim(line))
-    :ok = :gen_tcp.send(conn, ~s({"type":"call_start"}\n))
-
-    assert_receive {:session_started, session, opts}
-    assert {:ok, line} = recv_line(conn)
-    assert %{"type" => "state", "state" => "listening"} = Jason.decode!(String.trim(line))
-
-    {conn, session, opts}
   end
 
   defp frame_line(source, jpeg) do

@@ -23,18 +23,6 @@ defmodule FermixCore.ComputerUse.Session do
   `terminate/2` always stops the worker, which stops the driver (releasing held
   input) — the load-bearing teardown guarantee — and emits the lifecycle bookend.
 
-  **A window-control scope's own session** (M119 section 06, `opts[:scope]`,
-  opened only by `SessionManager.ensure_scope/3`) is this module with a
-  `ComputerUse.Scope`: it is keyed by the scope, never a conversation, ends
-  when the process that owns the scope does, binds its window whatever the
-  bound-window setting says (decision 6: its helper alone decides), and is
-  fenced on the turn its owner names (`name_turn/2`), checked at its door and
-  again on the dispatch path after the human-idle wait, until the task that
-  ran under it closes it (`close_turn/2`). Its budgets are the
-  named turn's (`Scope`), never the per-conversation action budget, and its
-  results carry the helper's raw reply (`:reply`) for the executor that reads
-  them. A conversation's session is unchanged by any of it.
-
   `restart: :temporary`: an on-demand, per-conversation resource must NOT be
   auto-restarted by its `:one_for_one` supervisor. On abort (conversation/call
   end), poison-reset (a sidecar timeout `:stop`), or crash it stays DOWN — the
@@ -70,8 +58,6 @@ defmodule FermixCore.ComputerUse.Session do
   alias FermixCore.ComputerUse.Observations
   alias FermixCore.ComputerUse.OperatorStop
   alias FermixCore.ComputerUse.Safety
-  alias FermixCore.ComputerUse.Scope
-  alias FermixCore.ComputerUse.TaskDeadline
   alias FermixCore.ComputerUse.Telemetry
   alias FermixCore.ComputerUse.Yield
   alias FermixCore.Timeouts
@@ -97,12 +83,9 @@ defmodule FermixCore.ComputerUse.Session do
   # one), and what this session's helper said it has, so a sentence never sends
   # the model to an action that helper lacks (M86 P2). They ride beside the
   # pipeline keys because the worker runs in its own process and has no other way
-  # to see them.
-  # A scope's session also reads its `Scope`, whose fence the dispatch path
-  # checks after the human-idle wait (`nil` on a conversation's session). Every
-  # session reads the linked computer it drives (`nil` for this machine's own),
-  # whose helper may answer in an older protocol.
-  @pipeline_reads [:config, :background?, :capabilities, :scope, :computer]
+  # to see them. Every session reads the linked computer it drives (`nil` for
+  # this machine's own), whose helper may answer in an older protocol.
+  @pipeline_reads [:config, :background?, :capabilities, :computer]
 
   # Read at COMPILE time from the one module that owns what the flag reveals, so
   # a guard can use them and so there is no second copy to drift.
@@ -232,8 +215,7 @@ defmodule FermixCore.ComputerUse.Session do
           optional(:cu_mode) => String.t(),
           optional(:cu_surfaces_count) => non_neg_integer(),
           optional(:cu_truncated) => String.t(),
-          optional(:cu_ax_messages) => non_neg_integer(),
-          optional(:reply) => map()
+          optional(:cu_ax_messages) => non_neg_integer()
         }
 
   # What this session is bound to (M42 slice 5 §4). `nil` is "nothing chosen yet";
@@ -242,12 +224,7 @@ defmodule FermixCore.ComputerUse.Session do
   # that can name one. `generation` counts the bindings this session has had, so a
   # reply about a target that has since been replaced can be told from one about
   # the current binding.
-  # A scope's session also keeps what the helper said it bound (`selected`:
-  # its `app`, `title`, `window_id`, `target_id` and the `identity` the window's
-  # process proved, raw), which only the reviewed-surface lookup reads
-  # (`ComputerTask.SurfacePolicy.for_target/1`).
   @type target :: %{
-          optional(:selected) => map(),
           kind: :window | :desktop,
           id: String.t() | nil,
           label: String.t(),
@@ -341,51 +318,6 @@ defmodule FermixCore.ComputerUse.Session do
   @spec paused?(GenServer.server()) :: boolean()
   def paused?(server), do: GenServer.call(server, :paused?)
 
-  @doc """
-  Name `turn` on a scope's session (`Scope.name/2`): the fence moves on unless
-  it is already the named turn, and the turn's budgets start again.
-  `{:error, :not_a_scope}` on a conversation's session.
-  """
-  @spec name_turn(GenServer.server(), String.t()) :: :ok | {:error, :not_a_scope}
-  def name_turn(server, turn) when is_binary(turn) and turn != "",
-    do: GenServer.call(server, {:name_turn, turn})
-
-  @doc """
-  Close `turn` on a scope's session when it is the turn named
-  (`Scope.close/2`): the task that ran under it has ended, so nothing more
-  under it is admitted. `{:error, :not_a_scope}` on a conversation's session.
-  """
-  @spec close_turn(GenServer.server(), String.t()) :: :ok | {:error, :not_a_scope}
-  def close_turn(server, turn) when is_binary(turn) and turn != "",
-    do: GenServer.call(server, {:close_turn, turn})
-
-  @typedoc "What a scope's session says of itself (`scope_status/1`)."
-  @type scope_status :: %{
-          turn: String.t() | nil,
-          closed: boolean(),
-          requests: non_neg_integer(),
-          mutations: non_neg_integer(),
-          target: target() | nil,
-          paused: boolean()
-        }
-
-  @doc """
-  The named turn, what it has spent, the bound target (with what the helper
-  said it bound) and whether the session is paused, answered at once.
-  `{:error, :not_a_scope}` on a conversation's session.
-  """
-  @spec scope_status(GenServer.server()) :: {:ok, scope_status()} | {:error, :not_a_scope}
-  def scope_status(server), do: GenServer.call(server, :scope_status)
-
-  @doc """
-  Stop a scope's session from its owner's Stop (M119 section 06): the helper's
-  barrier first, at once, then the hold on the named turn (`OperatorStop`), an
-  answer to a request under way, and the session's end. The verdict is the
-  barrier's acknowledgement (`pause/1`), or `{:error, :not_a_scope}`.
-  """
-  @spec stop(GenServer.server()) :: control_verdict() | {:error, :not_a_scope}
-  def stop(server), do: GenServer.call(server, :stop, @control_call_ms)
-
   @doc "Tear the session down — stops the driver (releasing held input) and emits the lifecycle bookend."
   @spec abort(GenServer.server()) :: :ok
   def abort(server), do: GenServer.stop(server, :normal)
@@ -410,7 +342,6 @@ defmodule FermixCore.ComputerUse.Session do
     # not this machine's: its reading is not recorded here, and its faults are
     # not this machine's capture health.
     computer = Keyword.get(opts, :computer)
-    scope = open_scope(Keyword.get(opts, :scope))
 
     with :ok <- ensure_host_start_allowed(config, origin),
          {:ok, worker} <- start_worker(driver_mod, driver_opts) do
@@ -462,10 +393,7 @@ defmodule FermixCore.ComputerUse.Session do
         # cannot is not degraded into display-level work — the actions are
         # refused with the reason, and `fermix doctor` says the same thing to the
         # operator.
-        background?: background?(scope, config, capabilities),
-        # A window-control scope's fence and budgets, or nil on a
-        # conversation's session.
-        scope: scope,
+        background?: Background.enabled?(config) and Background.available?(capabilities),
         # The window this session is bound to, or the desktop it explicitly chose
         # (M42 slice 5 §4). A fresh session — including the one that follows a
         # helper restart — holds nothing, so the first mutating action under the
@@ -510,20 +438,6 @@ defmodule FermixCore.ComputerUse.Session do
     end
   end
 
-  # The owner's monitor is taken here, where the side effect is visible: its
-  # DOWN ends the session.
-  defp open_scope(nil), do: nil
-
-  defp open_scope(%{key: key, owner: owner}) when is_pid(owner),
-    do: Scope.new(key, owner, Process.monitor(owner))
-
-  # Decision 6: a scope's session binds whatever the operator's bound-window
-  # setting says; its helper alone decides whether a window can be bound.
-  defp background?(%Scope{}, _config, capabilities), do: Background.available?(capabilities)
-
-  defp background?(nil, config, capabilities),
-    do: Background.enabled?(config) and Background.available?(capabilities)
-
   # A helper that answered gives the daemon its reading of which actions to
   # offer. One that would not answer advertises nothing here and leaves that
   # reading as it was: the conservative reading is the same shape as a real one
@@ -531,11 +445,7 @@ defmodule FermixCore.ComputerUse.Session do
   # remembering a `nil`, and a driver double that predates the handshake lands
   # here too — a double proves nothing about what the shipped helper can do.
   defp record_capabilities({:ok, capabilities}, nil) do
-    :ok =
-      HelperActions.record(
-        Map.take(capabilities, [:actions, :input_methods, :targets?, :target_modes, :indicator])
-      )
-
+    :ok = HelperActions.record(Map.take(capabilities, [:actions, :input_methods]))
     capabilities
   end
 
@@ -555,17 +465,6 @@ defmodule FermixCore.ComputerUse.Session do
   defp start_worker(driver_mod, driver_opts) do
     ActionWorker.start_link(driver: {driver_mod, driver_opts}, session: self())
   end
-
-  # What a scope's session keeps of the window it bound (`target.selected`,
-  # with the window's title) never prints, in a crash report or
-  # `:sys.get_status/1`.
-  @impl true
-  def format_status(status), do: Map.replace_lazy(status, :state, &printable_state/1)
-
-  defp printable_state(%{target: %{selected: _selected} = target} = state),
-    do: %{state | target: %{target | selected: :redacted}}
-
-  defp printable_state(state), do: state
 
   @impl true
   def handle_call({:classify, params}, _from, state) do
@@ -587,42 +486,6 @@ defmodule FermixCore.ComputerUse.Session do
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
-
-  def handle_call({:name_turn, turn}, _from, %{scope: %Scope{} = scope} = state),
-    do: {:reply, :ok, %{state | scope: Scope.name(scope, turn), turn: turn}}
-
-  def handle_call({:close_turn, turn}, _from, %{scope: %Scope{} = scope} = state),
-    do: {:reply, :ok, %{state | scope: Scope.close(scope, turn)}}
-
-  def handle_call(:scope_status, _from, %{scope: %Scope{} = scope} = state) do
-    status = %{
-      turn: scope.turn,
-      closed: scope.closed,
-      requests: scope.requests,
-      mutations: scope.mutations,
-      target: state.target,
-      paused: state.paused
-    }
-
-    {:reply, {:ok, status}, state}
-  end
-
-  # The fence first, as a pause moves it before its barrier: a request the
-  # worker takes up while the helper has not acknowledged yet is refused on
-  # its dispatch path.
-  def handle_call(:stop, _from, %{scope: %Scope{}} = state) do
-    revoke(state)
-    barrier = send_control(state, :pause)
-    state = hold_stop(state, :command)
-    {:stop, :normal, stop_verdict(barrier), state}
-  end
-
-  def handle_call({verb, _turn}, _from, %{scope: nil} = state)
-      when verb in [:name_turn, :close_turn],
-      do: {:reply, {:error, :not_a_scope}, state}
-
-  def handle_call(request, _from, %{scope: nil} = state) when request in [:scope_status, :stop],
-    do: {:reply, {:error, :not_a_scope}, state}
 
   def handle_call(:action_count, _from, state), do: {:reply, state.action_count, state}
 
@@ -663,23 +526,6 @@ defmodule FermixCore.ComputerUse.Session do
     {:stop, reason, state}
   end
 
-  # A task's own budget ran out at the helper (M119 section 05, "Limits for
-  # the first trial"): the task's limit, not a wedged helper, so the session
-  # lives. The turn closes first, which moves the fence, then the barrier is
-  # asked for, so a request the helper is still running is cancelled rather
-  # than finished later; once confirmed it is lifted, and the scope stays
-  # bound for the next revision. Only then is the caller answered, its write
-  # uncertain. A barrier that is not confirmed ends the session, as every
-  # unconfirmed control does. The turn closed is the one the lapsed request
-  # was sent under, never one the owner named since.
-  def handle_info({:action_result, {:lapsed, reply, turn, exec_state}}, %{pending: from} = state)
-      when not is_nil(from) do
-    state = state |> settle(exec_state) |> close_lapsed_turn(turn)
-    {barrier, state} = lapse_barrier(state)
-    GenServer.reply(from, reply)
-    after_lapse(barrier, state)
-  end
-
   # The on-screen indicator's buttons (M42 slice 5 §3.3), forwarded by the worker
   # that owns the transport.
   #
@@ -715,18 +561,15 @@ defmodule FermixCore.ComputerUse.Session do
   # it lives a layer above core. That turn, not the one that opened the session,
   # which may have ended long before the person pressed Stop.
   def handle_info({:operator_control, :stop}, state) do
-    state = hold_stop(state, :indicator)
-    announce_operator_stop(state)
-    {:stop, indicator_stop_reason(state), state}
-  end
+    state =
+      state
+      |> mark_paused(:indicator)
+      |> reply_pending({:error, {:operator_stopped, :unknown}})
 
-  # The scope's owner ended (M119 section 06): a session that has ended sends
-  # no input, so it ends with it, answering a request under way first.
-  def handle_info(
-        {:DOWN, ref, :process, _owner, _reason},
-        %{scope: %Scope{monitor: ref}} = state
-      ),
-      do: {:stop, :normal, reply_pending(state, {:error, :scope_ended})}
+    OperatorStop.record(conversation_key(state.registered_name), state.turn)
+    announce_operator_stop(state)
+    {:stop, :normal, state}
+  end
 
   # The worker is gone, so this session has no way to act. Its exit reason carries
   # the fault (including the sidecar's own exit status, which is classified HERE
@@ -755,10 +598,6 @@ defmodule FermixCore.ComputerUse.Session do
   # budget is what ends this — and by then the row it would have taken with it is
   # already out.
   def terminate(reason, state) do
-    # A scope's fence closes before anything that can wait, so a request the
-    # worker admitted is refused on its dispatch path rather than sent.
-    revoke(state)
-
     # The backstop for every stop path, including a crash, where the callback that
     # stopped did not answer its caller. A path that already replied left `pending`
     # nil, so this is a no-op there rather than a second reply.
@@ -803,98 +642,6 @@ defmodule FermixCore.ComputerUse.Session do
     end
   end
 
-  # A Stop, from the indicator or from a scope's owner: the same hold on both
-  # doors, so a Stop is one behaviour whichever was pressed. The flag first,
-  # then a scope's fence, then the caller waiting on an action, then the hold
-  # on the turn that asked (`OperatorStop`, keyed by the registry key: the
-  # conversation, or a scope's own key).
-  defp hold_stop(state, origin) do
-    state =
-      state
-      |> mark_paused(origin)
-      |> reply_pending({:error, {:operator_stopped, :unknown}})
-
-    OperatorStop.record(conversation_key(state.registered_name), state.turn)
-    state
-  end
-
-  # A scope's session stopped on its badge ends saying so, so its owner,
-  # which watches it, can tell the person's Stop from a session that ended
-  # any other way (M119: the call ends window control `stopped`). A
-  # conversation's session ends `:normal`, as it always has.
-  defp indicator_stop_reason(%{scope: %Scope{}}), do: {:shutdown, :operator_stopped}
-  defp indicator_stop_reason(_state), do: :normal
-
-  defp stop_verdict({:ok, ack}), do: paused_verdict(ack)
-  defp stop_verdict(:no_control), do: :paused
-  defp stop_verdict({:error, _reason}), do: :unconfirmed
-
-  defp revoke(%{scope: %Scope{} = scope}), do: Scope.revoke(scope)
-  defp revoke(_state), do: :ok
-
-  defp close_lapsed_turn(%{scope: %Scope{} = scope} = state, turn) when is_binary(turn),
-    do: %{state | scope: Scope.close(scope, turn)}
-
-  defp close_lapsed_turn(state, _turn), do: state
-
-  # The person's own hold is a barrier already installed, and stays theirs.
-  # So is one pressed on the badge while the request was at the helper: the
-  # worker forwards a badge event only after the action under way answered,
-  # so it is applied here, after the pause is confirmed and a sync with the
-  # worker, and the barrier is lifted only if no hold landed.
-  @badge_events_max 8
-
-  defp lapse_barrier(%{paused: true} = state), do: {:ok, state}
-
-  defp lapse_barrier(state) do
-    with :ok <- confirmed(send_control(state, :pause)),
-         :ok <- ActionWorker.sync(state.worker) do
-      resume_after_lapse(badge_events(state, @badge_events_max))
-    else
-      {:error, reason} -> {{:error, reason}, state}
-    end
-  end
-
-  defp resume_after_lapse(%{paused: true} = state), do: {:ok, state}
-  defp resume_after_lapse(state), do: {confirmed(send_control(state, :resume)), state}
-
-  # The badge events already waiting, in the order pressed, through the same
-  # state changes as their own clauses. A Stop is a hold too, put back for its
-  # own clause to end the session. Bounded (`@badge_events_max`): past the
-  # cap, the rest wait for their clauses and the state as it stands decides
-  # the resume.
-  defp badge_events(state, 0), do: state
-
-  defp badge_events(state, left) do
-    receive do
-      {:operator_control, :pause} -> badge_events(mark_paused(state, :indicator), left - 1)
-      {:operator_control, :resume} -> badge_events(mark_resumed(state, :indicator), left - 1)
-      {:operator_control, :stop} = stop -> stop_later(stop, state)
-    after
-      0 -> state
-    end
-  end
-
-  defp stop_later(stop, state) do
-    send(self(), stop)
-    mark_paused(state, :indicator)
-  end
-
-  defp confirmed({:ok, _ack}), do: :ok
-  defp confirmed(:no_control), do: :ok
-  defp confirmed({:error, reason}), do: {:error, reason}
-
-  defp after_lapse(:ok, state), do: {:noreply, state}
-
-  defp after_lapse({:error, reason}, state) do
-    Logger.warning(
-      "computer_use: the barrier after a lapsed request was not confirmed " <>
-        "(#{inspect(reason)}); ending the session"
-    )
-
-    {:stop, {:shutdown, :control_unconfirmed}, state}
-  end
-
   defp log_release({:ok, _ack}), do: :ok
   defp log_release(:no_control), do: :ok
 
@@ -922,11 +669,6 @@ defmodule FermixCore.ComputerUse.Session do
   # caller is waiting on, the lifecycle row, or handing the input seat back. The
   # outcome is logged rather than waited for — this is a courtesy to the person,
   # already delivered to the model by the refusal above.
-  # A scope has no conversation to tell: its owner hears the stop from the
-  # reply it was waiting on, or, idle, from how this session ended
-  # (`indicator_stop_reason/1`).
-  defp announce_operator_stop(%{scope: %Scope{}}), do: :ok
-
   defp announce_operator_stop(state) do
     conversation = conversation_key(state.registered_name)
     message = operator_stop_message(state)
@@ -961,11 +703,8 @@ defmodule FermixCore.ComputerUse.Session do
   # differently depending on which door the person used.
   defp mark_paused(%{paused: true} = state, _origin), do: state
 
-  # A scope's pause also moves its fence on: a request admitted before it is
-  # refused on its dispatch path, and its task ends there.
   defp mark_paused(state, origin) do
     Telemetry.session_pause(meta(state, origin))
-    revoke(state)
     %{state | paused: true}
   end
 
@@ -1072,7 +811,7 @@ defmodule FermixCore.ComputerUse.Session do
          :ok <- Observations.check_addressing(state.observations, params),
          :ok <- check_value_type(params),
          {:ok, params, mark_resolved?} <- Observations.resolve_mark(state.observations, params),
-         {:ok, request} <- validate_request(put_mode(params, state)),
+         {:ok, request} <- validate_request(put_mode(params)),
          :ok <- check_budget(state),
          :ok <- check_input_control(request, state),
          :ok <- check_target(request, state),
@@ -1118,21 +857,11 @@ defmodule FermixCore.ComputerUse.Session do
   end
 
   # The mode a window is bound or listed in is the session's to name, never a
-  # request's (compux protocol 13, M119 section 11 change 6): a scope's session
-  # works in its window by its controls alone, so it lists and binds semantic and
-  # nothing of the window is captured; a conversation's binds visual and lists as
-  # it always has. A `mode` a request carries is replaced or dropped.
-  defp put_mode(%{"action" => "select_target"} = params, state),
-    do: Map.put(params, "mode", binding_mode(state))
-
-  defp put_mode(%{"action" => "windows"} = params, %{scope: %Scope{}}),
-    do: Map.put(params, "mode", "semantic")
-
-  defp put_mode(%{"action" => "windows"} = params, _state), do: Map.delete(params, "mode")
-  defp put_mode(params, _state), do: params
-
-  defp binding_mode(%{scope: %Scope{}}), do: "semantic"
-  defp binding_mode(_state), do: "visual"
+  # request's (compux protocol 13): this session binds visual and lists as it
+  # always has. A `mode` a request carries is replaced or dropped.
+  defp put_mode(%{"action" => "select_target"} = params), do: Map.put(params, "mode", "visual")
+  defp put_mode(%{"action" => "windows"} = params), do: Map.delete(params, "mode")
+  defp put_mode(params), do: params
 
   # `select_target` naming the desktop is Fermix's own word, not the helper's:
   # there is no desktop target on the wire, there is the ABSENCE of one (M42
@@ -1212,15 +941,8 @@ defmodule FermixCore.ComputerUse.Session do
     do: {:error, :busy}
 
   defp execute_precheck(request, state) do
-    with :ok <- check_scope(request, state),
-         :ok <- check_budget(state),
-         do: acquire_input(request, state)
+    with :ok <- check_budget(state), do: acquire_input(request, state)
   end
-
-  # A scope's session admits only its named turn's requests, within that
-  # turn's budgets (`Scope.admit/2`).
-  defp check_scope(request, %{scope: %Scope{} = scope}), do: Scope.admit(scope, request)
-  defp check_scope(_request, _state), do: :ok
 
   # One conversation drives the cursor at a time (M42 slice 2 §6). Read-only
   # actions never take the seat — two conversations may look at the same screen —
@@ -1252,26 +974,15 @@ defmodule FermixCore.ComputerUse.Session do
   # for `/pause` to read: the helper's own acknowledgement names the request it is
   # still running, which is the same fact from the side that actually knows it.
   # The turn the request names is now the one a Stop holds.
-  # A scope's request is counted against its turn here, at admission, and
-  # carries the fence's generation for the dispatch path to check.
   defp dispatch_execute(request, from, state) do
-    snapshot =
-      state
-      |> Map.take(@pipeline_reads ++ @pipeline_keys)
-      |> Map.put(:fence_at, fence_at(state))
+    ActionWorker.execute(
+      state.worker,
+      request,
+      Map.take(state, @pipeline_reads ++ @pipeline_keys)
+    )
 
-    ActionWorker.execute(state.worker, request, snapshot)
-    state = %{state | pending: from, turn: ComputerDriver.turn_id(request)}
-    {:noreply, count_scope(state, request)}
+    {:noreply, %{state | pending: from, turn: ComputerDriver.turn_id(request)}}
   end
-
-  defp fence_at(%{scope: %Scope{} = scope}), do: Scope.generation(scope)
-  defp fence_at(_state), do: nil
-
-  defp count_scope(%{scope: %Scope{} = scope} = state, request),
-    do: %{state | scope: Scope.count(scope, request)}
-
-  defp count_scope(state, _request), do: state
 
   # Apply what the pipeline changed, and nothing else: `paused` and the worker are
   # this process's own, and the snapshot that came back is a moment older than they
@@ -1322,16 +1033,12 @@ defmodule FermixCore.ComputerUse.Session do
   Called by this session's `ActionWorker`, in the worker's process, because that is
   where the driver handle lives — `state` is the snapshot `dispatch_execute/3` sent
   with the driver keys merged in. It returns the same `{:reply, reply, state}` /
-  `{:stop, reason, reply, state}` tuple a `handle_call` would, or
-  `{:lapsed, reply, turn, state}` when a task's own budget ran out at the
-  helper, naming the turn its request was sent under,
-  and `handle_info/2` applies it. The code stays here, where a reader looking for what an action does
+  `{:stop, reason, reply, state}` tuple a `handle_call` would, and `handle_info/2`
+  applies it. The code stays here, where a reader looking for what an action does
   will look, and stays linear: one state in, one tuple out, no callback machine.
   """
   @spec run_pipeline(map(), map()) ::
-          {:reply, term(), map()}
-          | {:stop, term(), term(), map()}
-          | {:lapsed, term(), String.t() | nil, map()}
+          {:reply, term(), map()} | {:stop, term(), term(), map()}
   def run_pipeline(request, state) when is_map(request) and is_map(state) do
     execute_with_courtesy(request, state)
   end
@@ -1339,51 +1046,18 @@ defmodule FermixCore.ComputerUse.Session do
   # Coexistence gate (V3 R0): before a DISTURBING action, when courtesy is on, yield
   # to a present human. The step and its idle I/O are `Yield`'s, shared with a
   # computer whose server drives its screen; the decision itself is `Courtesy`
-  # (pure). Not disturbing / courtesy off → proceed untouched. A task's
-  # deadline comes off the request here, so it never reaches the driver.
+  # (pure). Not disturbing / courtesy off → proceed untouched.
   defp execute_with_courtesy(request, state) do
-    {deadline, request} = TaskDeadline.pop(request)
-    driver = {state.driver_mod, state.driver_state}
-
-    case Yield.check(request, yield_facts(state), driver, deadline) do
-      {:proceed, courtesy} ->
-        fenced_action(request, state, deadline, courtesy)
-
-      {:refuse, reason} ->
-        {:reply, {:error, reason}, state}
-
-      {:abort, {:timeout, :cu_task_budget, _ms} = reason} ->
-        lapsed({:not_dispatched, reason}, request, state)
-
-      {:abort, reason} ->
-        probe_failure(reason, state)
+    case Yield.check(request, yield_facts(state), {state.driver_mod, state.driver_state}) do
+      {:proceed, courtesy} -> run_action(request, state, courtesy)
+      {:refuse, reason} -> {:reply, {:error, reason}, state}
+      {:abort, reason} -> probe_failure(reason, state)
     end
   end
-
-  # A scope's fence and a task's deadline, both read after the human-idle wait
-  # and before the driver: a turn named, a pause or the session's end since
-  # admission refuses the request here, and so does a deadline the wait used
-  # up; what is left of it is the request's budget (M119 section 05, "Limits
-  # for the first trial"; section 06, "Race to close"). Nothing is sent.
-  defp fenced_action(request, state, deadline, courtesy) do
-    with :ok <- fence(state),
-         {:ok, request} <- TaskDeadline.budgeted(request, deadline) do
-      run_action(request, state, courtesy)
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
-    end
-  end
-
-  defp fence(%{scope: %Scope{} = scope, fence_at: at}) do
-    if Scope.current?(scope, at), do: :ok, else: {:error, {:refused, :stale_turn}}
-  end
-
-  defp fence(_state), do: :ok
 
   # The courtesy probe never dispatched any input, so the action definitively did
   # NOT happen — a different fact from an action that timed out, and the reply says
-  # so. The Port is still poisoned, so the session resets either way, unless the
-  # probe's wait was a task's budget that ran out, which is a lapse.
+  # so. The Port is still poisoned, so the session resets either way.
   defp probe_failure(reason, state) do
     {:stop, driver_stop_reason(reason), {:error, {:not_dispatched, reason}}, state}
   end
@@ -1423,16 +1097,9 @@ defmodule FermixCore.ComputerUse.Session do
     case state.driver_mod.execute(state.driver_state, request) do
       {:ok, response} -> receipt_action(request, response, state, courtesy)
       {:error, {:action_failed, payload}} -> refused_action(request, payload, state, courtesy)
-      {:error, {:timeout, :cu_task_budget, _ms} = reason} -> lapsed(reason, request, state)
       {:error, reason} -> action_failure(reason, state)
     end
   end
-
-  # A task's own budget ended the wait, not the helper's timeout: uncertain
-  # all the same, but the helper is not wedged, so it is a lapse. It names the
-  # turn its request was sent under, which is the turn the session closes.
-  defp lapsed(reason, request, state),
-    do: {:lapsed, {:error, reason}, ComputerDriver.turn_id(request), state}
 
   # The helper answered "no" — with a receipt. It is the same wire frame a success
   # is, minus the payload, so its dispatch decides the outcome exactly as a
@@ -1670,10 +1337,9 @@ defmodule FermixCore.ComputerUse.Session do
     {:stop, {:shutdown, :protocol_error}, {:error, {:protocol_error, :missing_receipt}}, state}
   end
 
-  # A window is bound in the mode this session asked for (`put_mode/2`), or not
-  # at all: a scope's promise that nothing of its window is captured rests on
-  # the helper binding it semantic, and a conversation's pictures on visual.
-  # The reply's `target_mode` says which it bound (compux protocol 13).
+  # A window is bound in the mode this session asked for (`put_mode/1`), or not
+  # at all: its pictures rest on the helper binding it visual. The reply's
+  # `target_mode` says which it bound (compux protocol 13).
   #
   # One version boundary, with a stated contract: a linked computer behind this
   # server (`Computers.Versions`' `:behind`, served as current) may still run a
@@ -1681,8 +1347,8 @@ defmodule FermixCore.ComputerUse.Session do
   # names no `target_mode`. Its reply to a visual selection is that binding,
   # read under its own contract. Only a linked computer can answer so: this
   # machine's helper is protocol 13, as the library refuses any other at
-  # `hello`. A semantic selection was never protocol 12's, so no mode there,
-  # and a mismatch anywhere, still fail loud.
+  # `hello`. A mismatch anywhere, and no mode from this machine's helper, still
+  # fail loud.
   defp bound_as_asked(%{"action" => "select_target", "mode" => "visual"}, response, %{
          computer: %{}
        })
@@ -1781,16 +1447,7 @@ defmodule FermixCore.ComputerUse.Session do
     %{summary: summary, image: image, courtesy: courtesy, outcome: action_outcome(receipt)}
     |> put_receipt_facts(receipt)
     |> put_target_facts(state, receipt)
-    |> put_reply(response, state)
   end
-
-  # A scope's executor reads what the helper answered, not a sentence made for
-  # a model: the reply itself, image bytes aside. A conversation's result is
-  # unchanged.
-  defp put_reply(result, response, %{scope: %Scope{}}),
-    do: Map.put(result, :reply, Map.delete(response, "data"))
-
-  defp put_reply(result, _response, _state), do: result
 
   # The first look inside the window the helper just bound is an image like any
   # other, so it leads with its own identity and the one aiming rule. A binding
@@ -1887,15 +1544,13 @@ defmodule FermixCore.ComputerUse.Session do
   defp apply_target(state, _request, _response), do: state
 
   defp bind_window(state, %{"target_id" => id} = response) when is_binary(id) do
-    target = %{
+    bind_target(state, %{
       kind: :window,
       id: id,
       label: Controls.safe_text(response["app"]),
       methods: methods(response["methods"]),
       ax_binding: ax_binding(response["ax_binding"])
-    }
-
-    bind_target(state, put_selected(target, response, state))
+    })
   end
 
   # A `select_target` the helper answered without naming a target is a protocol
@@ -1903,11 +1558,6 @@ defmodule FermixCore.ComputerUse.Session do
   # refused for want of one rather than running display-level under a model that
   # believes it is inside a window.
   defp bind_window(state, _response), do: clear_target(state)
-
-  defp put_selected(target, response, %{scope: %Scope{}}),
-    do: Map.put(target, :selected, Map.take(response, ~w(app title window_id target_id identity)))
-
-  defp put_selected(target, _response, _state), do: target
 
   defp bind_target(state, target) do
     generation = state.target_generation + 1
@@ -2007,7 +1657,6 @@ defmodule FermixCore.ComputerUse.Session do
           |> Map.put(:outcome, action_outcome(receipt))
           |> put_receipt_facts(receipt)
           |> put_target_facts(state, receipt)
-          |> put_reply(response, state)
 
         {:reply, {:ok, result}, state}
 
@@ -2393,10 +2042,6 @@ defmodule FermixCore.ComputerUse.Session do
     if Safety.host_start_allowed?(origin), do: :ok, else: {:error, {:host_start_refused, origin}}
   end
 
-  # A scope's budgets are its named turn's (`check_scope/2`), never the
-  # per-conversation action budget (M119 section 04C, "The 80-action budget").
-  defp check_budget(%{scope: %Scope{}}), do: :ok
-
   defp check_budget(state) do
     if Safety.within_action_budget?(state.action_count, state.config),
       do: :ok,
@@ -2405,7 +2050,7 @@ defmodule FermixCore.ComputerUse.Session do
 
   defp finalize_request(request, state) do
     request
-    |> put_display(state.config.display)
+    |> Map.put_new("display", state.config.display)
     |> put_target_id(state.target)
     # M28 B2: every tool-path capture carries its own coordinate grid (the
     # sidecar reads this on `screenshot`, `wait_for_change`, and the post-action
@@ -2414,12 +2059,6 @@ defmodule FermixCore.ComputerUse.Session do
     |> Map.put("rulers", true)
     |> put_check(state)
   end
-
-  # A semantic listing or binding reads no display and names none: the helper
-  # refuses one that does (compux protocol 13). Every other request is aimed at
-  # the configured display unless it names its own.
-  defp put_display(%{"mode" => "semantic"} = request, _display), do: request
-  defp put_display(request, display), do: Map.put_new(request, "display", display)
 
   # The bound window rides EVERY request that can name one, so what the helper
   # looks at and what a coordinate means are the same window for the whole task —
@@ -2793,8 +2432,7 @@ defmodule FermixCore.ComputerUse.Session do
   # to keep the supervisor quiet, so classifying on that shape made a poison reset,
   # a dead helper and a pre-dispatch abort all leave a row saying the session
   # finished normally — which defeats the one thing the lifecycle family exists for.
-  # Only a clean end (`:normal`, the supervisor's own `:shutdown` on teardown, and
-  # a scope's session stopped on its badge, `{:shutdown, :operator_stopped}`)
+  # Only a clean end (`:normal`, and the supervisor's own `:shutdown` on teardown)
   # and compux's EX_TEMPFAIL self-reap (75, which already flushed its typed reply and
   # is a designed respawn) are completions; everything else is an error with its
   # reason, bounded by the emitter.
@@ -2804,7 +2442,6 @@ defmodule FermixCore.ComputerUse.Session do
     case reason do
       :normal -> Telemetry.session_complete(meta(state), measurements)
       :shutdown -> Telemetry.session_complete(meta(state), measurements)
-      {:shutdown, :operator_stopped} -> Telemetry.session_complete(meta(state), measurements)
       {:shutdown, {:sidecar_exited, 75}} -> Telemetry.session_complete(meta(state), measurements)
       other -> Telemetry.session_error(meta(state), other)
     end

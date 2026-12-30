@@ -264,34 +264,6 @@ defmodule FermixOpik.Mapper do
             # content and is never a field.
             :status,
             :task_id,
-            # Window control (M119 section 12): one exec per `computer_task`
-            # invocation, marked engine-dispatched, with its closed status and
-            # reason, how many goals it planned and finished, its reads,
-            # writes, refusals, verifications and stops, what reads and
-            # writes cost, and what happened to its last input, and who read
-            # the command (`matcher` or a planner model's entry ID, M119 S6b)
-            # with the planner call's milliseconds when one was made, and the
-            # helper's code behind a `helper_failed` (a fixed protocol word,
-            # never its detail). Counts, closed words, an entry ID and two
-            # booleans; the owner's words and every label the window showed are
-            # content and never a field.
-            :dispatched_by,
-            :ct_status,
-            :ct_reason,
-            :ct_goals,
-            :ct_done,
-            :ct_reads,
-            :ct_writes,
-            :ct_refusals,
-            :ct_verifications,
-            :ct_stops,
-            :ct_read_ms,
-            :ct_write_ms,
-            :ct_any_input,
-            :ct_last_dispatch,
-            :ct_planner,
-            :ct_planner_ms,
-            :ct_helper_code,
             # An invocation on a linked computer (M97 §6.2): the computer's
             # device id, the invocation's id, how it ended and why the computer
             # refused it. Its run is a root on the computer's own trace, so

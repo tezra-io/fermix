@@ -361,44 +361,6 @@ defmodule FermixCore.Setup.RestartStateTest do
     end
   end
 
-  # M119 S6b: a window task reads the planner model choice when it starts, so
-  # choosing one is live; the rest of the section still waits for a restart.
-  describe "computer use settings" do
-    setup do
-      original = Application.get_env(:fermix_core, :computer_use)
-
-      on_exit(fn ->
-        if original,
-          do: Application.put_env(:fermix_core, :computer_use, original),
-          else: Application.delete_env(:fermix_core, :computer_use)
-      end)
-    end
-
-    test "choosing a planner model is no restart reason" do
-      Application.put_env(:fermix_core, :computer_use, enabled: true)
-      server = start_state()
-
-      Application.put_env(:fermix_core, :computer_use,
-        enabled: true,
-        window_planner: "openrouter_qwen_4_35b"
-      )
-
-      assert RestartState.restart(server: server) == %{required: false, reasons: []}
-      refute RestartState.boot_bound?([:computer_use, :window_planner])
-    end
-
-    test "turning computer use on is still a restart reason" do
-      Application.put_env(:fermix_core, :computer_use, enabled: false)
-      server = start_state()
-
-      Application.put_env(:fermix_core, :computer_use, enabled: true)
-
-      assert %{required: true, reasons: [reason]} = RestartState.restart(server: server)
-      assert reason.section == "computer_use"
-      assert RestartState.boot_bound?([:computer_use, :enabled])
-    end
-  end
-
   # Terminal requests are in `machine.toml` alone, written by the process that has just
   # turned them on or off: application environment holds none (`Harness.Config`). A
   # row of the settings asks `boot_bound?/1` whether its change waits for a restart;

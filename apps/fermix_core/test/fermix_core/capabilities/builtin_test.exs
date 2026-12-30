@@ -171,8 +171,6 @@ defmodule FermixCore.Capabilities.BuiltinTest do
                "checklist_edit",
                "checklist_read",
                "coding_brief",
-               # Changes and reads the owner's own window on their call (M119 §12).
-               "computer_task",
                "content_search",
                "cue_history",
                "event_list",

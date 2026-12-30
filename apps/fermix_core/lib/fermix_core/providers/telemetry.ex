@@ -19,8 +19,7 @@ defmodule FermixCore.Providers.Telemetry do
   @content_withheld [
     "computer_history_summarizer",
     "code_dictation",
-    "live_dictation",
-    "window_planner"
+    "live_dictation"
   ]
 
   @type opt ::
@@ -44,9 +43,7 @@ defmodule FermixCore.Providers.Telemetry do
   The agents whose call content is never captured, whatever `capture_content`
   says (M97 D10): computer history's summary call
   (`ComputerHistory.Summarizer.summarizer_agent/0`), whose input is the owner's
-  raw activity, and the window planner's call (`ComputerTask.Planner.agent/0`,
-  M119), whose input is the owner's instruction and a window's control names
-  and whose output is a plan over them.
+  raw activity.
   """
   @spec content_withheld() :: [String.t()]
   def content_withheld, do: @content_withheld
