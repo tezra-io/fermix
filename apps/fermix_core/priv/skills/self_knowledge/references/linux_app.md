@@ -29,11 +29,11 @@ Nothing in the app: a reminder or timer that rings on this computer is a desktop
 
 ## Updates
 
-The app's package carries the engine and replaces the engine-only package, so the app updates both; the engine-only package's installer is not how this host updates. **Check for Updates…**, in the main menu and the tray, or **Check Now** in Settings > Updates (the app's own pane) looks for a newer release in Fermix's signed update feed, and **Check for updates automatically** there checks when Fermix starts, then once a day. An update installs only when the owner asks: the system's package installer (PackageKit) asks for the password, and may call the package untrusted because it does not come from the system's software sources (Fermix has already checked it is the package Fermix released); then it restarts what the update changed (the window, and Fermix too when the engine changed), or the tray offers **Restart to Finish Updating…** while that restart is owed. A development build does not update itself.
+The app's package carries the engine and replaces the engine-only package, so the app updates both; the engine-only package's installer is not how this host updates. **Check for Updates…**, in the main menu and the tray, or **Check Now** in Settings > Updates (the app's own pane) looks for a newer release in Fermix's signed update feed, and **Check for updates automatically** there checks when Fermix starts, then every hour. An update installs only when the owner asks: the system's package installer (PackageKit) asks for the password, and may call the package untrusted because it does not come from the system's software sources (Fermix has already checked it is the package Fermix released); then it restarts what the update changed (the window, and Fermix too when the engine changed), or the tray offers **Restart to Finish Updating…** while that restart is owed. A development build does not update itself.
 
 ## What it does not have
 
-- No computer history (a macOS feature), so that section is hidden.
+- No app picker for computer history: Settings > Computer has its switch and its **Apps** list, where the owner types each app's name as the accessibility bus gives it (`Firefox`, `Text Editor`), matched exactly.
 
 ## The earlier Flatpak
 

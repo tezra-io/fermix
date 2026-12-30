@@ -260,7 +260,8 @@ The first release with Code (M61) is also the first floor-aware release: no
 release goes out before it, so it has no rollback target (the owner's decision,
 29 December 2026). Every engine released before it checks neither floors nor the
 settings generation, and Code raises both: it moves the one-shot runs into the
-machine ledger (`coding.db` floor 2) and writes settings an older engine refuses.
+machine ledger (`coding.db` floors 2, 26, 29, 33 and 37) and writes settings an
+older engine refuses (settings generation 6).
 A home it has run on cannot go back to an older release.
 
 **In its release pull request**, set `first_floor_aware` in

@@ -13,15 +13,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CLIs on your computers, the ones you started in a terminal among them. Open
   one, read what it did, write to it, or start a new one with its folder, model,
   effort and permissions. What the harness asks comes as a card with the whole
-  action on it, and only you answer it: Fermix's own agent can neither see nor
-  steer these sessions. A turn goes on when you close the app, and its result
-  waits for you. Any number of sessions can work in one folder. A session can
-  be steered while it works, stopped, or forked, and can write to another on
-  the same computer. Each computer asks once before its sessions are shown and
-  once for each folder, and a computer linked to an Always On server has a
-  switch of its own, off until you turn it on there. Turns run on the CLI's own
-  sign-in and permissions, outside Fermix's sandbox. Asking for coding work in a
-  chat or a job works as before and keeps its own permission.
+  action on it, and only you answer it. Fermix's own agent cannot open, steer or
+  answer these sessions; what it can read of them is under **Where each coding
+  project stands** below. A turn goes on when you close the app, and its result
+  waits for you. Any number of sessions can work in one folder. A session can be
+  steered while it works, stopped, or forked, and can write to another on the
+  same computer. One that is open in a terminal takes no message from Fermix
+  until you close it there, since the terminal would not show it; **Fork** goes
+  on in a copy at any time. Runs a program started, such as `claude -p`, the
+  Agent SDK or `codex exec`, stay out of the list, and a filter shows them. A
+  session from a terminal with telemetry off keeps it off. Each computer asks
+  once before its sessions are shown and once for each folder, and a computer
+  linked to an Always On server has a switch of its own, off until you turn it
+  on there. Turns run on the CLI's own sign-in and permissions, outside Fermix's
+  sandbox. Asking for coding work in a chat or a job works as before and keeps
+  its own permission.
 - **Dictate into the message box and watch the words arrive.** The engine
   side of live dictation: an app sends what you say as you say it and gets the
   words back while you speak, corrected as they settle. **Dictate with**, in a
@@ -51,6 +57,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   grow until you delete them; on an Always On server that includes the text of
   prompts and replies, which otherwise goes after about a day. It needs no
   restart: the next hourly pass reads it.
+- **Export traces to Arize Phoenix.** Fermix can send its traces to Arize
+  Phoenix, beside Opik or instead of it. Set `FERMIX_ARIZE_PHOENIX_ENABLED=1` in
+  the environment Fermix starts with, and `FERMIX_ARIZE_PHOENIX_BASE_URL` where
+  it is not `http://localhost:6006`; `FERMIX_ARIZE_PHOENIX_PROJECT` names the
+  project. Each of the two has a queue of its own, so one that cannot be reached
+  costs the other nothing. It is off by default, `fermix doctor` says where
+  traces go, and the Mac app has no setting for it. In both, a voice call with
+  all it handed to the agent is now one trace.
 - **Mistral 5 Flash on the Mistral provider.** The Mistral model list offers
   `mistral-5-flash`, Mistral's fast open-weight model, a public preview. A
   conversation on it compacts against the 1,048,576-token window Mistral's API
@@ -77,37 +91,34 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release finds the screen switch off, and turns it on there). A still screen
   stays visible to the agent for as long as it is shared. Pictures are never
   kept. It needs a Mac app release that carries the controls.
-- **A GPT-Live-1.2 voice that sees what the call shows.** On a Mac whose
-  build carries the new WebRTC helper (`fermix-webrtc`, which no release
-  carries yet; a source checkout places a local build in
+- **A GPT-Live-1.2 voice that sees what the call shows.** On a Mac whose build
+  carries the new WebRTC helper (`fermix-webrtc`, which no release carries yet;
+  a source checkout places a local build in
   `apps/fermix_core/priv/webrtc_helper/bin/`), a `gpt-live-1.2` call that can
-  show a camera or the screen connects to OpenAI over WebRTC, and its voice
-  sees the newest picture itself: it speaks of it when asked, and still hands
-  the agent the newest picture with each task. The app is told the voice
-  sees. The minutes a camera or the screen is on are priced at OpenAI's video
-  rate, 7 cents a minute instead of 5, counted by Fermix's clock. A WebRTC connection that fails
-  ends the call with its own reason (a network that does not carry UDP to
-  OpenAI, OpenAI refusing the session in its words, the helper failing);
+  show a camera or the screen connects to OpenAI over WebRTC, and its voice sees
+  the newest picture itself: it speaks of it when asked, and still hands the
+  agent the newest picture with each task. The app is told the voice sees. The
+  minutes a camera or the screen is on are priced at OpenAI's video rate, 7
+  cents a minute instead of 5, counted by Fermix's clock. A WebRTC connection
+  that fails ends the call with its own reason (a network that does not carry
+  UDP to OpenAI, OpenAI refusing the session in its words, the helper failing);
   nothing falls back to the WebSocket. A chat OpenAI refuses to start the call
   with is left out, as on the WebSocket, and the call goes on. The app listens
-  once the voice is up, which greets you first. Other models, Grok, an Always
-  On server and a build without the helper keep the blind voice.
-
-- **Where each coding project stands.** Four
-  minutes after a Code or terminal session of Codex or Claude Code goes quiet,
-  its own agent sums the whole session up, in a copy of the session that may run
-  nothing and is not kept. The next recap replaces that one. What was settled
-  on the way, such as a finished stage or a decision and its reason, is kept as
-  a list beside it that is only added to, each line with its time, so a later
-  recap drops none of it. Ask Fermix in your private chat how a project
-  stands, or set up a job that tells you each morning, or that keeps one of
-  your lists by it, from every computer of the home; the tool behind it,
-  `coding_brief`, is never offered in a group or to a guest. It is on for every
-  folder you approved for coding, with a switch for each project that deletes
-  what is kept of it, and each recap is one small turn on the session's own
-  sign-in and model. A session from before the update has a recap once it works
-  again.
-
+  once the voice is up, which greets you first. Other models, Grok, an Always On
+  server and a build without the helper keep the blind voice.
+- **Where each coding project stands.** Four minutes after a Code or terminal
+  session of Codex or Claude Code goes quiet, its own agent sums the whole
+  session up, in a copy of the session that may run nothing and is not kept. The
+  next recap replaces that one. What was settled on the way, such as a finished
+  stage or a decision and its reason, is kept as a list beside it that is only
+  added to, each line with its time, so a later recap drops none of it. Ask
+  Fermix in your private chat how a project stands, or set up a job that tells
+  you each morning, or that keeps one of your lists by it, from every computer
+  of the home; the tool behind it, `coding_brief`, is never offered in a group
+  or to a guest. It is on for every folder you approved for coding, with a
+  switch for each project that deletes what is kept of it, and each recap is one
+  small turn on the session's own sign-in and model. A session from before the
+  update has a recap once it works again.
 - **See what an edit changed, in Code.** A step that edits a file now names
   each file, how many lines it added and removed, and its first changed lines,
   while the turn runs and in the session's history, on a phone too. **View
@@ -115,7 +126,6 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that can hold secrets, such as `.env`, or that lies in a hidden folder shows
   its name and totals only; its lines stay on the computer. A file changed by
   a shell command shows no lines. It needs an app that draws it.
-
 - **Answer Claude Code's terminal from a Fermix app.** What Claude Code
   asks your approval for in your own terminal comes to your Fermix apps too,
   where you allow it once or deny it. Where Claude Code suggests a rule, you
@@ -136,10 +146,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A new Fermix may start Claude Code and Codex from your chats and jobs.**
   **Allow coding from chat and jobs** is now on from the start in a home that is
   set up new, so asking for coding work needs no permission first. Such a run
-  uses that CLI's own sign-in and can change files in the folder it works in, and
-  a guest still cannot start one. A home you have already keeps what it has, on
-  or off, and so does a server that takes over a home. Turn it off in Settings >
-  Code or on the setup page.
+  uses that CLI's own sign-in and can change files in the folder it works in,
+  and a guest still cannot start one. A home you have already keeps what it has,
+  on or off, and so does a server that takes over a home. Turn it off in
+  Settings > Code or on the setup page.
 - **Claude Code and Codex are called coding harnesses.** What Fermix called a
   coding agent is now a coding harness, or harness for short: the page in
   Settings and in browser setup, the switch under **This computer**, and every
@@ -156,18 +166,41 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after** is the limit now, 15 minutes unless you change it, so raise it with
   the price of a long call in mind. What each call cost is still counted and
   kept. A `config.toml` that sets `max_estimated_cost_cents_per_session` loads
-  as before; the key does nothing, and the next settings save drops it.
-- **Runs a program started stand apart in the sessions list.** A run of
-  `claude -p`, of the Agent SDK or of `codex exec`, as a test or a script
-  starts them, no longer stands among your own sessions: the list leaves them
-  out, and a filter shows them. One comes back once you write in it from
-  Fermix, pin it or rename it, and while a request in it waits for you. It
-  needs an app that asks for it.
-- **A coding session opens with its menus ready.** The model, effort and
-  permission menus, and Send with them, waited most of a second or more for
-  Claude Code to say which account it is signed in to. They now show at once
-  while Fermix checks the account, and are read again if it is another or
-  signed out. A message still waits for a check of its own before it runs.
+  as before; the key does nothing, and the next settings save drops it. On the
+  OpenAI Realtime models the voice still stops watching your screen after about
+  50 cents of pictures in one call, and the call goes on.
+- **A task that goes on after its voice call ended leaves your screen alone.**
+  On GPT-Live and Grok a task can outlive the call that started it. It then no
+  longer controls your computer or your own browser tab, since nobody is on the
+  call to watch or stop it. It finishes what it can without them, and its reply
+  says what is left.
+- **The computer use helper has its own name on a Mac.** In System Settings it
+  is now **Fermix Computer Use**, with an icon of its own, where it had the
+  Fermix app's name. Older copies of the helper are removed once the new one is
+  in place.
+- **The GPT-Live voice's own instructions are shorter.** `LIVE.md` now follows
+  OpenAI's guide for these models. A file you never edited is replaced at the
+  next start; one you edited is kept as it is.
+- **A compacted conversation is its summary and the last few exchanges.** When a
+  long conversation is compacted, Fermix summarizes the older part and keeps the
+  newest part word for word. The part it kept had grown with the models'
+  windows, to as much as 100,000 to 125,000 tokens, so most of a compacted
+  conversation was still the old conversation. It now keeps about 8,000 tokens
+  of the newest exchanges on every model, less on one with a very small window,
+  and the summary carries everything older. It keeps or summarizes an exchange
+  whole (your message and the replies to it), so a reply is never kept without
+  the message it answers, and the newest exchange is kept even when it is larger
+  than that. When the older part is more than one summary request can take, the
+  same compaction goes on to summarize the rest, where it used to stop once the
+  conversation fit. When compaction starts is unchanged.
+- **Fermix may send two open-loop check-ins a day, not one.** A check-in is
+  the short message Fermix sends on its own when something it is following
+  for you has come due and you have not been in touch. One a day was the
+  most, across everything it follows, so a second loop that came due the same
+  day waited for tomorrow. Now a second check-in can follow the first, at
+  least three hours later and about a different loop. The same loop is still
+  never raised by message twice in a day, a third check-in waits for the
+  next day, and none arrives outside your active hours.
 - **An approval you answered in the app stays readable.** Answering a card in
   a Fermix app wrote the command behind the button into the chat, such as
   `/skills approve` and a code, and the card was gone, so later nothing said
@@ -183,22 +216,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The card for a change to your Soul file says only what it asks.** In the
   apps it still carried sentences written for a chat without buttons, such as
   "tap the command below". It now shows the change and how long it waits.
-- **A session a terminal has open is that terminal's.** Code used to let you
-  write in a Claude Code session that a terminal had open at its prompt. The
-  terminal never showed what you sent and went on from its own conversation, so
-  the two mixed in one session. It now takes no message from Fermix, from Code,
-  a chat or a job, until you close it in the terminal, as a Codex session
-  already did. **Fork** goes on in a copy at any time. Code shows within a few
-  seconds that a terminal opened or closed a session, whichever screen you are
-  on, and within half a minute that a turn there ended, where a short one used
-  to read as running for a minute more.
+- **A coding run leaves a session that is open in a terminal alone.** A chat or
+  a job that asked Claude Code to resume a session another app had open went on
+  in it all the same. The terminal never showed that and went on from its own
+  conversation, so the two mixed in one session. Such a run is now refused and
+  says why, until you close the session there.
 - **Work in a git worktree is checked against the main checkout's settings
   too.** Claude Code reads one file of a repository's main checkout,
   `.claude/settings.local.json`, in every worktree of it. Fermix looked only at
   the worktree's own files, so a hook written there could run in the next
   worktree session unseen. A changed one now waits for your review before a Code
-  session, or a coding run from a chat or a job, starts in a worktree. A rule you
-  always allow in a Fermix app asks for none. Fermix only reads that file.
+  session, or a coding run from a chat or a job, starts in a worktree. A rule
+  you always allow in a Fermix app asks for none. Fermix only reads that file. A
+  changed `.codex/hooks.json` in the folder waits for your review as well.
 - **Reach from anywhere runs on iroh 1.7.0.** The `fermix-iroh` helper every
   build carries is now 0.5.0. Two ends that both run it, such as a computer
   and its Always On server, now agree their connection's keys with a
@@ -241,20 +271,38 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   made again connected.
 - **A harness you signed in to again no longer reads signed out.** After a run
   that failed to sign in, Settings and doctor went on saying signed out until
-  another run worked or you pressed **Check again**, also where Code had just
-  asked the harness and found it signed in. That check now settles it.
-- **A Claude Code session from a terminal with telemetry off keeps it off in
-  Fermix.** Turns, forks, renames and recaps of such a session, as VS Code's
-  terminals start them when VS Code sends no telemetry, now send none either.
-  They also read the provider's prompt cache, where a long session was paid
-  for in full each time it moved to Fermix or gave a recap. Going back to the
-  terminal reads the cache as well.
+  another run worked or you pressed **Check again**. A check that Code makes
+  now settles it too.
 - **A scheduled job that waits its turn is no longer skipped.** Fermix runs
   four scheduled jobs at once and the rest wait. A repeating job that waited
   more than an hour was treated as missed: it was skipped to its next time with
   only a line in the log. It now runs once, late, as soon as there is room, and
   so does a job's quiet retry. A job that came due while Fermix was off or the
   computer asleep, more than an hour before it was back, is still skipped.
+- **A coding run from a chat or a job says why it could not work.** One whose
+  Claude Code sign-in had run out ended with a bare exit code. It now says that
+  the sign-in is needed and how to do it. A rate limit, a spending limit, a busy
+  service and a model that is not available are named too.
+- **Stopping a coding run stops the commands it started.** A command the harness
+  had started could go on working in the folder after its run was ended.
+- **A web page's own tools work again.** Current versions of Chrome refused
+  every call Fermix made to a tool that a page offers through WebMCP, and Fermix
+  went on by clicking through the page instead.
+- **`fermix doctor` and `fermix home import` finish on a Linux computer that
+  keeps its secrets in the desktop keyring.** Both could stop with an error when
+  they asked the keyring whether it answers.
+- **`fermix upgrade` names the app where the app does the updating.** On a Linux
+  computer with the Fermix desktop app, `fermix upgrade` and `fermix doctor`
+  gave package commands that could not update it. They now point to Settings >
+  Updates in the app.
+- **A voice call ends when the app stops listening.** An app that no longer read
+  what Fermix sent left the call open, and billed, until its time limit. It now
+  ends after about ten seconds.
+- **A call started while the last one is still ending goes through.** The second
+  call never started, and the app was told nothing.
+- **A phone call on Grok opens with what it is for.** When the person who
+  answered a Grok call did not speak first, the voice opened with something
+  made up instead of the call's task. It now opens with the task.
 - **A call on a poor network ends when its time is up.** On the OpenAI Realtime
   models every reconnect gave the call its whole **End a conversation after**
   again, so one that kept dropping could run on well past it. The time now
@@ -284,16 +332,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`[fermix_core.settings]`). An older Fermix that starts on a home a newer one
   saved runs without the settings it does not know, names them once in the log
   and writes them back unchanged when it saves, where it used to refuse to start
-  on the first key it did not know.
-  `memory.db` and `device/coding.db` now record the oldest migration a reader
-  must have, and an engine without it refuses the store by name and changes
-  nothing in it.
-- **A home this release has run on cannot go back to an older one.** Code moves
-  the one-shot runs into the machine ledger in `device/coding.db` (floor 2),
-  which older releases cannot read, and writes settings that `v0.22.1` and older
-  releases refuse to start on. If an update goes wrong, install this release
-  again.
-  `docs/RELEASING.md` says what going back takes by hand.
+  on the first key it did not know. It still refuses, naming the setting, a
+  value it must not run without, such as a chat provider it does not know.
+  `memory.db`, `device/coding.db` and `device/history.db` now record which
+  migrations a reader must know, and an engine that lacks one refuses the store
+  by name and changes nothing in it.
+- **A home this release has run on cannot go back to an older one.** No older
+  release reads it. Code moves the one-shot runs into the machine ledger in
+  `device/coding.db`, whose floors are now 2, 26, 29, 33 and 37: `v0.22.1` and
+  older releases check no floor and would not see those runs. The settings are
+  at generation 6, and those releases refuse to start on keys this one writes.
+  `memory.db` and `device/history.db` raise no floor. If an update goes wrong,
+  install this release again. `docs/RELEASING.md` says what going back takes by
+  hand.
 - **OpenAI Codex on a ChatGPT sign-in now reads OpenAI's prompt cache.** That
   route keeps its prompt cache per `session-id` request header, and a request
   without the header reads and writes no cache. Fermix sent none, so every
@@ -337,30 +388,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   carry exactly the pinned helper before it is published. Its third-party
   notices travel beside it, and the Linux packages also install them as
   `/usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt`. A source
-  checkout installs the helper with `mix fermix.sip_helper`.
-
-### Changed
-
-- **A compacted conversation is its summary and the last few exchanges.**
-  When a long conversation is compacted, Fermix summarizes the older part
-  and keeps the newest part word for word. The part it kept had grown with
-  the models' windows, to as much as 100,000 to 125,000 tokens, so most of
-  a compacted conversation was still the old conversation. It now keeps
-  about 8,000 tokens of the newest exchanges on every model, and the summary
-  carries everything older. It keeps or summarizes an exchange whole (your
-  message and the replies to it), so a reply is never kept without the
-  message it answers, and the newest exchange is kept even when it is larger
-  than that. When the older part is more than one summary request can take,
-  the same compaction goes on to summarize the rest, where it used to stop
-  once the conversation fit. When compaction starts is unchanged.
-- **Fermix may send two open-loop check-ins a day, not one.** A check-in is
-  the short message Fermix sends on its own when something it is following
-  for you has come due and you have not been in touch. One a day was the
-  most, across everything it follows, so a second loop that came due the same
-  day waited for tomorrow. Now a second check-in can follow the first, at
-  least three hours later and about a different loop. The same loop is still
-  never raised by message twice in a day, a third check-in waits for the
-  next day, and none arrives outside your active hours.
+  checkout installs the helper with `mix fermix.sip_helper`. No real call has
+  been placed on Grok yet.
 
 ### Fixed
 
@@ -373,9 +402,6 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   then closed, and its write-ahead log folded in, a moment later. It is now
   closed first, so nothing is written to the database file after the store
   has stopped, and a close that fails is logged.
-- **A phone call on Grok opens with what it is for.** When the person who
-  answered a Grok call did not speak first, the voice opened with something
-  made up instead of the call's task. It now opens with the task.
 
 ## [0.22.0] - 2026-12-12
 
