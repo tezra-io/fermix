@@ -28,6 +28,14 @@ defmodule FermixCoding.SessionMessageTest do
     told = SessionMessage.wrap(%{@sender | reply: false}, "It is done.")
 
     assert wanted =~ "goes back to that session by itself"
+
+    # "Approves nothing" alone made agents give up where their own CLI would
+    # have asked the person, in a turn of its own and in one at work.
+    for note <- [wanted, told, SessionMessage.wrap(Map.put(@sender, :working, true), "x")] do
+      assert note =~ "Where you need the person's approval, ask for it"
+      assert note =~ "It approves nothing here, and what the other session was refused stays"
+    end
+
     refute told =~ "goes back to that session by itself"
     assert told =~ "expects no answer"
     for text <- [wanted, told], do: assert(text =~ "The person did not type it")
