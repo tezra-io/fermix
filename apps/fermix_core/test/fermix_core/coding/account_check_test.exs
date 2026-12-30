@@ -173,6 +173,24 @@ defmodule FermixCore.Coding.AccountCheckTest do
     assert {:asked, _} = current(ctx)
   end
 
+  # A turn does not wait for its word that the CLI is signed out to be taken
+  # in: a check that begins after the word was given is the newer of the two,
+  # however late the word is read.
+  test "a check that began after an answer was forgotten counts, however busy the server", ctx do
+    assert {:asked, _} = current(ctx)
+    :ok = :sys.suspend(ctx.server)
+    :ok = AccountCheck.forget(@key, ctx.opts)
+
+    check = fn _vendor, _opts ->
+      :ok = :sys.resume(ctx.server)
+      ready("home")
+    end
+
+    opts = Keyword.put(ctx.opts, :check, check)
+    assert %{account_id: "home"} = AccountCheck.ask(@key, ctx.vendor, opts)
+    assert {:kept, %{account_id: "home"}} = current(ctx)
+  end
+
   # On a Mac Claude Code's sign-in is in the keychain, and Codex can be told
   # to keep its own there: no file shows a change.
   test "a sign-in no file holds is asked for every time", ctx do

@@ -150,10 +150,14 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   defp asked({_home, _owner, vendor}, vendor_opts, opts),
     do: Keyword.get(opts, :check, &Host.check/2).(vendor, vendor_opts)
 
-  @doc "Drops the kept answer of `key`: a turn found the CLI not signed in."
+  @doc """
+  Drops the kept answer of `key`: a turn found the CLI not signed in. It counts
+  from now, not from when it is taken in, so a check that begins after it is
+  the newer of the two.
+  """
   @spec forget(key(), keyword()) :: :ok
   def forget(key, opts) when is_key(key) and is_list(opts),
-    do: GenServer.cast(server(opts), {:forget, key})
+    do: GenServer.cast(server(opts), {:forget, key, now()})
 
   defp server(opts), do: Keyword.get(opts, :account_check, __MODULE__)
 
@@ -220,8 +224,11 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   end
 
   @impl true
-  def handle_cast({:forget, key}, state),
-    do: {:noreply, put_in(state.last[key], %{began: now(), profile: nil, found: nil})}
+  def handle_cast({:forget, key, began}, state) do
+    if counts?(state.last[key], %{began: began}),
+      do: {:noreply, put_in(state.last[key], %{began: began, profile: nil, found: nil})},
+      else: {:noreply, state}
+  end
 
   @impl true
   def handle_info({ref, result}, state) when is_map_key(state.checks, ref) do
