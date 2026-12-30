@@ -907,3 +907,14 @@ in a daemon's boot, `Companion.ApprovalBackfill`, last of all, a task that write
 into rows of the timeline and hands no turn to the Queue. `QueueSupervisor`'s
 place among the children (`:247`) and everything started before it are as they
 were. No claim, start, stop, result or answer the spec models changed.
+
+## Re-read for window control coming out (2026-12-29)
+
+`a52119b29` staled the `turn_runner.ex` pin: a voice call's window task is gone,
+so `run/5` hands a phone call's turn to `PhoneCallTurn` and every other turn
+to `run_message_loop/5`, and `commit/4` writes nothing for a phone call and
+hands every other turn to `commit_turn/4`, as before the window task came.
+`run_owner_turn`, `run_window_control`, `commit_owner_turn` and
+`commit_window_control` left the pin, and the note on the window task left
+*Not modelled*. No claim, start, stop, result or answer the spec models
+changed.

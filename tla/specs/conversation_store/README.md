@@ -1685,3 +1685,12 @@ with the code.
 suite 30 s, so a runner that stands still fails no test. It is set at compile
 time, and `timeouts_test.exs` holds that no shipped configuration sets it.
 No step, variable or check changed: what ships waits 5 s, as before.
+
+## Re-read for window control coming out (2026-12-29)
+
+`a52119b29` staled the `turn_runner.ex` pin: a voice call's window task, which
+stored its request and its spoken reply with one append each and ran no
+compaction, is gone, and with it `run_owner_turn`, `run_window_control`,
+`commit_owner_turn` and `commit_window_control` left the pin and the note on
+it left *Not modelled*. No step, variable or check changed: every turn left
+appends and compacts as before.
