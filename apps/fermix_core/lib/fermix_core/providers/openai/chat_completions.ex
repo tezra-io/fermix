@@ -193,8 +193,6 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
 
     # An explicit `temperature: nil` sends no sampling setting at all, so the
     # model's own default stands; leaving the opt out keeps the default above.
-    # `max_output_tokens` caps the answer, as `max_tokens`, the field every
-    # provider this adapter serves reads; without it nothing is capped.
     body =
       %{model: model, messages: format_messages(messages)}
       |> maybe_put(:temperature, temperature)
@@ -202,7 +200,6 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
       |> Map.merge(conversation_body(provider, Keyword.get(opts, :conversation_ref)))
       |> maybe_put_tools(to_provider_tools(capabilities))
       |> maybe_put(:response_format, response_format)
-      |> maybe_put(:max_tokens, Keyword.get(opts, :max_output_tokens))
       |> maybe_put_reasoning_effort(provider, reasoning_effort)
       |> maybe_put_pdf_engine(provider, messages)
 
@@ -229,7 +226,7 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
         receive_timeout: TimeoutPolicy.receive_timeout_for(:llm_buffered),
         headers: auth_headers(api_key) ++ provider_headers(ctx.provider)
       )
-      |> HttpClient.merge(req_options)
+      |> Req.merge(req_options)
       |> HttpClient.request("#{ctx.provider} ChatCompletions")
       |> handle_response(ctx)
 
@@ -340,10 +337,6 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
       normalized = Enum.map(raw_tool_calls, &normalize_tool_call/1)
       assistant_message = build_assistant_message(message, raw_tool_calls)
 
-      # A refusal keeps the vendor's own words (`Adapter.provider_turn`).
-      refusal =
-        if is_binary(message["refusal"]) and message["refusal"] != "", do: message["refusal"]
-
       {:ok,
        %{
          content: text,
@@ -355,8 +348,7 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
          },
          usage: usage_map(usage),
          model: body["model"] || choice["model"] || model
-       }
-       |> maybe_put(:refusal, refusal)}
+       }}
     end
   end
 

@@ -71,12 +71,16 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
   # 1: the settings before Code, which no release stamped. 2: Code (M61) adds `code_briefs` to
   # `[fermix_core.harness]` and `coding` to `[fermix_core.computer]`. 3:
-  # `keep_all` in `[fermix_core.trace_retention]`. 4: `dictation_backend` in
+  # `keep_all` in `[fermix_core.trace_retention]` and
+  # `window_planner` in `[fermix_core.computer_use]`. 4: `dictation_backend` in
   # `[fermix_core.transcription]`, which needs no requirement: no release that
   # can dictate is without it. 5: `claude_terminal_requests` in
   # `[fermix_core.harness]`, which needs none either: an engine without it opens
-  # no door, and a script that finds none leaves the terminal to ask.
-  @generation 5
+  # no door, and a script that finds none leaves the terminal to ask. 6:
+  # `window_planner` leaves `[fermix_core.computer_use]` with window control,
+  # which needs no requirement: an older engine that knows it simply finds it
+  # absent.
+  @generation 6
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"

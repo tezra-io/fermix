@@ -75,7 +75,6 @@ defmodule FermixCore.Providers.OpenAI.Responses do
       |> maybe_put(:tools, tools)
       |> maybe_put(:reasoning, reasoning)
       |> maybe_put(:text, text)
-      |> maybe_put(:max_output_tokens, Keyword.get(opts, :max_output_tokens))
       |> maybe_put(:service_tier, service_tier(Keyword.get(opts, :speed)))
 
     turn_state = %{
@@ -146,7 +145,6 @@ defmodule FermixCore.Providers.OpenAI.Responses do
       |> maybe_put(:tools, tools)
       |> maybe_put(:reasoning, reasoning)
       |> maybe_put(:text, text)
-      |> maybe_put(:max_output_tokens, Keyword.get(opts, :max_output_tokens))
       |> maybe_put(:service_tier, service_tier(Keyword.get(opts, :speed)))
 
     turn_state = %{
@@ -197,7 +195,7 @@ defmodule FermixCore.Providers.OpenAI.Responses do
           {"content-type", "application/json"}
         ]
       )
-      |> HttpClient.merge(req_options)
+      |> Req.merge(req_options)
       |> HttpClient.request("OpenAI Responses")
       |> handle_response(turn_state)
 
@@ -223,8 +221,7 @@ defmodule FermixCore.Providers.OpenAI.Responses do
        turn
        | provider_state: Map.put(turn.provider_state, :instructions, turn_state.instructions)
      }
-     |> Map.put(:service_tier, Map.get(body, "service_tier"))
-     |> maybe_put(:refusal, refusal(turn.provider_state.output_items))}
+     |> Map.put(:service_tier, Map.get(body, "service_tier"))}
   end
 
   # A vendor's body reaches the log only for an agent whose content is not
@@ -251,17 +248,6 @@ defmodule FermixCore.Providers.OpenAI.Responses do
     shown = ProviderTelemetry.log_body(reason, Map.get(turn_state, :agent), :request_failed)
     Logger.error("OpenAI Responses request failed: #{shown}")
     {:error, reason}
-  end
-
-  # A refusal keeps the vendor's own words (`Adapter.provider_turn`): the text
-  # of every `refusal` part of the answer's messages, which `content` leaves out.
-  defp refusal(output_items) do
-    words =
-      for %{"type" => "message", "content" => parts} when is_list(parts) <- output_items,
-          %{"type" => "refusal", "refusal" => text} when is_binary(text) and text != "" <- parts,
-          do: text
-
-    if words == [], do: nil, else: Enum.join(words, " ")
   end
 
   defp maybe_put(map, _key, nil), do: map
