@@ -37,8 +37,13 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     "plugin install fermix-approvals@fermix-approvals --scope user --json",
     "plugin update fermix-approvals@fermix-approvals --scope user --json"
   ]
-  # The bound on one exchange with the door, on a busy runner.
+  # The bound on one exchange, with the door or of one command, on a busy runner.
   @answer_ms 10_000
+  # The bound on a whole turn or look, and on what comes after some of one: its
+  # steps run one after another, at the most six commands and `curl`.
+  @work_ms 7 * @answer_ms
+  # A test takes several turns, and is not ended while one of them may still run.
+  @moduletag timeout: 5 * @work_ms
   # The most one command of Claude Code's takes: 30 s, 2 s for what it still says
   # and 10 s to end one that hangs (`Executor.Native`).
   @command_ms 42_000
@@ -180,8 +185,9 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     [find_executable: find]
   end
 
+  # Up to three commands come before it asks again.
   defp asks do
-    assert_receive {:asks, task}, @answer_ms
+    assert_receive {:asks, task}, @work_ms
     task
   end
 
@@ -213,7 +219,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     looking = asks()
     refresh = joining()
     send(looking, :go_on)
-    Task.await(refresh, @answer_ms)
+    Task.await(refresh, @work_ms)
   end
 
   # What a script's request is answered with.
@@ -300,13 +306,13 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
   end
 
   # Ends the call that `server` was asked `request` by, as its time running out
-  # does: the caller gives up, and what it asked stays with the server. The
-  # message's shape is `GenServer.call/3`'s own: to do without it the test would
-  # wait those 5 s each time.
+  # does: the caller gives up, and what it asked stays with the server. What a turn
+  # does before it asks comes first. The message's shape is `GenServer.call/3`'s
+  # own: to do without it the test would wait those 5 s each time.
   defp gives_up(server, request) do
     assert_receive {:trace, ^server, :receive,
                     {:"$gen_call", {caller, [:alias | ref]}, ^request}},
-                   @answer_ms
+                   @work_ms
 
     send(caller, {:DOWN, ref, :process, server, :timeout})
   end
@@ -428,7 +434,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       change_outside(ctx)
       changed = File.read!(machine)
       send(installing, :go_on)
-      assert {:error, {:not_saved, {:external_change, _}}} = Task.await(turning, @answer_ms)
+      assert {:error, {:not_saved, {:external_change, _}}} = Task.await(turning, @work_ms)
       assert ClaudeTerminalSwitch.state() == :off
       refute File.exists?(ctx.socket)
       assert List.last(calls(ctx)) == @remove
@@ -574,7 +580,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       looking = asks()
       kill_door()
       send(looking, :go_on)
-      assert Task.await(turning, @answer_ms) == {:error, {:door, {:ended, :noproc}}}
+      assert Task.await(turning, @work_ms) == {:error, {:door, {:ended, :noproc}}}
       assert off_and_shut?(ctx)
       assert stored(ctx) == {:ok, "false"}
       assert calls(ctx) == [add(ctx)] ++ @installs ++ [@look, @look, @remove]
@@ -594,7 +600,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
 
       overheard(settings, fn ->
         for _ <- 1..2, do: gives_up(settings, :record_persisted_baseline)
-        assert {:error, {:not_saved, {:timeout, _}}} = Task.await(turning, @answer_ms)
+        assert {:error, {:not_saved, {:timeout, _}}} = Task.await(turning, @work_ms)
       end)
 
       :ok = :sys.resume(settings)
@@ -618,7 +624,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       :ok = ConfigStore.put_machine_table(ctx.home, @table, [{"approved", "true"}])
       Application.put_env(:fermix_core, :harness, approved: true)
       send(looking, :go)
-      assert Task.await(turning, @answer_ms) == :ok
+      assert Task.await(turning, @work_ms) == :ok
       machine = File.read!(MachineFile.path(ctx.home))
       assert ConfigText.value(machine, @table, "approved") == {:ok, "true"}
       assert stored(ctx) == {:ok, "true"}
@@ -633,7 +639,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       :ok = stop_supervised(Task)
       refresh = joining()
       send(installing, :go_on)
-      assert Task.await(refresh, @answer_ms) == :on
+      assert Task.await(refresh, @work_ms) == :on
       assert stored(ctx) == {:ok, "true"}
     end
 
@@ -909,7 +915,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       overheard(settings, fn ->
         looking = Task.async(&ClaudeTerminalSwitch.refresh/0)
         gives_up(settings, :record_persisted_baseline)
-        assert Task.await(looking, @answer_ms) == :on
+        assert Task.await(looking, @work_ms) == :on
       end)
 
       assert stored(ctx) == {:ok, "true"}
@@ -1373,9 +1379,9 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       refresh = joining()
       send(ctx.looking, :go_on)
       # Who waited for the look is told what it found, before the turn.
-      assert Task.await(refresh, @answer_ms) == :on
+      assert Task.await(refresh, @work_ms) == :on
       send(asks(), :go_on)
-      assert Task.await(turning, @answer_ms) == {:ok, :removed}
+      assert Task.await(turning, @work_ms) == {:ok, :removed}
       assert off_and_shut?(ctx)
       assert calls(ctx) == [@look, @look, @remove]
     end
@@ -1386,7 +1392,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       send(ClaudeTerminalSwitch, overdue())
       ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
       send(asks(), :go_on)
-      assert Task.await(turning, @answer_ms) == :ok
+      assert Task.await(turning, @work_ms) == :ok
       assert ClaudeTerminalSwitch.state() == :on
     end
   end
@@ -1432,7 +1438,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       refresh = joining()
       send(looking, :go_on)
       off = {:off, {:gone, :disabled}}
-      assert Task.await(refresh, @answer_ms) == off
+      assert Task.await(refresh, @work_ms) == off
       assert ClaudeTerminalSwitch.glance() == %{on?: false, state: off, failed: nil}
       assert calls(ctx) == [@look, @look]
     end
@@ -1469,12 +1475,12 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       installing = asks()
       assert %{on?: true, state: {:busy, :turning_on}} = ClaudeTerminalSwitch.glance()
       send(installing, :go_on)
-      assert Task.await(turning, @answer_ms) == :ok
+      assert Task.await(turning, @work_ms) == :ok
       turning = Task.async(&ClaudeTerminalSwitch.turn_off/0)
       removing = asks()
       assert %{on?: false, state: {:busy, :turning_off}} = ClaudeTerminalSwitch.glance()
       send(removing, :go_on)
-      assert Task.await(turning, @answer_ms) == {:ok, :removed}
+      assert Task.await(turning, @work_ms) == {:ok, :removed}
     end
 
     # Who asked may have stopped waiting by then.
@@ -1508,7 +1514,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       looking = asks()
       refresh = joining()
       send(looking, :go_on)
-      assert Task.await(refresh, @answer_ms) == :on
+      assert Task.await(refresh, @work_ms) == :on
       assert ClaudeTerminalSwitch.shown() == failed
     end
 
@@ -1522,7 +1528,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       lists(ctx, [ours(ctx)])
       refresh = Task.async(&ClaudeTerminalSwitch.refresh/0)
       send(asks(), :go_on)
-      assert Task.await(refresh, @answer_ms) == :on
+      assert Task.await(refresh, @work_ms) == :on
       assert ClaudeTerminalSwitch.shown() == %{on?: true, state: :on, failed: nil}
     end
 
@@ -1560,7 +1566,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       refresh = joining()
       assert ClaudeTerminalSwitch.turn_within(:turn_off, @answer_ms) == {:error, :busy}
       send(installing, :go_on)
-      assert Task.await(refresh, @answer_ms) == :on
+      assert Task.await(refresh, @work_ms) == :on
       assert stored(ctx) == {:ok, "true"}
     end
 
@@ -1583,7 +1589,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       installing = asks()
       refresh = joining()
       send(installing, :go_on)
-      assert Task.await(refresh, @answer_ms) == :on
+      assert Task.await(refresh, @work_ms) == :on
     end
 
     # A limit of the size of a turn's own deadline, so no turn outlasts it.
@@ -1692,7 +1698,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       kill_door()
       send(looking, :go)
       ended = {:not_working, {:door, {:ended, :noproc}}}
-      assert Task.await(refresh, @answer_ms) == ended
+      assert Task.await(refresh, @work_ms) == ended
       assert ClaudeTerminalSwitch.state() == ended
     end
 
