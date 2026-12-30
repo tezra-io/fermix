@@ -31,8 +31,8 @@ defmodule FermixCore.Coding.Executor.Index do
   # A failed scan is tried again after each of these, then waits for the
   # next refresh; the list says why it is incomplete meanwhile.
   @retry_ms [30_000, 120_000, 600_000]
-  # A lost file listener starts again after each of these, then waits for
-  # the next refresh; the list says why it is incomplete meanwhile.
+  # A lost file listener starts again after each of these, then waits for the
+  # next regular check or refresh; the list says why it is incomplete meanwhile.
   @rewatch_ms [5_000, 30_000, 120_000]
   @coalesce_ms 200
   # Each look at a changed Codex rollout starts Codex: its changes wait for
@@ -496,7 +496,7 @@ defmodule FermixCore.Coding.Executor.Index do
   end
 
   # A CLI that has kept no session yet has nothing to watch. Any other cause
-  # leaves the list to refreshes and the maintenance pass, so the log says why.
+  # leaves the list to refreshes and the regular check, so the log says why.
   defp unwatched(_s, :no_session_directory), do: {:unavailable, :no_session_directory}
 
   defp unwatched(s, reason) do
@@ -549,14 +549,34 @@ defmodule FermixCore.Coding.Executor.Index do
 
   defp rewatch(state, k, item) do
     case state.watch.(item.source) do
-      {:ok, handles} ->
-        watching = watch_state(handles)
-        state = %{state | ports: Enum.reduce(handles, state.ports, &Map.put(&2, &1, k))}
-        state = put_in(state.sources[k], %{item | ports: handles, watching: watching})
-        if watching == :starting, do: state, else: watching_again(state, k)
+      {:ok, handles} -> listening(state, k, item, handles)
+      {:error, reason} -> lost_listener(put_in(state.sources[k], %{item | ports: []}), k, reason)
+    end
+  end
 
-      {:error, reason} ->
-        lost_listener(put_in(state.sources[k], %{item | ports: []}), k, reason)
+  defp listening(state, k, item, handles) do
+    watching = watch_state(handles)
+    state = %{state | ports: Enum.reduce(handles, state.ports, &Map.put(&2, &1, k))}
+    state = put_in(state.sources[k], %{item | ports: handles, watching: watching})
+    if watching == :starting, do: state, else: watching_again(state, k)
+  end
+
+  # At the regular check a listener that runs has all its tries again, and a
+  # source without one gets one more. What keeps it away was said when it began.
+  defp listen_again(state, k) do
+    case state.sources[k] do
+      %{watching: watching} = item when watching in [:native, :limited] ->
+        put_in(state.sources[k], %{item | rewatches: 0})
+
+      %{watching: watching, rewatch: nil} = item
+      when watching == :unavailable or is_tuple(watching) ->
+        case state.watch.(item.source) do
+          {:ok, handles} -> listening(state, k, item, handles)
+          {:error, _said} -> state
+        end
+
+      _ ->
+        state
     end
   end
 
@@ -575,8 +595,7 @@ defmodule FermixCore.Coding.Executor.Index do
         watching_again(put_in(state.sources[k], %{item | watching: :native}), k)
 
       %{watching: :starting} = item ->
-        next = %{item | watching: :native}
-        launch(put_in(state.sources[k], next), k, next)
+        queue(put_in(state.sources[k], %{item | watching: :native}), k, :full)
 
       _ ->
         state
@@ -614,7 +633,7 @@ defmodule FermixCore.Coding.Executor.Index do
   defp file_event(state, k, {:ok, file}), do: queue(state, k, file)
 
   defp repair_all(state) do
-    Enum.reduce(Map.keys(state.sources), state, &queue(&2, &1, :repair))
+    Enum.reduce(Map.keys(state.sources), state, &(&2 |> listen_again(&1) |> queue(&1, :repair)))
   end
 
   defp queue(state, k, work) do

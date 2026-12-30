@@ -636,6 +636,63 @@ defmodule FermixCore.Coding.IndexTest do
     assert [%{state: "complete"}] = coverage(ctx)
   end
 
+  # The three tries are for one spell of trouble. An engine runs for months, and
+  # a loss long ago must not leave its list without a watch today.
+  test "the regular check starts a listener that is gone, and tries it as often as at first",
+       ctx do
+    s = ctx.source
+    failed = {:error, :listener_unavailable}
+    index = watching(ctx, [:port, failed, failed, failed, :port])
+    assert :ok = Index.activate(signed_in(s), index)
+    assert_receive {:watched, ^s, {:ok, [port]}}, 10_000
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+
+    capture_log(fn ->
+      send(index, {port, {:exit_status, 1}})
+
+      for _ <- 1..3 do
+        assert %{rewatch: {token, _}} = watched(index)
+        send(index, {:rewatch, {"h", "owner", "claude"}, token})
+        assert_receive {:watched, ^s, ^failed}, 10_000
+      end
+
+      assert %{watching: :unavailable, rewatch: nil, rewatches: 3} = watched(index)
+      :ok = Index.repair(index)
+      assert_receive {:watched, ^s, {:ok, [_]}}, 10_000
+    end)
+
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    assert %{watching: :native, lost: false} = watched(index)
+
+    # One that has run until the next check has all its tries again.
+    :ok = Index.repair(index)
+    assert %{rewatches: 0} = watched(index)
+  end
+
+  test "the regular check watches a CLI that has kept its first session since", ctx do
+    s = ctx.source
+
+    index =
+      watching(ctx, [{:error, :no_session_directory}, {:error, :no_session_directory}, :port])
+
+    assert :ok = Index.activate(signed_in(s), index)
+    assert_receive {:watched, ^s, {:error, :no_session_directory}}, 10_000
+    assert_receive {:reported, ^s, _}, 10_000
+
+    log =
+      capture_log(fn ->
+        :ok = Index.repair(index)
+        assert_receive {:watched, ^s, {:error, :no_session_directory}}, 10_000
+        assert %{watching: {:unavailable, :no_session_directory}, lost: false} = watched(index)
+      end)
+
+    refute log =~ "Code lost its watch"
+    :ok = Index.repair(index)
+    assert_receive {:watched, ^s, {:ok, [_]}}, 10_000
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    assert %{watching: :native} = watched(index)
+  end
+
   test "a listener that cannot start again is tried three times, logged once, then waits for a refresh",
        ctx do
     s = ctx.source
