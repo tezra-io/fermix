@@ -515,10 +515,18 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   The flags that let a turn read exactly the files at `paths` without
   asking: one Claude Code allow rule for each, naming its absolute path as
   Claude Code writes one (`//` and the path), never a folder or a pattern.
+
+  Claude Code splits the list at a comma or a space outside parentheses, and
+  takes the first closing one as the end of a rule, with no way to write one
+  inside. A path that holds a parenthesis, which only the home's own folder
+  can bring, therefore gets no rule: what follows it could be read as rules
+  of its own. Claude Code asks before it reads that file.
   """
   @spec readable([String.t()]) :: [String.t()]
-  def readable([]), do: []
-
-  def readable(paths) when is_list(paths),
-    do: ["--allowedTools" | Enum.map(paths, fn "/" <> _ = path -> "Read(/" <> path <> ")" end)]
+  def readable(paths) when is_list(paths) do
+    case Enum.reject(paths, &String.contains?(&1, ["(", ")"])) do
+      [] -> []
+      plain -> ["--allowedTools" | Enum.map(plain, fn "/" <> _ = path -> "Read(/#{path})" end)]
+    end
+  end
 end

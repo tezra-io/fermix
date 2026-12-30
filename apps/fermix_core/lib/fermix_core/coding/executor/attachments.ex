@@ -49,10 +49,11 @@ defmodule FermixCore.Coding.Executor.Attachments do
   }
   # A copy's file name: at most this many bytes, its extension kept when it
   # is at most 16. Claude Code reads the path of a rule as a gitignore
-  # pattern, so no character a pattern reads otherwise is kept.
+  # pattern, so no character a pattern reads otherwise is kept, and no
+  # parenthesis, which would end the rule (`ClaudeHost.readable/1`).
   @name_bytes 120
   @extension_bytes 16
-  @pattern ~r/[*?\[\]\\]/u
+  @unruly ~r/[*?\[\]\\()]/u
   @sof [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]
 
   @type file :: %{
@@ -299,8 +300,8 @@ defmodule FermixCore.Coding.Executor.Attachments do
   defp webp(_), do: :error
 
   # The owner's name as one plain file name: its last part, with no leading
-  # dot that hides it and no character a gitignore pattern reads otherwise,
-  # composed as Unicode's NFC, "File" when nothing is left. An agent reads a
+  # dot that hides it and no character a rule reads otherwise, composed as
+  # Unicode's NFC, "File" when nothing is left. An agent reads a
   # picture's type from its name, so a picture's extension is its bytes'.
   defp stored_name(%{raw: raw, image: mime}) do
     plain =
@@ -308,7 +309,7 @@ defmodule FermixCore.Coding.Executor.Attachments do
       |> String.split(["/", "\\"])
       |> List.last()
       |> :unicode.characters_to_nfc_binary()
-      |> String.replace(@pattern, "_")
+      |> String.replace(@unruly, "_")
       |> String.replace(~r/\A[.\s]+/u, "")
       |> String.trim()
 
@@ -331,13 +332,13 @@ defmodule FermixCore.Coding.Executor.Attachments do
     do: if(String.downcase(extension) in wanted, do: {stem, extension}, else: {stem, first})
 
   # A name no earlier copy of the turn has, as a file system that folds
-  # case compares them: the second "notes.md" is "notes (2).md". Each name
+  # case compares them: the second "notes.md" is "notes 2.md". Each name
   # tried differs, so with n earlier copies one of the first n + 1 is free.
   defp unique({stem, extension}, files) do
     used = MapSet.new(files, &String.downcase(Path.basename(&1.path)))
 
     1..(length(files) + 1)
-    |> Enum.map(&bounded(stem, extension, if(&1 == 1, do: "", else: " (#{&1})")))
+    |> Enum.map(&bounded(stem, extension, if(&1 == 1, do: "", else: " #{&1}")))
     |> Enum.find(&(String.downcase(&1) not in used))
   end
 

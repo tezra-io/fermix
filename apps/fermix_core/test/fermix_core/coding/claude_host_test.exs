@@ -348,6 +348,21 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     """
   end
 
+  # Claude Code's list of rules has no way to write a parenthesis inside one,
+  # so a file under such a folder has no rule and Claude Code asks for it.
+  test "a turn's files each have a rule of their own, and none that a path could end early" do
+    assert ClaudeHost.readable([]) == []
+
+    assert ClaudeHost.readable(["/home/copies/t1/a, b.txt", "/home/copies/t1/c.md"]) ==
+             ["--allowedTools", "Read(//home/copies/t1/a, b.txt)", "Read(//home/copies/t1/c.md)"]
+
+    assert ClaudeHost.readable(["/disk (2)/copies/t1/a,Bash,b.txt", "/home/copies/t1/c.md"]) ==
+             ["--allowedTools", "Read(//home/copies/t1/c.md)"]
+
+    for path <- ["/disk (2)/t1/a,Bash,b.txt", "/t1/a),Bash,Read(b.txt", "/t1/a(b.txt"],
+        do: assert(ClaudeHost.readable([path]) == [])
+  end
+
   # A session at work takes a message from another of the owner's Claude Code
   # sessions, whatever the CLI's own settings say of a headless one.
   test "a launch says Ultracode on or off wherever Claude Code offers it, and nothing elsewhere" do
