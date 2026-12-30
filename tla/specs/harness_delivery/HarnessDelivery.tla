@@ -75,14 +75,14 @@
 (* up to its next call into another process, one Memory.Repo call for      *)
 (* the home projection, or one effect at a platform.                       *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 4c52bb29b38c
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ a9bc6af16e6c
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ 227a02fe7700
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 0f5d932d2257
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 309f53ae1dc6
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ be135f7bf21b
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ 32842ab32349
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/cutover.ex#for_run,published @ 6ff15aa3ab3a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_sql.ex#run_route,published_run @ a18af8f9c25e
