@@ -439,15 +439,15 @@ defmodule FermixCore.Coding.Store.Catalog do
           }
         end
 
-      {:ok, %{turns: worded(turns), task_id: task.task_id, revision: task.revision}}
+      turns = for turn <- worded(turns), do: Map.put(turn, :failure_message, said(turn))
+      {:ok, %{turns: turns, task_id: task.task_id, revision: task.revision}}
     end
   end
 
   # What a history page says of the turns its items ran in.
   def execute(conn, {:turns, task, turns})
       when is_map(task) and is_list(turns) and length(turns) <= 50 do
-    with {:ok, found} <- Segments.turns(conn, task, turns),
-         do: {:ok, found |> worded() |> Enum.map(&Map.delete(&1, :failure_message))}
+    with {:ok, found} <- Segments.turns(conn, task, turns), do: {:ok, worded(found)}
   end
 
   # A session's time is when it last did something. A pin, a name, an
@@ -557,11 +557,11 @@ defmodule FermixCore.Coding.Store.Catalog do
   defp worded(turns) do
     words = turns |> Enum.map(& &1.failure) |> Enum.uniq() |> Map.new(&{&1, Protocol.failure(&1)})
 
-    Enum.map(turns, fn turn ->
-      failure = Map.fetch!(words, turn.failure)
-      Map.merge(turn, %{failure: failure, failure_message: Protocol.failure_message(failure)})
-    end)
+    Enum.map(turns, &%{&1 | failure: Map.fetch!(words, &1.failure)})
   end
+
+  # The sentence for such a word, as the harness of its turn has it.
+  defp said(%{failure: failure, agent: agent}), do: Protocol.failure_message(failure, agent)
 
   defp counts(nil), do: nil
 

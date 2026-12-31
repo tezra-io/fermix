@@ -188,7 +188,7 @@ defmodule FermixCore.Harness.VendorConfigTest do
     end
   end
 
-  describe "saved_rule/3 and rule_saved?/4" do
+  describe "saved_rule/4 and rule_saved?/4" do
     test "a rule saved into absent local settings is that rule alone", %{root: root} do
       root = PathPolicy.canonical_path(root)
       before = project!(root)
@@ -287,7 +287,10 @@ defmodule FermixCore.Harness.VendorConfigTest do
             {"echo tail\\", "echo tail\\\\"}
           ] do
         update = update("localSettings", words)
-        assert {:ok, ^root, saved} = VendorConfig.saved_rule(update, "Bash(#{words})", dirs(root))
+
+        assert {:ok, ^root, saved} =
+                 VendorConfig.saved_rule("claude", update, "Bash(#{words})", dirs(root))
+
         file = Jason.encode!(%{permissions: %{allow: ["Bash(#{written})"]}})
         write!(root, ".claude/settings.local.json", file)
         assert saved?(root, before, saved), words
@@ -299,8 +302,12 @@ defmodule FermixCore.Harness.VendorConfigTest do
       root = PathPolicy.canonical_path(root)
       dirs = %{personal: root, shared: Path.join(root, "web")}
       web = dirs.shared
-      assert {:ok, ^root, _} = VendorConfig.saved_rule(update("localSettings"), @rule, dirs)
-      assert {:ok, ^web, _} = VendorConfig.saved_rule(update("projectSettings"), @rule, dirs)
+
+      assert {:ok, ^root, _} =
+               VendorConfig.saved_rule("claude", update("localSettings"), @rule, dirs)
+
+      assert {:ok, ^web, _} =
+               VendorConfig.saved_rule("claude", update("projectSettings"), @rule, dirs)
     end
 
     test "a rule saved elsewhere names no project file; a file it cannot read is refused", %{
@@ -310,10 +317,15 @@ defmodule FermixCore.Harness.VendorConfigTest do
       for dst <- ~w(userSettings session), do: assert(:none = to_save(root, dst))
 
       codex = %{"decision" => %{"acceptWithExecpolicyAmendment" => %{}}}
-      assert :none = VendorConfig.saved_rule(codex, @rule, dirs(root))
+      assert :none = VendorConfig.saved_rule("codex", codex, @rule, dirs(root))
 
       assert {:error, :rule_mismatch} =
-               VendorConfig.saved_rule(update("localSettings"), "Bash(make)", dirs(root))
+               VendorConfig.saved_rule(
+                 "claude",
+                 update("localSettings"),
+                 "Bash(make)",
+                 dirs(root)
+               )
 
       write!(root, ".claude/settings.local.json", "[]")
       assert {:error, :invalid_settings} = to_save(root, "localSettings")
@@ -614,7 +626,7 @@ defmodule FermixCore.Harness.VendorConfigTest do
   end
 
   defp dirs(root), do: %{personal: root, shared: root}
-  defp to_save(root, dst), do: VendorConfig.saved_rule(update(dst), @rule, dirs(root))
+  defp to_save(root, dst), do: VendorConfig.saved_rule("claude", update(dst), @rule, dirs(root))
 
   defp write!(root, rel, content) do
     path = Path.join(root, rel)

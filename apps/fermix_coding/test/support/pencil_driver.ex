@@ -10,12 +10,15 @@ defmodule FermixTestSupport.PencilDriver do
   alias FermixCoding.Driver
 
   @impl true
-  def new(_spec), do: %{stage: :opening}
+  def new(spec), do: %{stage: :opening, chosen: Map.take(spec, ["effort", "permissions"])}
 
-  # What it was opened with goes on to the program whole, so a test sees all of it there.
+  # What it was opened with goes on to the program whole, beside what was chosen for the
+  # turn, so a test sees all of it there.
   @impl true
-  def control(s, %{"type" => "open"} = open),
-    do: {:ok, s, [{:write, %{"do" => "sit", "with" => Map.delete(open, "type")}}]}
+  def control(s, %{"type" => "open"} = open) do
+    with_it = open |> Map.delete("type") |> Map.merge(s.chosen)
+    {:ok, s, [{:write, %{"do" => "sit", "with" => with_it}}]}
+  end
 
   def control(s, %{"type" => "send", "text" => text}),
     do: {:ok, s, [{:write, %{"do" => "draw", "text" => text}}]}
@@ -26,8 +29,11 @@ defmodule FermixTestSupport.PencilDriver do
   def control(s, %{"type" => "interrupt"}), do: {:ok, s, [{:write, %{"do" => "stop"}}]}
 
   @impl true
-  def native(%{stage: :opening} = s, %{"did" => "sit", "desk" => id}),
-    do: {:ok, %{s | stage: :seated}, [event("bound", %{"native_id" => id})]}
+  # It can say which side of the paper it draws on, which is then what holds.
+  def native(%{stage: :opening} = s, %{"did" => "sit", "desk" => id} = sits) do
+    bound = %{"native_id" => id, "effective" => Map.take(sits, ["side"])}
+    {:ok, %{s | stage: :seated}, [event("bound", bound)]}
+  end
 
   def native(s, %{"did" => "draw", "turn" => id}),
     do: {:ok, s, [event("started", %{"native_turn" => id})]}

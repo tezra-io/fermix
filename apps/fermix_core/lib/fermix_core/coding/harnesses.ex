@@ -51,6 +51,13 @@ defmodule FermixCore.Coding.Harnesses do
     end
   end
 
+  @doc """
+  That name, where it is a known harness's, for a caller that passes it on and asks the
+  harness nothing. Any other name raises.
+  """
+  @spec known!(term()) :: String.t()
+  def known!(name), do: fetch!(name).name()
+
   @doc "Whether that is a known harness's name."
   @spec member?(term()) :: boolean()
   def member?(name), do: fetch(name) != :error
@@ -92,6 +99,19 @@ defmodule FermixCore.Coding.Harnesses do
   """
   @spec source(term()) :: Harness.source() | nil
   def source(name), do: if(can?(name, :source), do: fetch!(name).source())
+
+  @doc """
+  What a session's row says of `set`, permissions in the words of the harness of that name:
+  the value of the part it shows first (`c:FermixCore.Coding.Harness.permission_fields/0`),
+  nil where it has none. Any other name raises.
+  """
+  @spec mode(term(), Harness.permissions() | nil) :: String.t() | nil
+  def mode(name, set) when is_map(set) or is_nil(set) do
+    if can?(name, :permission_fields) do
+      [%{id: first} | _] = fetch!(name).permission_fields()
+      set[first]
+    end
+  end
 
   @doc """
   What the harness of that name means by `word`, its own word for where a session came

@@ -208,19 +208,16 @@ defmodule FermixCore.Harness.MachineStore do
   @spec put_mark(String.t(), map(), keyword()) :: :ok | {:error, term()}
   def put_mark(vendor, %{marked_at: %DateTime{}, run_id: run_id} = mark, opts \\ [])
       when is_binary(run_id) and is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
     file = Map.get(mark, :sign_in_file)
     stat = Map.get(mark, :file_stat)
     true = (is_binary(file) or is_nil(file)) and stat_shape?(stat)
-    call({:sql, :put_mark, [vendor, mark]}, opts)
+    call({:sql, :put_mark, [Harnesses.known!(vendor), mark]}, opts)
   end
 
   @doc "Deletes `vendor`'s mark."
   @spec delete_mark(String.t(), keyword()) :: :ok | {:error, term()}
-  def delete_mark(vendor, opts \\ []) when is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
-    call({:sql, :delete_marks, [[vendor]]}, opts)
-  end
+  def delete_mark(vendor, opts \\ []) when is_list(opts),
+    do: call({:sql, :delete_marks, [[Harnesses.known!(vendor)]]}, opts)
 
   @doc """
   The marks in the store at `file`, read on a read-only connection of its

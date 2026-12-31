@@ -50,7 +50,7 @@ defmodule FermixCore.Coding.Executor.Attachments do
   # A copy's file name: at most this many bytes, its extension kept when it
   # is at most 16. Claude Code reads the path of a rule as a gitignore
   # pattern, so no character a pattern reads otherwise is kept, and no
-  # parenthesis, which would end the rule (`ClaudeHost.readable/1`).
+  # parenthesis, which would end the rule (`c:FermixCore.Coding.Harness.readable/1`).
   @name_bytes 120
   @extension_bytes 16
   @unruly ~r/[*?\[\]\\()]/u
@@ -108,13 +108,16 @@ defmodule FermixCore.Coding.Executor.Attachments do
   @doc """
   Copy and check every file `req` names for a turn of `agent`, each into
   the turn's own folder in `copies_dir/1`. Every copy and the folder are
-  removed again on a refusal.
+  removed again on a refusal. A harness that says nothing of the pictures it
+  takes (`c:FermixCore.Coding.Harness.image_limits/0`) takes no file, so none is
+  copied for it.
   """
   @spec take(map(), map(), String.t()) :: {:ok, taken() | nil} | {:error, term()}
   def take(_scope, req, _agent) when not is_map_key(req, "attach_ids"), do: {:ok, nil}
 
   def take(scope, req, agent) do
     with :ok <- admit(scope, req),
+         true <- Harnesses.can?(agent, :image_limits),
          %{copy: copy} when is_function(copy, 1) <- Keyword.get(scope.opts, :attachments),
          {:ok, dir} <- folder(scope.opts) do
       collect(req["attach_ids"], copy, agent, dir)
@@ -348,7 +351,7 @@ defmodule FermixCore.Coding.Executor.Attachments do
   end
 
   defp fits(files, agent) do
-    limits = limits(agent)
+    limits = Harnesses.fetch!(agent).image_limits()
     pictures = Enum.filter(files, & &1.image)
 
     with :ok <- each(pictures, &fits_one(&1, agent, limits)) do
@@ -392,9 +395,6 @@ defmodule FermixCore.Coding.Executor.Attachments do
       invalid("#{capital(label(file))} is too large for #{short_label(agent)}: it takes #{what}.")
 
   defp short_label(agent), do: Harnesses.fetch!(agent).short_label()
-
-  defp limits("claude"), do: FermixCoding.Claude.image_limits()
-  defp limits("codex"), do: FermixCoding.Codex.image_limits()
 
   defp unreadable(file),
     do:

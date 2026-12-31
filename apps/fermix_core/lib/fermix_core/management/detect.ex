@@ -305,10 +305,8 @@ defmodule FermixCore.Management.Detect do
 
   defp vendor_row(%{vendor: vendor, available?: installed, version: version, auth: auth}, marks)
        when is_boolean(installed) and auth in [:authenticated, :unverified, :absent] do
-    _harness = Harnesses.fetch!(vendor)
-
     %{
-      "vendor" => vendor,
+      "vendor" => Harnesses.known!(vendor),
       "installed" => installed,
       "version" => bounded_version(version),
       "auth" => Atom.to_string(auth)

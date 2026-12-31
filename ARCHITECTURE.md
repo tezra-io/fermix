@@ -1661,7 +1661,16 @@ message is part of the launch, and what an end without a result means.
 `Executor.Live` does what they say and never asks whose launch it is, and the
 coding worker is told the driver's module and takes any that is one. An action
 that only some harnesses can take has one line in `Harnesses.offers?/2`, which the
-list of a session's actions and the request for one both ask.
+list of a session's actions and the request for one both ask. Whether a turn that runs
+takes more words is a fact of its launch, so it is kept with the turn, and Steer is
+offered by it. The menus are a harness's too (`c:Harness.facts/3` and the callbacks for
+its permissions): `Executor.Options` draws them, seals them with a revision a Send must
+name, and hands what was chosen back to the harness's plan, and one without them has
+empty menus and the same path. Its rename, the pictures it takes, a question to a copy of
+a session and the requests of its terminals are each one optional callback, and without
+one Code refuses the rename or the file, tells a project how the session stands and asks
+for no recap, and starts nothing. Every harness says which files of a project it reads as
+it starts, and `Harness.VendorConfig` watches them all, whichever harness runs.
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no

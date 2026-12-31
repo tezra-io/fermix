@@ -33,7 +33,13 @@ defmodule FermixCore.Coding.HarnessesTest do
         assert Harnesses.fetch(unknown) == :error
         refute Harnesses.member?(unknown)
         assert_raise ArgumentError, ~r/no coding harness/, fn -> Harnesses.fetch!(unknown) end
+        assert_raise ArgumentError, ~r/no coding harness/, fn -> Harnesses.known!(unknown) end
       end
+    end
+
+    test "is itself, for a caller that only passes it on" do
+      assert Enum.map(~w(codex claude paper pencil), &Harnesses.known!/1) ==
+               ~w(codex claude paper pencil)
     end
 
     test "is told by its shown name" do
@@ -90,6 +96,34 @@ defmodule FermixCore.Coding.HarnessesTest do
                nil,
                nil
              ]
+    end
+
+    # Pencil's menus have words of their own, and nothing but its driver tells what holds.
+    test "is told of its menus, and of what else only some offer" do
+      can = fn question ->
+        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+      end
+
+      menus = [:facts, :permission_fields, :permission_choices, :permission_label, :permits?]
+      for question <- menus, do: assert(can.(question) == ~w(codex claude pencil))
+
+      assert can.(:aside) == ~w(codex claude pencil)
+
+      for question <- [:ran_with, :rename, :rename_opens?, :image_limits],
+          do: assert(can.(question) == ~w(codex claude))
+
+      for question <- [:terminal_children, :rule_files],
+          do: assert(can.(question) == ~w(claude))
+    end
+
+    test "is said in a session's row by the part of its permissions it shows first" do
+      codex = %{"sandbox" => "read-only", "approval" => "on-request"}
+      assert Harnesses.mode("codex", codex) == "read-only"
+      assert Harnesses.mode("claude", %{"mode" => "plan"}) == "plan"
+      assert Harnesses.mode("pencil", %{"side" => "both", "mode" => "plan"}) == "both"
+      assert Harnesses.mode("paper", %{"mode" => "plan"}) == nil
+      for name <- ~w(codex claude paper), do: assert(Harnesses.mode(name, nil) == nil)
+      assert_raise ArgumentError, fn -> Harnesses.mode("cursor", %{}) end
     end
 
     test "is asked of a known name, and only where a harness may answer no" do
@@ -179,6 +213,28 @@ defmodule FermixCore.Coding.HarnessesTest do
 
         assert Enum.uniq(Map.values(origins)) -- [:terminal, :editor, :program, :helper] == [],
                name
+      end
+    end
+
+    # The menus are made of several answers, and one without the others would draw half of
+    # them. One that renames says what that takes.
+    test "answers all that a menu is made of, or nothing" do
+      parts = [:facts, :permission_fields, :permission_choices, :permission_label, :permits?]
+
+      for name <- Enum.map(Harnesses.all(), & &1.name()) do
+        assert Enum.uniq(Enum.map(parts, &Harnesses.can?(name, &1))) in [[true], [false]], name
+        assert Harnesses.can?(name, :rename) == Harnesses.can?(name, :rename_opens?), name
+      end
+    end
+
+    # What a folder's review watches is one list, whichever harness runs, by paths in it.
+    test "says which files of a project it reads as it starts, or that it reads none" do
+      for harness <- Harnesses.all(), name = harness.name() do
+        files = harness.startup_files()
+        assert Enum.all?(files, fn {kind, _} -> kind in [:file, :tree, :checkout] end), name
+        assert Enum.all?(files, fn {_, path} -> Path.type(path) == :relative end), name
+        rules = if Harnesses.can?(name, :rule_files), do: harness.rule_files(), else: %{}
+        assert Map.values(rules) -- Enum.map(files, &elem(&1, 1)) == [], name
       end
     end
 

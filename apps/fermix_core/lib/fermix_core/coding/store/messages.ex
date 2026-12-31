@@ -129,10 +129,12 @@ defmodule FermixCore.Coding.Store.Messages do
       AND state='waiting' AND kind='message'
     """
 
+    why = fn _agent -> sentence end
+
     DB.in_transaction(conn, fn ->
       with :ok <- refused(conn, id, code),
            {:ok, rows} <- close(conn, behind, [id], code, now),
-           do: returned(conn, rows, sentence, now)
+           do: returned(conn, rows, why, now)
     end)
   end
 
@@ -157,10 +159,12 @@ defmodule FermixCore.Coding.Store.Messages do
 
   def execute(conn, {:return, id, code, sentence}, now)
       when is_binary(id) and is_binary(code) and is_binary(sentence) and is_integer(now) do
+    why = fn _agent -> sentence end
+
     DB.in_transaction(conn, fn ->
       with {:ok, [_ | _] = rows} <-
              close(conn, "message_id=? AND state='waiting'", [id], code, now),
-           do: returned(conn, rows, sentence, now)
+           do: returned(conn, rows, why, now)
     end)
   end
 
@@ -702,7 +706,7 @@ defmodule FermixCore.Coding.Store.Messages do
     with {:ok, waiting} <- DB.query_all(conn, again, given),
          {:ok, resting} <- DB.query_all(conn, later, [Protocol.id(), r.turn_id]),
          {:ok, rows} <- close(conn, own, [r.turn_id], "turn_ended", now),
-         {:ok, returned} <- returned(conn, rows, ending(result, r[:failure]), now),
+         {:ok, returned} <- returned(conn, rows, &ending(result, {r[:failure], &1}), now),
          do: {:ok, points(waiting ++ resting, now) ++ returned}
   end
 
@@ -737,7 +741,7 @@ defmodule FermixCore.Coding.Store.Messages do
   defp answer(conn, from, {to, [[_to, first | _] | _] = rows}, {r, result, now}) do
     [_to, id, _depth, binding] = List.last(rows)
     depth = rows |> Enum.map(&Enum.at(&1, 2)) |> Enum.max()
-    {kind, text} = outcome(result, r, (r[:answers] || %{})[first] || [])
+    {kind, text} = outcome(result, {r[:failure], from.agent}, (r[:answers] || %{})[first] || [])
     fields = %{to_task: to, answers: id, depth: depth + 1, binding: binding}
     write(conn, from |> Map.merge(fields) |> Map.merge(%{kind: kind, text: text}), now)
   end
@@ -757,19 +761,20 @@ defmodule FermixCore.Coding.Store.Messages do
     end
   end
 
-  defp outcome("completed", r, said) do
+  defp outcome("completed", why, said) do
     case Enum.reject(said, &(String.trim(&1) == "")) do
-      [] -> {"notice", ending("completed", r[:failure])}
+      [] -> {"notice", ending("completed", why)}
       replies -> {"answer", joined(replies)}
     end
   end
 
-  defp outcome(result, r, _said), do: {"notice", ending(result, r[:failure])}
+  defp outcome(result, why, _said), do: {"notice", ending(result, why)}
 
-  # What came of a turn, for the agent that waits for its answer.
+  # What came of a turn, for the agent that waits for its answer: `why` is the turn's
+  # failure, and the harness it was of.
   defp ending("completed", _why), do: "That turn ended without a final answer."
 
-  defp ending("interrupted", "owner_stop"),
+  defp ending("interrupted", {"owner_stop", _agent}),
     do: "The person stopped that turn, so no answer comes."
 
   defp ending("interrupted", why), do: told("That turn was stopped, so no answer comes.", why)
@@ -778,10 +783,10 @@ defmodule FermixCore.Coding.Store.Messages do
   defp ending(_unknown, why),
     do: told("What came of that turn is not known, so no answer comes.", why)
 
-  defp told(sentence, nil), do: sentence
+  defp told(sentence, {nil, _agent}), do: sentence
 
-  defp told(sentence, why),
-    do: "#{sentence} #{why |> Protocol.failure() |> Protocol.failure_message()}"
+  defp told(sentence, {failure, agent}),
+    do: "#{sentence} #{failure |> Protocol.failure() |> Protocol.failure_message(agent)}"
 
   # Several replies share the room one has, so that none of them is lost to a
   # longer one.
@@ -826,19 +831,20 @@ defmodule FermixCore.Coding.Store.Messages do
     with {:ok, rows} <- DB.query_all(conn, sql, [code, now | args]), do: {:ok, rows}
   end
 
-  # Fermix's own notice to the sender of each message that came back. An
-  # answer or a notice for an archived session ends here: no one waits for it.
-  defp returned(conn, rows, sentence, now) do
+  # Fermix's own notice to the sender of each message that came back, with `why` as
+  # the harness it was sent to has it. An answer or a notice for an archived session
+  # ends here: no one waits for it.
+  defp returned(conn, rows, why, now) do
     messages = Enum.filter(rows, &(Enum.at(&1, 3) == "message"))
 
-    with {:ok, notices} <- each(messages, &unread_notice(conn, &1, sentence, now)),
+    with {:ok, notices} <- each(messages, &unread_notice(conn, &1, why, now)),
          {:ok, _} <- Pages.touch(conn, askers(rows)),
          do: {:ok, points(rows, now) ++ notices}
   end
 
   defp unread_notice(conn, [id, sender, target, _kind, depth, _state, _at, binding | _], why, now) do
     with {:ok, from} <- answerer(conn, %{task_id: target, turn_id: nil}) do
-      text = "Your message was not read. #{why}"
+      text = "Your message was not read. #{why.(from.agent)}"
       fields = %{to_task: sender, answers: id, depth: depth + 1, binding: binding}
       write(conn, Map.merge(from, Map.merge(fields, %{kind: "notice", text: text})), now)
     end

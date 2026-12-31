@@ -128,14 +128,14 @@ defmodule FermixCore.Coding.Executor.Options do
   defp plan(t, info, req, s) do
     with {:ok, p} <- permission(info.view, req["permission_id"]),
          {:ok, model, effort} <- selection(info, req),
-         :ok <- eligible(info.host, p, model),
+         :ok <- eligible(t.agent, info.host, p, model),
          {:ok, ultracode} <- switch(info, req) do
       selected = %{
         permissions: p,
         model: model,
         effort: effort,
         ultracode: ultracode,
-        mode_id: p["mode"] || p["sandbox"]
+        mode_id: Harnesses.mode(t.agent, p)
       }
 
       tools = session_tools?(t, s)
@@ -186,14 +186,18 @@ defmodule FermixCore.Coding.Executor.Options do
     if view.policy_revision == req["policy_revision"], do: :ok, else: {:error, :stale_options}
   end
 
-  defp eligible(host, choice, model) do
-    if Permissions.eligible?(host, choice, model),
+  defp eligible(agent, host, choice, model) do
+    if Permissions.eligible?(agent, host, choice, model),
       do: :ok,
       else: {:error, :permission_unavailable}
   end
 
   defp permission(%{selected_permission_id: id, selected: p}, nil) when is_binary(id),
     do: {:ok, p}
+
+  # Its harness offers no choice, so there is none to make. One that has the fields of a
+  # choice and none that is allowed here needs its owner to look.
+  defp permission(%{permission_fields: []}, nil), do: {:ok, %{}}
 
   defp permission(view, id) when is_binary(id) do
     case Enum.find(view.permissions, &(&1.id == id)) do
@@ -437,11 +441,10 @@ defmodule FermixCore.Coding.Executor.Options do
   end
 
   # Each row as the menu draws it, with the permissions it allows. A row
-  # goes under More models (`overflow`) only when its vendor puts it there
-  # (`ClaudeHost.models/1`, `Provider.codex_overflow/1`) and it is neither
-  # the row a new session starts on (`Provider.mark_default/2`) nor one that
-  # runs the session's model, which may name a row by its own id or, for
-  # Claude Code, by the id it resolves to.
+  # goes under More models (`overflow`) only when its harness puts it there
+  # and it is neither the row a new session starts on
+  # (`Provider.mark_default/2`) nor one that runs the session's model, which
+  # may name a row by its own id or by the one it resolves to.
   defp offered(t, host, key, settings) do
     current = List.wrap(t[:model])
 
@@ -450,7 +453,7 @@ defmodule FermixCore.Coding.Executor.Options do
 
       permissions =
         for choice <- settings.permissions,
-            Permissions.eligible?(host, choice.values, row.model),
+            Permissions.eligible?(t.agent, host, choice.values, row.model),
             do: choice.id
 
       efforts = for {handle, name} <- entry.efforts, do: %{id: handle, name: effort_word(name)}
@@ -468,23 +471,20 @@ defmodule FermixCore.Coding.Executor.Options do
     do: selected(%{t | native_id: native}, host, pref)
 
   defp selected(%{native_id: native} = t, host, _) when is_binary(native),
-    do: {"session", picked(t[:effective]) || Permissions.offered(t.agent, host, t[:inherited])}
+    do: {"session", picked(t) || Permissions.offered(t.agent, host, t[:inherited])}
 
   defp selected(_, _, pref) when map_size(pref) == 0, do: {"host", %{}}
   defp selected(_, _, pref), do: {"preference", pref}
 
   # Of what a session runs with, the part its owner picks, or nil for none.
-  defp picked(ran) do
-    values = Map.take(ran || %{}, ~w(approval reviewer sandbox mode))
-    if map_size(values) > 0, do: values
-  end
+  defp picked(t), do: Permissions.chosen(t.agent, t[:effective])
 
   # A session Fermix has yet to run starts on what another app, such as a
   # terminal, runs it with, by its own file. Once Fermix ran it, the choice made
   # here stands. It is part of what keys the options, so a Send on a choice that
   # app has changed since is out of date.
   defp inherit(%{source_path: _} = t, s) do
-    if picked(t[:effective]) do
+    if picked(t) do
       t
     else
       source = Watcher.source(%{vendor: t.agent}, vendor_opts(s))

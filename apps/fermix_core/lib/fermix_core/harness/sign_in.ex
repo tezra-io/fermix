@@ -169,10 +169,7 @@ defmodule FermixCore.Harness.SignIn do
   mark is deleted. A store that cannot keep it is logged, never raised.
   """
   @spec checked(String.t(), keyword()) :: :ok
-  def checked(vendor, opts) when is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
-    unmark(vendor, "cleared", opts)
-  end
+  def checked(vendor, opts) when is_list(opts), do: unmark(vendor, "cleared", opts)
 
   @doc """
   Deletes every mark whose sign-in file changed since it was marked (the

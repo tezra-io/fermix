@@ -225,6 +225,10 @@ defmodule FermixCore.Coding.Protocol do
     end
   end
 
+  # What `held_elsewhere` says of a session whose harness can make no copy of it.
+  @closed_elsewhere "This session is open in a terminal. Close it there to continue here. " <>
+                      "That can take up to a minute."
+
   @messages %{
     "detached" => "This session has been closed on this device.",
     "too_many_followed" => "Close a session on this device before following another.",
@@ -568,6 +572,16 @@ defmodule FermixCore.Coding.Protocol do
   def failure_message(code) when code in @failures, do: Map.fetch!(@messages, code)
 
   @doc """
+  The same for a turn of `agent`'s, or a request to one: what it says to do is
+  something that harness can.
+  """
+  @spec failure_message(String.t() | nil, String.t()) :: String.t() | nil
+  def failure_message("held_elsewhere" = code, agent) when is_binary(agent),
+    do: if(Harnesses.offers?(agent, "fork"), do: failure_message(code), else: @closed_elsewhere)
+
+  def failure_message(code, agent) when is_binary(agent), do: failure_message(code)
+
+  @doc """
   A `coding_error` is Fermix's own: it never reflects a filesystem path,
   native diagnostic or untrusted linked error. The type is Fermix's, the
   words are the vendor's: a provider's own words for a turn's failure reach
@@ -594,9 +608,9 @@ defmodule FermixCore.Coding.Protocol do
   end
 
   # A code whose sentence says more than the code's own: the file by the name the
-  # owner's app gave it, or the harness that a request waits in.
+  # owner's app gave it, the harness that a request waits in, or what that one can do.
   def error(id, {code, sentence})
-      when code in [:attachment_invalid, :outcome_unknown, :already_resolved] and
+      when code in [:attachment_invalid, :outcome_unknown, :already_resolved, :held_elsewhere] and
              is_binary(sentence),
       do: %{failure(id, Atom.to_string(code)) | message: sentence}
 

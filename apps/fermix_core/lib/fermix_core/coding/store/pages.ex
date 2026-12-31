@@ -120,12 +120,12 @@ defmodule FermixCore.Coding.Store.Pages do
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for},#{@carded}
+    #{@waiting_for},#{@carded},v.steer
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    terminal_cards automated)a
+    terminal_cards steer automated)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -641,6 +641,7 @@ defmodule FermixCore.Coding.Store.Pages do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
     {written, data} = Map.pop(data, :written)
     {waits, data} = Map.pop(data, :waiting_for)
+    {steer, data} = Map.pop(data, :steer)
 
     data = %{
       data
@@ -653,7 +654,7 @@ defmodule FermixCore.Coding.Store.Pages do
     }
 
     merged = Map.merge(fields, data)
-    {reason, actions} = actions(merged, resumable)
+    {reason, actions} = actions(Map.put(merged, :steer, steer == 1), resumable)
 
     Map.merge(merged, %{
       last_result: Protocol.outcome(merged.last_result),
@@ -884,8 +885,8 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open history answer cancel)}
 
-  # Either agent takes more of the owner's words while its turn runs.
-  defp actions(%{status: "running", active_turn_id: id}, _) when is_binary(id),
+  # A program that runs once takes no more of the owner's words, which its launch said.
+  defp actions(%{status: "running", active_turn_id: id, steer: true}, _) when is_binary(id),
     do: {nil, ~w(open history cancel steer)}
 
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}

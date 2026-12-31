@@ -23,7 +23,9 @@ defmodule FermixCore.Coding.Store.Recaps do
   hours just as an answer too long does.
 
   A CLI that can't give recaps is noted with its agent's sources, by what tells
-  it from the CLI an update brings.
+  it from the CLI an update brings. A harness with no way to ask a copy of a session
+  (`c:FermixCore.Coding.Harness.aside/2`) owes none: the home is told how its
+  sessions stand, turn by turn, and nothing is asked for.
   """
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Recap
@@ -73,8 +75,12 @@ defmodule FermixCore.Coding.Store.Recaps do
     JOIN coding_recap_projects p ON p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id
   """
 
-  # Only one whose agent has a session of its own can be asked.
-  @asked_at "CASE WHEN h.native_id IS NOT NULL THEN ?2+#{@quiet_s} END"
+  # Only one whose agent has a session of its own can be asked, and whose harness can ask
+  # a copy of it.
+  @asked_at """
+  CASE WHEN h.native_id IS NOT NULL AND h.vendor IN (SELECT value FROM json_each(?4))
+    THEN ?2+#{@quiet_s} END
+  """
 
   @one "FROM coding_recaps WHERE task_id=?"
 
@@ -105,7 +111,7 @@ defmodule FermixCore.Coding.Store.Recaps do
     """
 
     with {:ok, before} <- owed(conn, id),
-         {:ok, 1} <- DB.execute_changes(conn, sql, [id, at, outcome]),
+         {:ok, 1} <- DB.execute_changes(conn, sql, [id, at, outcome, can_be_asked()]),
          true <- is_nil(before) or div(at, @told_s) > div(before, @told_s) do
       tell(conn, id, %{})
     else
@@ -113,6 +119,10 @@ defmodule FermixCore.Coding.Store.Recaps do
       false -> :ok
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp can_be_asked do
+    Jason.encode!(for h <- Harnesses.all(), Harnesses.can?(h.name(), :aside), do: h.name())
   end
 
   @doc """

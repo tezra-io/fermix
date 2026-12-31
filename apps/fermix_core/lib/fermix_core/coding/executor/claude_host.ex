@@ -35,6 +35,16 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # wait, then the close.
   @rename_ms 2 * @reply_ms + 5_000
 
+  # Claude Code waits for the commands it left running only while its process
+  # stays, and Fermix ends that with the turn.
+  @turn_end """
+  When your turn ends, every command you left running in the background is ended with it, and its \
+  result is lost. Wait for a command whose result you need before you end your turn, however long \
+  it takes.\
+  """
+
+  @own_messages " Your own SendMessage still serves your helpers and the sessions open in a terminal."
+
   @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
@@ -456,7 +466,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++
         flag("--settings", settings(selected[:ultracode])) ++
-        flag("--append-system-prompt", SessionNote.claude(opts))
+        flag("--append-system-prompt", note(opts))
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, kept(task, opts)) do
       attrs =
@@ -472,6 +482,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       {:ok, Native.spec(cli, attrs)}
     end
   end
+
+  @doc """
+  What Fermix tells a session of Claude Code's (`SessionNote`): what the end of its turn
+  ends, and of the person's other sessions.
+  """
+  @spec note(keyword()) :: String.t()
+  def note(opts) when is_list(opts), do: SessionNote.tell([@turn_end], opts, @own_messages)
 
   # A session's own choice on telemetry, or its source's for a fork. One that
   # does not tell runs as a new one does.

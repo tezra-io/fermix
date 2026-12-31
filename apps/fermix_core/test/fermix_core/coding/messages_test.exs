@@ -778,6 +778,28 @@ defmodule FermixCore.Coding.MessagesTest do
     end
   end
 
+  # The notice of it says to fork only a session whose harness can make a copy of it.
+  for {vendor, says} <- [{"claude", "Fork it, or close it there"}, {"paper", "Close it there"}] do
+    test "a turn that found its session open elsewhere is told as its harness has it: #{vendor}",
+         ctx do
+      r = running(ctx, ctx.apples)
+      asked = for id <- [ctx.boats, ctx.ropes], do: send!(ctx, r, id, "Is it done?", reply: true)
+      [{read, reader}, {_unread, other}] = for m <- asked, do: {m.message_id, reader(ctx, m)}
+      {:ok, _} = message(ctx, {:read, read, reader.turn_id})
+      assert stored(ctx, "UPDATE coding_threads SET vendor='#{unquote(vendor)}'") == []
+
+      for {turn, first} <- [{reader, "That turn failed"}, {other, "Your message was not read."}] do
+        settled(ctx, turn, "failed", %{failure: "held_elsewhere"})
+        assert %{kind: "notice", text: text, message_id: notice} = next(ctx, ctx.apples)
+        assert text =~ first and text =~ unquote(says)
+        assert text =~ "Fork" == (unquote(vendor) == "claude")
+        {:ok, _} = message(ctx, {:close, notice})
+      end
+    end
+  end
+
+  defp reader(ctx, sent), do: running(ctx, sent.target.task_id, sent.message_id)
+
   # Only the person can clear the way of an answer, which stays the first for
   # its session, so a message behind it would wait for as long as it does.
   test "what waits behind an answer that is held goes back with the same reason", ctx do

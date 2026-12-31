@@ -342,7 +342,11 @@ defmodule FermixCore.Coding.Executor do
   defp opened(task) do
     view = Map.take(task, @opened)
     failure = Protocol.failure(view.failure)
-    Map.merge(view, %{failure: failure, failure_message: Protocol.failure_message(failure)})
+
+    Map.merge(view, %{
+      failure: failure,
+      failure_message: Protocol.failure_message(failure, task.agent)
+    })
   end
 
   # What the other app runs the session with, where that app ran its newest turn.

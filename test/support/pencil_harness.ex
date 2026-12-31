@@ -9,10 +9,12 @@ defmodule FermixTestSupport.PencilHarness do
   lists sessions is whether it has the callback, and because a store asks for a
   harness by its name alone. The sessions it lists are the ones its caller's options
   hold (`:pencil_sessions`), so nothing is kept between two tests, and so is the turn that
-  runs in one (`:pencil_turn`) and who has them open (`:pencil_holds`, a function, which
-  tells the test that it was asked). It gives no history: that is what a harness does whose
-  records Fermix cannot read. Its program stays up and is spoken with, and it can copy a
-  session, where Paper's runs one turn and ends, and Paper can copy none.
+  runs in one (`:pencil_turn`), who has them open (`:pencil_holds`, a function, which
+  tells the test that it was asked) and whose account it is (`:pencil_account`). It gives no
+  history: that is what a harness does whose records Fermix cannot read. Its program stays up
+  and is spoken with, and it can copy a session, where Paper's runs one turn and ends, and
+  Paper can copy none. It has menus too, of permissions no other harness has, and can
+  be asked how a session stands, and Paper has none and cannot.
   """
 
   @behaviour FermixCore.Coding.Harness
@@ -54,7 +56,7 @@ defmodule FermixTestSupport.PencilHarness do
   def sign_in_state(_folder), do: :absent
 
   @impl true
-  def account(_program, _opts), do: {:ok, :signed_out}
+  def account(_program, opts), do: {:ok, Keyword.get(opts, :pencil_account, :signed_out)}
 
   @impl true
   def source do
@@ -99,6 +101,59 @@ defmodule FermixTestSupport.PencilHarness do
       attrs = %{launch: facts, cwd: session.cwd, steer: true}
       {:ok, Native.spec(cli, Map.merge(selected, attrs))}
     end
+  end
+
+  # It reads one file of a project's when it starts, which can make it run a program.
+  @impl true
+  def startup_files, do: [{:file, ".pencil/desk.json"}]
+
+  # `pencil case` says which pencils there are and what its settings have it do.
+  @impl true
+  def facts(program, _folder, opts) do
+    with {:ok, spec} <- Native.setup(name(), program, ["case"], opts),
+         {:ok, %{exit: 0, stdout: said}} <- Native.run(spec, opts),
+         {:ok, %{"pencils" => pencils, "side" => side}} <- Jason.decode(said) do
+      models = for pencil <- pencils, do: pencil(pencil)
+      {:ok, %{models: models, default_model: nil, config: %{"side" => side}}}
+    else
+      {:error, reason} -> {:error, {"case", reason}}
+      _ -> {:error, {"case", :unreadable_answer}}
+    end
+  end
+
+  defp pencil(%{"grade" => grade, "name" => name, "pressures" => pressures} = pencil) do
+    first = pencil["first"] == true
+    %{model: grade, label: name, efforts: pressures, default: first, overflow: false}
+  end
+
+  # It draws on one side of the paper or on both, where a soft pencil would smudge.
+  @impl true
+  def permission_fields do
+    words = %{"front" => "The front only", "both" => "Both sides"}
+    [%{id: "side", label: "Side", words: words, set_by: :choice}]
+  end
+
+  @impl true
+  def permission_choices(%{config: own}) do
+    choices = for sets <- [%{}, %{"side" => "front"}, %{"side" => "both"}], do: %{sets: sets}
+    %{own: own, choices: Enum.map(choices, &Map.put(&1, :brings, %{}))}
+  end
+
+  @impl true
+  def permission_label(%{"side" => side}), do: "Draw on " <> side
+
+  @impl true
+  def permits?(_facts, set, model), do: set["side"] != "both" or model != "8B"
+
+  # `pencil ask` answers on a sheet it throws away.
+  @impl true
+  def aside(_session, opts) do
+    {:ok,
+     fn program, question ->
+       with {:ok, spec} <- Native.setup(name(), program, ["ask", question], opts),
+            {:ok, %{exit: 0, stdout: said}} <- Native.run(spec, opts),
+            do: {:ok, %{text: said, model: "2H", tokens: %{input: 1, cached: 0, output: 1}}}
+     end}
   end
 
   # What it copies is in what it is opened with.

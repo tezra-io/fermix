@@ -642,7 +642,7 @@ defmodule FermixCore.Coding.Store.Schema do
   @doc """
   The rules an owner told Claude Code to always allow while the check is open, as
   a JSON list of the file each is saved in and what that file holds before and
-  after, as digests (`Harness.VendorConfig.saved_rule/3`).
+  after, as digests (`Harness.VendorConfig.saved_rule/4`).
   """
   @spec confirmed_rules() :: String.t()
   def confirmed_rules, do: "ALTER TABLE coding_config_reviews ADD COLUMN confirmed TEXT;"
@@ -672,6 +672,13 @@ defmodule FermixCore.Coding.Store.Schema do
     CREATE INDEX coding_denied ON coding_questions(task_id,denied_call) WHERE denied_call IS NOT NULL;
     """
   end
+
+  @doc """
+  Whether a turn takes more of the owner's words while it runs, as its launch said
+  (`t:FermixCore.Coding.Harness.plan/0`): every one before this was kept did.
+  """
+  @spec steered_turns() :: String.t()
+  def steered_turns, do: "ALTER TABLE coding_turns ADD COLUMN steer INTEGER NOT NULL DEFAULT 1;"
 
   @spec login_status() :: String.t()
   def login_status do

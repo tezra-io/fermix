@@ -270,7 +270,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   end
 
   # An owner told Claude Code to always allow a rule: what a file in `dir` holds
-  # before and once it is saved (`VendorConfig.saved_rule/3`). Kept with every open
+  # before and once it is saved (`VendorConfig.saved_rule/4`). Kept with every open
   # check there, whoever's it is, before the answer goes out, so that nobody meets
   # the saved rule first. With none open there is nobody to ask, and nothing is
   # kept: whoever starts there next is admitted on the file as it then is.

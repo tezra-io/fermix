@@ -384,7 +384,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   defp keep(run, %{kind: :save_rule, choice: id}) do
     %{"rule" => %{"match" => match}} = Enum.find(run.event["choices"], &(&1["id"] == id))
     store = Keyword.get(run.opts, :store, MachineStore)
-    _kept = run.keep_rule.(store, run.session, run.replies[id], match)
+    _kept = run.keep_rule.(store, Map.put(run.session, :agent, @vendor), run.replies[id], match)
     :ok
   end
 

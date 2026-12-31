@@ -84,7 +84,7 @@ defmodule FermixCore.Coding.Store.ModelLabels do
           {:ok, non_neg_integer()} | {:error, term()}
   def save(conn, agent, labels, now)
       when is_map(labels) and map_size(labels) <= @kept and is_integer(now) do
-    _harness = Harnesses.fetch!(agent)
+    agent = Harnesses.known!(agent)
 
     DB.in_transaction(conn, fn ->
       with {:ok, json} <- Jason.encode(labels),

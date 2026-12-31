@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   Only its digest, generation and resolution are durable. Restart never
   reconstructs a handle or sends an answer from saved history.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
@@ -33,6 +34,15 @@ defmodule FermixCore.Coding.Store.Lifecycle do
 
   defguardp optional_text(value) when is_binary(value) or is_nil(value)
 
+  # What a driver reports of its turn's permissions: each part has one value, which an app
+  # shows and a later turn may be started with.
+  defp values?(nil), do: true
+
+  defp values?(policy) when is_map(policy),
+    do: Enum.all?(policy, fn {_, is} -> is_binary(is) or is_boolean(is) or is_nil(is) end)
+
+  @thread_agent "SELECT vendor FROM coding_threads WHERE thread_id=?"
+
   @spec transition(term(), map(), tuple() | atom()) :: {:ok, term()} | {:error, term()}
   def transition(conn, r, {:bound, native, model, origin, policy})
       when is_binary(native) and byte_size(native) in 1..256 and
@@ -43,8 +53,10 @@ defmodule FermixCore.Coding.Store.Lifecycle do
       AND (native_id IS NULL OR native_id=?) AND (model_provider IS NULL OR ? IS NULL OR model_provider=?)
     """
 
-    with {:ok, effective} <- metadata(policy),
-         mode when optional_text(mode) <- policy["mode"] || policy["sandbox"],
+    with true <- values?(policy),
+         {:ok, effective} <- metadata(policy),
+         {:ok, [[agent]]} <- DB.query_all(conn, @thread_agent, [r.thread_id]),
+         mode when optional_text(mode) <- Harnesses.mode(agent, policy),
          args = [
            native,
            model,

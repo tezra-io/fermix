@@ -95,25 +95,24 @@ defmodule FermixCore.Coding.Executor.TerminalCards do
   has written the refusal, and is stored as the card ends, before that is told. So the step
   reads as failed for the moment between those two, and from then on as denied. One whose
   card ended with nobody to tell its call reads as failed. The same items come back, as many
-  and in the same order, which the live view of a session counts on (`Tail`).
+  and in the same order, which the live view of a session counts on (`Tail`). A harness
+  whose terminals ask nothing of Fermix
+  (`c:FermixCore.Coding.Harness.terminal_children/0`) has none that was denied from here.
   """
   @spec denied(map(), map(), [map()]) :: {:ok, [map()]} | {:error, term()}
-  def denied(scope, %{agent: "claude", task_id: task}, items)
+  def denied(scope, %{agent: agent, task_id: task}, items)
       when is_map(scope) and is_list(items) do
-    case for %{kind: "tool_result", status: "failed", item_id: call} <- items, do: call do
-      [] ->
-        {:ok, items}
+    failed = for %{kind: "tool_result", status: "failed", item_id: call} <- items, do: call
 
-      failed ->
-        asked = {:turn, {:terminal, {:denied, task, failed}}}
+    if failed != [] and Harnesses.can?(agent, :terminal_children) do
+      asked = {:turn, {:terminal, {:denied, task, failed}}}
 
-        with {:ok, calls} <- MachineStore.operation(asked, server: scope.store),
-             do: {:ok, declined(items, calls)}
+      with {:ok, calls} <- MachineStore.operation(asked, server: scope.store),
+           do: {:ok, declined(items, calls)}
+    else
+      {:ok, items}
     end
   end
-
-  def denied(scope, task, items) when is_map(scope) and is_map(task) and is_list(items),
-    do: {:ok, items}
 
   defp declined(items, []), do: items
 

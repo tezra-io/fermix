@@ -2,8 +2,8 @@ defmodule FermixCore.Coding.SessionNoteTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.Provider
-  alias FermixCore.Coding.Executor.SessionNote
 
   @home [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
 
@@ -19,7 +19,7 @@ defmodule FermixCore.Coding.SessionNoteTest do
 
   test "a Codex session is told of Claude Code exactly when it is installed" do
     assert %{note: note} = plan(["codex", "claude"])
-    assert note == SessionNote.codex(find_executable: fn "claude" -> "/tools/claude" end)
+    assert note == CodexHost.note(find_executable: fn "claude" -> "/tools/claude" end)
     assert note =~ "`claude -p"
     assert %{note: nil} = plan(["codex"])
   end
@@ -36,8 +36,8 @@ defmodule FermixCore.Coding.SessionNoteTest do
   # Told only where the tools are there to use: a note about tools a session
   # does not have sends its agent looking for them.
   test "a session is told of the person's other sessions exactly when it has the tools" do
-    assert claude([]) == SessionNote.claude([])
-    assert claude(session_tools: false) == SessionNote.claude([])
+    assert claude([]) == ClaudeHost.note([])
+    assert claude(session_tools: false) == ClaudeHost.note([])
     refute claude([]) =~ "message_session"
     refute plan(["codex", "claude"]).note =~ "message_session"
 
@@ -53,18 +53,18 @@ defmodule FermixCore.Coding.SessionNoteTest do
   end
 
   test "what each agent is told of sessions comes after what it is told without them" do
-    alone = SessionNote.claude([])
-    assert [^alone, sessions] = paragraphs(SessionNote.claude(session_tools: true))
+    alone = ClaudeHost.note([])
+    assert [^alone, sessions] = paragraphs(ClaudeHost.note(session_tools: true))
     # Only Claude Code has messages of its own, which these tools do not replace.
     assert sessions =~ "SendMessage"
 
     find = [find_executable: fn "claude" -> "/tools/claude" end]
-    installed = SessionNote.codex(find)
-    assert [^installed, sessions] = paragraphs(SessionNote.codex([session_tools: true] ++ find))
+    installed = CodexHost.note(find)
+    assert [^installed, sessions] = paragraphs(CodexHost.note([session_tools: true] ++ find))
     refute sessions =~ "SendMessage"
 
     absent = [session_tools: true, find_executable: fn _ -> nil end]
-    assert SessionNote.codex(absent) == sessions
+    assert CodexHost.note(absent) == sessions
   end
 
   defp paragraphs(note), do: String.split(note, "\n\n")
@@ -73,7 +73,7 @@ defmodule FermixCore.Coding.SessionNoteTest do
   test "each paragraph is a single line" do
     opts = [session_tools: true, find_executable: fn _ -> "/tools/claude" end]
 
-    for note <- [SessionNote.codex(opts), SessionNote.claude(opts)],
+    for note <- [CodexHost.note(opts), ClaudeHost.note(opts)],
         paragraph <- paragraphs(note),
         do: refute(paragraph =~ "\n" or paragraph =~ "  ")
   end

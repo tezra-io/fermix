@@ -428,8 +428,9 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
     migrate!(ctx.path)
 
     assert Enum.map([tasks, threads, index], &rows(ctx.path, &1)) == before
-    # 27 adds one column to a turn and 32 three: nothing in them, and none.
-    assert rows(ctx.path, turns) == Enum.map(turned, &(&1 ++ [nil, 0, 0, nil]))
+    # 27 adds one column to a turn and 32 three: nothing in them, and none. 42 adds
+    # that it takes a steer, as each did.
+    assert rows(ctx.path, turns) == Enum.map(turned, &(&1 ++ [nil, 0, 0, nil, 1]))
   end
 
   # Migrations run with foreign keys off and check them before they
@@ -454,7 +455,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..41)
+    assert versions(path) == Enum.to_list(1..42)
   end
 
   defp raw(path, sql) do

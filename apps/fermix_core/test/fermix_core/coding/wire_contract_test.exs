@@ -1012,6 +1012,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
@@ -1107,7 +1108,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
        binary: "/bin/cat",
        config: %{},
        default_model: "orchard-large",
-       models: Provider.codex_overflow(rows)
+       models: CodexHost.overflow(rows)
      }}
   end
 

@@ -11,16 +11,19 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Grant
-  alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.PencilHarness
+  alias FermixTestSupport.ThirdHarness
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   # A turn starts its own process and reads its folder: a busy machine takes
@@ -48,7 +51,7 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       assert {:ok, :active} = MachineStore.operation(operation, server: c.store)
     end
 
-    %{s: s, store: c.store, dir: c.dir, folder: c.folder, home: c.s.opts[:os_home]}
+    %{s: s, c: c, store: c.store, dir: c.dir, folder: c.folder, home: c.s.opts[:os_home]}
   end
 
   describe "a turn whose program runs once" do
@@ -96,6 +99,7 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       ctx = program(ctx, sheet("s-1") <> "\nIFS= read -r passed < gate")
       id = start!(ctx, "paper", "Fold a crane")
       assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      assert row!(ctx, id)["allowed_actions"] == ["open", "history", "cancel"]
       view = view!(ctx, id)
       turn = %{"task_id" => id, "turn_id" => view["turn_id"], "expected_rev" => view["revision"]}
 
@@ -112,8 +116,9 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     end
 
     test "fails where its program is not there, and the log says so", ctx do
-      gone = %{ctx | home: Path.join(ctx.home, "gone")}
-      ctx = planned(ctx, fn task, _request, _opts -> planning(gone, task, "cli", []) end)
+      ctx = program(ctx, command())
+      cli = ThirdHarness.path(ctx.home)
+      ctx = %{ctx | s: before_launch(ctx.s, fn -> File.rename!(cli, cli <> "-gone") end)}
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
@@ -131,7 +136,8 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       files = [attachments: %{max_bytes: 20_971_520, copy: copy}]
       ctx = program(%{ctx | s: %{ctx.s | opts: ctx.s.opts ++ files}}, command())
       File.mkdir_p!(Attachments.copies_dir(ctx.s.opts))
-      asked = Map.put(started(ctx, "paper", "Fold this"), "attach_ids", ["shot_01"])
+      asked = chosen(ctx, started(ctx, "paper", "Fold this"))
+      asked = Map.put(asked, "attach_ids", ["shot_01"])
 
       assert Service.call(ctx.s, request(ctx.s, "turn", asked)) ==
                {:error, :attachments_unsupported}
@@ -157,12 +163,12 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     test "is not sent it again where its launch took too long", ctx do
       {id, _other} = written(ctx, "Is the crane done?")
       worker = start_supervised!({WorkerManager, name: nil}, id: :slow)
-      :ok = :sys.suspend(worker)
       ctx = program(ctx, "#{command()}\nexit 0")
       {:ok, waits} = MachineStore.operation({:message, {:next, id}}, server: ctx.store)
       opts = Keyword.merge(ctx.s.opts, store: ctx.store, worker: worker)
       assert {:ok, slow} = Grant.resume(waits.binding, opts)
       message = %{message_id: waits.message_id, task_id: id, text: waits.text}
+      slow = before_launch(slow, fn -> :ok = :sys.suspend(worker) end)
       assert {:ok, _receipt} = Execution.message(slow, message)
       live = owner!(ctx, id)
       send(live, {:handshake, :sys.get_state(live).handshake})
@@ -276,6 +282,7 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       id = start!(ctx, "pencil", @hard)
       assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
       live!(ctx, id, &(&1 != []))
+      assert row!(ctx, id)["allowed_actions"] == ["open", "history", "cancel", "steer"]
       view = view!(ctx, id)
       turn = %{"task_id" => id, "turn_id" => view["turn_id"], "expected_rev" => view["revision"]}
       steer = Map.put(turn, "text", "A smaller one")
@@ -289,6 +296,61 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       assert Map.take(with, ["door", "tools"]) == %{}
       assert [%{"do" => "draw", "text" => @hard}, %{"do" => "add"} = add] = said(ctx, "heard")
       assert add["text"] == "A smaller one"
+    end
+
+    # What the owner picks in the menus, which are in the harness's own words, is what its
+    # program runs with, now and on the next turn.
+    test "runs on what was chosen in its menus, and goes on with it", ctx do
+      drawn = """
+      #{command()}
+      #{hear("opened")}
+      #{print(%{did: "sit", desk: "d-1", side: "both"})}
+      #{hear("heard")}
+      #{print(%{did: "done"})}
+      """
+
+      ctx = program(ctx, drawn)
+      fields = started(ctx, "pencil", "Draw a crane")
+      view = ThirdHarness.options!(ctx.s, fields)
+      %{"models" => [%{"efforts" => [_, firm]} = hard, _], "permissions" => [_, _, both]} = view
+
+      picked = %{
+        "model_id" => hard["id"],
+        "effort_id" => firm["id"],
+        "permission_id" => both["id"]
+      }
+
+      turn = fields |> Map.merge(picked) |> ThirdHarness.chosen(view)
+      assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", turn))
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert view!(ctx, id)["mode"] == "both"
+      row = row!(ctx, id)
+      assert %{"source" => "session"} = now = ThirdHarness.options!(ctx.s, row)
+      %{"permissions" => [_, _, %{"id" => still}]} = now
+      assert now["selected_permission_id"] == still
+
+      continue!(ctx, id, "And another")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert [%{"with" => first}, %{"with" => second}] = said(ctx, "opened")
+      assert {first["model"], first["effort"]} == {"2H", "firm"}
+      assert first["permissions"] == %{"side" => "both"}
+      assert second["permissions"] == %{"side" => "both"}
+    end
+
+    # It is spoken with, so its launch could take one: it is its harness that says nothing
+    # of the pictures it reads.
+    test "is given no picture where its harness says nothing of them", ctx do
+      copy = fn id -> flunk("copied #{id}") end
+      files = [attachments: %{max_bytes: 20_971_520, copy: copy}]
+      ctx = program(%{ctx | s: %{ctx.s | opts: ctx.s.opts ++ files}}, command())
+      File.mkdir_p!(Attachments.copies_dir(ctx.s.opts))
+      asked = chosen(ctx, started(ctx, "pencil", "Draw this"))
+      asked = Map.put(asked, "attach_ids", ["shot_01"])
+
+      assert Service.call(ctx.s, request(ctx.s, "turn", asked)) ==
+               {:error, :attachments_unsupported}
+
+      assert commands(ctx) == []
     end
 
     # Such a program can be launched with its message too, and is told only what comes after.
@@ -336,6 +398,79 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     end
   end
 
+  describe "a session's name" do
+    test "is not changed where its harness has no way to be told", ctx do
+      id = start!(program(ctx, folded("s-1")), "paper", "Fold a crane")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      row = row!(ctx, id)
+      named = %{"task_id" => id, "expected_rev" => row["revision"], "title" => "The crane"}
+
+      assert Service.call(ctx.s, request(ctx.s, "update", named)) ==
+               {:error, :unsupported_operation}
+
+      assert row!(ctx, id)["title"] == "Fold a crane"
+      # What else an update changes is Code's own.
+      pinned = named |> Map.delete("title") |> Map.put("pinned", true)
+      assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "update", pinned))
+    end
+  end
+
+  describe "a session that is open in another app" do
+    # The program found it so, as Codex's does.
+    test "is not told to fork where its harness can make no copy", ctx do
+      held = &elsewhere/3
+      id = start!(planned(ctx, held), "paper", "Fold a crane")
+      assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+      row = row!(ctx, id)
+      assert row["restriction"] == "held_elsewhere"
+      refute "fork" in row["allowed_actions"]
+
+      closed = "This session is open in a terminal. Close it there to continue here. "
+      view = view!(ctx, id)
+      assert %{"failure" => "held_elsewhere", "failure_message" => ^closed <> _} = view
+      asked = request(ctx.s, "details", %{"task_id" => id})
+
+      assert {:ok, %{"turns" => [%{"failure_message" => ^closed <> _}]}} =
+               Service.call(ctx.s, asked)
+
+      fields = %{"intent" => "continue", "task_id" => id, "text" => "Go on"}
+      fields = Map.put(fields, "expected_rev", row["revision"])
+      refused = Service.call(ctx.s, request(ctx.s, "turn", fields))
+      assert {:error, {:held_elsewhere, ^closed <> _} = why} = refused
+      assert %{code: "held_elsewhere", message: ^closed <> _} = Protocol.error("r_1", why)
+
+      other = start!(planned(ctx, held), "claude", "Fold a crane")
+      assert_receive {:coding_activity, _, ^other, :failed}, @turn_ms
+      assert view!(ctx, other)["failure_message"] =~ "Fork it, or close it there"
+
+      fields =
+        Map.merge(fields, %{"task_id" => other, "expected_rev" => row!(ctx, other)["revision"]})
+
+      assert Service.call(ctx.s, request(ctx.s, "turn", fields)) == {:error, :held_elsewhere}
+    end
+  end
+
+  describe "a session's recap" do
+    # Its project is told how each session stands, and only one that can be asked is.
+    test "is asked for only where its harness can ask a copy of it", ctx do
+      :ok = CodeProjects.at(ctx.c, -ctx.c.now)
+      assert :ok = Sync.keep(ctx.s)
+      paper = start!(program(ctx, folded("s-1")), "paper", "Fold a crane")
+      assert_receive {:coding_activity, _, ^paper, :completed}, @turn_ms
+      claude = start!(planned(ctx, &spoken/3), "claude", "Ask the folder")
+      assert_receive {:coding_activity, _, ^claude, :completed}, @turn_ms
+
+      # Long after either went quiet.
+      :ok = CodeProjects.at(ctx.c, 1_000_000_000)
+      assert {:ok, jobs} = CodeProjects.recaps(ctx.c, {:claim, 8})
+      assert Enum.map(jobs, & &1.task_id) == [claude]
+      assert {:ok, _} = Sync.flush(ctx.s, server: ctx.s.repo)
+      assert {:ok, %{sessions: told}} = CodeProjects.sessions(ctx.c)
+      stands = for %{task_id: id, outcome: "completed", text: nil} <- told, do: id
+      assert Enum.sort(stands) == Enum.sort([paper, claude])
+    end
+  end
+
   describe "a fork" do
     test "is neither offered nor taken for a harness that has no way to make one", ctx do
       ctx = planned(ctx, &spoken/3)
@@ -371,8 +506,7 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       assert "fork" in row["allowed_actions"]
 
       ctx = program(ctx, String.replace(script, "d-1", "d-2"))
-      fork = %{"intent" => "fork", "task_id" => id, "expected_rev" => row["revision"]}
-      fork = Map.put(fork, "text", "Draw it another way")
+      fork = on_row(ctx, row, "fork", "Draw it another way")
 
       assert {:ok, %{"task_id" => copy}} = Service.call(ctx.s, request(ctx.s, "turn", fork))
       assert_receive {:coding_activity, _, ^copy, :completed}, @turn_ms
@@ -399,23 +533,42 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     {:ok, Map.merge(program, %{launch: CodingDriver.stays_up(), session_tools: true})}
   end
 
-  # `script` is the harness's program, which its own plan starts.
-  defp program(ctx, script, more \\ []) do
-    cli = Path.join(ctx.home, "cli-#{System.unique_integer([:positive])}")
-    File.write!(cli, "#!/bin/sh\nset -eu\n" <> script)
-    File.chmod!(cli, 0o755)
-    planned(ctx, fn task, _request, _opts -> planning(ctx, task, Path.basename(cli), more) end)
+  # One that finds its session open in another app, and has no driver either.
+  defp elsewhere(task, _request, _opts) do
+    script = """
+    #{hear("opened")}
+    #{print(%{type: "bound", native_id: "p-1"})}
+    #{hear("heard")}
+    #{print(%{type: "error", code: "held_elsewhere"})}
+    """
+
+    program = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
+    {:ok, Map.put(program, :launch, CodingDriver.stays_up())}
   end
 
-  defp planning(ctx, task, cli, more) do
-    host = %{binary: Path.join(ctx.home, cli), models: []}
-    chosen = %{model: nil, effort: nil, permissions: %{}}
-    set = [home: ctx.home, path: "/usr/bin:/bin", user: "someone"] ++ more
-    Provider.plan(task, host, chosen, set)
-  end
+  # `script` is the harness's program: it is asked its version, its account and its menus,
+  # and its own plan starts it.
+  defp program(ctx, script, more \\ []),
+    do: %{ctx | s: ThirdHarness.computer(ctx.s, ctx.home, script, more)}
 
+  # A program in place of the harness's, whose plan `prepare` is.
   defp planned(ctx, prepare),
     do: %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}}
+
+  # `scope` where `happens` is what comes to pass once a turn is planned, before its launch.
+  defp before_launch(scope, happens) do
+    prepare = fn task, request, _opts ->
+      {:ok, plan, _host, _login} =
+        if request["type"] == "session_message",
+          do: Options.keep(task, scope),
+          else: Options.prepare(task, request, scope)
+
+      happens.()
+      {:ok, plan}
+    end
+
+    %{scope | opts: Keyword.put(scope.opts, :prepare, prepare)}
+  end
 
   # Each word the program was started with ends with a NUL, and each start with one more.
   defp command, do: ~S(printf '%s\0' "$@" >> command; printf '\0' >> command)
@@ -463,9 +616,19 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
   end
 
   defp start!(ctx, agent, text) do
-    turn = request(ctx.s, "turn", started(ctx, agent, text))
+    turn = request(ctx.s, "turn", chosen(ctx, started(ctx, agent, text)))
     assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, turn)
     id
+  end
+
+  # An app shows the menus of a folder, or of a session's row, before a Send and says which
+  # ones it was made from. A program that stands in for a plan of the harness's own has none.
+  defp chosen(ctx, fields), do: chosen(ctx, fields, fields)
+
+  defp chosen(%{s: %{opts: opts} = s}, fields, place) do
+    if opts[:check],
+      do: fields,
+      else: ThirdHarness.chosen(fields, ThirdHarness.options!(s, place))
   end
 
   # A session of Paper's, and one of Claude Code's that wrote `text` to it.
@@ -506,13 +669,18 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     assert {:ok, spec} = Service.call(ctx.s, request(ctx.s, "approve_spec", approve))
     spec = Map.take(spec, ~w(spec_id spec_digest source_revision))
     turn = %{started(ctx, "paper", "Fold the plan") | "intent" => "build"}
-    turn |> Map.merge(of) |> Map.merge(spec)
+    chosen(ctx, turn |> Map.merge(of) |> Map.merge(spec))
   end
 
   defp continue!(ctx, id, text) do
-    fields = %{"intent" => "continue", "task_id" => id, "text" => text}
-    fields = Map.put(fields, "expected_rev", row!(ctx, id)["revision"])
+    fields = on_row(ctx, row!(ctx, id), "continue", text)
     assert {:ok, %{"task_id" => ^id}} = Service.call(ctx.s, request(ctx.s, "turn", fields))
+  end
+
+  # A Send to the session a row shows.
+  defp on_row(ctx, %{"task_id" => id, "revision" => rev} = row, intent, text) do
+    fields = %{"intent" => intent, "task_id" => id, "expected_rev" => rev, "text" => text}
+    chosen(ctx, fields, row)
   end
 
   # The process that owns the session's turn, or its program between two.

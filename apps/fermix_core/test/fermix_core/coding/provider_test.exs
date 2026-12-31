@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.ProviderTest do
   # row goes under More models unless it is the newest version of its line,
   # its id with its version segment taken out, wherever Codex lists it.
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
@@ -15,7 +16,7 @@ defmodule FermixCore.Coding.ProviderTest do
 
   defp marked(ids) do
     rows = for id <- ids, do: %{model: id, label: id, efforts: [], default: false}
-    Provider.codex_overflow(rows)
+    CodexHost.overflow(rows)
   end
 
   defp under_more(ids), do: for(%{model: id, overflow: true} <- marked(ids), do: id)

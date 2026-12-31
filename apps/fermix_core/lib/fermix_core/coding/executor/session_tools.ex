@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Grant
   alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Projects
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
@@ -29,11 +30,6 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   @list %{
     name: "list_sessions",
-    description:
-      "List the person's other coding sessions on this computer that you can send a message to, " <>
-        "newest first: Claude Code and Codex sessions, running or not. Each has the `session` ID " <>
-        "that message_session takes, its title, agent, project, folder and branch, what it is " <>
-        "doing now and when it last worked.",
     input_schema: %{
       "type" => "object",
       "properties" => %{
@@ -98,7 +94,23 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   @doc "Each tool's name, description and input schema."
   @spec specs() :: [%{name: String.t(), description: String.t(), input_schema: map()}]
-  def specs, do: [@list, @message]
+  def specs, do: [Map.put(@list, :description, listing()), @message]
+
+  defp listing do
+    "List the person's other coding sessions on this computer that you can send a message to, " <>
+      "newest first: #{harnesses()} sessions, running or not. Each has the `session` ID " <>
+      "that message_session takes, its title, agent, project, folder and branch, what it is " <>
+      "doing now and when it last worked."
+  end
+
+  # The names people call the harnesses this computer offers, as a sentence lists them.
+  defp harnesses do
+    [last | others] = Harnesses.names() |> Enum.map(&Harnesses.label/1) |> Enum.sort(:desc)
+    others |> Enum.reverse() |> Enum.join(", ") |> joined(last)
+  end
+
+  defp joined("", last), do: last
+  defp joined(others, last), do: others <> " and " <> last
 
   @doc """
   Answer one call as the text its agent reads, and whether it says the call

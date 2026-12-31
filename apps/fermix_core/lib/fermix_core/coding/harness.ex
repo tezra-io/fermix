@@ -33,6 +33,11 @@ defmodule FermixCore.Coding.Harness do
       does what the plan says of itself (`t:launch/0`) and never asks whose it is. Its driver
       runs in the coding worker, a program of its own, which is told the driver's module and
       takes any that is one.
+    * What can be chosen for a turn is the harness's to say, in its own words (`c:facts/3`,
+      `c:permission_fields/0` and the callbacks beside them, which come together). Shared code
+      draws the menus and hands back what was chosen, and what holds is what the driver then
+      reports. Without them there are no menus, and a turn runs as the program's settings
+      have it.
     * An action an app is offered that only some harnesses can take has a callback, and
       `Harnesses.offers?/2` names it. The list leaves the action out for a harness without
       that callback, and a request for it is refused (`:unsupported_operation`).
@@ -262,6 +267,72 @@ defmodule FermixCore.Coding.Harness do
   """
   @type plan :: %{required(:launch) => launch(), optional(atom()) => term()}
 
+  @typedoc """
+  What its program says of itself in a folder. Its menus and its plans are made of this:
+
+    * `models`: the rows a turn can be run on. In each, `model` is the program's own name
+      for it and `label` what people call it, `efforts` are the words the program takes for
+      how hard to think, `default` is true where the program marks the row itself, and
+      `overflow` where it is one to show below the rest. One that runs a model by another
+      name says which (`resolved`).
+    * `default_model`: the model its settings run where a launch names none, nil where they
+      name none.
+    * `config`: what its settings there say. When it changes, what was offered is out of date,
+      and so it is with `requirements`, what an administrator allows, where there is such.
+    * `ultracode`: whether that switch is on, nil or left out where there is none.
+
+  Anything else in it is between the harness's own callbacks.
+  """
+  @type facts :: %{
+          required(:models) => [map()],
+          required(:default_model) => String.t() | nil,
+          required(:config) => map(),
+          optional(atom()) => term()
+        }
+
+  @typedoc """
+  What a turn may do: a value for each part of it (`c:permission_fields/0`), in the
+  harness's own words. A set to choose names the parts it sets, and none of them where the
+  program's own settings are to decide.
+  """
+  @type permissions :: %{(field :: String.t()) => String.t() | boolean() | nil}
+
+  @typedoc """
+  One part of a set of permissions: its `label`, what people call its values (`words`), and
+  who sets it (`set_by`). A `:choice` does, or the program's own `:settings`, which are only
+  shown. With `:policy` a choice does too, and where it has one value left, an administrator's
+  policy took the others.
+  """
+  @type permission_field :: %{
+          id: String.t(),
+          label: String.t(),
+          words: %{String.t() => String.t()},
+          set_by: :choice | :policy | :settings
+        }
+
+  @typedoc """
+  What a turn can be let do here: `own` is what the program's settings say, and each of the
+  `choices` is a set to choose, with what it `brings`: what those settings add to it that the
+  set does not say.
+  """
+  @type permission_choices :: %{
+          own: permissions(),
+          choices: [%{sets: permissions(), brings: permissions()}]
+        }
+
+  @typedoc """
+  Asks a copy of a session one question, by the harness's program. The answer has its
+  `text`, the `model` it came from and the `tokens` it took.
+  """
+  @type aside :: (program :: Path.t(), question :: String.t() -> {:ok, map()} | {:error, term()})
+
+  @typedoc """
+  A file of a project's folder, by its path in that folder, or every file of one of its folders
+  (`:tree`). `:checkout` is a file that is kept once for a checkout and its linked worktrees, in
+  the checkout.
+  """
+  @type startup_file :: {:file | :tree | :checkout, String.t()}
+
   @doc """
   What is it called in the store and in every message? It is kept with each
   session, so it never changes.
@@ -425,6 +496,87 @@ defmodule FermixCore.Coding.Harness do
   @callback readable([Path.t()]) :: [String.t()]
 
   @doc """
+  What can be chosen for a turn in this folder (`cwd`), and what holds there where nothing is
+  chosen? A failed question names the step it failed at. A harness without an answer has no
+  menus: its turns run as its own settings have it.
+  """
+  @callback facts(program :: Path.t(), folder :: map(), opts :: keyword()) ::
+              {:ok, facts()} | {:error, {step :: String.t(), reason :: term()} | term()}
+
+  @doc """
+  Of which parts is a set of its permissions made, in the order they are shown? The first is
+  what a session's row says of it.
+  """
+  @callback permission_fields() :: [permission_field(), ...]
+
+  @doc "Which sets of permissions can a turn be given, by these facts?"
+  @callback permission_choices(facts()) :: permission_choices()
+
+  @doc "What do people call this set?"
+  @callback permission_label(permissions()) :: String.t()
+
+  @doc "May a turn on `model` run with this set? Nil is the model that runs where none is named."
+  @callback permits?(facts(), permissions(), model :: String.t() | nil) :: boolean()
+
+  @doc """
+  With which permissions did another app run the newest turn of this session, as its record
+  says? `source` is whose sessions they are, with `dir`, the folder they are in. Nil is a
+  record that does not say, or says two things. It is never less than that turn could do.
+  """
+  @callback ran_with(source :: map(), session()) :: {:ok, permissions() | nil} | {:error, term()}
+
+  @doc """
+  How is a session given `title` in the harness's own list of them? A failure names the step
+  it was at, and `"rename"` is the one the program refuses the name at.
+  """
+  @callback rename(session(), program :: Path.t(), title :: String.t(), opts :: keyword()) ::
+              :ok | {:error, {step :: String.t(), reason :: term()} | term()}
+
+  @doc """
+  Does its program open a session to rename it? One that does is launched in the session's
+  folder, so it waits as a turn does for a review of the startup files there, for an app that is
+  at work in the session, and for a turn. One that does not is asked beside them all.
+  """
+  @callback rename_opens?() :: boolean()
+
+  @doc """
+  Of which size can a picture in a message be? What is left out has no limit but Fermix's own.
+  A message to a harness without an answer takes no file.
+  """
+  @callback image_limits() :: %{
+              optional(:bytes) => pos_integer(),
+              optional(:side) => pos_integer(),
+              optional(:total) => pos_integer(),
+              optional(:animation) => boolean()
+            }
+
+  @doc """
+  How is a copy of this session asked a question, on the session's own model? The copy can do
+  nothing, is saved nowhere, and leaves the session as it was. The answer may take
+  `opts[:answer_ms]`. An error is why this one cannot be asked, before anything is started.
+  """
+  @callback aside(session(), opts :: keyword()) :: {:ok, aside()} | {:error, term()}
+
+  @doc """
+  Which processes of its own must run for the owner to answer from an app what a session asks
+  in their terminal? Each is a child of the executor's supervisor. The executor's own
+  (`FermixCore.Coding.Executor.TerminalRequests`) holds what they bring.
+  """
+  @callback terminal_children() :: [Supervisor.child_spec() | {module(), term()} | module(), ...]
+
+  @doc """
+  Which files of a project does its program run or obey as it starts, without asking? They are
+  reviewed when they change (`FermixCore.Harness.VendorConfig`). None where it reads none.
+  """
+  @callback startup_files() :: [startup_file()]
+
+  @doc """
+  Into which of its `c:startup_files/0` does it save a rule that the owner tells it to always
+  follow, by its own word for the place? A place that is none of them is left out.
+  """
+  @callback rule_files() :: %{(place :: String.t()) => String.t()}
+
+  @doc """
   From how many characters of its first message does it title a session of its own accord? One
   that titles none takes Code's title for it.
   """
@@ -482,5 +634,17 @@ defmodule FermixCore.Coding.Harness do
                       claim: 4,
                       tools: 0,
                       readable: 1,
+                      facts: 3,
+                      permission_fields: 0,
+                      permission_choices: 1,
+                      permission_label: 1,
+                      permits?: 3,
+                      ran_with: 2,
+                      rename: 4,
+                      rename_opens?: 0,
+                      image_limits: 0,
+                      aside: 2,
+                      terminal_children: 0,
+                      rule_files: 0,
                       title_from: 0
 end

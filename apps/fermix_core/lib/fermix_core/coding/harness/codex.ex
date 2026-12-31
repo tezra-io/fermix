@@ -6,11 +6,12 @@ defmodule FermixCore.Coding.Harness.Codex do
   alias FermixCore.Coding.Executor.CodexAccount
   alias FermixCore.Coding.Executor.CodexEvidence
   alias FermixCore.Coding.Executor.CodexHistory
+  alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.CodexLogin
+  alias FermixCore.Coding.Executor.CodexPermissions
   alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.CodexWatch
   alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -128,7 +129,7 @@ defmodule FermixCore.Coding.Harness.Codex do
         Map.merge(selected, %{
           launch: %{runs: :on, message: :sent, no_result: :failed},
           steer: true,
-          note: SessionNote.codex(opts),
+          note: CodexHost.note(opts),
           cwd: session.cwd,
           model_provider: session[:model_provider]
         })
@@ -143,6 +144,46 @@ defmodule FermixCore.Coding.Harness.Codex do
   # It takes a tool server only as an address it calls itself.
   @impl true
   def tools, do: :address
+
+  @impl true
+  def facts(program, folder, opts), do: CodexHost.facts(program, folder, opts)
+
+  @impl true
+  def permission_fields, do: CodexPermissions.fields()
+
+  @impl true
+  def permission_choices(facts), do: CodexPermissions.choices(facts)
+
+  @impl true
+  def permission_label(set), do: CodexPermissions.label(set)
+
+  @impl true
+  def permits?(facts, set, model), do: CodexPermissions.permits?(facts, set, model)
+
+  @impl true
+  def ran_with(source, session), do: CodexPermissions.ran_with(source, session)
+
+  @impl true
+  def rename(session, program, title, opts), do: CodexHost.rename(session, program, title, opts)
+
+  # An app server of its own outside the folder names a thread it does not open.
+  @impl true
+  def rename_opens?, do: false
+
+  @impl true
+  def image_limits, do: FermixCoding.Codex.image_limits()
+
+  # It starts a copy that names no model on the account's default, which can be a far dearer
+  # one than the session's.
+  @impl true
+  def aside(%{model: nil}, _opts), do: {:error, :unknown_model}
+  def aside(session, opts), do: {:ok, &CodexHost.aside(session, &1, &2, opts)}
+
+  # Its project config has the sandbox mode and tool servers, and it reads skills from
+  # `.agents`.
+  @impl true
+  def startup_files,
+    do: [{:file, ".codex/config.toml"}, {:file, ".codex/hooks.json"}, {:tree, ".agents"}]
 
   @impl true
   def page(session, from, limit, opts), do: CodexHistory.page(session, from, limit, opts)

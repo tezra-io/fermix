@@ -3,14 +3,17 @@ defmodule FermixCore.Harness.VendorConfig do
   The repo-local vendor config a coding CLI runs on its own at launch,
   fingerprinted across every local coding-harness run (GAP3-1).
 
-  Each vendor protects its own config from its own agent and not the other's: a
+  Which files those are is each harness's own answer
+  (`c:FermixCore.Coding.Harness.startup_files/0`), and every one of them is watched
+  whichever harness runs. Each vendor protects its own config from its own agent and
+  not the other's: a
   Codex child in `workspace-write` can write `.claude/settings.local.json`, and a
   Claude child can write `.codex/config.toml`. The file then runs, unconfined, at
   the next launch of the other CLI in that repo, and at the owner's own
   interactive launch there. Fermix is what composes the two vendors in one
   worktree, so it watches the seam:
 
-    * **Admission** fingerprints a fixed list of auto-executing files in each
+    * **Admission** fingerprints those files in each
       watched directory and persists it on the row before the child spawns. The
       watched directories are the run's lock roots and every directory from a
       lock root down to the run's cwd: Claude reads its project settings in its
@@ -36,10 +39,10 @@ defmodule FermixCore.Harness.VendorConfig do
   later run started further down the tree, is outside the watch.
 
   One change is not flagged: the "Always allow" rule an owner has just
-  confirmed, which Claude Code saves into `.claude/settings.local.json` or
-  `.claude/settings.json` of the project. That file is read just before the
+  confirmed, which its harness saves into one of these files
+  (`c:FermixCore.Coding.Harness.rule_files/0`). That file is read just before the
   answer is relayed, and what it holds then and with the rule is kept with the
-  checks there (`saved_rule/3`). A changed directory is taken as known only by
+  checks there (`saved_rule/4`). A changed directory is taken as known only by
   who saw that file as it was then, and only when it alone changed and now holds
   exactly that plus the one rule in `permissions.allow` (`rule_saved?/4`). This
   is still a whole-file comparison, against the one content the owner approved a
@@ -53,7 +56,7 @@ defmodule FermixCore.Harness.VendorConfig do
   checkout watched from a worktree says so in its entry (`"only"`), wherever the
   fingerprint is kept, and is compared by that file alone (`as_seen/2`).
 
-  The names under `.agents` are the child's own choosing, and what is shown of a
+  The names inside a tree are the child's own choosing, and what is shown of a
   change reaches the agent outside the untrusted-content frame and the owner in
   an approval prompt. So a changed tree is shown as its directory and a count,
   never by the names inside it, and every shown path is one line of visible text.
@@ -62,32 +65,20 @@ defmodule FermixCore.Harness.VendorConfig do
   require Logger
 
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.GitCommand
 
-  # The files a coding CLI (or the editor it drives) executes or obeys on launch
-  # with no prompt: Claude Code's project and local settings (hooks, permission
-  # rules), the shared MCP server list, Codex's project config (sandbox mode, MCP
-  # servers), the `.agents` tree Codex reads skills from, and VS Code's
-  # auto-running tasks and settings.
-  @files ~w(.claude/settings.json .claude/settings.local.json .mcp.json .codex/config.toml
-            .codex/hooks.json .vscode/tasks.json .vscode/settings.json)
-  @trees ~w(.agents)
-  # The settings Claude Code keeps once for a checkout and its linked worktrees.
-  @personal ".claude/settings.local.json"
-  # In the files of a directory that is watched for one of them alone: which one.
+  # What the editor that a coding CLI drives runs and obeys as it starts, whichever
+  # CLI it is: VS Code's auto-running tasks and settings. A harness names its own
+  # (`c:FermixCore.Coding.Harness.startup_files/0`).
+  @editor [{:file, ".vscode/tasks.json"}, {:file, ".vscode/settings.json"}]
+  # In the files of a directory that is watched for the personal settings alone: which
+  # files those are.
   @only "only"
-  # Where Claude Code saves an "Always allow" rule, by the destination its own
-  # permission update names: in which directory of `rule_dirs`, and in which file.
-  # Its other destinations, this session and the user's own settings, are no
-  # project file.
-  @rule_files %{
-    "localSettings" => {:personal, @personal},
-    "projectSettings" => {:shared, ".claude/settings.json"}
-  }
 
-  # The `.agents` walk visits at most this many entries (files and directories)
+  # The walk of a harness's tree visits at most this many entries (files and directories)
   # at most this deep, in sorted order, so a huge or hostile tree costs admission
   # a bounded read. Entries past the cap are not fingerprinted.
   @tree_max_visits 512
@@ -102,7 +93,7 @@ defmodule FermixCore.Harness.VendorConfig do
   @type changes :: %{String.t() => %{String.t() => change()}}
   @type unresolved :: %{run_id: String.t(), changes: changes()}
   @typedoc """
-  A rule Claude Code is to save: its file in its directory, that file's entry in
+  A rule a harness is to save: its file in its directory, that file's entry in
   a fingerprint `before` it is saved, nil for none, and what the file holds once
   the rule is in it, as a digest of its settings and never the text.
   """
@@ -124,7 +115,7 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   @doc """
-  The main checkouts whose personal settings Claude Code reads in `roots`: those of
+  The main checkouts whose personal settings a harness reads in `roots`: those of
   the linked worktrees among them. One inside `roots` is watched whole there and is
   none of these. Reads git's own files.
   """
@@ -140,30 +131,36 @@ defmodule FermixCore.Harness.VendorConfig do
   @doc """
   The files of the main checkout `dir` as a linked worktree watches them. A link is
   followed and a file too large to read counts by its size, as for a run, so none
-  keeps a worktree from starting that the CLI itself would let start. Reads one file.
+  keeps a worktree from starting that the CLI itself would let start. Reads the files
+  a harness keeps once for a checkout, and no other.
   """
   @spec personal(String.t()) :: files()
   def personal(dir) when is_binary(dir) do
-    case entry(Path.join(dir, @personal)) do
-      nil -> %{@only => @personal}
-      entry -> %{@only => @personal, @personal => entry}
-    end
+    names = checkout_files()
+
+    for(name <- names, entry = entry(Path.join(dir, name)), do: {name, entry})
+    |> Map.new()
+    |> Map.put(@only, Enum.join(names, " "))
   end
+
+  defp checkout_files, do: for({:checkout, name} <- startup_files(), do: name)
+
+  defp startup_files, do: Enum.flat_map(Harnesses.all(), & &1.startup_files()) ++ @editor
 
   @doc """
   `files` of a directory as who has `seen` of it watches them: the personal settings
   alone where that is all they saw, else all of `files`. Pure.
   """
   @spec as_seen(files(), files()) :: files()
-  def as_seen(files, %{@only => _}) when is_map(files),
-    do: files |> Map.take([@personal]) |> Map.put(@only, @personal)
+  def as_seen(files, %{@only => names}) when is_map(files),
+    do: files |> Map.take(checkout_files()) |> Map.put(@only, names)
 
   def as_seen(files, seen) when is_map(files) and is_map(seen), do: files
 
   @doc "`files` of a directory with the personal settings that `now` has, and no others. Pure."
   @spec with_personal(map(), map()) :: map()
   def with_personal(files, now) when is_map(files) and is_map(now),
-    do: files |> Map.delete(@personal) |> Map.merge(Map.take(now, [@personal]))
+    do: files |> Map.drop(checkout_files()) |> Map.merge(Map.take(now, checkout_files()))
 
   @doc """
   How the owner is told of file `name` of `dir`, whose place is `root`: by its path
@@ -243,29 +240,42 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   @doc """
-  What Claude Code saves for an "Always allow" whose own permission `update`
+  What the harness `agent` saves for an "Always allow" whose own permission `update`
   adds the one rule `match` to a watched file in one of `dirs`: the directory,
   and the file as it is and as it is with that rule added. `:none` for an update
   that saves no one rule in a watched file (this session, the user's own
   settings, another vendor's); an error when the file is not settings a rule can
   be added to. Reads one file.
   """
-  @spec saved_rule(map(), String.t(), rule_dirs()) ::
+  @spec saved_rule(String.t(), map(), String.t(), rule_dirs()) ::
           {:ok, String.t(), saved_rule()} | :none | {:error, atom()}
-  def saved_rule(
-        %{
-          "type" => "addRules",
-          "behavior" => "allow",
-          "destination" => destination,
-          "rules" => [%{"toolName" => tool, "ruleContent" => content}]
-        },
-        match,
-        %{personal: _, shared: _} = dirs
-      )
-      when is_map_key(@rule_files, destination) and is_binary(tool) and is_binary(content) and
-             is_binary(match) do
-    {whose, file} = Map.fetch!(@rule_files, destination)
-    dir = Map.fetch!(dirs, whose)
+  def saved_rule(agent, update, match, %{personal: _, shared: _} = dirs)
+      when is_binary(agent) and is_map(update) and is_binary(match) do
+    case update do
+      %{
+        "type" => "addRules",
+        "behavior" => "allow",
+        "destination" => place,
+        "rules" => [%{"toolName" => tool, "ruleContent" => content}]
+      }
+      when is_binary(tool) and is_binary(content) ->
+        added(rule_files(agent)[place], {tool, content, match}, dirs)
+
+      _saves_no_one_rule ->
+        :none
+    end
+  end
+
+  defp rule_files(agent) do
+    if Harnesses.can?(agent, :rule_files),
+      do: Harnesses.fetch!(agent).rule_files(),
+      else: %{}
+  end
+
+  defp added(nil, _rule, _dirs), do: :none
+
+  defp added(file, {tool, content, match}, dirs) do
+    dir = if file in checkout_files(), do: dirs.personal, else: dirs.shared
 
     with :ok <- check(tool <> "(" <> content <> ")" == match, :rule_mismatch),
          {:ok, held, before} <- settings(Path.join(dir, file)),
@@ -275,10 +285,6 @@ defmodule FermixCore.Harness.VendorConfig do
       {:ok, dir, %{file: file, before: before, holds: holds}}
     end
   end
-
-  def saved_rule(update, match, %{personal: _, shared: _})
-      when is_map(update) and is_binary(match),
-      do: :none
 
   # A rule as Claude Code writes it: the marks it reads a rule by are escaped.
   defp written(tool, content),
@@ -409,7 +415,9 @@ defmodule FermixCore.Harness.VendorConfig do
   """
   @spec touches?(changes(), [String.t()]) :: boolean()
   def touches?(changes, roots) when is_map(changes) and is_list(roots) do
-    places = roots ++ Enum.map(beside(roots), &Path.join(&1, @personal))
+    places =
+      roots ++ for(dir <- beside(roots), name <- checkout_files(), do: Path.join(dir, name))
+
     Enum.any?(paths(changes), fn path -> Enum.any?(places, &inside?(path, &1)) end)
   end
 
@@ -471,7 +479,7 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   defp shown_as(dir, rel) do
-    case Enum.find(@trees, &(rel == &1 or String.starts_with?(rel, &1 <> "/"))) do
+    case Enum.find(trees(), &(rel == &1 or String.starts_with?(rel, &1 <> "/"))) do
       nil -> {Path.join(dir, rel), :file}
       tree -> {Path.join(dir, tree), :tree}
     end
@@ -517,7 +525,12 @@ defmodule FermixCore.Harness.VendorConfig do
   @spec files(String.t()) :: files()
   def files(dir) when is_binary(dir), do: dir_fingerprint(dir)
 
-  defp entries(dir), do: @files ++ Enum.flat_map(@trees, &tree_files(dir, &1))
+  defp entries(dir) do
+    files = for {kind, name} <- startup_files(), kind != :tree, do: name
+    files ++ Enum.flat_map(trees(), &tree_files(dir, &1))
+  end
+
+  defp trees, do: for({:tree, name} <- startup_files(), do: name)
 
   defp dir_fingerprint(dir) do
     entries(dir)

@@ -99,7 +99,9 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
     # Nothing newer is to be had then, whether a process of its own follows it or none does.
     test "is refused by what is known where the harness cannot be asked", ctx do
       hold(ctx, "crane", :quiet)
-      assert sent(ctx, "crane") == {:error, :held_elsewhere}
+      # Its sentence is its own: no copy of this session can be made to go on in.
+      assert {:error, {:held_elsewhere, said}} = sent(ctx, "crane")
+      refute said =~ ~r/fork/i
       refute_received {:asked, _}
     end
   end

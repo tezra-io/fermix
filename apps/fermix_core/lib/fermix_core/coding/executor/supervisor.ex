@@ -54,7 +54,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       {Registry, keys: :unique, name: FermixCore.Coding.Active},
       {Registry, keys: :duplicate, name: FermixCore.Coding.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: FermixCore.Coding.Sessions},
-      # One tail per app and open Claude or Codex session; past the cap an
+      # One tail per app and session that is open; past the cap an
       # app reads history again instead.
       {DynamicSupervisor,
        strategy: :one_for_one, name: FermixCore.Coding.Tails, max_children: 64},
@@ -75,13 +75,16 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       Delivery,
       Recaps,
       Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index),
-      # Before what opens a terminal's door, whichever harness's it is: a door asks it,
-      # and it knows of no door.
-      Supervisor.child_spec({RestartGuard, {__MODULE__, [:requests]}}, id: TerminalRequests),
-      FermixCore.Coding.Executor.ClaudeTerminalSupervisor
+      # Before what opens a terminal's door, whichever harness's it is (`terminals/1`): a
+      # door asks it, and it knows of no door.
+      Supervisor.child_spec({RestartGuard, {__MODULE__, [:requests]}}, id: TerminalRequests)
     ]
 
-    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 60)
+    Supervisor.init(children ++ terminals(),
+      strategy: :rest_for_one,
+      max_restarts: 3,
+      max_seconds: 60
+    )
   end
 
   @doc """
@@ -93,6 +96,16 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   @spec discovery(keyword()) :: [Supervisor.child_spec() | {module(), term()} | module()]
   def discovery(opts \\ []) when is_list(opts),
     do: [Index | Enum.flat_map(Harnesses.names(opts), &holders/1)]
+
+  @doc """
+  What each harness that `opts` offer runs for the requests its sessions ask in the owner's
+  terminal (`c:FermixCore.Coding.Harness.terminal_children/0`). One without them starts none.
+  """
+  @spec terminals(keyword()) :: [Supervisor.child_spec() | {module(), term()} | module()]
+  def terminals(opts \\ []) when is_list(opts) do
+    asking = Enum.filter(Harnesses.names(opts), &Harnesses.can?(&1, :terminal_children))
+    Enum.flat_map(asking, &Harnesses.fetch!(&1).terminal_children())
+  end
 
   defp holders(harness) do
     asks = Supervisor.child_spec({Shown, harness: harness}, id: {Shown, harness})

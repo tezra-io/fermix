@@ -7,7 +7,9 @@ defmodule FermixCore.Coding.Harness.Claude do
   alias FermixCore.Coding.Executor.ClaudeEvidence
   alias FermixCore.Coding.Executor.ClaudeHistory
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.ClaudePermissions
   alias FermixCore.Coding.Executor.ClaudeSource
+  alias FermixCore.Coding.Executor.ClaudeTerminalSupervisor
   alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
@@ -161,6 +163,60 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @impl true
   def readable(paths), do: ClaudeHost.readable(paths)
+
+  @impl true
+  def facts(program, folder, opts), do: ClaudeHost.probe(folder, program, opts)
+
+  @impl true
+  def permission_fields, do: ClaudePermissions.fields()
+
+  @impl true
+  def permission_choices(facts), do: ClaudePermissions.choices(facts)
+
+  @impl true
+  def permission_label(set), do: ClaudePermissions.label(set)
+
+  @impl true
+  def permits?(facts, set, model), do: ClaudePermissions.permits?(facts, set, model)
+
+  @impl true
+  def ran_with(source, session), do: ClaudePermissions.ran_with(source, session)
+
+  @impl true
+  def rename(session, program, title, opts), do: ClaudeHost.rename(session, program, title, opts)
+
+  @impl true
+  def rename_opens?, do: true
+
+  @impl true
+  def image_limits, do: FermixCoding.Claude.image_limits()
+
+  # Its copy keeps the session's model unasked.
+  @impl true
+  def aside(session, opts), do: {:ok, &ClaudeHost.aside(session, &1, &2, opts)}
+
+  @impl true
+  def terminal_children, do: [ClaudeTerminalSupervisor]
+
+  # Its project and local settings hold hooks and permission rules, and the local ones are
+  # those of the main checkout in every linked worktree (seen with 2.1.358).
+  @impl true
+  def startup_files do
+    [
+      {:file, ".claude/settings.json"},
+      {:checkout, ".claude/settings.local.json"},
+      {:file, ".mcp.json"}
+    ]
+  end
+
+  # Its other places, this session and the user's own settings, are no project file.
+  @impl true
+  def rule_files do
+    %{
+      "localSettings" => ".claude/settings.local.json",
+      "projectSettings" => ".claude/settings.json"
+    }
+  end
 
   # A title needs only how a message opens.
   @impl true

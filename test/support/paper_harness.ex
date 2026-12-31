@@ -104,6 +104,10 @@ defmodule FermixTestSupport.PaperHarness do
     end
   end
 
+  # It reads no file of a project's when it starts.
+  @impl true
+  def startup_files, do: []
+
   # Nobody but Fermix opens a sheet, so there is no one to ask and nothing to watch.
   @impl true
   def watches, do: []

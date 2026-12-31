@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Challenge
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
@@ -29,6 +30,7 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors
   alias FermixCore.Management.Computer
+  alias FermixCore.Management.Detect
   alias FermixCore.Management.Router
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
@@ -274,6 +276,56 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
     test "that it cannot give recaps is noted", ctx do
       assert recaps(ctx, {:unable, "paper", "/bin/paper"}) == {:ok, :noted}
       assert recaps(ctx, :unable) == {:ok, [{"paper", "/bin/paper"}]}
+    end
+  end
+
+  # Each of these only passes the name on, to a process or a table that would take any word
+  # for one with nothing to say. None of them is there, so nothing is asked of it first.
+  describe "a name on no list" do
+    @nobody [store: :no_store_of_that_name]
+
+    test "is refused before anything is asked with it" do
+      key = {"home", "owner", "cursor"}
+      mark = %{marked_at: ~U[2031-04-02 08:00:00Z], run_id: "run"}
+
+      login = %{
+        "check" => "login",
+        "task_id" => "t",
+        "turn_id" => "v",
+        "subject" => "login.cursor"
+      }
+
+      facts = %{agent: "cursor", root: "/orchard", cwd: "/orchard", folder_id: "f"}
+      nowhere = :no_server_of_that_name
+
+      for ask <- [
+            fn -> Index.not_ready(key, :missing, nowhere) end,
+            fn -> Sync.watch(%{home: "home", owner: "owner", store: nowhere}, login) end,
+            fn -> AgentFacts.current(%{opts: [agent_facts: nowhere]}, facts, []) end,
+            fn -> MachineStore.put_mark("cursor", mark, server: nowhere) end,
+            fn -> MachineStore.delete_mark("cursor", server: nowhere) end,
+            fn -> SignIn.checked("cursor", @nobody) end,
+            fn -> detected("cursor") end
+          ],
+          do: assert_raise(ArgumentError, ~r/no coding harness named "cursor"/, ask)
+
+      assert %{"vendors" => [_, %{"vendor" => "paper"}]} = detected("paper")
+    end
+
+    # What this computer would find, with `vendor` as the second one's name.
+    defp detected(vendor) do
+      found = %{vendor: "claude", available?: false, version: nil, auth: :absent}
+      codex = %{found | vendor: vendor}
+
+      probes = [
+        harness_vendors: fn -> %{"claude" => found, "codex" => codex} end,
+        sign_in_marks: fn -> {:ok, %{}} end,
+        machine: fn -> "this computer" end,
+        engine_role: fn -> :primary end
+      ]
+
+      assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
+      row
     end
   end
 

@@ -97,10 +97,9 @@ defmodule FermixCore.Coding.Executor.Sync do
         "turn_id" => turn,
         "subject" => "login." <> vendor
       }) do
-    _harness = Harnesses.fetch!(vendor)
+    asked = {:login_active, s, Harnesses.known!(vendor), task, turn}
 
-    with {:ok, active} <-
-           MachineStore.operation({:login_active, s, vendor, task, turn}, server: s.store),
+    with {:ok, active} <- MachineStore.operation(asked, server: s.store),
          do: {:ok, %{"active" => active}}
   end
 

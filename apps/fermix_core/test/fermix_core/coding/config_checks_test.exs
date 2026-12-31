@@ -163,7 +163,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       "rules" => [%{"toolName" => "Bash", "ruleContent" => words}]
     }
 
-    place = Map.merge(%{root: ctx.root, cwd: ctx.root}, place)
+    place = Map.merge(%{agent: "claude", root: ctx.root, cwd: ctx.root}, place)
     ConfigReview.keep_rule(ctx.store, place, update, "Bash(#{words})")
   end
 

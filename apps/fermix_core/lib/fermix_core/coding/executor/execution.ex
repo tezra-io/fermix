@@ -153,7 +153,7 @@ defmodule FermixCore.Coding.Executor.Execution do
     with {:ok, task} <- catalog(s, {:open, s, id}),
          {:ok, task} <- anew(s, task, Pages.hold(task)) do
       cond do
-        word = Pages.hold(task) -> {:error, word}
+        word = Pages.hold(task) -> {:error, elsewhere(task, word)}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
         true -> {:ok, task}
@@ -177,6 +177,15 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   defp target(_s, _), do: {:error, :unsupported_operation}
+
+  # The refusal says to fork only a session whose harness can make a copy of it.
+  defp elsewhere(%{agent: agent}, :held_elsewhere = word) do
+    if Harnesses.offers?(agent, "fork"),
+      do: word,
+      else: {word, Protocol.failure_message(Atom.to_string(word), agent)}
+  end
+
+  defp elsewhere(_task, word), do: word
 
   # The hold is as old as the harness's last answer, so one that would refuse this
   # turn is asked about once more, where the harness can be asked.
@@ -316,6 +325,7 @@ defmodule FermixCore.Coding.Executor.Execution do
       ultracode: program[:ultracode],
       mode: program[:mode_id] || task[:mode]
     })
+    |> Map.merge(Map.take(program, [:steer]))
   end
 
   # A message was written for the session as it now is, whatever its revision.

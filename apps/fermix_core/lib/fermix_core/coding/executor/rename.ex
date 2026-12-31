@@ -1,10 +1,11 @@
 defmodule FermixCore.Coding.Executor.Rename do
   @moduledoc """
   The owner's rename of a session. The name reaches the CLI's own session
-  first, so Claude Code's `/resume` list and Codex's thread list show the
-  name Code shows, and the title becomes the owner's only once the CLI took
-  it. A CLI that refuses the name or cannot be asked leaves the title as it
-  was, and the update fails with the reason.
+  first, so its own list of them shows the name Code shows, and the title
+  becomes the owner's only once the CLI took it. A CLI that refuses the name or
+  cannot be asked leaves the title as it was, and the update fails with the
+  reason. A harness that names no session refuses every rename, since Code would
+  show a name the harness does not.
 
   The revision and any turn are checked once, before the CLI is asked. Once
   the CLI holds the name, the title is the owner's whatever moved the
@@ -13,19 +14,17 @@ defmodule FermixCore.Coding.Executor.Rename do
   write is Fermix's, as a turn's own tail is: it shows no other app at work
   and moves no session's time (`Store.Pages.written/0`).
 
-  A rename runs no turn and sends no user message. In a Claude Code session
-  it is a launch in the folder, refused as a Send is while the folder's
-  startup files await review, and it holds the task's owner while its CLI
-  runs, so no turn starts beside it: a session Fermix keeps loaded unloads
-  first, and a Send meanwhile is refused `turn_active`. Codex names a
-  thread from an app-server of its own outside the folder, beside any
-  other, so a Codex rename holds nothing and loads no startup file: a Send
-  beside it runs, and the name the CLI took is written all the same.
+  A rename runs no turn and sends no user message. Where the CLI opens the
+  session for it (`c:FermixCore.Coding.Harness.rename_opens?/0`) it is a launch
+  in the folder, refused as a Send is while the folder's startup files await
+  review, and it holds the task's owner while its CLI runs, so no turn starts
+  beside it: a session Fermix keeps loaded unloads first, and a Send meanwhile
+  is refused `turn_active`. Where it does not, a rename holds nothing and loads
+  no startup file: a Send beside it runs, and the name the CLI took is written
+  all the same.
   """
   require Logger
 
-  alias FermixCore.Coding.Executor.ClaudeHost
-  alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Host
@@ -41,8 +40,9 @@ defmodule FermixCore.Coding.Executor.Rename do
   @unload_ms 5_000
   # A linked computer stops a request at its deadline (`Computers.Invocation`,
   # 30 s unless the home names one). A rename's covers its run: the unload,
-  # Claude Code's agents list (10 s, and 2 s to drain), the CLI's session
-  # (`ClaudeHost.rename/4`, 25 s), its close (10 s) and the store.
+  # a list of who has the session open (10 s, and 2 s to drain), the CLI's
+  # session (`c:FermixCore.Coding.Harness.rename/4`, 25 s at most), its close
+  # (10 s) and the store.
   @deadline_ms 60_000
 
   @doc "The deadline a home gives a rename on a linked computer."
@@ -53,6 +53,7 @@ defmodule FermixCore.Coding.Executor.Rename do
   def call(scope, task, %{"title" => title} = req)
       when is_map(scope) and is_map(task) and is_binary(title) do
     cond do
+      not Harnesses.can?(task.agent, :rename) -> {:error, :unsupported_operation}
       task.revision != req["expected_rev"] -> {:error, {:stale_revision, task.revision}}
       is_binary(task.active_turn_id) -> {:error, :turn_active}
       # A session whose CLI has yet to name a session of its own has nothing
@@ -63,17 +64,19 @@ defmodule FermixCore.Coding.Executor.Rename do
     end
   end
 
-  # The same rules as a Send's (`Execution`): only a Claude Code session
-  # another app works in refuses, Codex answers for itself, and Claude Code
-  # loads the folder's startup files as it starts.
-  defp named(scope, %{agent: "claude"} = task, req) do
+  defp named(scope, task, req) do
+    if Harnesses.fetch!(task.agent).rename_opens?(),
+      do: opened(scope, task, req),
+      else: renamed(scope, task, req)
+  end
+
+  # The rules of a Send (`Execution`): an app at work in the session refuses it, and the
+  # folder's startup files are loaded as it starts.
+  defp opened(scope, task, req) do
     with :ok <- here(task),
          :ok <- ConfigReview.before_launch(scope, task.root),
          do: held(scope, task, fn -> renamed(scope, task, req) end)
   end
-
-  defp named(scope, %{agent: "codex"} = task, req), do: renamed(scope, task, req)
-  defp named(_scope, _task, _req), do: {:error, :unsupported_operation}
 
   defp here(task) do
     if Pages.hold(task) == :external_writer, do: {:error, :external_writer}, else: :ok
@@ -138,48 +141,23 @@ defmodule FermixCore.Coding.Executor.Rename do
   end
 
   @doc """
-  Name the CLI's own session `title`: Claude Code's by `rename_session` in
-  the session it resumes (`ClaudeHost.rename/4`), a Codex thread by
-  `thread/name/set` on an app-server of its own. A CLI that answers the
-  rename with an error refuses it (`rename_refused`); any other fault of
-  the CLI's reads as the CLI's, and the worker's keeps its own word.
+  Name the CLI's own session `title` (`c:FermixCore.Coding.Harness.rename/4`).
+  A CLI that answers the rename with an error refuses it (`rename_refused`);
+  any other fault of the CLI's reads as the CLI's, and the worker's keeps its
+  own word.
   """
   @spec cli(map(), String.t(), keyword()) :: :ok | {:error, term()}
   def cli(%{agent: agent, native_id: id} = task, title, opts)
       when is_binary(id) and is_binary(title) and is_list(opts) do
-    _harness = Harnesses.fetch!(agent)
+    harness = Harnesses.fetch!(agent)
     started = System.monotonic_time(:millisecond)
 
     with {:ok, exe} <- Vendors.binary(agent, opts),
-         :ok <- exchange(task, exe, title, opts) do
+         :ok <- harness.rename(task, exe, title, opts) do
       :ok
     else
       {:error, {step, reason}} when is_binary(step) -> failed(agent, step, reason, started)
       {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp exchange(%{agent: "claude"} = task, exe, title, opts),
-    do: ClaudeHost.rename(task, exe, title, opts)
-
-  defp exchange(%{agent: "codex", native_id: id}, exe, title, opts) do
-    case CodexRPC.open(exe, Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(1))) do
-      {:ok, conn} ->
-        try do
-          set_name(conn, id, title)
-        after
-          CodexRPC.close(conn)
-        end
-
-      {:error, reason} ->
-        {:error, {"open", reason}}
-    end
-  end
-
-  defp set_name(conn, id, title) do
-    case CodexRPC.call(conn, 2, "thread/name/set", %{threadId: id, name: title}) do
-      {:ok, _, _} -> :ok
-      {:error, reason} -> {:error, {"rename", reason}}
     end
   end
 
