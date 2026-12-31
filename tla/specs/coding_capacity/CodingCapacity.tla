@@ -76,8 +76,8 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ ba10d6478bab
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 532dffe7bb50
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ e63f65edfe66
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ af0204fc53ad
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 4cbc44d641df
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
