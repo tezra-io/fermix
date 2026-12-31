@@ -76,10 +76,13 @@ class PinnedHelper:
     key: str
     version_line: str
     version_fields: tuple[str, ...]
+    # The app engine is a Mac's, so this is the file `PinnedHelper.file_name/2`
+    # gives a macOS target.
+    file: str
 
     @property
     def glob(self):
-        return f"lib/fermix_core-*/priv/{self.key}_helper/bin/{self.name}"
+        return f"lib/fermix_core-*/priv/{self.key}_helper/bin/{self.file}"
 
     @property
     def default_pin(self):
@@ -88,8 +91,10 @@ class PinnedHelper:
 
 # Reach from anywhere runs fermix-iroh (M62); a Grok phone call runs fermix-sip
 # (M108).
-IROH = PinnedHelper("fermix-iroh", "iroh", "fermix-iroh {version} (iroh {iroh_version})", ("iroh_version",))
-SIP = PinnedHelper("fermix-sip", "sip", "fermix-sip {version}", ())
+IROH = PinnedHelper(
+    "fermix-iroh", "iroh", "fermix-iroh {version} (iroh {iroh_version})", ("iroh_version",), "Fermix Network"
+)
+SIP = PinnedHelper("fermix-sip", "sip", "fermix-sip {version}", (), "fermix-sip")
 
 
 @dataclass(frozen=True)

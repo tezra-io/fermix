@@ -5,7 +5,7 @@ defmodule FermixCore.Release.PinnedHelper do
   (`fermix-sip`, M108), each of which is only the `t:helper/0` it names.
 
   `place/4` is the one function: it puts one target's pinned helper at
-  `<priv_dir>/<dir>/bin/<name>`, mode 0755, and the helper's pinned
+  `<priv_dir>/<dir>/bin/<file_name/2>`, mode 0755, and the helper's pinned
   third-party notices at `<priv_dir>/<dir>/THIRD-PARTY-NOTICES.txt`, mode
   0644, or raises a sentence that names the helper, the target and what
   failed. The licences of what is compiled into a helper ask for their notices
@@ -48,8 +48,14 @@ defmodule FermixCore.Release.PinnedHelper do
   @typedoc """
   One pinned helper: the name of its executable (`fermix-iroh`) and its
   directory in `fermix_core`'s priv (`iroh_helper`), which holds its pin.
+  `:mac_file` is the file a Mac's tree holds it as when macOS shows that name to
+  the owner; without one the file is `:name` everywhere.
   """
-  @type helper :: %{name: String.t(), dir: String.t()}
+  @type helper :: %{
+          required(:name) => String.t(),
+          required(:dir) => String.t(),
+          optional(:mac_file) => String.t()
+        }
 
   @typedoc "What `place/4` did with one file, and where."
   @type placement :: %{action: :kept | :placed, path: Path.t()}
@@ -81,6 +87,16 @@ defmodule FermixCore.Release.PinnedHelper do
   def pin_path(helper) when is_helper(helper),
     do: Path.join([@source_priv, helper.dir, "PIN.json"])
 
+  @doc "The file name `target`'s tree holds the helper as, under `<dir>/bin/`."
+  @spec file_name(helper(), atom() | String.t()) :: String.t()
+  def file_name(helper, target)
+      when is_helper(helper) and (is_atom(target) or is_binary(target)) do
+    case to_string(target) do
+      "macos_" <> _cpu -> Map.get(helper, :mac_file, helper.name)
+      _other -> helper.name
+    end
+  end
+
   @doc """
   Reads and checks a pin: schema 2, the release it names, the notices and
   exactly the four Burrito targets, each with an asset and a sha256 digest.
@@ -98,7 +114,7 @@ defmodule FermixCore.Release.PinnedHelper do
   end
 
   @doc """
-  Puts `target`'s pinned helper at `<priv_dir>/<dir>/bin/<name>` and the
+  Puts `target`'s pinned helper at `<priv_dir>/<dir>/bin/<file_name/2>` and the
   pinned notices at `<priv_dir>/<dir>/THIRD-PARTY-NOTICES.txt`.
 
   `target` is a Burrito target alias, as an atom or as the string the
@@ -116,7 +132,7 @@ defmodule FermixCore.Release.PinnedHelper do
     helper_file = %{
       name: "helper",
       entry: target_entry!(helper, pin, target),
-      path: Path.join([priv_dir, helper.dir, "bin", helper.name]),
+      path: Path.join([priv_dir, helper.dir, "bin", file_name(helper, target)]),
       mode: 0o755
     }
 

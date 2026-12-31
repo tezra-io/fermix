@@ -68,6 +68,7 @@ defmodule FermixChannels.Mobile.Iroh.Helper do
   alias FermixChannels.Mobile.Iroh.Key
   alias FermixChannels.Mobile.Iroh.Relays
   alias FermixCore.ProcessGroup
+  alias FermixCore.Release.IrohHelper
   alias FermixCore.SocketPath
 
   @hello_timeout_ms 10_000
@@ -145,8 +146,7 @@ defmodule FermixChannels.Mobile.Iroh.Helper do
 
   @doc "Where a release carries the helper."
   @spec default_binary_path() :: Path.t()
-  def default_binary_path,
-    do: Application.app_dir(:fermix_core, "priv/iroh_helper/bin/fermix-iroh")
+  def default_binary_path, do: IrohHelper.installed_path()
 
   @doc "The limits `start` sends the helper."
   @spec limits() :: HelperProtocol.limits()

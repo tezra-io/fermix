@@ -9,10 +9,11 @@ defmodule Mix.Tasks.Fermix.IrohHelper do
 
   Release builds carry the helper; a checkout has none until this runs. It puts
   the host's pinned helper at `apps/fermix_core/priv/iroh_helper/bin/fermix-iroh`
-  and its third-party notices beside `bin/` at `THIRD-PARTY-NOTICES.txt` (git
-  ignores both) through `FermixCore.Release.IrohHelper.place/3`: a file already
-  there with its pinned digest is kept, anything else is fetched once from the
-  pinned release and checked against the pin. Nothing else installs them.
+  (`bin/Fermix Network` on a Mac, the name macOS shows its owner) and its
+  third-party notices beside `bin/` at `THIRD-PARTY-NOTICES.txt` (git ignores
+  both) through `FermixCore.Release.IrohHelper.place/3`: a file already there
+  with its pinned digest is kept, anything else is fetched once from the pinned
+  release and checked against the pin. Nothing else installs them.
   Restart the daemon afterwards; it looks for the helper when it starts.
   """
 

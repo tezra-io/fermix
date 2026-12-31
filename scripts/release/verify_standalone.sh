@@ -204,10 +204,10 @@ payload="$(HOME="$home" FERMIX_HOME="$fermix_home" "$artifact" maintenance direc
 [ -d "$payload" ] || fail "the unpacked payload directory does not exist: $payload"
 
 # One pinned helper in the payload, and its notices beside it. Its arguments
-# are the helper's name, its priv directory, its pin, and the four lines
-# helper_pin_fields read from that pin.
+# are the helper's name, its priv directory, its pin, the four lines
+# helper_pin_fields read from that pin, and the file it is placed as.
 verify_pinned_helper() {
-  local name="$1" dir="$2" pin="$3" fields="$4"
+  local name="$1" dir="$2" pin="$3" fields="$4" file="$5"
   local pinned_sha256 version_line team_id notices_sha256
   pinned_sha256="$(printf '%s\n' "$fields" | sed -n 1p)"
   version_line="$(printf '%s\n' "$fields" | sed -n 2p)"
@@ -215,7 +215,7 @@ verify_pinned_helper() {
   notices_sha256="$(printf '%s\n' "$fields" | sed -n 4p)"
 
   local helper="" helper_count=0 helper_paths="" candidate
-  for candidate in "$payload"/lib/fermix_core-*/priv/"$dir"/bin/"$name"; do
+  for candidate in "$payload"/lib/fermix_core-*/priv/"$dir"/bin/"$file"; do
     [ -e "$candidate" ] || continue
     helper="$candidate"
     helper_count=$((helper_count + 1))
@@ -223,7 +223,7 @@ verify_pinned_helper() {
   done
 
   [ "$helper_count" -eq 1 ] ||
-    fail "the unpacked release must carry exactly one $name helper (lib/fermix_core-*/priv/$dir/bin/$name under $payload), found $helper_count:${helper_paths:- none}"
+    fail "the unpacked release must carry exactly one $name helper (lib/fermix_core-*/priv/$dir/bin/$file under $payload), found $helper_count:${helper_paths:- none}"
   [ -x "$helper" ] || fail "the bundled $name helper is not executable: $helper"
 
   local helper_sha256 helper_version signature signed_team
@@ -252,7 +252,7 @@ verify_pinned_helper() {
   # The licences of what is compiled into the helper ask for their notices to
   # travel with it, so the payload carries them beside it: one regular file,
   # mode 0644, the bytes the pin names.
-  local notices="${helper%/bin/"$name"}/THIRD-PARTY-NOTICES.txt" notices_mode notices_actual
+  local notices="${helper%/bin/"$file"}/THIRD-PARTY-NOTICES.txt" notices_mode notices_actual
   [ ! -L "$notices" ] && [ -f "$notices" ] ||
     fail "the unpacked release must carry the $name third-party notices as a regular file beside the helper: $notices"
   notices_mode="$(mode_of "$notices")" || fail "cannot read the mode of the $name notices: $notices"
@@ -264,8 +264,13 @@ verify_pinned_helper() {
   printf '%s notices: %s\n' "$name" "$notices"
 }
 
-verify_pinned_helper fermix-iroh iroh_helper "$iroh_pin" "$iroh_fields"
-verify_pinned_helper fermix-sip sip_helper "$sip_pin" "$sip_fields"
+# macOS shows its owner the iroh helper's file name (`Release.IrohHelper`).
+case "$target" in
+  macos_aarch64|macos_x86_64) iroh_file="Fermix Network" ;;
+  *) iroh_file=fermix-iroh ;;
+esac
+verify_pinned_helper fermix-iroh iroh_helper "$iroh_pin" "$iroh_fields" "$iroh_file"
+verify_pinned_helper fermix-sip sip_helper "$sip_pin" "$sip_fields" fermix-sip
 
 # ── the bundled Landlock shim (Linux) ───────────────────────────────────────
 sh "$(dirname "$0")/verify_coding_worker.sh" "$payload" "$version" ||

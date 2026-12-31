@@ -280,6 +280,35 @@ defmodule FermixCore.Release.IrohHelperTest do
     end
   end
 
+  describe "the helper's file" do
+    # macOS asks "Allow ... to find devices on local networks?" with the name of
+    # the file that runs, cut after 15 characters.
+    test "is one a person knows on a Mac, short enough for macOS to show whole", context do
+      for target <- ["macos_aarch64", "macos_x86_64"] do
+        priv = Path.join(context.root, target)
+        asset = "fermix-iroh-" <> String.replace(target, "_", "-", global: false)
+        {:ok, calls} = Agent.start_link(fn -> [] end)
+        assets = %{(@release <> asset) => helper_bytes(target), @notices_url => @notices}
+
+        assert %{path: path} =
+                 IrohHelper.place(target, priv,
+                   pin_path: context.pin_path,
+                   fetch: serve(calls, assets)
+                 )
+
+        assert path == Path.join(priv, "iroh_helper/bin/Fermix Network")
+        assert path |> Path.basename() |> byte_size() <= 15
+      end
+    end
+
+    test "is found where a release places it, on each system" do
+      bin = Application.app_dir(:fermix_core, "priv/iroh_helper/bin")
+
+      assert IrohHelper.installed_path({:unix, :darwin}) == Path.join(bin, "Fermix Network")
+      assert IrohHelper.installed_path({:unix, :linux}) == Path.join(bin, "fermix-iroh")
+    end
+  end
+
   describe "fetch/2" do
     test "returns the body exactly as served, without decoding it" do
       gzip = :zlib.gzip("helper bytes")
@@ -375,9 +404,10 @@ defmodule FermixCore.Release.IrohHelperTest do
         end)
 
       priv = Path.join(release.path, "lib/fermix_core-0.15.0/priv")
-      path = destination(priv)
+      path = Path.join(priv, "iroh_helper/bin/Fermix Network")
       assert File.read!(path) == helper_bytes("macos_aarch64")
       assert mode(path) == 0o755
+      assert bin_entries(priv) == ["Fermix Network"]
       assert File.read!(notices_path(priv)) == @notices
       assert mode(notices_path(priv)) == 0o644
       assert log =~ "fermix: fermix-iroh 0.1.0 for macos_aarch64 placed at #{path}"

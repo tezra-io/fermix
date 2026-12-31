@@ -36,6 +36,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Sentences about it say computer use, where they said your screen, and the
   ones that sent you to This Mac or This computer name the page the setting is on.
 
+- **macOS asks about "Fermix Network", not "fermix-iroh".** With "Reach from
+  anywhere" on, or with Always On, macOS may ask whether Fermix's connection
+  helper may find devices on local networks. The question, and the list in
+  System Settings, now use a name you can recognize. If you already answered,
+  you are not asked again and your row keeps its old name.
+
 ### Removed
 
 - **The chat tool that sent a task to Codex Cloud.** It was off unless you set

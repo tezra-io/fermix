@@ -37,7 +37,7 @@ SERIAL_USAGE = (
     "echo 'fermix_serial: usage: fermix_serial list | fermix_serial open <path>' >&2\n"
     "exit 64\n"
 )
-IROH_HELPER = "lib/fermix_core-0.9.0/priv/iroh_helper/bin/fermix-iroh"
+IROH_HELPER = "lib/fermix_core-0.9.0/priv/iroh_helper/bin/Fermix Network"
 IROH_NOTICES = "lib/fermix_core-0.9.0/priv/iroh_helper/THIRD-PARTY-NOTICES.txt"
 IROH_VERSION_LINE = "fermix-iroh 0.1.0 (iroh 1.3.0)"
 IROH_TEAM_ID = "ABCDE12345"
@@ -249,7 +249,7 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.assertEqual(result["iroh_helper"], IROH_HELPER)
         self.assertEqual(result["iroh_notices"], IROH_NOTICES)
         calls = self.codesign_log.read_text(encoding="utf-8").splitlines()
-        iroh_calls = [call.split(" /", 1)[0] for call in calls if call.endswith("/bin/fermix-iroh")]
+        iroh_calls = [call.split(" /", 1)[0] for call in calls if call.endswith("/bin/Fermix Network")]
         self.assertEqual(iroh_calls, ["--verify --strict", "-dv"])
 
     def test_rejects_an_engine_without_the_iroh_helper_before_launching(self):
@@ -260,11 +260,20 @@ class VerifyAppEngineTest(unittest.TestCase):
 
     def test_rejects_an_engine_with_two_iroh_helpers_before_launching(self):
         self._write_iroh_helper(
-            IROH_VERSION_LINE, relative="lib/fermix_core-0.8.0/priv/iroh_helper/bin/fermix-iroh"
+            IROH_VERSION_LINE, relative="lib/fermix_core-0.8.0/priv/iroh_helper/bin/Fermix Network"
         )
         archive = self._repackage("two-iroh")
 
         self._verify_before_launch(archive, r"exactly one fermix-iroh helper .* found 2")
+
+    # The name macOS would show its owner is the file's, so a tree that still
+    # places the helper as `fermix-iroh` is refused.
+    def test_rejects_an_engine_whose_iroh_helper_has_its_release_name(self):
+        placed = self.release / IROH_HELPER
+        placed.rename(placed.with_name("fermix-iroh"))
+        archive = self._repackage("release-name-iroh")
+
+        self._verify_before_launch(archive, r"exactly one fermix-iroh helper .*bin/Fermix Network\), .*found 0")
 
     # A helper that lost its executable bit is not inventoried by the release
     # manifest, so the packager's own checks pass it; this check does not.
@@ -472,8 +481,8 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.assertEqual(
             [(call.split(" /", 1)[0], call.rsplit("/", 1)[1]) for call in calls],
             [
-                ("--verify --strict", "fermix-iroh"),
-                ("-dv", "fermix-iroh"),
+                ("--verify --strict", "Fermix Network"),
+                ("-dv", "Fermix Network"),
                 ("--verify --strict", "fermix-sip"),
                 ("-dv", "fermix-sip"),
             ],
@@ -1186,10 +1195,11 @@ class VerifyAppEngineTest(unittest.TestCase):
     @staticmethod
     def _codesign_case(key, behaviour):
         name = f"fermix-{key}"
+        file = {"iroh": "Fermix Network", "sip": "fermix-sip"}[key]
         team = "ZYXWV98765" if behaviour == "other_team" else {"iroh": IROH_TEAM_ID, "sip": SIP_TEAM_ID}[key]
         unsigned = "yes" if behaviour == "unsigned" else "no"
         return (
-            f"  *' '*/fermix_core-*/priv/{key}_helper/bin/{name}) "
+            f"  *' '*/fermix_core-*/priv/{key}_helper/bin/'{file}') "
             f"identifier={name} team={team} unsigned={unsigned} ;;\n"
         )
 
@@ -1242,7 +1252,7 @@ class VerifyAppEngineTest(unittest.TestCase):
         # Every executable helper under fermix_core's priv, and a Mach-O one
         # whatever its mode, as the release manifest inventories them; a
         # non-executable script is not inventoried.
-        pinned = [*self.release.glob(verify.IROH.glob), *self.release.glob(verify.SIP.glob)]
+        pinned = self.release.glob("lib/fermix_core-*/priv/*_helper/bin/*")
         for helper in sorted(pinned):
             relative = helper.relative_to(self.release).as_posix()
             if package._is_mach_o(helper):

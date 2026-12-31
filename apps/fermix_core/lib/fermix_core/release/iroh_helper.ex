@@ -1,10 +1,11 @@
 defmodule FermixCore.Release.IrohHelper do
   @moduledoc """
   Puts the pinned `fermix-iroh` helper, which "Reach from anywhere" runs, into
-  a release tree (M62 stage 5): at `<priv>/iroh_helper/bin/fermix-iroh`, with
-  its third-party notices at `<priv>/iroh_helper/THIRD-PARTY-NOTICES.txt`,
-  from `priv/iroh_helper/PIN.json`, which `scripts/release/pin_iroh_helper.py`
-  alone writes.
+  a release tree (M62 stage 5): at `<priv>/iroh_helper/bin/fermix-iroh`, or
+  `<priv>/iroh_helper/bin/Fermix Network` on a Mac, with its third-party
+  notices at `<priv>/iroh_helper/THIRD-PARTY-NOTICES.txt`, from
+  `priv/iroh_helper/PIN.json`, which `scripts/release/pin_iroh_helper.py` alone
+  writes.
 
   How a helper is placed, kept and refused is `Release.PinnedHelper`'s; this
   module names the helper. It is a Burrito step (`execute/1`), the app
@@ -14,7 +15,13 @@ defmodule FermixCore.Release.IrohHelper do
 
   alias FermixCore.Release.PinnedHelper
 
-  @helper %{name: "fermix-iroh", dir: "iroh_helper"}
+  # The helper runs as its own responsible process, so macOS asks "Allow ... to
+  # find devices on local networks?" with this file's name, and lists it under
+  # that name in System Settings. macOS reads no other name (one in an embedded
+  # Info.plist or a wrapping app bundle changes nothing), and cuts this one after
+  # 15 characters. The answer is kept under the signing identifier, which stays
+  # `fermix-iroh`, so whoever answered before is not asked again.
+  @helper %{name: "fermix-iroh", dir: "iroh_helper", mac_file: "Fermix Network"}
 
   @doc "The source tree's `fermix_core` priv, where a checkout's helper lives."
   @spec source_priv_dir() :: Path.t()
@@ -27,6 +34,15 @@ defmodule FermixCore.Release.IrohHelper do
   @doc "The helper this module places, as `Release.PinnedHelper` takes it."
   @spec helper() :: PinnedHelper.helper()
   def helper, do: @helper
+
+  @doc "Where the running release, or checkout, carries the helper on this system."
+  @spec installed_path({atom(), atom()}) :: Path.t()
+  def installed_path(os_type \\ :os.type())
+  def installed_path({:unix, :darwin}), do: installed_file(@helper.mac_file)
+  def installed_path({_family, _name}), do: installed_file(@helper.name)
+
+  defp installed_file(file),
+    do: Application.app_dir(:fermix_core, Path.join(["priv", @helper.dir, "bin", file]))
 
   @doc "Reads and checks a pin, as `PinnedHelper.read_pin!/2` does."
   @spec read_pin!(Path.t()) :: map()

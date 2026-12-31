@@ -36,7 +36,7 @@ defmodule Mix.Tasks.Fermix.IrohHelperTest do
       @notices_url -> {:ok, @notices}
     end
 
-    path = Path.join(context.priv, "iroh_helper/bin/fermix-iroh")
+    path = Path.join(context.priv, "iroh_helper/bin/Fermix Network")
     notices = Path.join(context.priv, "iroh_helper/THIRD-PARTY-NOTICES.txt")
 
     assert IrohHelperTask.execute([], host_opts(context, fetch: fetch)) == :ok

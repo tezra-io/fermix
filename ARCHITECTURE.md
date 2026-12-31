@@ -2926,8 +2926,10 @@ Current channels:
   `Mobile.Supervisor` (`:rest_for_one`: the bridge's connections, `Iroh.Bridge`
   on `mobile/bridge.sock`, then `Iroh.Helper`). `Iroh.Helper` owns the
   `fermix-iroh` port and holds it to `Iroh.HelperProtocol` (helper protocol 4,
-  `priv/iroh_helper/PROTOCOL.md`, which the helper repository vendors): it
-  refuses any other `protocol_version`, and a helper that fails is reported
+  `priv/iroh_helper/PROTOCOL.md`, which the helper repository vendors), started
+  from `Release.IrohHelper.installed_path/1` (a Mac's tree holds it as
+  `Fermix Network`, the name macOS shows its owner): it refuses any other
+  `protocol_version`, and a helper that fails is reported
   and retried on a backoff (a repeated failure logged once per run of it)
   for a day after it last ran, a fixed port held that long giving up in
   words that say to free it and restart Fermix, never allowed to stop the

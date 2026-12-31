@@ -25,7 +25,10 @@ build its pin names, with the helper's third-party notices beside it
 Grok phone call runs, pinned by `apps/fermix_core/priv/sip_helper/PIN.json`. One
 mechanism places both (`Release.PinnedHelper`, which `Release.IrohHelper` and
 `Release.SipHelper` name a helper to; `scripts/release/pinned_helper.py` behind both
-pin scripts), and every release verifier holds a tree to both. The Linux packages
+pin scripts), and every release verifier holds a tree to both. A Mac's tree holds the
+`fermix-iroh` build as `Fermix Network`: macOS asks about the local network with the
+file's name and keeps the answer under its signing identifier, so a Mac app that signs
+the helper again must keep the identifier `fermix-iroh`. The Linux packages
 also install the notices as `/usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt`
 and `/usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt`, which their
 copyright file names. `preflight` re-verifies each pin, notices included, against

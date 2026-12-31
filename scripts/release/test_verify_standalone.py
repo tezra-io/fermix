@@ -50,6 +50,10 @@ class HelperFixture:
     def dir(self):
         return f"{self.key}_helper"
 
+    # The file a target's tree holds the helper as (`PinnedHelper.file_name/2`).
+    def file(self, target):
+        return "Fermix Network" if self.key == "iroh" and target.startswith("macos_") else self.name
+
 
 class VerifyStandaloneTest(unittest.TestCase):
     def setUp(self):
@@ -1073,7 +1077,7 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"({IROH_VERSION_LINE})", result.stdout)
         calls = self.codesign_log.read_text(encoding="utf-8").splitlines()
-        iroh_calls = [call.split(" /", 1)[0] for call in calls if call.endswith("/bin/fermix-iroh")]
+        iroh_calls = [call.split(" /", 1)[0] for call in calls if call.endswith("/bin/Fermix Network")]
         self.assertEqual(iroh_calls, ["--verify --strict", "-dv"])
 
     # The stage runs before migrate-to-app, which ends the script on Linux, and
@@ -1177,6 +1181,17 @@ class VerifyStandaloneTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must carry exactly one fermix-iroh helper", result.stderr)
+        self.assertIn("found 0: none", result.stderr)
+
+    # The name macOS would show its owner is the file's, so a Mac's tree that
+    # still places the helper as `fermix-iroh` is refused.
+    def test_rejects_a_mac_release_whose_helper_has_its_release_name(self):
+        self._write_artifact(create_disclaim=True, iroh_helper="release_name")
+
+        result = self._run("macos_aarch64")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("priv/iroh_helper/bin/Fermix Network under", result.stderr)
         self.assertIn("found 0: none", result.stderr)
 
     def test_rejects_a_linux_release_without_the_helper(self):
@@ -1434,8 +1449,8 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertEqual(
             [(call.split(" /", 1)[0], call.rsplit("/", 1)[1]) for call in calls],
             [
-                ("--verify --strict", "fermix-iroh"),
-                ("-dv", "fermix-iroh"),
+                ("--verify --strict", "Fermix Network"),
+                ("-dv", "Fermix Network"),
                 ("--verify --strict", "fermix-sip"),
                 ("-dv", "fermix-sip"),
             ],
@@ -1618,7 +1633,7 @@ class VerifyStandaloneTest(unittest.TestCase):
         team = "ZYXWV98765" if behaviour == "other_team" else helper.team_id
         unsigned = "yes" if behaviour == "unsigned" else "no"
         return (
-            f"  *' '*/fermix_core-*/priv/{helper.dir}/bin/{helper.name}) "
+            f"  *' '*/fermix_core-*/priv/{helper.dir}/bin/'{helper.file("macos_aarch64")}') "
             f"identifier={helper.name} team={team} unsigned={unsigned} ;;\n"
         )
 
@@ -2477,6 +2492,7 @@ SERIAL
         if behaviour == "missing":
             return ""
 
+        file = helper.name if behaviour == "release_name" else helper.file(self._artifact_target())
         app_versions = [version, "0.8.0"] if behaviour == "two" else [version]
         mode = "-x" if behaviour == "not_executable" else "+x"
         lines = []
@@ -2484,8 +2500,8 @@ SERIAL
             lines += [
                 f'bin="$payload/lib/fermix_core-{app_version}/priv/{helper.dir}/bin"',
                 'mkdir -p "$bin"',
-                f"cp '{helper.source}' \"$bin/{helper.name}\"",
-                f'chmod {mode} "$bin/{helper.name}"',
+                f"cp '{helper.source}' \"$bin/{file}\"",
+                f'chmod {mode} "$bin/{file}"',
                 *self._notices_lines(helper, notices),
             ]
         return "\n".join(lines) + "\n"
