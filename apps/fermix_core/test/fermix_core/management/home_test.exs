@@ -360,6 +360,43 @@ defmodule FermixCore.Management.HomeTest do
       assert hold["wait_s"] == 360
     end
 
+    # The server's update restarts it only once `wait_s` is 0 or nothing
+    # holds it, so a backup on its way to a target is not cut off, and one
+    # that never ends holds the restart ten minutes and no more.
+    test "a backup holds the restart until it is stored, ten minutes at most",
+         %{home: home, recipient: recipient} do
+      config = [recipient: recipient, s3_bucket: "invented-bucket"]
+      scheduler = scheduler!(home, config, run: held_run(self()), now: fn -> @at end)
+
+      hold = fn seconds, extra ->
+        now = DateTime.add(@at, seconds, :second)
+        opts = opts(home, [config: config, scheduler: scheduler, now: now] ++ extra)
+        assert {:ok, %{"restart_hold" => hold}} = route("home.status", %{}, opts)
+        hold
+      end
+
+      assert hold.(0, []) == nil
+      assert {:ok, :started} = Scheduler.run_now(scheduler)
+      assert_receive {:running, task}, 10_000
+
+      assert %{"reason" => "computer_work", "count" => 1, "wait_s" => 360, "sentence" => said} =
+               hold.(240, [])
+
+      assert said =~ "is making a backup"
+
+      # Work that started later on a computer adds no time of its own.
+      work = [computer_work: fn -> [%{started_at: DateTime.add(@at, 200, :second)}] end]
+      assert %{"count" => 2, "wait_s" => 360} = hold.(240, work)
+
+      assert %{"wait_s" => 1} = hold.(599, [])
+      assert %{"wait_s" => 0} = hold.(600, [])
+
+      monitor = Process.monitor(task)
+      send(task, :finish)
+      assert_receive {:DOWN, ^monitor, :process, ^task, _reason}, 10_000
+      assert hold.(601, []) == nil
+    end
+
     # M97 §3.2: each offer carries the words it goes by, from its offer
     # module, so an app that keeps no list of offers can name it; one a newer
     # computer offers that this engine has no module for has none, and so does
@@ -1196,6 +1233,22 @@ defmodule FermixCore.Management.HomeTest do
 
       refute_received :restarted
     end
+
+    # A backup holds only the restart after an update: the owner's own is
+    # taken as asked.
+    test "does not wait for a backup", ctx do
+      config = [recipient: ctx.recipient, s3_bucket: "invented-bucket"]
+      scheduler = scheduler!(ctx.home, config, run: held_run(self()), now: fn -> @at end)
+      assert {:ok, :started} = Scheduler.run_now(scheduler)
+      assert_receive {:running, _task}, 10_000
+
+      seams = Keyword.delete(ctx.seams, :restart_hold) ++ [config: config, scheduler: scheduler]
+
+      assert {:ok, %{"when" => "now"}} =
+               route("home.restart", %{}, forwarded(opts(ctx.home, seams)))
+
+      assert_received :restarted
+    end
   end
 
   describe "home.snapshots.run" do
@@ -1673,6 +1726,17 @@ defmodule FermixCore.Management.HomeTest do
     )
 
     name
+  end
+
+  # A run that goes until the test sends it `:finish`.
+  defp held_run(test) do
+    fn _home, _config, _targets, _opts ->
+      send(test, {:running, self()})
+
+      receive do
+        :finish -> :not_configured
+      end
+    end
   end
 
   # A release table pinning 9.9.9, 9.9.10 and 9.10.0, with `rows` after.

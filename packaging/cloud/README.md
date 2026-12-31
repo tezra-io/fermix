@@ -227,11 +227,14 @@ runs `--quiet`.
    for each run (at `info`) and keeps systemd's lines for a run that fails,
    and its `fermix` calls open no PAM session (below). A restart a move held
    off happens at the first follow run after the move ends. Work Fermix runs
-   on a computer (a command, a screen session, a message send) holds the
-   restart too, at most ten minutes from the oldest one's start: `fermix
-   home status --json`'s `restart_hold.wait_s` above 0 skips it, in one
-   line, and the first run after the engine lets go restarts it; it never
-   holds the night's reboot. The two never run at once: each
+   on a computer (a command, a screen session, a message send) and a backup
+   it is making (until its last target is stored or failed) hold the
+   restart too, at most ten minutes in all from the oldest one's start:
+   `fermix home status --json`'s `restart_hold.wait_s` above 0 skips it, in
+   one line, and the first run after the engine lets go restarts it; neither
+   holds the night's reboot. The engine that answers is the one still
+   running, so what holds a restart is what the release before knows. The two
+   never run at once: each
    takes an exclusive `flock` on `/run/fermix-update.lock` (root's, 0600; a
    file only root can make, as `/run` is root's) before anything else, with
    the lock's descriptor closed for `cosign`, `apt-get` and every `fermix`
@@ -568,7 +571,8 @@ release never installed back down, none eligible, no home yet), then the
 follow run (no home yet: nothing run or said; a newer release installed and
 the engine restarted while a reboot is asked for, which it leaves to the
 night with its count untouched; a move holding the restart until the first
-run after it ends; a computer's work holding it until the engine lets go;
+run after it ends; a computer's work or a backup holding it until the engine
+lets go;
 nothing due, nothing said; any other option refused), the owner's hand
 update (an older release, one the table lacks and one ahead of the apps
 refused, then `--ahead-of-apps` installing it), and the lock with
@@ -595,7 +599,7 @@ table lists, an update without the package's cosign or with a Sigstore
 cache root cannot read refused in its own sentence), first boot's install
 through the same function on the digest alone, the update script each
 release takes (and every way it refuses one), the
-owner's hand update and its gate, the restart a computer's work holds, the
+owner's hand update and its gate, the restart work or a backup holds, the
 follow run, the lock (with a stand-in `flock` and the night's wait cut to a
 second) and first boot's `--version` hermetically, in CI. What only a
 real server proves: the user manager starting behind the drop-in, the swap

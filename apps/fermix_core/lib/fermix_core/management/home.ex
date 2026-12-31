@@ -128,8 +128,8 @@ defmodule FermixCore.Management.Home do
   reads, kept so a script an older first boot wrote follows the server too.
   `restart_hold` is what holds the engine's restart after an update
   (`Home.RestartHold`): a move under way, or work in progress on a computer
-  for at most ten minutes, `{reason, count, wait_s, sentence}`; null when
-  nothing does.
+  and a backup being made, for at most ten minutes in all, `{reason, count,
+  wait_s, sentence}`; null when nothing does.
 
   **One set of settings after a move** (M97 D28). `restart` is this engine's
   own restart state (`Management.Settings.restart/0`, `{required, reasons}`)
@@ -564,29 +564,45 @@ defmodule FermixCore.Management.Home do
   end
 
   # What holds the restart after an update: a move under way, or work in
-  # progress on a computer (`Home.RestartHold`).
-  defp restart_hold(move, opts), do: move |> hold(opts) |> RestartHold.to_map()
+  # progress on a computer and a backup being made (`Home.RestartHold`).
+  defp restart_hold(move, opts),
+    do: move |> hold_on(backup(opts) ++ computer_work(opts), opts) |> RestartHold.to_map()
 
-  defp hold(move, opts) do
+  defp hold_on(move, running, opts) do
     phase = if is_map(move), do: move["phase"]
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     active = Keyword.get_lazy(opts, :coding_work, &CodingRestart.active/0)
-    RestartHold.view(phase, computer_work(opts), now, active)
+    RestartHold.view(phase, running, now, active)
+  end
+
+  # The backup being made, as the one writer of backups says it; an engine
+  # that writes none makes none.
+  defp backup(opts) do
+    with {:ok, scheduler} <- scheduler(opts),
+         %{running_since: %DateTime{} = since} <- Scheduler.info(scheduler) do
+      [%{kind: :backup, started_at: since}]
+    else
+      {:error, _no_scheduler} -> []
+      %{running_since: nil} -> []
+    end
   end
 
   @doc """
-  What holds this engine's restart now (`Home.RestartHold`), read as
-  `home.status`'s `restart_hold` reads it, for `restart/1`'s waiter: the
-  move's phase this home records, and the work in progress on its computers
-  (`:computer_work`).
+  What holds a restart the owner asks for now (`Home.RestartHold`), for
+  `restart/1`'s waiter: the move's phase this home records, and the work in
+  progress on its computers (`:computer_work`), as `home.status`'s
+  `restart_hold` reads them. A backup being made holds only the restart after
+  an update, so it is not here.
   """
   @spec current_restart_hold(keyword()) :: RestartHold.hold() | nil
-  def current_restart_hold(opts \\ []) when is_list(opts),
-    do: hold(HomeMove.facts(home(opts), role(opts), %{}, opts).move, opts)
+  def current_restart_hold(opts \\ []) when is_list(opts) do
+    move = HomeMove.facts(home(opts), role(opts), %{}, opts).move
+    hold_on(move, computer_work(opts), opts)
+  end
 
   @doc """
   `home.restart` (M97 D28c): a linked computer's Restart <server>, which the
-  server takes as `fermix restart` would there, after its restart hold
+  server takes as `fermix restart` would there, after what holds it
   (`Home.ServerRestart`, the waiter `:server_restart` names). Its world:
   the hold now (`:restart_hold`, 0-arity, by default
   `current_restart_hold/1`), the restart (`:restart`, by default

@@ -851,7 +851,7 @@ ALWAYS_ON_FILE=fermix_always_on.sh
 WORK=""
 PHASE=""
 # What holds the restart (restart_held): move, work, or nothing; and how long
-# work on a computer still holds it, in seconds.
+# work (on a computer, or a backup being made) still holds it, in seconds.
 HOLD=""
 WAIT_S=""
 # Set when the engine's answer or its restart failed: the night still decides
@@ -1150,10 +1150,11 @@ restart_due() {
 # treats as pending: this server sending its home (Home.Move's pending
 # phases), or a candidate enrolling or receiving one; ended phases
 # (committed, undoing, done, aborted, enrolled, expired, failed) are not.
-# Or work Fermix runs on a computer (`restart_hold.wait_s` above 0), which
-# the engine bounds at ten minutes. Sets PHASE, HOLD (move or work) and
-# WAIT_S. An answer that cannot be read counts as no hold, and the engine is
-# not restarted on this run.
+# Or work Fermix runs on a computer, or a backup it is making
+# (`restart_hold.wait_s` above 0), which the engine bounds at ten minutes in
+# all. The engine asked is the one still running, not the one just installed.
+# Sets PHASE, HOLD (move or work) and WAIT_S. An answer that cannot be read
+# counts as no hold, and the engine is not restarted on this run.
 restart_held() {
   HOLD=""
   [ -e "$FERMIX_HOME_DIR" ] || return 1
@@ -1199,7 +1200,7 @@ restart_step() {
       return 0
       ;;
     work)
-      say "Fermix is running work on a computer, so the engine restarts once it ends, at a follow run within $WAIT_S seconds"
+      say "Fermix is running work on a computer or making a backup, so the engine restarts once that ends, at a follow run within $WAIT_S seconds"
       return 0
       ;;
   esac
@@ -1207,7 +1208,8 @@ restart_step() {
 }
 
 # A follow run's restart, decided as the night's is: when the engine is
-# behind the installed release, unless a move or a computer's work holds it.
+# behind the installed release, unless a move, a computer's work or a backup
+# holds it.
 # A restart they held off is still due at the first run after. It never
 # reboots, and never reads or writes the night's deferral count.
 follow_restart() {
@@ -1238,7 +1240,7 @@ record_deferral() {
 
 # The reboot an update asks for, unless a move is under way ($1 is move) and
 # has held it off fewer than DEFERRALS_MAX nights in a row. A computer's work
-# holds the restart, not the night's reboot.
+# and a backup hold the restart, not the night's reboot.
 reboot_step() {
   sentence="An installed update asks for a reboot ($REBOOT_FLAG), so this server reboots now"
   if [ "$1" = move ]; then
@@ -1339,9 +1341,9 @@ FERMIX_UPDATE
 # (install_checked), then make the update script that release's own under
 # the same two checks, and restart the engine when it runs an older
 # release than the one installed (not while a move is under way or a
-# computer's work holds it, at most ten minutes, nor when the engine's
-# answers fail): every five minutes (fermix-follow.timer), so the server takes
-# a release within minutes of its apps, and every night at 04:00 UTC
+# computer's work or a backup holds it, at most ten minutes, nor when the
+# engine's answers fail): every five minutes (fermix-follow.timer), so the
+# server takes a release within minutes of its apps, and every night at 04:00 UTC
 # (fermix-update.timer), which also reboots when an update asks for it (a
 # move may hold that off two nights in a row, no more). One lock keeps the two
 # from running at once. An apt-get that ran and failed stops the run before

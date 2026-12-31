@@ -42,6 +42,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   shape, and a value beside a name such as `api_key` or `password`, are now hidden
   before a trace is written. Traces written earlier stay as they are until Fermix
   removes them, after 14 days unless you keep every trace.
+- **An update no longer cuts off a server's backup.** When an Always On server
+  installed an update while it was making or sending a backup, it restarted at
+  once and the backup failed. The restart now waits until the backup is stored,
+  ten minutes at most, as it already waits for work on a computer. The Fermix
+  that is running decides this, so the update that brings the change can still
+  cut one off; the ones after it wait.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
 

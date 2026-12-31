@@ -84,6 +84,33 @@ defmodule FermixCore.Home.Snapshot.SchedulerTest do
     def sentence(reason), do: "The late one could not take it: #{inspect(reason)}."
   end
 
+  # A target still being sent to until the test says it is stored.
+  defmodule HeldTarget do
+    @moduledoc false
+    @behaviour FermixCore.Home.Snapshot.Target
+
+    @impl true
+    def id, do: "held"
+    @impl true
+    def label, do: "the held one"
+    @impl true
+    def configured(_config), do: {:ok, %{}}
+    @impl true
+    def destination(_settings, _opts), do: "held://"
+
+    @impl true
+    def store(snapshot, _settings, opts) do
+      send(Keyword.fetch!(opts, :test), {:sending, self()})
+
+      receive do
+        :stored -> {:ok, %{location: "held://#{snapshot.name}"}}
+      end
+    end
+
+    @impl true
+    def sentence(reason), do: "The held one could not take it: #{inspect(reason)}."
+  end
+
   setup_all do
     %{pair: Recipient.generate()}
   end
@@ -412,6 +439,50 @@ defmodule FermixCore.Home.Snapshot.SchedulerTest do
 
     assert Scheduler.run_now(scheduler) == {:error, :not_configured}
     assert %{running: false, next_run_at: nil} = Scheduler.info(scheduler)
+  end
+
+  # What a restart after an update waits for (`Home.RestartHold`): a run goes
+  # from its capture until its last target is stored or failed, so one whose
+  # snapshot is on its way to a target still counts, since when it started.
+  test "says since when a run goes, until its last target is stored", context do
+    scheduler = start!(context, targets: [FakeTarget, HeldTarget])
+    assert_receive {:planned, {:tick, _first}, _delay}
+    assert %{running: false, running_since: nil} = Scheduler.info(scheduler)
+
+    assert Scheduler.run_now(scheduler) == {:ok, :started}
+    assert_receive {:sending, run}, @wait
+    assert_received {:stored, _snapshot, _bytes}
+    advance(context, 900)
+    assert %{running: true, running_since: @boot} = Scheduler.info(scheduler)
+
+    send(run, :stored)
+    assert_receive {:planned, {:tick, _next}, _delay}, @wait
+    assert %{running: false, running_since: nil} = Scheduler.info(scheduler)
+  end
+
+  test "a run that crashed goes no longer", context do
+    test = self()
+
+    run = fn _home, _config, _targets, _opts ->
+      send(test, {:running, self()})
+
+      receive do
+        :crash -> exit(:invented_crash)
+      end
+    end
+
+    scheduler = start!(context, run: run)
+    assert_receive {:planned, {:tick, _first}, _delay}
+    assert Scheduler.run_now(scheduler) == {:ok, :started}
+    assert_receive {:running, task}, @wait
+    assert %{running_since: @boot} = Scheduler.info(scheduler)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      send(task, :crash)
+      assert_receive {:planned, {:tick, _next}, _delay}, @wait
+    end)
+
+    assert %{running: false, running_since: nil} = Scheduler.info(scheduler)
   end
 
   # D18: the targets are S3 and the desktops on an Always On server's

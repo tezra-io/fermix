@@ -1144,8 +1144,8 @@ follow_runs() {
   printf '240\n' >"$FIXTURES/hold"
   run_apart "$update" --follow
   check "[ $STATUS -eq 0 ] && night_calls '$home' '$status' '$home'" \
-    "once the move ended, work Fermix runs on a computer still holds the restart"
-  check "contains $OUT '==> Fermix is running work on a computer, so the engine restarts once it ends, at a follow run within 240 seconds'" \
+    "once the move ended, work Fermix runs on a computer or a backup it makes still holds the restart"
+  check "contains $OUT '==> Fermix is running work on a computer or making a backup, so the engine restarts once that ends, at a follow run within 240 seconds'" \
     "and says for how long at most"
   printf '0\n' >"$FIXTURES/hold"
   run_apart "$update" --follow

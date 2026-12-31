@@ -16,6 +16,8 @@ defmodule FermixCore.Home.ServerRestart do
       the hold it read, so it restarts now once nothing holds it any more,
       and otherwise answers the same wait, `wait_s` the live hold's, never
       past the request's 10 minutes;
+    * a backup being made: it does not wait. A backup holds only the restart
+      after an update, never one the owner asks for;
     * a move under way: refused, `unavailable` with the hold's sentence. A
       move that starts while it waits ends the wait without a restart: the
       move restarts the engine itself, and a restart mid-move would undo it;

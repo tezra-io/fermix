@@ -102,6 +102,7 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
           status_changed: (-> :ok),
           started_at: DateTime.t(),
           task: reference() | nil,
+          running_since: DateTime.t() | nil,
           token: reference() | nil,
           next_run_at: DateTime.t() | nil,
           held: why() | nil
@@ -149,8 +150,17 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
   @spec run_now(GenServer.server()) :: {:ok, :started} | {:error, :busy | :not_configured}
   def run_now(server \\ __MODULE__), do: GenServer.call(server, :run_now)
 
-  @doc "Whether a run is going and when the next one is planned."
-  @spec info(GenServer.server()) :: %{running: boolean(), next_run_at: DateTime.t() | nil}
+  @doc """
+  Whether a run is going, since when, and when the next one is planned. A run
+  goes from before its capture until its last target is stored or failed, so
+  `running_since` is what a restart after an update waits on
+  (`Home.RestartHold`).
+  """
+  @spec info(GenServer.server()) :: %{
+          running: boolean(),
+          running_since: DateTime.t() | nil,
+          next_run_at: DateTime.t() | nil
+        }
   def info(server \\ __MODULE__), do: GenServer.call(server, :info)
 
   @doc """
@@ -193,6 +203,7 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
         Keyword.get(opts, :status_changed, fn -> StatusWatch.changed(:snapshots) end),
       started_at: now.(),
       task: nil,
+      running_since: nil,
       token: nil,
       next_run_at: nil,
       held: nil
@@ -212,8 +223,10 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
     end
   end
 
-  def handle_call(:info, _from, state),
-    do: {:reply, %{running: state.task != nil, next_run_at: state.next_run_at}, state}
+  def handle_call(:info, _from, state) do
+    %{task: task, running_since: since, next_run_at: next} = state
+    {:reply, %{running: task != nil, running_since: since, next_run_at: next}, state}
+  end
 
   @impl true
   def handle_cast({:replan, why}, %{task: nil} = state), do: {:noreply, plan_due(state, why)}
@@ -258,7 +271,7 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
       end)
 
     :ok = state.status_changed.()
-    %{state | task: task.ref, next_run_at: nil}
+    %{state | task: task.ref, running_since: state.now.(), next_run_at: nil}
   end
 
   defp finished(state, {:ok, %{started_at: started_at, outcomes: outcomes} = result}) do
@@ -293,10 +306,11 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
 
   # The next run once a run's end is recorded: as the change held while it
   # went asks (`handle_cast/2`), else one interval after it started.
-  defp after_run(%{held: nil} = state, last_at), do: plan(%{state | task: nil}, last_at)
+  defp after_run(%{held: nil} = state, last_at),
+    do: plan(%{state | task: nil, running_since: nil}, last_at)
 
   defp after_run(%{held: why} = state, _last_at),
-    do: plan_due(%{state | task: nil, held: nil}, why)
+    do: plan_due(%{state | task: nil, running_since: nil, held: nil}, why)
 
   # The phones hear once when the newest verified point passes seven days,
   # and again only for a later point grown as old.

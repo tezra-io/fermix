@@ -273,10 +273,12 @@ reminders, coding runs, meetings and calls as they were.
   served; older ones keep settings only ("Update Fermix on this computer").
   `fermix-update --release X` updates by hand behind the same gate
   (`--ahead-of-apps` to go past it). The reboot stays at night.
-  A move under way on the server, or a computer's work (ten minutes at
-  most), holds the restart, and so does a status that cannot be
-  read; the reboot waits at most two nights in a row for a move and then
-  happens all the same. The two runs never install at once (one lock: a
+  A move under way on the server holds the restart, and so do a computer's
+  work and a backup being made (ten minutes at most in all, from the oldest
+  one's start; a backup holds no restart the owner asks for), and a status
+  that cannot be read; the reboot waits at most two nights in a row for a
+  move and then happens all the same, and waits for neither work nor a
+  backup. The two runs never install at once (one lock: a
   five-minute run leaves the update to one already running, the night waits
   for it). Each run says what it did in `journalctl -u fermix-follow` or
   `journalctl -u fermix-update` (a five-minute run with nothing due says

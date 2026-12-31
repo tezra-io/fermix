@@ -15,10 +15,10 @@ minutes as a follow run (`--follow`), which installs and restarts but never
 reboots, and every night at 04:00 UTC, which reboots too. The owner's own
 update (`--release X [--ahead-of-apps]`) passes the same gate: no downgrade,
 only a release the table lists, and only an eligible one unless it says to go
-ahead of the apps. A restart waits for a move and for work on a computer
-(`restart_hold.wait_s`). The runs never overlap: each takes one lock, which a
-follow run leaves to the run that holds it and the night waits for, within a
-bound.
+ahead of the apps. A restart waits for a move, and for work on a computer and
+a backup being made (`restart_hold.wait_s`). The runs never overlap: each
+takes one lock, which a follow run leaves to the run that holds it and the
+night waits for, within a bound.
 
 M101 Part B: root runs no code of the site's. Both the first boot and the
 update install through one function of the release's own server script
@@ -668,9 +668,10 @@ class NightlyUpdateTest(unittest.TestCase):
             "fermix restart",
         ])
 
-    # M97 §3.4: a restart waits for work on a computer, which the engine
-    # bounds at ten minutes and answers as `restart_hold.wait_s`.
-    def test_a_restart_waits_for_work_on_a_computer_until_the_engine_says_it_may_go(self):
+    # M97 §3.4: a restart waits for work on a computer and for a backup being
+    # made, which the engine bounds at ten minutes in all and answers as
+    # `restart_hold.wait_s`.
+    def test_a_restart_waits_for_work_or_a_backup_until_the_engine_says_it_may_go(self):
         self._installed("0.17.2")
         (self.state / "running-version").write_text("0.17.0", encoding="utf-8")
         self._eligible("0.17.2", hold_s=240)
@@ -683,8 +684,8 @@ class NightlyUpdateTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("fermix restart", self._calls())
                 self.assertIn(
-                    "==> Fermix is running work on a computer, so the engine restarts once it "
-                    "ends, at a follow run within 240 seconds",
+                    "==> Fermix is running work on a computer or making a backup, so the engine "
+                    "restarts once that ends, at a follow run within 240 seconds",
                     result.stdout,
                 )
 
@@ -997,8 +998,8 @@ class NightlyUpdateTest(unittest.TestCase):
 
     def _eligible(self, version, phase=None, hold_s=None):
         """The engine's `home status --json`: the eligible release
-        (`update_ceiling`), a move's phase, and how long a computer's work
-        holds the restart (`restart_hold.wait_s`)."""
+        (`update_ceiling`), a move's phase, and how long a computer's work or
+        a backup holds the restart (`restart_hold.wait_s`)."""
         value = "null" if version is None else f'"{version}"'
         move = "null"
         if phase is not None:
