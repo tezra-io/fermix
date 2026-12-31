@@ -467,6 +467,16 @@ defmodule FermixCore.Management.DetectTest do
     assert hd(row["vendors"])["auth"] == "unverified"
   end
 
+  test "no coding CLI names every harness there is to install" do
+    harnesses = [Harness.Codex, Harness.Claude, PaperHarness]
+    gone = fn _name -> nil end
+    found = Vendors.detect_all(harnesses: harnesses, find_executable: gone, home: "/nowhere")
+    opts = [harnesses: harnesses, probes: [harness_vendors: fn -> found end]]
+
+    %{"results" => [row]} = Detect.run(["harness_vendors"], opts)
+    assert row["guidance"] =~ "Install the Codex, Claude Code or Paper Harness CLI, then"
+  end
+
   defp marked_probes(marks) do
     detections = %{
       "claude" => %{vendor: "claude", available?: true, version: "2.1.9", auth: :unverified},

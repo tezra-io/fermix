@@ -94,13 +94,12 @@ defmodule FermixTestSupport.PaperHarness do
   # `paper fold` runs one turn, with its message on the command line, and ends. The sheet
   # may go on being folded elsewhere, so one that ends without saying how it stands is unknown.
   @impl true
-  def plan(session, host, selected, opts) do
+  def plan(session, host, _selected, opts) do
     onto = if session.native_id, do: ["--onto", session.native_id], else: []
 
     with {:ok, cli} <- Native.plan(name(), host.binary, ["fold"] ++ onto ++ ["--"], opts) do
       facts = %{runs: :once, message: :argument, no_result: :unknown}
-      attrs = %{launch: facts, cwd: session.cwd, sheet: session.native_id}
-      {:ok, Native.spec(cli, Map.merge(selected, attrs))}
+      {:ok, Native.spec(cli, %{launch: facts, sheet: session.native_id})}
     end
   end
 

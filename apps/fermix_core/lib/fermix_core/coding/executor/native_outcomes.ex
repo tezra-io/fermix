@@ -40,18 +40,25 @@ defmodule FermixCore.Coding.Executor.NativeOutcomes do
     end
   end
 
-  @spec refresh(map(), GenServer.server()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def refresh(%{dir: path} = s, store) when is_binary(path) do
+  @doc """
+  Asks the harness of `s` how each of its turns ended that Fermix waits to hear of, and
+  records those that did. `opts` are the ones its caller looks at the harness with.
+  """
+  @spec refresh(map(), GenServer.server(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def refresh(%{dir: path} = s, store, opts \\ []) when is_binary(path) and is_list(opts) do
+    opts = Keyword.put(opts, :dir, path)
+
     with {:ok, rows} <- op(store, {:pending, s}) do
-      Enum.reduce_while(rows, {:ok, 0}, &refresh_one(&1, &2, s, store))
+      Enum.reduce_while(rows, {:ok, 0}, &refresh_one(&1, &2, s, store, opts))
     end
   end
 
-  defp refresh_one(row, {:ok, total}, s, store) do
+  defp refresh_one(row, {:ok, total}, s, store, opts) do
     when_seen = row.native_turn || row.notify_turn
 
     outcome =
-      case NativeEvidence.read(row, when_seen, dir: s.dir) do
+      case NativeEvidence.read(row, when_seen, opts) do
         {:ok, %{native_turn: ^when_seen, outcome: status}} when is_binary(status) -> status
         _ -> nil
       end

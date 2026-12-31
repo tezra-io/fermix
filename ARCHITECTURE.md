@@ -1634,23 +1634,27 @@ halves of one job is split in two, one per side, under the same name
 `coding.schema.json`, turn outcomes, opaque handles), `Deflate` (a line
 packed for a phone or a linked computer), `Telemetry`, `Recap` (what an
 agent's answer may be, and what is taken out of it), `Harness` (what Code
-asks a coding harness) and `Harnesses` (the one list of them). Each harness
-is one module, `Coding.Harness.*`, and one line in that list; shared code asks
-it and never compares a name, and `Coding.HarnessNamesTest` counts the lines
-that still do, a count that only goes down. What only some harnesses can do is
-an optional callback: what offers it and what does it both ask
-`Harnesses.can?/2`. Listing its own sessions is one: the harness finds them and
-`Executor.Sources` and `Executor.Repair` keep what it finds, and one that lists
-none has only the sessions Fermix started in it. A harness also says whether the
-time it lists a session by can be trusted, and `Store.Inventory` keeps none that
-cannot, so no rule that reads a session's time has to ask again. What a session
-says and how a turn of it ended, every harness answers, each from its own
-records: `Executor.History` keeps what holds for all (the seal on a page's
-cursor, what a missing history means), and `Executor.NativeEvidence` how a file
-proves an end. The items of a record come from the harness's driver in the
-coding worker (`FermixCoding.Driver`), which the harness's module names, so a
-turn's live view, its history and a tail are made in one place
-(`Executor.HistoryRecord`). Who else has a session open, a harness is asked
+asks a coding harness) and `Harnesses` (the one list of them). Each harness is
+one module, `Coding.Harness.*`, and one line in that list; shared code asks it
+and never compares a name, and `Coding.HarnessNamesTest` fails on a line that
+does. What only some harnesses can do is an optional callback: what offers it
+and what does it both ask `Harnesses.can?/2`. Listing its own sessions is one:
+the harness finds them and `Executor.Sources` and `Executor.Repair` keep what it
+finds, and one that lists none has only the sessions Fermix started in it. Where
+the sessions are files, a look every 15 minutes finds what the watch of them
+missed; where they are not, that look reads the whole list again. A harness also
+says whether the time it lists a session by can be trusted, and
+`Store.Inventory` keeps none that cannot, so no rule that reads a session's time
+has to ask again. What a session says and how a turn of it ended, every harness
+answers, each from its own records: `Executor.History` keeps what holds for all
+(the seal on a page's cursor, what a missing history means), and
+`Executor.NativeEvidence` how a file proves an end. A turn whose end Fermix lost
+is asked about again (`Executor.NativeOutcomes`) once its session's file
+changed, and for a harness without files at each of those looks, for a week. The
+items of a record come from the harness's driver in the coding worker
+(`FermixCoding.Driver`), which the harness's module names, so a turn's live
+view, its history and a tail are made in one place (`Executor.HistoryRecord`).
+Who else has a session open, a harness is asked
 (`c:Harness.holds/1`) or processes it names follow (`c:Harness.watches/0`):
 `Executor.Supervisor` starts those, and one `Executor.Shown` for each harness that can
 be asked, and nothing for one that needs neither. Whether a look that finds a session
@@ -1658,6 +1662,7 @@ free may end a hold is the harness's to say too, and `Store.Inventory` reads it.
 A harness plans each launch too (`c:Harness.plan/4`, `c:Harness.fork/4`) and says
 three things of it: whether its program stays up or runs one turn, whether the
 message is part of the launch, and what an end without a result means.
+`Executor.Provider` adds the session's folder and what was chosen.
 `Executor.Live` does what they say and never asks whose launch it is, and the
 coding worker is told the driver's module and takes any that is one. An action
 that only some harnesses can take has one line in `Harnesses.offers?/2`, which the

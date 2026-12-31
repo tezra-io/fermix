@@ -11,6 +11,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.ComputerUse.Reach
   alias FermixCore.Harness.Config, as: HarnessConfig
+  alias FermixCore.Harness.Vendors
   alias FermixCore.HostFacts
   alias FermixCore.Kept.Access, as: KeptAccess
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
@@ -587,14 +588,14 @@ defmodule FermixCore.Prompt.RuntimeSections do
     "#{base}#{vendor_preference(capabilities)}\n"
   end
 
-  # The vendor steer renders only when a default_vendor is configured AND both
+  # The vendor steer renders only when a run tool's default is configured AND both
   # vendor CLIs are registered this boot (both run tools present in the bucket).
   # It names both tools and states that the non-default vendor stays reachable on
   # explicit request — because `default_vendor` now filters the non-default tool
   # off the advertised wire (advertisement gate), so the model must learn the
   # alternate name here to override.
   defp vendor_preference(capabilities) do
-    vendor = HarnessConfig.default_vendor()
+    vendor = Vendors.run_default()
 
     if is_binary(vendor) and both_run_tools?(capabilities) do
       " When the request does not name a vendor, prefer `#{vendor}`; both " <>

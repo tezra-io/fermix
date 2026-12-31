@@ -3,13 +3,23 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
   Watches belong to the executor and are pinned to a single native turn.
   They never acquire an execution slot. A resumed observation corrects
   the matching receipt rather than creating a second task.
+
+  A session whose harness keeps it in a file is read once for each state of that file, and
+  not before the file is found. Of any other, nothing here says that something happened in
+  it, so its harness is asked at each look, and no longer than a week after the session's time.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
+  # The work a harness can go on with alone is over long before.
+  @asked_s 7 * 24 * 60 * 60
+
+  # A session's time is the database's own where Fermix's turn gave it, so that clock is the
+  # one it is held against.
   @pending """
   SELECT t.task_id,t.revision,t.home,t.owner,r.root,h.vendor,h.native_id,h.source_path,
          h.thread_id,h.fingerprint,h.notify_turn,v.turn_id,v.native_turn
@@ -18,10 +28,12 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
     JOIN coding_sources s ON s.vendor=h.vendor AND s.home=t.home AND s.owner=t.owner
     LEFT JOIN coding_turns v ON v.thread_id=h.thread_id AND v.status='unknown' AND v.native_turn IS NOT NULL
     WHERE t.home=? AND t.owner=? AND h.vendor=? AND s.generation=? AND r.approved=1 AND s.coverage!='missing'
-      AND h.native_id IS NOT NULL AND h.source_path IS NOT NULL AND h.holder!='managed'
+      AND h.native_id IS NOT NULL AND h.holder!='managed'
       AND (v.turn_id IS NOT NULL OR h.notify_turn IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id)
-      AND (h.checked_stamp IS NULL OR h.checked_stamp IS NOT h.fingerprint)
+      AND CASE WHEN ? THEN h.source_path IS NOT NULL
+            AND (h.checked_stamp IS NULL OR h.checked_stamp IS NOT h.fingerprint)
+          ELSE t.updated_at>unixepoch()-#{@asked_s} END
   """
 
   @doc "Runs `op` at `now`, the store's clock; a notify reads the session at it."
@@ -41,7 +53,10 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
     DB.in_transaction(conn, fn -> checked(conn, s, row, outcome) end)
   end
 
-  defp source(s), do: [s.home, s.owner, s.vendor, s.generation]
+  defp source(s) do
+    in_files = if Harnesses.can?(s.vendor, :files), do: 1, else: 0
+    [s.home, s.owner, s.vendor, s.generation, in_files]
+  end
 
   defp notify(conn, s, task, turn, now) do
     sql = "UPDATE coding_threads SET notify_turn=?,checked_stamp=NULL WHERE thread_id=?"

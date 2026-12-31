@@ -119,6 +119,16 @@ defmodule FermixCore.Prompt.RuntimeSectionsHarnessTest do
     refute content =~ "run the other on an explicit request"
   end
 
+  test "omits the vendor steer when no run tool starts the default" do
+    put_harness(default_vendor: "paper", enabled: true, approved: true)
+
+    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
+
+    assert content =~ "### Coding Harness"
+    refute content =~ "prefer `paper`"
+    refute content =~ "run the other on an explicit request"
+  end
+
   test "omits the vendor steer when default_vendor is unset even with both CLIs registered" do
     put_harness(enabled: true, approved: true)
 

@@ -7,13 +7,16 @@ defmodule FermixCore.Coding.ThirdHarnessSourcesTest do
   """
   use ExUnit.Case, async: true
 
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.Repair
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
 
   @now 1_800_000_000
@@ -79,6 +82,95 @@ defmodule FermixCore.Coding.ThirdHarnessSourcesTest do
       assert_receive {:reported, "paper", {:ok, %{reads: 0, deleted: false}}}, 10_000
       assert %{^key => %{status: :complete}} = Index.status(index)
       refute_received {:looked_for, _program}
+    end
+  end
+
+  # Nothing on this computer says that such a harness has a new session, so only a look at
+  # its list can. No app has to ask for one.
+  test "the regular check finds the new sessions of a harness that is watched for nothing",
+       ctx do
+    listed = start_supervised!({Agent, fn -> [row("one")] end}, id: :listed)
+    index = index(ctx, [pencil_sessions: fn -> Agent.get(listed, & &1) end] ++ ctx.opts)
+    assert Index.activate(grant_of("pencil"), index) == :ok
+    assert_receive {:reported, "pencil", {:ok, %{changed: 1, coverage: :complete}}}, 10_000
+
+    Agent.update(listed, &[row("two") | &1])
+    :ok = Index.repair(index)
+    assert_receive {:reported, "pencil", {:ok, %{changed: 1, coverage: :complete}}}, 10_000
+    assert Enum.sort(titles(ctx, "pencil")) == ["one", "two"]
+  end
+
+  # What Fermix lost of a turn, its harness may know.
+  describe "a turn whose end Fermix lost" do
+    # Its row says the same whether the turn runs or has ended, and nothing else here does.
+    test "is asked of a harness without files at each check, until it says", ctx do
+      test = self()
+      said = start_supervised!({Agent, fn -> {"turn-1", :running} end}, id: :said)
+
+      turn = fn session ->
+        send(test, {:asked, session.native_id})
+        {native, outcome} = Agent.get(said, & &1)
+        {:ok, %{native_turn: native, outcome: outcome}}
+      end
+
+      lose_turn!(ctx, "pencil")
+      index = index(ctx, [pencil_sessions: [row("one")], pencil_turn: turn] ++ ctx.opts)
+      assert Index.activate(grant_of("pencil"), index) == :ok
+      assert_receive {:reported, "pencil", {:ok, %{outcomes: 0}}}, 10_000
+      assert_received {:asked, "one"}
+
+      # That another turn ended says nothing of this one.
+      for now <- [{"turn-1", :running}, {"turn-2", "failed"}] do
+        Agent.update(said, fn _ -> now end)
+        :ok = Index.repair(index)
+        assert_receive {:reported, "pencil", {:ok, %{outcomes: 0}}}, 10_000
+        assert_received {:asked, "one"}
+        assert last_result(ctx, "pencil") == "unknown"
+      end
+
+      Agent.update(said, fn _ -> {"turn-1", "completed"} end)
+      :ok = Index.repair(index)
+      assert_receive {:reported, "pencil", {:ok, %{outcomes: 1}}}, 10_000
+      assert last_result(ctx, "pencil") == "completed"
+
+      assert_received {:asked, "one"}
+      :ok = Index.repair(index)
+      assert_receive {:reported, "pencil", {:ok, %{outcomes: 0}}}, 10_000
+      refute_received {:asked, "one"}
+    end
+
+    # Paper lists no session, and tells of the ones it was started in.
+    test "is asked of a harness that lists no sessions too", ctx do
+      lose_turn!(ctx, "paper")
+      source = source(ctx, "paper")
+      sheet = PaperHarness.sheet("one", dir: source.dir)
+      assert NativeOutcomes.refresh(source, ctx.store, ctx.opts) == {:ok, 0}
+
+      File.mkdir_p!(source.dir)
+      File.write!(sheet, ~s({"type":"torn","turn":"turn-1"}\n))
+      assert NativeOutcomes.refresh(source, ctx.store, ctx.opts) == {:ok, 1}
+      assert last_result(ctx, "paper") == "failed"
+    end
+
+    # A session in a file is not asked of before its file is found, and then once for each
+    # state of that file.
+    test "is asked of no harness with files before its file is known", ctx do
+      for vendor <- ["codex", "claude"] do
+        lose_turn!(%{ctx | store: store = CodingStore.start!()}, vendor)
+        source = source(%{ctx | store: store}, vendor)
+        assert {:ok, []} = outcomes(store, {:pending, source})
+      end
+    end
+
+    test "is asked of for a week, and is unknown after it", ctx do
+      lose_turn!(ctx, "pencil")
+      source = source(ctx, "pencil")
+
+      for {days, asked} <- [{0, 1}, {6, 1}, {8, 0}] do
+        lost_days_ago!(ctx, days)
+        assert {:ok, rows} = outcomes(ctx.store, {:pending, source})
+        assert {days, length(rows)} == {days, asked}
+      end
     end
   end
 
@@ -278,6 +370,44 @@ defmodule FermixCore.Coding.ThirdHarnessSourcesTest do
       end
     end
   end
+
+  # A turn Fermix saw begin in the session "one", whose worker went before it said how the
+  # turn ended.
+  defp lose_turn!(ctx, vendor) do
+    turn = CodingStore.begin_turn!(ctx.store, "home", Path.join(ctx.home, "orchard"), vendor)
+    machine = &MachineStore.operation(&1, server: ctx.store)
+    {:ok, :dispatching} = machine.({:dispatch, "thread", "lease", "worker", 4242})
+    {:ok, :running} = machine.({:turn, {:transition, turn, {:bound, "one", nil, nil, %{}}}})
+    {:ok, :observed} = machine.({:turn, {:transition, turn, {:observed, "turn-1", nil}}})
+    {:ok, :reaped} = machine.({:reaped, "thread", "lease", "worker", 4242})
+    lost = Map.put(turn, :failure, "worker_lost")
+    {:ok, _} = machine.({:turn, {:settle, lost, "unknown", :release}})
+    :ok
+  end
+
+  # A turn's times are the database's own, so the row is made older, not the clock later.
+  defp lost_days_ago!(ctx, days) do
+    %{path: path} = :sys.get_state(ctx.store)
+    {:ok, conn} = Sqlite3.open(path, mode: :readwrite)
+    age = "UPDATE coding_tasks SET updated_at=unixepoch()-#{days * 86_400}"
+
+    try do
+      assert :ok = Sqlite3.execute(conn, age)
+    after
+      :ok = Sqlite3.close(conn)
+    end
+  end
+
+  defp last_result(ctx, vendor) do
+    [result] = for r <- list(ctx, grant_of(vendor)).rows, r.agent == vendor, do: r.last_result
+    result
+  end
+
+  defp titles(ctx, vendor),
+    do: for(r <- list(ctx, grant_of(vendor)).rows, r.agent == vendor, do: r.title)
+
+  defp outcomes(store, op),
+    do: MachineStore.operation({:catalog, {:outcomes, op}}, server: store)
 
   defp holders(ctx, source, held, read_at),
     do: catalog(ctx, {:holders, source, held, read_at})

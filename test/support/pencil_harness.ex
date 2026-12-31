@@ -8,8 +8,9 @@ defmodule FermixTestSupport.PencilHarness do
   It is a module of its own, and not an option of Paper's, because whether a harness
   lists sessions is whether it has the callback, and because a store asks for a
   harness by its name alone. The sessions it lists are the ones its caller's options
-  hold (`:pencil_sessions`), so nothing is kept between two tests, and so is the turn that
-  runs in one (`:pencil_turn`), who has them open (`:pencil_holds`, a function, which
+  hold (`:pencil_sessions`, or a function that answers them), so nothing is kept between two
+  tests, and so is the turn that runs in one (`:pencil_turn`, or a function that is given the
+  session and says how its turn stands), who has them open (`:pencil_holds`, a function, which
   tells the test that it was asked) and whose account it is (`:pencil_account`). It gives no
   history: that is what a harness does whose records Fermix cannot read. Its program stays up
   and is spoken with, and it can copy a session, where Paper's runs one turn and ends, and
@@ -77,6 +78,7 @@ defmodule FermixTestSupport.PencilHarness do
   @impl true
   def scan(_source, keep, opts) do
     sessions = Keyword.fetch!(opts, :pencil_sessions)
+    sessions = if is_function(sessions, 0), do: sessions.(), else: sessions
     keep.pages.(fn nil -> {:ok, sessions, nil} end, nil)
   end
 
@@ -92,14 +94,13 @@ defmodule FermixTestSupport.PencilHarness do
   # A caller's options can have the message of a launch on its command line instead
   # (`:pencil_message`), which `pencil sit` takes too, or say of the launch what cannot be.
   @impl true
-  def plan(session, host, selected, opts) do
+  def plan(_session, host, _selected, opts) do
     message = Keyword.get(opts, :pencil_message, :sent)
     runs = Keyword.get(opts, :pencil_runs, :on)
 
     with {:ok, cli} <- Native.plan(name(), host.binary, ["sit"], opts) do
       facts = %{runs: runs, message: message, no_result: :failed}
-      attrs = %{launch: facts, cwd: session.cwd, steer: true}
-      {:ok, Native.spec(cli, Map.merge(selected, attrs))}
+      {:ok, Native.spec(cli, %{launch: facts, steer: true})}
     end
   end
 
@@ -176,9 +177,10 @@ defmodule FermixTestSupport.PencilHarness do
   def record(_session, _place, _opts), do: {:error, :stale_page}
 
   @impl true
-  def evidence(_session, _turn, opts) do
+  def evidence(session, _turn, opts) do
     case opts[:pencil_turn] do
       nil -> {:error, :unverified_turn}
+      said when is_function(said, 1) -> said.(session)
       turn -> {:ok, %{native_turn: turn, outcome: :running}}
     end
   end

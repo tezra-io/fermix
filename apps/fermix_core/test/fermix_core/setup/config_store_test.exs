@@ -2731,6 +2731,26 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert Keyword.get(harness, :codex_home) == "/home/op/.codex"
   end
 
+  # The default is any harness on the list, so the next one needs no line in the section.
+  # Seeded as a load leaves it in the application environment, which is what a save is made of.
+  test "a default harness that no run tool starts survives a save and a load" do
+    tmp_home =
+      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+    System.put_env("FERMIX_HOME", tmp_home)
+
+    Application.put_env(:fermix_core, :harness, HarnessConfig.normalize(default_vendor: :paper))
+    assert HarnessConfig.default_vendor() == "paper"
+
+    assert :ok = ConfigStore.save_snapshot(ConfigStore.current_snapshot())
+    assert File.read!(Path.join(tmp_home, "config.toml")) =~ ~s(default_vendor = "paper")
+
+    assert {:ok, loaded} = ConfigStore.load_runtime_config()
+    assert HarnessConfig.default_vendor(loaded.fermix_core[:harness]) == "paper"
+    assert HarnessConfig.normalize(loaded.fermix_core[:harness]) == loaded.fermix_core[:harness]
+  end
+
   # `allowed_hosts` is the documented recovery for every host the browser policy
   # refuses (`browser_guidance` SKILL.md tells the operator to list the host
   # there), so it has to be reachable from `config.toml`. It was not: the section

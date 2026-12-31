@@ -56,14 +56,25 @@ defmodule FermixCore.Harness.Vendors do
   end
 
   @doc """
+  The run tool's harness that the owner chose as the default
+  (`FermixCore.Harness.Config.default_vendor/1`), nil where they chose none or one that no
+  run tool starts, which says nothing of these.
+  """
+  @spec run_default(Config.t()) :: String.t() | nil
+  def run_default(config \\ Application.get_env(:fermix_core, :harness, [])) do
+    name = Config.default_vendor(config)
+    if name in @vendors, do: name
+  end
+
+  @doc """
   Whether `vendor`'s run tool should be *advertised* this turn, given the
-  configured `default_vendor` selection and boot vendor detection.
+  configured default (`run_default/1`) and boot vendor detection.
 
   Advertise `vendor` iff it is the only installed option (the other vendor's CLI
-  is not detected), OR it is the configured `default_vendor`, OR no default is
-  set (an unselected default leaves both advertised, preserving flexibility). So
-  the setup selection actually routes visibility: with both CLIs installed and
-  `default_vendor = "codex"`, only `codex_run` is advertised.
+  is not detected), OR it is that default, OR there is none (which leaves both
+  advertised, preserving flexibility). So the setup selection actually routes
+  visibility: with both CLIs installed and `default_vendor = "codex"`, only
+  `codex_run` is advertised.
 
   This is visibility only — an un-advertised vendor's tool stays dispatchable by
   name (the execute-time authorization gate is unchanged), and the harness prompt
@@ -76,7 +87,7 @@ defmodule FermixCore.Harness.Vendors do
   """
   @spec advertise_vendor?(String.t()) :: boolean()
   def advertise_vendor?(vendor) when vendor in @vendors do
-    gate_by_default(vendor, Config.default_vendor())
+    gate_by_default(vendor, run_default())
   rescue
     _error -> true
   end

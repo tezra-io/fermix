@@ -883,7 +883,7 @@ defmodule FermixCore.Management.Copy do
         "Zoom is set up."
 
   def not_yet(:coding_signin, values) when is_map(values),
-    do: "Installing and signing in Codex or Claude Code on your server takes a terminal there."
+    do: "Installing and signing in #{Harnesses.one_of()} on your server takes a terminal there."
 
   def not_yet(:whatsapp, values) when is_map(values), do: reach_sentence([:whatsapp])
 

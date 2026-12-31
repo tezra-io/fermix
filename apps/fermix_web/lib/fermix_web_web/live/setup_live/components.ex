@@ -4,6 +4,8 @@ defmodule FermixWebWeb.SetupLive.Components do
   alias FermixCore.Auth.Redaction
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.SignIn, as: HarnessSignIn
+  alias FermixCore.Harness.Vendors
+  alias FermixCore.Management.Detect
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ModelCatalog
   alias FermixWebWeb.SetupLive.Accessories
@@ -2677,7 +2679,7 @@ defmodule FermixWebWeb.SetupLive.Components do
     <div>
       <.pane_header
         title="Coding harnesses"
-        subtitle="Hand off repository work (reviewing PRs, fixing bugs, building features) to the Codex or Claude Code CLI on this machine."
+        subtitle={"Hand off repository work (reviewing PRs, fixing bugs, building features) to the #{Harnesses.one_of()} CLI on this machine."}
       />
       <form id="coding-form" phx-submit="save_coding" class="mt-6 space-y-5">
         <.harness_card harness_setup={@harness_setup} />
@@ -2767,8 +2769,7 @@ defmodule FermixWebWeb.SetupLive.Components do
           </span>
         </label>
         <span class="label pt-0 text-xs text-base-content/60">
-          No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix to
-          enable coding harnesses.
+          {Detect.no_cli()}
         </span>
       </div>
 
@@ -2781,7 +2782,11 @@ defmodule FermixWebWeb.SetupLive.Components do
     """
   end
 
-  defp harness_consent_status(true), do: "On. Coding runs use your Codex / Claude Code logins."
+  # The runs this switch is for are those of the run tools, whose programs are fewer than
+  # the harnesses Code knows.
+  defp harness_consent_status(true) do
+    "On. Coding runs use your #{Enum.map_join(Vendors.vendors(), " / ", &Harnesses.label/1)} logins."
+  end
 
   defp harness_consent_status(_false),
     do: "Off. Fermix starts no coding run from your chats or jobs."

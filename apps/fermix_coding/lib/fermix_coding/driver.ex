@@ -66,9 +66,11 @@ defmodule FermixCoding.Driver do
   What does one record of a session show? `record` is one of the harness's own, in the
   form its history keeps it, and the items are made of the parts in `FermixCoding.Items`.
   Each has an ID made from its record alone, so the live view, history and a tail give it
-  the same one. `place` says what is known of where the session runs: its folder (`dir`),
-  from which a call names its files, and the folder Fermix copies a message's files into
-  (`copies`).
+  the same one, and has what the apps' contract asks of its kind (`coding_live_item` in
+  `priv/companion/coding.schema.json`), such as a call's `category` (`FermixCoding.Calls`):
+  no app reads an item without it. `place` says what is known of where the session runs:
+  its folder (`dir`), from which a call names its files, and the folder Fermix copies a
+  message's files into (`copies`).
   """
   @callback items(record :: map(), audience :: :phone | :desktop, place :: map()) :: [map()]
 

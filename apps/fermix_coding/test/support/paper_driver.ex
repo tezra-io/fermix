@@ -66,20 +66,22 @@ defmodule FermixTestSupport.PaperDriver do
 
   # Two items of one record, so that a page can end between them.
   defp shown(%{"type" => "reasoning", "id" => id, "summary" => summary}),
-    do: for(line <- summary, do: %{kind: "note", text: line, item_id: "sheet-#{id}-#{line}"})
+    do: for(line <- summary, do: %{kind: "summary", text: line, item_id: "sheet-#{id}-#{line}"})
 
   defp shown(%{"type" => "commandExecution", "id" => id, "command" => command}),
-    do: [%{kind: "command", command: "paper " <> command, item_id: "sheet-" <> id}]
+    do: [
+      %{kind: "command", command: "paper " <> command, category: "run", item_id: "sheet-" <> id}
+    ]
 
   defp shown(%{"type" => "fileChange"} = record) do
     %{id: id, changes: changes} = step(record, nil)
-    [Items.changed(%{kind: "files", item_id: id}, changes)]
+    [Items.changed(%{kind: "files", category: "edit", item_id: id}, changes)]
   end
 
-  defp shown(%{"type" => "torn", "id" => id, "why" => why}),
-    do: [
-      %{kind: "warning", failure: "native_error", vendor_message: why, item_id: "sheet-" <> id}
-    ]
+  defp shown(%{"type" => "torn", "id" => id, "why" => why}) do
+    torn = %{kind: "warning", status: "failed", failure: "native_error", vendor_message: why}
+    [Map.put(torn, :item_id, "sheet-" <> id)]
+  end
 
   defp shown(_told_elsewhere), do: []
 

@@ -1,68 +1,92 @@
 defmodule FermixCore.Coding.Harness do
   @moduledoc """
-  What Code asks a coding harness: the program whose sessions Fermix opens,
-  such as Codex or Claude Code.
-
-  A harness is one module that answers these questions, and one line in
+  What Code asks a coding harness: the program whose sessions Fermix opens, such as Codex or
+  Claude Code. A harness is one module that answers these questions, and one line in
   `FermixCore.Coding.Harnesses`. Deleting both removes it.
+
+  ## To write one
+
+    1. Its module, `FermixCore.Coding.Harness.<Name>`, answers every required callback, and its
+       line goes on the list. What speaks the program's protocol or reads its files is a module
+       with that program's name (`ClaudeHost`, `CodexRPC`), which its harness alone calls.
+    2. Its driver, a module of the coding worker (`FermixCoding.Driver`), reads what the program
+       prints as a turn runs and what it keeps of a session. `c:driver/0` names it.
+    3. It answers the optional callbacks its program has an answer for, and no other. What is
+       offered to an app, and what is refused, follows from that alone.
+
+  Nothing else has to know it: not an app, the store, a home or the link to another computer.
+  Three tests say what is still missing. `harnesses_test.exs` holds every harness on the list to
+  what is said here, `harness_names_test.exs` wants the harness's own files on its list, and
+  `settings_generation_test.exs` a new generation, since a settings file may now name it as the
+  default. `test/support/paper_harness.ex` is a small one, whole.
+
+  ## What only some can do
+
+  A harness without one of these is offered nothing of the kind, and a request for it is refused
+  in words an app already knows. `Harnesses.can?/2` is the one way to ask, and what offers the
+  thing and what does it both ask there. Those named together come together.
+
+    * `c:source/0` and `c:scan/3`: it lists its sessions, whoever started them. Without them Code
+      has the ones Fermix started in it, and nothing is watched or looked for.
+    * `c:folders/1`, `c:files/2` and `c:refresh/3`: the sessions it lists are files, so what is
+      new in one is seen as it is written. Without them its whole list is read again at each
+      regular check (`FermixCore.Coding.Executor.Index`).
+    * `c:holds/1`: it can be asked who else has a session open, and `c:live_session/1` goes with
+      it where its profile has a `live` folder. One that cannot be asked can name processes that
+      follow it (`c:watches/0`).
+    * `c:facts/3`, `c:permission_fields/0`, `c:permission_choices/1`, `c:permission_label/1` and
+      `c:permits?/3`: what can be chosen for a turn. Without them there are no menus, and a turn
+      runs as the program's settings have it. `c:ran_with/2` tells what another app chose.
+    * `c:fork/4`: a new session can begin as a copy of another.
+    * `c:resumable/2` and `c:claim/4`, each alone: what is checked before a message goes into a
+      session it had already.
+    * `c:image_limits/0`: a message can have files with it. `c:readable/1` lets a turn read them
+      where the program would ask.
+    * `c:tools/0`: a session can call the tools Fermix gives it.
+    * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
+    * `c:aside/2`: a copy of a session can be asked a question, which a recap is made of.
+    * `c:terminal_children/0`: what it asks in a terminal can be answered from an app.
+    * `c:login/2`, or `c:terminal_login/0` where only its own command signs it in: an app can
+      sign it in.
+    * `c:settings/0`, `c:rule_files/0` and `c:title_from/0`, each alone: settings of its own, where
+      it saves a rule, and when it titles a session itself.
 
   ## The rules
 
-    * Shared code asks. It takes a session's name, gets the harness from
-      `Harnesses`, and does what the answer says. It never compares a name, so
-      a new harness needs no new clause in it. `harness_names_test.exs` counts
-      the lines that still name one, and its count only goes down.
-    * One callback is one question. It says what the harness can do or where it
-      keeps something, never which screen or store wants to know. Its `@doc` is
-      that question.
-    * The harness module is the door to everything of its own. A module that
-      speaks one program's protocol or reads its files keeps that program's name
-      (`ClaudeHost`, `CodexRPC`), and shared code reaches it through a callback.
-    * A callback every harness must answer is required. One that only some can
-      answer is optional, and a harness without it does not offer the thing.
-      `Harnesses.can?/2` is the one way to ask whether it does. What offers the
-      thing and what does it both ask there, so a harness that cannot is offered
-      nothing, and a request for it is refused with the words an app already
-      knows.
-    * The helpers that find a program, its folder and its files
-      (`FermixCore.Harness.Vendors`, `FermixCore.Harness.Identity`) serve the runs
-      that are started once too. They take a harness's name and read the rest from
-      its `c:profile/0`, so a harness says where its things are and never looks for
-      them itself.
-    * A turn is planned by its harness (`c:plan/4`, `c:fork/4`) and run by shared code, which
-      does what the plan says of itself (`t:launch/0`) and never asks whose it is. Its driver
-      runs in the coding worker, a program of its own, which is told the driver's module and
-      takes any that is one.
-    * What can be chosen for a turn is the harness's to say, in its own words (`c:facts/3`,
-      `c:permission_fields/0` and the callbacks beside them, which come together). Shared code
-      draws the menus and hands back what was chosen, and what holds is what the driver then
-      reports. Without them there are no menus, and a turn runs as the program's settings
-      have it.
-    * An action an app is offered that only some harnesses can take has a callback, and
-      `Harnesses.offers?/2` names it. The list leaves the action out for a harness without
-      that callback, and a request for it is refused (`:unsupported_operation`).
-    * A callback answers from what it is given and keeps nothing. Options, where
-      it takes them, come last and are the ones its caller was given, so a test
-      can stand in for the program.
-    * A store asks from inside its own writer, for a name, so a harness module
-      never calls a store. What it finds that is to be kept, it answers, or gives to
-      a function it was handed (`t:keep/0`).
-    * A session's records are in the harness's own form, and its driver alone reads
-      one (`c:driver/0`). The harness's module finds them: those of a page, those a
-      tail has yet to read and the one a handle names. The items an app reads are
-      made of each in one place (`FermixCore.Coding.Executor.HistoryRecord`).
-    * A harness need not list sessions. One that does has `c:source/0` and `c:scan/3`,
-      and one whose sessions are files has `c:folders/1`, `c:files/2` and
-      `c:refresh/3` too. Without them its part of the list is the sessions Fermix
-      started in it: nothing is watched, looked for or asked.
-    * Every harness says how Fermix learns who else has its sessions open. One that can
-      be asked has `c:holds/1`, and nothing of its own need run. One that cannot names
-      the processes that follow it (`c:watches/0`). What either finds is taken in at one
-      place (`FermixCore.Coding.Executor.Shown.take/4`), and no rule that reads a hold
-      asks whose it is.
-    * A name on no list fails loudly (`Harnesses.fetch!/1`), except where a
-      name comes from outside this engine: a request, a file or another
-      computer is checked with `Harnesses.member?/1` and refused.
+    * Shared code asks. It takes a session's name, gets the harness from `Harnesses`, and does
+      what the answer says. It never compares a name, and `harness_names_test.exs` fails on a
+      line of shared code that has one.
+    * One callback is one question. It says what the harness can do or where it keeps something,
+      never which screen or store wants to know. Its `@doc` is that question.
+    * A callback answers from what it is given and keeps nothing. Options, where it takes them,
+      come last and are the ones its caller was given, so a test can stand in for the program.
+    * A harness never calls a store, which asks it from inside its own writer. What it finds that
+      is to be kept, it answers, or gives to a function it was handed (`t:keep/0`).
+    * A harness says where its things are (`c:profile/0`) and never looks for them itself.
+      `FermixCore.Harness.Vendors` and `FermixCore.Harness.Identity` find its program, folder and
+      files from that, for a session and for a run that is started once.
+    * A name on no list fails loudly (`Harnesses.fetch!/1`), except where a name comes from
+      outside this engine: a request, a file or another computer is checked with
+      `Harnesses.member?/1` and refused.
+
+  ## A turn
+
+  The harness plans it (`c:plan/4`, `c:fork/4`) and shared code runs it, doing what the plan says
+  of itself (`t:launch/0`) without asking whose it is. The driver says how it stands. What was
+  chosen is what the program was asked for, and what holds is what the driver then reports.
+
+  A turn whose program ended without a result is failed or unknown, as its launch says. Fermix
+  asks after an unknown one (`c:evidence/3`) whenever the session's file changes. For a harness
+  without files it asks at each regular check, for a week.
+
+  ## A session
+
+  Its records are in the harness's own form, and its driver alone reads one. The harness finds
+  them: those of a page (`c:page/4`), those written since (`c:anchor/2`, `c:since/3`) and the one a
+  handle names (`c:record/3`). The items an app reads are made of each in one place
+  (`FermixCore.Coding.Executor.HistoryRecord`), so they are the same live, in history and in a tail.
+  Who has a session open is taken in at one place too, whether it was asked or a process followed
+  it (`FermixCore.Coding.Executor.Shown.take/4`), and no rule that reads a hold asks whose it is.
   """
 
   @typedoc """
@@ -257,15 +281,28 @@ defmodule FermixCore.Coding.Harness do
         }
 
   @typedoc """
-  A launch as the worker is given it: the program, its arguments and all of its environment
-  (`FermixCore.Coding.Executor.Native.spec/2`), its folder (`cwd`), what the owner chose, its
-  `launch`, and whatever else its driver has to know. Two more say what its agent takes:
+  A launch as its harness gives it: the program, its arguments and all of its environment
+  (`FermixCore.Coding.Executor.Native.spec/2`), its `launch`, and whatever else its driver has to
+  know. What the owner chose (`t:selected/0`) and the session's folder (`cwd`) are added to every
+  plan, so the driver finds them beside the rest. Two more say what the session takes:
 
     * `steer`: true where it takes more of the owner's words while its turn runs.
     * `resume_claim`: true where `c:claim/4` is asked before a message goes into a session it
       had already.
   """
   @type plan :: %{required(:launch) => launch(), optional(atom()) => term()}
+
+  @typedoc """
+  What the owner chose for a turn, of what its harness offered: a `model` by the program's own
+  name for it, one of that model's `efforts` and the parts of a set of permissions. Nil, and a
+  set that names no part, leave it to the program's settings.
+  """
+  @type selected :: %{
+          required(:model) => String.t() | nil,
+          required(:effort) => String.t() | nil,
+          required(:permissions) => permissions(),
+          optional(atom()) => term()
+        }
 
   @typedoc """
   What its program says of itself in a folder. Its menus and its plans are made of this:
@@ -395,7 +432,7 @@ defmodule FermixCore.Coding.Harness do
   @doc """
   Which sessions does it have? `source` is whose they are listed for, with `dir`, the
   folder its profile says they are in. What it finds goes to `keep`, and so does the
-  answer.
+  answer. It is asked for all of them each time by a harness whose sessions are not files.
   """
   @callback scan(source :: map(), keep(), opts :: keyword()) :: {:ok, map()} | {:error, term()}
 
@@ -447,17 +484,18 @@ defmodule FermixCore.Coding.Harness do
 
   @doc """
   How is a turn launched in this session, the one it has by its `native_id` or, where that is
-  nil, a new one? `host` is what its program said of itself in the session's folder, and
-  `selected` is what the owner chose of that.
+  nil, a new one? `host` is what its program said of itself in the session's folder
+  (`c:facts/3`), with the program's file (`binary`) and `version`, which are there for a harness
+  that says nothing of itself too.
   """
-  @callback plan(session(), host :: map(), selected :: map(), opts :: keyword()) ::
+  @callback plan(session(), host :: map(), selected(), opts :: keyword()) ::
               {:ok, plan()} | {:error, term()}
 
   @doc """
   How is a turn launched in a new session that begins as a copy of another, by that one's ID
   (`fork_of`)? The other stays as it was, and another app may have it open meanwhile.
   """
-  @callback fork(session(), host :: map(), selected :: map(), opts :: keyword()) ::
+  @callback fork(session(), host :: map(), selected(), opts :: keyword()) ::
               {:ok, plan()} | {:error, term()}
 
   @doc """
@@ -614,7 +652,8 @@ defmodule FermixCore.Coding.Harness do
   @doc """
   Where does a session's history end now, and which file grows as more is written? With
   it comes what was read to find that, which the page after it need not read again, nil
-  for nothing.
+  for nothing. A harness with no such file answers an error, and an app that has the session
+  open reads its newest page again instead.
   """
   @callback anchor(session(), opts :: keyword()) ::
               {:ok, position(), file :: Path.t(), read :: term()} | {:error, term()}
@@ -633,7 +672,8 @@ defmodule FermixCore.Coding.Harness do
   @doc """
   How did this turn of a session end, or its newest where `turn` is nil? Only what the
   harness itself recorded proves an end (`FermixCore.Coding.Executor.NativeEvidence`): one
-  it cannot prove is an error, never a guess.
+  it cannot prove is an error, never a guess, and Fermix asks again. `opts[:dir]` is the folder
+  its profile says its sessions are in.
   """
   @callback evidence(session :: map(), turn :: String.t() | nil, opts :: keyword()) ::
               {:ok, evidence()} | {:error, term()}

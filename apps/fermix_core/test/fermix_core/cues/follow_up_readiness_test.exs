@@ -262,6 +262,12 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
                {:ok, "claude_code_run"}
     end
 
+    test "is not a default that no run tool starts", ctx do
+      register!(ctx, "codex_run")
+      ready = opts(ctx, claude_dir: false, harness: [default_vendor: "paper"])
+      assert FollowUpReadiness.coding_agent(ready) == {:ok, "codex_run"}
+    end
+
     test "else the one that is ready", ctx do
       register!(ctx, "codex_run")
       assert FollowUpReadiness.coding_agent(opts(ctx, claude_dir: false)) == {:ok, "codex_run"}

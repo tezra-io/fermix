@@ -274,6 +274,14 @@ defmodule FermixCore.Harness.VendorsTest do
       assert Vendors.advertise_vendor?("codex")
     end
 
+    test "a default that no run tool starts hides neither of them" do
+      put_detector(true, true)
+      Application.put_env(:fermix_core, :harness, default_vendor: "paper")
+
+      assert Vendors.advertise_vendor?("codex")
+      assert Vendors.advertise_vendor?("claude")
+    end
+
     test "fails open (both advertise) when detection raises" do
       Application.put_env(:fermix_core, :harness_vendor_detector, fn -> raise "boom" end)
       Application.put_env(:fermix_core, :harness, default_vendor: "codex")

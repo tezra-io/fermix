@@ -6,9 +6,10 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   pattern, a list, a module or a function. A word that starts with one counts too,
   such as `codex_page` or `:claude_config_dir`; prose in a comment or a doc does not.
 
-  Each area keeps today's count as its budget, and a budget only goes down: a line
-  more fails, and so does a line fewer until the number here is lowered. The names
-  come from the list, so the next harness is held to this the day it is added.
+  Shared code has no such line, and there is no budget for one: a line that names a
+  harness is a question the behaviour has yet to be asked, however small it looks.
+  The names come from the list, so the next harness is held to this the day it is
+  added.
 
   A harness's own modules may name it (`@own`). They go with it when it is removed.
   Some other code speaks of a different thing that has the same name (`@others`), and
@@ -24,18 +25,9 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   @core "apps/fermix_core/lib/fermix_core/"
   @executor @core <> "coding/executor/"
   @worker "apps/fermix_coding/lib/fermix_coding/"
+  @web "apps/fermix_web/lib/fermix_web_web/live/"
 
   @apps ~w(fermix_core fermix_coding fermix_channels fermix_web)
-
-  # The most specific first: a file counts in the first area it is under.
-  @budgets [
-    {@core <> "coding/", 0},
-    {@core <> "harness/", 0},
-    {"apps/fermix_core/lib/", 9},
-    {"apps/fermix_coding/lib/", 0},
-    {"apps/fermix_channels/lib/", 0},
-    {"apps/fermix_web/lib/", 20}
-  ]
 
   # The boundary itself: a harness's module, and the list.
   @boundary [@core <> "coding/harness/", @core <> "coding/harnesses.ex"]
@@ -58,8 +50,10 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @executor <> "claude_terminal_supervisor.ex",
       @executor <> "claude_terminal_switch.ex",
       @executor <> "claude_transcript.ex",
-      # The row of its own switch (`ClaudeTerminalSwitch`), and what there is to say of it.
+      # Its own switch (`ClaudeTerminalSwitch`), as a row an app draws and as a card of the
+      # setup page.
       @core <> "management/settings/terminal_requests.ex",
+      @web <> "setup_live/terminal_requests.ex",
       @worker <> "claude.ex",
       @worker <> "claude/"
     ],
@@ -121,10 +115,16 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     # the ChatGPT sign-in that a model provider takes over. The rest of the file finds
     # any harness's program, folder and files.
     (@core <> "harness/vendors.ex") => 13,
-    # An error code of the contract, for the cloud of Codex's vendor.
-    (@core <> "coding/protocol.ex") => 1,
     # What two migrations made of the sessions a store had when there were two harnesses.
-    (@core <> "coding/store/schema.ex") => 2
+    # A migration that ran is never rewritten.
+    (@core <> "coding/store/schema.ex") => 2,
+    # Two targets of `setup.detect`, by the names released apps ask for them: whether the
+    # program of a model provider's vendor has a sign-in here that the provider can take over.
+    (@core <> "management/detect.ex") => 7,
+    # The same two model providers on the setup page: how each signs in, and the sign-in it
+    # can take over.
+    (@web <> "setup_live.ex") => 8,
+    (@web <> "setup_live/components.ex") => 6
   }
 
   setup_all do
@@ -136,24 +136,18 @@ defmodule FermixCore.Coding.HarnessNamesTest do
           into: %{},
           do: {TestSourceScan.relative_path(path), lines}
 
-    refute named == %{}, "the scan found no name at all, so every budget would pass vacuously"
+    refute named == %{}, "the scan found no name at all, so it would pass whatever the code says"
     %{named: named}
   end
 
-  test "shared code names a harness on no more lines than it did, and on no fewer unsaid", ctx do
+  test "shared code names no harness", ctx do
     others = Enum.flat_map(@others, &elem(&1, 1)) ++ Map.keys(@partly)
     allowed = @boundary ++ Enum.concat(Map.values(@own)) ++ others
     shared = Map.reject(ctx.named, fn {path, _lines} -> under?(path, allowed) end)
-    found = Enum.group_by(shared, fn {path, _lines} -> area(path) end)
 
-    off =
-      for {area, budget} <- @budgets,
-          files = Map.get(found, area, []),
-          count = files |> Enum.map(fn {_path, lines} -> length(lines) end) |> Enum.sum(),
-          count != budget,
-          do: told(area, count, budget, files)
-
-    assert off == [], Enum.join(off, "\n\n")
+    assert shared == %{},
+           "shared code names a harness, and there is no budget for that: ask the harness " <>
+             "instead (`FermixCore.Coding.Harness`), or give it the question.\n" <> told(shared)
   end
 
   test "each file that may name a harness is there and still does", ctx do
@@ -168,7 +162,11 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   test "a shared file that also holds one of those names no harness anywhere else", ctx do
     for {path, count} <- @partly do
       named = Map.get(ctx.named, path, [])
-      assert length(named) == count, told(path, length(named), count, [{path, named}])
+
+      assert length(named) == count,
+             "#{path} names a harness on #{length(named)} lines where the one thing that may " <>
+               "takes #{count}. A line of that thing changes its count here. Any other asks " <>
+               "the harness instead (`FermixCore.Coding.Harness`).\n" <> told(%{path => named})
     end
   end
 
@@ -237,19 +235,12 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     Regex.compile!("(?<![A-Za-z0-9_-])(#{names})(?!-)", "i")
   end
 
-  defp area(path), do: Enum.find_value(@budgets, fn {area, _} -> under?(path, [area]) && area end)
   defp under?(path, places), do: Enum.any?(places, &String.starts_with?(path, &1))
 
-  defp told(area, count, budget, files) do
-    what =
-      if count > budget,
-        do: "ask the harness instead (`FermixCore.Coding.Harness`), and never raise the budget",
-        else: "lower its budget in this test to #{count}"
-
+  defp told(files) do
     lines =
       for {path, lines} <- Enum.sort(files), {at, line} <- lines, do: "  #{path}:#{at}: #{line}"
 
-    "#{area} names a harness on #{count} lines where #{budget} are allowed: #{what}.\n" <>
-      Enum.join(lines, "\n")
+    Enum.join(lines, "\n")
   end
 end

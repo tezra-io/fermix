@@ -48,6 +48,17 @@ defmodule FermixCore.Coding.HarnessesTest do
 
       assert_raise ArgumentError, fn -> Harnesses.label("cursor") end
     end
+
+    test "stands in a sentence for whichever there are" do
+      codex = Harness.Codex
+      claude = Harness.Claude
+
+      assert Harnesses.one_of() == "Codex or Claude Code"
+      assert Harnesses.one_of(harnesses: [claude]) == "Claude Code"
+
+      assert Harnesses.one_of(harnesses: [codex, claude, PaperHarness]) ==
+               "Codex, Claude Code or Paper Harness"
+    end
   end
 
   describe "what a harness can do" do
@@ -181,6 +192,19 @@ defmodule FermixCore.Coding.HarnessesTest do
         if session[:fork_of] == nil or Harnesses.can?(name, :fork) do
           assert {:ok, %{launch: ^launch, driver: ^name, program: _}} = planned(name, session)
         end
+      end
+    end
+
+    # The driver and the turn's live owner both read them there, and no harness passes them on.
+    test "has what was chosen and the session's folder, whichever harness it is" do
+      chosen = %{model: "m-1", effort: "low", permissions: %{"side" => "both"}, mode_id: "both"}
+      host = %{binary: "/bin/sh", models: []}
+
+      for harness <- Harnesses.all(), name = harness.name() do
+        session = %{agent: name, native_id: nil, cwd: "/work"}
+        assert {:ok, plan} = Provider.plan(session, host, chosen, @home)
+        assert Map.take(plan, Map.keys(chosen)) == chosen, name
+        assert plan.cwd == "/work", name
       end
     end
 

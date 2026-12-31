@@ -742,17 +742,27 @@ defmodule FermixCore.Coding.Executor.Index do
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
         result =
-          case item.pending do
+          case work(item) do
             :full -> scan.(item.source, store, opts)
             paths -> Repair.run(item.source, store, opts, paths, item.cursor)
           end
 
-        reconcile(result, item.source, store)
+        reconcile(result, item.source, store, opts)
       end)
 
     state = put_in(state.tasks[task.ref], k)
     put_in(state.sources[k], %{item | active: task, pending: nil})
   end
+
+  # The regular check reads what changed in a harness's files. One that lists its sessions and
+  # keeps no file of them has only its list to look at.
+  defp work(%{pending: :repair, source: %{vendor: vendor}}) do
+    if Harnesses.can?(vendor, :scan) and not Harnesses.can?(vendor, :files),
+      do: :full,
+      else: :repair
+  end
+
+  defp work(%{pending: work}), do: work
 
   defp completed(state, ref, result) do
     {k, tasks} = Map.pop(state.tasks, ref)
@@ -944,12 +954,12 @@ defmodule FermixCore.Coding.Executor.Index do
   defp catalog(state, operation),
     do: MachineStore.operation({:catalog, operation}, server: state.store)
 
-  defp reconcile({:ok, data}, source, store) do
-    with {:ok, n} <- NativeOutcomes.refresh(source, store),
+  defp reconcile({:ok, data}, source, store, opts) do
+    with {:ok, n} <- NativeOutcomes.refresh(source, store, opts),
          do: {:ok, Map.update(data, :changed, n, &(&1 + n)) |> Map.put(:outcomes, n)}
   end
 
-  defp reconcile({:error, _} = failure, _, _), do: failure
+  defp reconcile({:error, _} = failure, _, _, _), do: failure
 
   defp announce(source, {:ok, %{changed: n} = data}, opts) when n > 0 do
     if data[:outcomes] > 0, do: Follow.reconcile(opts)

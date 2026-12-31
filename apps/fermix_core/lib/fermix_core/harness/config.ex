@@ -42,7 +42,6 @@ defmodule FermixCore.Harness.Config do
   """
 
   alias FermixCore.Coding.Harnesses
-  alias FermixCore.Harness.Vendors
   alias FermixCore.Setup.SettingsGeneration
 
   @type t :: keyword()
@@ -135,7 +134,7 @@ defmodule FermixCore.Harness.Config do
   def settings_guards do
     %{
       "fermix_core.harness" => [
-        {["default_vendor"], %{"default_vendor" => {:exact, Vendors.vendors()}},
+        {["default_vendor"], %{"default_vendor" => {:exact, Harnesses.names()}},
          %{"enabled" => false}}
       ]
     }
@@ -243,6 +242,10 @@ defmodule FermixCore.Harness.Config do
     Keyword.get(config, :approved, @default_approved)
   end
 
+  @doc """
+  The harness the owner chose for work that names none, nil where they chose none. It is any
+  on the list, so a run tool asks `Harness.Vendors.run_default/1`.
+  """
   @spec default_vendor(t()) :: String.t() | nil
   def default_vendor(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :default_vendor, @default_default_vendor)
@@ -352,18 +355,17 @@ defmodule FermixCore.Harness.Config do
           "invalid harness.#{key} #{inspect(value)}; expected boolean true or false"
   end
 
-  # The one vendor list (`Vendors.vendors/0`), which the settings registry
-  # reads too (`Setup.ConfigStore.settings_guards/0`).
+  # The list of harnesses, which the settings registry reads too (`settings_guards/0`).
   defp normalize_default_vendor(value) do
     vendor = if is_atom(value), do: Atom.to_string(value), else: value
 
-    if vendor in Vendors.vendors(),
+    if Harnesses.member?(vendor),
       do: vendor,
       else:
         raise(
           ArgumentError,
           "invalid harness.default_vendor #{inspect(value)}; expected " <>
-            Enum.map_join(Vendors.vendors(), " or ", &inspect/1)
+            Enum.map_join(Harnesses.names(), " or ", &inspect/1)
         )
   end
 

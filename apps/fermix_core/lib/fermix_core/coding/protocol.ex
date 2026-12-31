@@ -544,7 +544,8 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_chunk" => "Part of the recording could not be read. Record it again.",
     "invalid_audio" => "This recording cannot be read. Record it in another format.",
     "already_consumed" => "This result was already used. Start again.",
-    "cloud_auth" => "Codex Cloud needs a sign-in on that computer. Sign in there and try again.",
+    "cloud_auth" =>
+      "This harness's cloud needs a sign-in on that computer. Sign in there and try again.",
     "query_too_large" => "This search is too long. Shorten it and try again.",
     "memory_off" => "Memory is off on that computer. Turn it on to save this.",
     "writers_changed" => "Another writer started on this checkout. Check it before restarting."

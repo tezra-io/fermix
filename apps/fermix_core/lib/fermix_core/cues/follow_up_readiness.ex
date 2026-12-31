@@ -173,12 +173,12 @@ defmodule FermixCore.Cues.FollowUpReadiness do
 
   @doc """
   The coding run tool a follow-up uses when the owner names no coding agent
-  (§3.2): the configured default (`[fermix_core.harness] default_vendor`), else
+  (§3.2): the configured default (`Harness.Vendors.run_default/1`), else
   the one that is ready, else Fermix's sentence asking which.
   """
   @spec coding_agent(keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def coding_agent(opts) when is_list(opts) do
-    case HarnessConfig.default_vendor(harness_config(opts)) do
+    case Vendors.run_default(harness_config(opts)) do
       vendor when is_binary(vendor) -> {:ok, Map.fetch!(@vendor_tools, vendor)}
       nil -> the_one_ready(opts)
     end

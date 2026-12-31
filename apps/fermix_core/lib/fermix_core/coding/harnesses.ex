@@ -11,8 +11,8 @@ defmodule FermixCore.Coding.Harnesses do
       way the caller's other options go.
     * Which harness is this name? Everything else answers from every known one.
       A check on a stored or received name often has no options to look in, so
-      the list is set when the engine is compiled, and the test build knows one
-      harness more (`config/test.exs`). No setting reaches it.
+      the list is set when the engine is compiled, and the test build knows two
+      harnesses more (`config/test.exs`). No setting reaches it.
   """
 
   alias FermixCore.Coding.Harness
@@ -167,4 +167,14 @@ defmodule FermixCore.Coding.Harnesses do
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()
   def label(name), do: fetch!(name).label()
+
+  @doc """
+  The harnesses this computer offers (`names/1`), as a sentence has them where any one will
+  do: "A or B".
+  """
+  @spec one_of(keyword()) :: String.t()
+  def one_of(opts \\ []) when is_list(opts) do
+    {others, [last]} = opts |> names() |> Enum.map(&label/1) |> Enum.split(-1)
+    if others == [], do: last, else: "#{Enum.join(others, ", ")} or #{last}"
+  end
 end

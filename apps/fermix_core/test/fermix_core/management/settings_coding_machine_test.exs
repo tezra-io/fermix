@@ -8,6 +8,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
   # environment, both restored.
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Harness
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Management.Placement
   alias FermixCore.Management.Router
@@ -16,6 +17,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
   alias FermixCore.Setup.RestartState
+  alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
@@ -123,6 +125,24 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
 
     assert {:ok, %{"rows" => rows}} = Settings.get("harness", snapshot: snapshot)
     assert Enum.map(rows, & &1["key"]) == ["harness_default_vendor"]
+  end
+
+  # An app with Code starts a session of any harness there is. One without it has only the
+  # run tools to prefer one of.
+  test "the default can be any harness for an app with Code, else one a run tool starts" do
+    opts = [
+      snapshot: with_harness(default_vendor: "paper"),
+      harnesses: [Harness.Codex, Harness.Claude, PaperHarness]
+    ]
+
+    offered = fn opts ->
+      {:ok, %{"rows" => [row]}} = Settings.get("harness", opts)
+      {row["value"], Enum.map(row["options"], &{&1["value"], &1["label"]})}
+    end
+
+    run = [{"", "No preference"}, {"codex", "Codex"}, {"claude", "Claude Code"}]
+    assert offered.([coding_v: 1] ++ opts) == {"paper", run ++ [{"paper", "Paper Harness"}]}
+    assert {_value, ^run} = offered.(opts)
   end
 
   test "a write approves coding agents in this machine's file alone", ctx do

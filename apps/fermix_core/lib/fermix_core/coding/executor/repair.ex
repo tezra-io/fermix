@@ -2,7 +2,8 @@ defmodule FermixCore.Coding.Executor.Repair do
   @moduledoc """
   Refresh at most one page of metadata. A quiet tick never starts a provider:
   the harness is asked only of files that are new or changed
-  (`c:FermixCore.Coding.Harness.refresh/3`), and one whose sessions are not files has none.
+  (`c:FermixCore.Coding.Harness.refresh/3`). One whose sessions are not files has none: its
+  list is looked at instead, where it has one (`Index`).
   `deleted` says that a listed session's transcript is gone: whether its agent
   deleted it only a complete scan can tell (`Discovery`), which is the caller's
   to start.

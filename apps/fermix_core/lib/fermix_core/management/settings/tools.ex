@@ -198,12 +198,13 @@ defmodule FermixCore.Management.Settings.Tools do
     code? = opts[:coding_v] == 1
     label = if code?, do: "Default coding harness", else: "Preferred tool"
     hint = if code?, do: "This choice also affects which coding tools appear in chat."
+    names = if code?, do: Harnesses.names(opts), else: Vendors.vendors()
 
     [
       Row.new("harness_default_vendor", :choice, label,
         footer: hint,
         value: Source.string(block, :default_vendor),
-        options: [Row.option("", "No preference") | vendor_options()],
+        options: [Row.option("", "No preference") | harness_options(names)],
         restart: Row.restart?(:harness)
       )
     ]
@@ -354,9 +355,7 @@ defmodule FermixCore.Management.Settings.Tools do
   # A vendor that is not installed is still offered and still disabled, so the
   # pane says why rather than hiding the choice. Detection is `setup.detect`'s
   # job; a descriptor read never shells out.
-  defp vendor_options do
-    Enum.map(Vendors.vendors(), &Row.option(&1, Harnesses.label(&1)))
-  end
+  defp harness_options(names), do: Enum.map(names, &Row.option(&1, Harnesses.label(&1)))
 
   defp search_options do
     Enum.map(WebSearch.backend_names(), fn name ->

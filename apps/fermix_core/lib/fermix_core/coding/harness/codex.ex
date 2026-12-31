@@ -124,18 +124,16 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   # Its app server is told which session to open, or to copy, once it runs.
   @impl true
-  def plan(session, host, selected, opts) do
+  def plan(session, host, _selected, opts) do
     server = ["app-server", "--listen", "stdio://"]
 
     with {:ok, cli} <- Native.plan(name(), host.binary, server, opts) do
-      attrs =
-        Map.merge(selected, %{
-          launch: %{runs: :on, message: :sent, no_result: :failed},
-          steer: true,
-          note: CodexHost.note(opts),
-          cwd: session.cwd,
-          model_provider: session[:model_provider]
-        })
+      attrs = %{
+        launch: %{runs: :on, message: :sent, no_result: :failed},
+        steer: true,
+        note: CodexHost.note(opts),
+        model_provider: session[:model_provider]
+      }
 
       {:ok, Native.spec(cli, attrs)}
     end

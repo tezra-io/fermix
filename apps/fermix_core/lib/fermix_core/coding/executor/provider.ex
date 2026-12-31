@@ -101,14 +101,16 @@ defmodule FermixCore.Coding.Executor.Provider do
   in a new session, in the one it has, or in a copy of the one it is a fork of. Its `driver`
   says whose driver speaks with the program: the harness's name, which `Live` turns into the
   module the worker is told. Its `steer` says whether the turn takes more words, false where
-  the harness says nothing of it.
+  the harness says nothing of it. What the owner chose and the session's folder go with every
+  launch, for its driver and for `Live`, so no harness has to pass them on.
   """
   @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def plan(%{agent: agent} = task, host, selected, opts)
       when is_map(host) and is_map(selected) and is_list(opts) do
     with {:ok, plan} <- planned(Harnesses.fetch!(agent), task, host, selected, opts) do
       :ok = stated(agent, plan[:launch])
-      {:ok, plan |> Map.put(:driver, agent) |> Map.put_new(:steer, false)}
+      shared = %{driver: agent, cwd: task.cwd}
+      {:ok, %{steer: false} |> Map.merge(selected) |> Map.merge(plan) |> Map.merge(shared)}
     end
   end
 

@@ -50,8 +50,6 @@ defmodule FermixCore.Management.Detect do
   alias FermixCore.Transcription.Local
 
   @targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot local_stt)
-  @no_cli "No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix " <>
-            "to enable coding harnesses."
   @not_cleared "Fermix could not read the coding harnesses' sign-in marks here, so none was " <>
                  "cleared."
 
@@ -190,7 +188,7 @@ defmodule FermixCore.Management.Detect do
       "present" => installed != [],
       "detail" => if(installed == [], do: nil, else: Enum.join(installed, ", ")),
       "vendors" => vendors,
-      "guidance" => harness_guidance(installed, marked, machine, engine_role(opts))
+      "guidance" => harness_guidance(installed, marked, machine, opts)
     }
   end
 
@@ -323,11 +321,11 @@ defmodule FermixCore.Management.Detect do
   defp bounded_version(nil), do: nil
   defp bounded_version(version) when is_binary(version), do: String.slice(version, 0, 512)
 
-  defp harness_guidance(installed, marked, machine, role) do
+  defp harness_guidance(installed, marked, machine, opts) do
     [
-      if(installed == [], do: @no_cli),
+      if(installed == [], do: no_cli(opts)),
       Enum.map(marked, &SignIn.marked_sentence(&1, machine)),
-      if(role == :device, do: on_a_computer(machine))
+      if(engine_role(opts) == :device, do: on_a_computer(machine))
     ]
     |> List.flatten()
     |> Enum.reject(&is_nil/1)
@@ -335,6 +333,13 @@ defmodule FermixCore.Management.Detect do
       [] -> nil
       sentences -> Enum.join(sentences, " ")
     end
+  end
+
+  @doc "What a computer with no harness is told, on every surface that sets them up."
+  @spec no_cli(keyword()) :: String.t()
+  def no_cli(opts \\ []) when is_list(opts) do
+    "No coding CLI detected. Install the #{Harnesses.one_of(opts)} CLI, then restart Fermix " <>
+      "to enable coding harnesses."
   end
 
   defp on_a_computer(machine) do
@@ -345,7 +350,7 @@ defmodule FermixCore.Management.Detect do
   @doc "Every sentence `setup.detect` and `coding_agents.check` can say, for `Management.CopyTest`."
   @spec sentences() :: [String.t()]
   def sentences do
-    [@no_cli, @not_cleared | Enum.map(["this Mac", "this computer"], &on_a_computer/1)] ++
+    [no_cli(), @not_cleared | Enum.map(["this Mac", "this computer"], &on_a_computer/1)] ++
       SignIn.sentences()
   end
 
