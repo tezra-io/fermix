@@ -1411,9 +1411,9 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ref = Process.monitor(pid)
     %{stream: %{pgid: own}} = :sys.get_state(pid)
     registry = ctx.s.opts[:registry]
-    assert :ok = Live.yield(registry, [{@session, own}, {"another", own + 1}])
+    assert :ok = Live.yield(registry, "claude", [{@session, own}, {"another", own + 1}])
     assert %{rest: {:idle, _}} = :sys.get_state(pid)
-    assert :ok = Live.yield(registry, [{@session, own + 1}])
+    assert :ok = Live.yield(registry, "claude", [{@session, own + 1}])
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
   end
 

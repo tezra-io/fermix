@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.ThirdHarnessSourcesTest do
   alias FermixCore.Coding.Executor.Repair
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -232,6 +233,59 @@ defmodule FermixCore.Coding.ThirdHarnessSourcesTest do
         at(ctx, @now)
       end
     end
+  end
+
+  describe "who has a session open" do
+    # Codex lists a thread another process has as free, and so may the next harness.
+    # Claude Code's list is of what its processes have, so there a free one is free.
+    test "is not over because a look at the session says that it is free", ctx do
+      for {vendor, left} <- [
+            {"codex", :held_elsewhere},
+            {"claude", nil},
+            {"pencil", :held_elsewhere}
+          ] do
+        source = source(ctx, vendor)
+        found = row("one", %{agent: vendor, holder: "idle", updated_at: @now - 600})
+        assert {:ok, 1} = page(ctx, source, [found])
+        assert {:ok, :approved} = grant(ctx, source)
+        assert {:ok, [_]} = holders(ctx, source, %{"one" => :quiet}, @now)
+        assert {vendor, hold(ctx, source)} == {vendor, :held_elsewhere}
+
+        assert {:ok, _} = page(ctx, source, [%{found | title: "Plums"}])
+        assert {vendor, hold(ctx, source)} == {vendor, left}
+
+        # The harness's own answer to who has it is what ends it.
+        assert {:ok, _} = holders(ctx, source, %{}, @now + 1)
+        assert {vendor, hold(ctx, source)} == {vendor, nil}
+      end
+    end
+
+    # A harness that is asked is asked by several at once, and the slowest answer comes
+    # last. Codex has one reader, whose looks come in order.
+    test "is what the newest answer says, not the one that came last", ctx do
+      for {vendor, late} <- [
+            {"codex", {:ok, 1}},
+            {"claude", {:error, :older_list}},
+            {"pencil", {:error, :older_list}}
+          ] do
+        source = source(ctx, vendor)
+        found = row("one", %{agent: vendor, holder: "idle", updated_at: @now - 600})
+        assert {:ok, 1} = page(ctx, source, [found])
+        assert {:ok, [_]} = holders(ctx, source, %{"one" => :working}, @now)
+        answered = holders(ctx, source, %{}, @now - 5)
+        answered = with {:ok, moved} <- answered, do: {:ok, length(moved)}
+        assert {vendor, answered} == {vendor, late}
+      end
+    end
+  end
+
+  defp holders(ctx, source, held, read_at),
+    do: catalog(ctx, {:holders, source, held, read_at})
+
+  defp hold(ctx, source) do
+    [id] = for r <- list(ctx, source).rows, r.agent == source.vendor, do: r.task_id
+    {:ok, task} = catalog(ctx, {:open, source, id})
+    Pages.hold(task)
   end
 
   defp grant_of(vendor) do

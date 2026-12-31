@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
@@ -1055,12 +1056,12 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp listing(s, answer) do
     test = self()
 
-    list = fn ->
+    holds = fn "claude", _opts ->
       send(test, :listed)
-      answer
+      with {:ok, entries} <- answer, do: {:ok, ClaudeHost.holds(entries)}
     end
 
-    %{s | opts: Keyword.put(s.opts, :claude_list, list)}
+    %{s | opts: Keyword.put(s.opts, :holds, holds)}
   end
 
   defp beside(status), do: {:ok, [%{"sessionId" => @claude_id, "pid" => 99, "status" => status}]}
@@ -1191,10 +1192,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     {s, %{"task_id" => id}} = ultracode_listed(ctx, nil)
     cli = Path.join(ctx.opts[:home], "claude")
     vendor = Keyword.put(s.opts[:vendor_opts], :find_executable, fn "claude" -> cli end)
-    opts = s.opts |> Keyword.delete(:claude_list) |> Keyword.put(:vendor_opts, vendor)
+    opts = s.opts |> Keyword.delete(:holds) |> Keyword.put(:vendor_opts, vendor)
     s = %{s | opts: opts}
     owners = &File.write!(Path.join(ctx.opts[:home], "owners"), &1)
-    look = fn -> assert :ok = Shown.fresh([s], [store: s.store] ++ s.opts) end
+    look = fn -> assert :ok = Shown.fresh("claude", [s], [store: s.store] ++ s.opts) end
     continue = %{"intent" => "continue"}
 
     assert {:ok, _} = ultracode_turn(s, id, continue)
@@ -1234,7 +1235,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     pid = loaded_owner(ctx, s, id)
     ref = Process.monitor(pid)
     s = listing(s, beside("idle"))
-    assert :ok = Shown.fresh([s], [store: s.store] ++ s.opts)
+    assert :ok = Shown.fresh("claude", [s], [store: s.store] ++ s.opts)
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
     seen_by_store(ctx.store, id)
     assert {:ok, [_]} = listed(ctx, %{@claude_id => :quiet}, 60)
@@ -3275,12 +3276,13 @@ defmodule FermixCore.Coding.ExecutionTest do
       start_supervised!(
         {Shown,
          name: nil,
+         harness: "claude",
          store: ctx.store,
          registry: ctx.opts[:registry],
          task_supervisor: start_supervised!(Task.Supervisor),
-         list: fn ->
+         holds: fn "claude", _opts ->
            send(test, {:listed, self()})
-           {:ok, []}
+           {:ok, ClaudeHost.holds([])}
          end,
          every_ms: 600_000}
       )

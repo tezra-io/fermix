@@ -323,7 +323,7 @@ defmodule FermixCore.Coding.Store.Inventory do
     else
       with {:ok, homed} <- rehome(conn, s, row, task, role),
            {:ok, titled} <- own_title(conn, row, task, thread, role),
-           {:ok, n} <- observed(conn, row, task, thread, role, now),
+           {:ok, n} <- observed(conn, s, row, task, thread, role, now),
            do: {:ok, homed + titled + n}
     end
   end
@@ -333,12 +333,12 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp fingerprint(row),
     do: Protocol.digest(Map.drop(row, [:prompt_title, :generated, :listed_at]))
 
-  defp observed(conn, row, task, thread, role, now) do
+  defp observed(conn, s, row, task, thread, role, now) do
     with {:ok, before} <- shown(conn, task, thread, now),
          {:ok, own} <- own_observation(conn, row, thread) do
       if own == 1,
         do: ours(conn, row, {task, thread, role}, before, now),
-        else: theirs(conn, row, {task, thread, role}, before, now)
+        else: theirs(conn, s, row, {task, thread, role}, before, now)
     end
   end
 
@@ -353,8 +353,8 @@ defmodule FermixCore.Coding.Store.Inventory do
     end
   end
 
-  defp theirs(conn, row, {task, thread, role}, before, now) do
-    with :ok <- update_thread(conn, row, thread),
+  defp theirs(conn, s, row, {task, thread, role}, before, now) do
+    with :ok <- update_thread(conn, s, row, thread),
          :ok <- Segments.observe(conn, task, thread, row),
          {:ok, current} <- shown(conn, task, thread, now),
          change = {moved?(before, current, row), time(before, current, row, now)},
@@ -541,17 +541,20 @@ defmodule FermixCore.Coding.Store.Inventory do
   # A read that names who holds the session moves the hold and whether the
   # other app works in it together; one that cannot tell keeps both, and
   # leaves a free session free where the write it saw is its CLI taking a name
-  # Fermix gave it (`renamed_at`). A Codex hold is read from its lock alone: Codex
-  # lists a thread another process has as free, so its list ends no hold
+  # Fermix gave it (`renamed_at`). Where a harness lists a session another process
+  # has as free, as Codex does, its list ends no hold (`free_trusted` of
+  # `t:FermixCore.Coding.Harness.source/0`): only the answer to who has it does
   # (`holders/5`). And a list older than the newest one taken in moves none.
-  defp update_thread(conn, row, thread) do
+  defp update_thread(conn, s, row, thread) do
+    free? = match?(%{free_trusted: true}, Harnesses.source(s.vendor))
+
     named = """
     SELECT 1 FROM coding_tasks n WHERE n.task_id=coding_threads.task_id
       AND ?9<=n.renamed_at+#{Pages.own_tail_s()}
     """
 
     unsaid = "?2 IS NULL AND (holder='external' OR (holder='idle' AND EXISTS (#{named})))"
-    unseen = "?2='idle' AND holder='external' AND vendor='codex'"
+    unseen = "?2='idle' AND holder='external' AND NOT ?10"
 
     kept =
       "holder='managed' OR (#{unsaid}) OR (#{unseen}) OR #{own_process("?8")} OR #{older_list("?8")}"
@@ -573,7 +576,8 @@ defmodule FermixCore.Coding.Store.Inventory do
       row[:model],
       thread,
       row[:listed_at],
-      written_at(row)
+      written_at(row),
+      bool(free?)
     ])
   end
 
@@ -694,12 +698,13 @@ defmodule FermixCore.Coding.Store.Inventory do
   @type held :: :working | :quiet | :unsaid
 
   @doc """
-  Who holds each session of a source that Fermix is not running, by Claude
-  Code's live list (`ClaudeHost.live/1`) or Codex's locks (`CodexWatch`): a
-  listed one is open in another app, `:working` or, when every process holding
-  it sits at its prompt, `:quiet`, and any other is free, including one another
-  app wrote to since the last read. Neither hold lets a turn in
-  (`Store.Pages.hold/1`). An `:unsaid` one keeps the hold it has, free or not.
+  Who holds each session of a source that Fermix is not running, as its harness
+  answers it (`c:FermixCore.Coding.Harness.holds/1`) or a process of its own found it
+  (`c:FermixCore.Coding.Harness.watches/0`): a listed one is open in another app,
+  `:working` or, when every process holding it sits at its prompt, `:quiet`, and any
+  other is free, including one another app wrote to since the last read. Neither hold
+  lets a turn in (`Store.Pages.hold/1`). An `:unsaid` one keeps the hold it has, free
+  or not.
   The end of another app's work is kept (`rested_at`): its last write, read
   later, opens no minute of another app's writes, and a minute open for a write
   the list is newer than ends once the list says `:quiet`, which is all that
@@ -707,8 +712,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   Fermix's or a rename at its CLI in flight, or one that ended or that Fermix
   closed since the list was read, keeps its hold until the next read: the list is
   older than what Fermix knows of it. Another app's turn makes no list too old.
-  The list was read at `read_at` and is taken in at `now`. Reads of Claude Code's
-  can overlap, so one older than the newest taken in moves nothing and is
+  The list was read at `read_at` and is taken in at `now`. Several can ask one
+  harness at once, so an answer older than the newest taken in moves nothing and is
   `:older_list`. Returns the tasks it moved.
   """
   @spec holders(term(), map(), %{String.t() => held()}, integer(), integer()) ::
@@ -718,16 +723,20 @@ defmodule FermixCore.Coding.Store.Inventory do
     with :ok <- newest(conn, s, read_at, now), do: held(conn, s, live, read_at, now)
   end
 
-  # Codex's locks have one reader (`CodexWatch`), so its looks come in order. A
-  # list from after `now` was taken in before the clock was set back.
-  defp newest(conn, %{vendor: "claude"} = s, read_at, now) do
-    key = "home=?1 AND owner=?2 AND vendor='claude'"
-    newer = "SELECT 1 FROM coding_sources WHERE #{key} AND listed_at>?3 AND listed_at<=?4"
+  # Where the harness cannot be asked, a process of its own is the one reader, so its
+  # looks come in order.
+  defp newest(conn, s, read_at, now),
+    do: if(Harnesses.can?(s.vendor, :holds), do: in_order(conn, s, read_at, now), else: :ok)
 
-    case DB.query_all(conn, newer, [s.home, s.owner, read_at, now]) do
+  # A list from after `now` was taken in before the clock was set back.
+  defp in_order(conn, s, read_at, now) do
+    key = "home=?1 AND owner=?2 AND vendor=?3"
+    newer = "SELECT 1 FROM coding_sources WHERE #{key} AND listed_at>?4 AND listed_at<=?5"
+
+    case DB.query_all(conn, newer, [s.home, s.owner, s.vendor, read_at, now]) do
       {:ok, []} ->
-        sql = "UPDATE coding_sources SET listed_at=?3 WHERE #{key}"
-        DB.execute(conn, sql, [s.home, s.owner, read_at])
+        sql = "UPDATE coding_sources SET listed_at=?4 WHERE #{key}"
+        DB.execute(conn, sql, [s.home, s.owner, s.vendor, read_at])
 
       {:ok, [_]} ->
         {:error, :older_list}
@@ -736,8 +745,6 @@ defmodule FermixCore.Coding.Store.Inventory do
         {:error, reason}
     end
   end
-
-  defp newest(_conn, _s, _read_at, _now), do: :ok
 
   defp held(conn, s, live, read_at, now) do
     held =

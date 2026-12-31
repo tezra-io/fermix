@@ -90,6 +90,10 @@ defmodule FermixTestSupport.PaperHarness do
     }
   end
 
+  # Nobody but Fermix opens a sheet, so there is no one to ask and nothing to watch.
+  @impl true
+  def watches, do: []
+
   @impl true
   def driver, do: FermixTestSupport.PaperDriver
 

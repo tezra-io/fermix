@@ -1650,7 +1650,11 @@ cursor, what a missing history means), and `Executor.NativeEvidence` how a file
 proves an end. The items of a record come from the harness's driver in the
 coding worker (`FermixCoding.Driver`), which the harness's module names, so a
 turn's live view, its history and a tail are made in one place
-(`Executor.HistoryRecord`).
+(`Executor.HistoryRecord`). Who else has a session open, a harness is asked
+(`c:Harness.holds/1`) or processes it names follow (`c:Harness.watches/0`):
+`Executor.Supervisor` starts those, and one `Executor.Shown` for each harness that can
+be asked, and nothing for one that needs neither. Whether a look that finds a session
+free may end a hold is the harness's to say too, and `Store.Inventory` reads it.
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no
@@ -1847,15 +1851,15 @@ it unloads it (`Executor.Shown`).
 A session another app has open takes no turn, whichever agent it is
 (`Store.Pages.hold/1`): that app would show none of it and go on from its own
 conversation. Who has a Claude session is Claude Code's own list
-(`claude agents`), which takes a CLI up to a second. `Executor.Shown` reads it
-while an owner has a Claude session open in Code, and with nobody having one open
-when a process came or went: Claude Code keeps a file for each live process in its
-profile's `sessions`, `Executor.Watcher` watches that directory too, and a change
-in it has `Shown` compare those files with what they were before its last read. A
+(`claude agents`), which takes a CLI up to a second. The `Executor.Shown` that asks
+Claude Code reads it while an owner has a Claude session open in Code, and with nobody
+having one open when a process came or went: Claude Code keeps a file for each live
+process in its profile's `sessions`, `Executor.Watcher` watches that directory too, and
+a change in it has `Shown` compare those files with what they were before its last read. A
 process that came, went or changed session reads the list at most every five
 seconds, one that only wrote its file, as it does at each turn, at most every
 thirty. A hold about to refuse a turn or a message has the list read once more
-first (`Shown.fresh/2`), as does a chat's or a job's run that resumes a Claude
+first (`Shown.fresh/3`), as does a chat's or a job's run that resumes a Claude
 session (`Tools.HarnessRun`). The list names Fermix's own processes as it names a
 terminal's; `ClaudeHost.agents/2` marks them by process number, as
 `WorkerManager.own/1` knows them, and they hold nothing. The last check comes

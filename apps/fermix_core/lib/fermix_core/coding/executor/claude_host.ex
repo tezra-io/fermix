@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Protocol
 
   @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
@@ -279,6 +280,11 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         elsewhere?(e, id),
         do: {id, pid}
   end
+
+  @doc "Who has Claude Code's sessions open, by a list `agents/2` read."
+  @spec holds([map()]) :: Harness.holds()
+  def holds(entries) when is_list(entries),
+    do: %{held: live(entries), processes: held(entries)}
 
   @doc """
   The sessions a list `agents/2` read says another app's process holds:

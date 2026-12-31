@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Executor.Index do
   coalesce hints by source and run at most one bounded batch per source.
   A session another app wrote to reads as open elsewhere for a minute, so
   one timer ends the earliest such minute with a row change. A sign that a
-  Claude Code process came or went is `Shown`'s, which reads who holds what.
+  process of a harness came or went is `Shown`'s, which asks that harness who has what.
   """
   use GenServer
   require Logger
@@ -104,7 +104,7 @@ defmodule FermixCore.Coding.Executor.Index do
       store: Keyword.get(opts, :store, MachineStore),
       enabled?: Keyword.get(opts, :enabled?, &Config.enabled?/0),
       registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
-      shown: Keyword.get(opts, :shown, Shown),
+      shown: Keyword.get(opts, :shown),
       watch: Keyword.get(opts, :watch, &Watcher.open/1),
       scan: Keyword.get(opts, :scan, &Sources.scan/3),
       check: Keyword.get(opts, :check, &Host.check/2),
@@ -611,7 +611,8 @@ defmodule FermixCore.Coding.Executor.Index do
   defp file_event(state, _k, :ignore), do: state
 
   defp file_event(state, k, :holds) do
-    :ok = Shown.changed(state.shown, state.sources[k].source)
+    source = state.sources[k].source
+    :ok = Shown.changed(state.shown || Shown.server(source.vendor), source)
     state
   end
 

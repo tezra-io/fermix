@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Harness.Codex do
   alias FermixCore.Coding.Executor.CodexHistory
   alias FermixCore.Coding.Executor.CodexLogin
   alias FermixCore.Coding.Executor.CodexSource
+  alias FermixCore.Coding.Executor.CodexWatch
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -75,11 +76,13 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   # A session of the app server's own (`appServer`) and one Codex does not know the
   # start of say nothing of who began it. `codex exec` is a program's. A helper is a
-  # thread Codex ran for a session, such as its reviewer of approvals.
+  # thread Codex ran for a session, such as its reviewer of approvals. It lists a thread
+  # that another process has as free.
   @impl true
   def source do
     %{
       time_trusted: true,
+      free_trusted: false,
       starts_program: true,
       origins: %{
         "cli" => :terminal,
@@ -105,6 +108,10 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   @impl true
   def refresh(source, files, opts), do: CodexSource.changes(source, files, opts)
+
+  # It tells no other process which threads it has open, so its locks are looked at.
+  @impl true
+  def watches, do: [CodexWatch]
 
   @impl true
   def driver, do: FermixCoding.Codex

@@ -8,7 +8,6 @@ defmodule FermixCore.Coding.Executor.Supervisor do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
-  alias FermixCore.Coding.Executor.CodexWatch
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
@@ -18,6 +17,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
 
   @spec child_spec(keyword()) :: Supervisor.child_spec()
@@ -39,8 +39,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
 
   @impl true
   def init([:discovery]) do
-    children = [Index, Shown, CodexWatch]
-    Supervisor.init(children, strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
+    Supervisor.init(discovery(), strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
   end
 
   @impl true
@@ -83,5 +82,21 @@ defmodule FermixCore.Coding.Executor.Supervisor do
     ]
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 60)
+  end
+
+  @doc """
+  What learns of the sessions other apps have: the index of them all, and of each
+  harness that `opts` offer (`Harnesses.names/1`) what learns who has its sessions open.
+  That is `Shown` for one that can be asked, and the processes it names itself
+  (`c:FermixCore.Coding.Harness.watches/0`). One with neither starts none.
+  """
+  @spec discovery(keyword()) :: [Supervisor.child_spec() | {module(), term()} | module()]
+  def discovery(opts \\ []) when is_list(opts),
+    do: [Index | Enum.flat_map(Harnesses.names(opts), &holders/1)]
+
+  defp holders(harness) do
+    asks = Supervisor.child_spec({Shown, harness: harness}, id: {Shown, harness})
+    asked = if Harnesses.can?(harness, :holds), do: [asks], else: []
+    asked ++ Harnesses.fetch!(harness).watches()
   end
 end

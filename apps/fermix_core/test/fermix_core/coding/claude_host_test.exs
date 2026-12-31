@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harness.Claude
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.ClaudeRequests
@@ -190,6 +191,14 @@ defmodule FermixCore.Coding.ClaudeHostTest do
            ]
   end
 
+  test "a process's own file says which session it has, by the name it goes by there" do
+    file = &Jason.encode!(%{pid: 11, sessionId: &1, status: "busy"})
+    assert Claude.live_session(file.("at-prompt")) == "at-prompt"
+    # Half written, or of a process that has none.
+    for said <- ["{\"pid\":11,", "{\"pid\":11}", "[]", ""],
+        do: assert(Claude.live_session(said) == nil)
+  end
+
   # Claude Code lists Fermix's own processes as it lists a terminal's: one a
   # session is kept loaded in after its turn, a rename's, a recap's copy. The
   # list names each by its number, and Fermix knows the ones it started.
@@ -247,6 +256,24 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     defp entry(pid, status), do: %{"sessionId" => "session", "pid" => pid, "status" => status}
 
     defp claims(ctx, pid), do: ClaudeHost.claim(ctx.cli, "session", pid, ctx.opts)
+
+    test "is what the harness answers of who has its sessions open", ctx do
+      %{pgid: own} = started(ctx)
+      cli = ctx.cli
+      opts = [find_executable: fn "claude" -> cli end] ++ ctx.opts
+
+      for {holders, answer} <- [
+            {[{own, "busy"}], %{held: %{}, processes: []}},
+            {[{own, "busy"}, {99, "idle"}],
+             %{held: %{"session" => :quiet}, processes: [{"session", 99}]}}
+          ] do
+        lists(ctx, holders)
+        assert Claude.holds(opts) == {:ok, answer}
+      end
+
+      File.write!(Path.join(ctx.home, "list"), "no list")
+      assert Claude.holds(opts) == {:error, :agent_list_unavailable}
+    end
 
     test "reads the session as free, and as another app's once one has it too", ctx do
       %{pgid: own} = stream = started(ctx)

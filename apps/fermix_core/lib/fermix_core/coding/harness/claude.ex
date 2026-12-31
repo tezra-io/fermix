@@ -6,9 +6,11 @@ defmodule FermixCore.Coding.Harness.Claude do
   alias FermixCore.Coding.Executor.ClaudeAccount
   alias FermixCore.Coding.Executor.ClaudeEvidence
   alias FermixCore.Coding.Executor.ClaudeHistory
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.ClaudeSource
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
+  alias FermixCore.Harness.Vendors
 
   @folder ".claude"
   @sign_in_file ".credentials.json"
@@ -90,11 +92,13 @@ defmodule FermixCore.Coding.Harness.Claude do
   def terminal_login, do: ["auth", "login"]
 
   # A session's time is that of the last record a turn wrote (`ClaudeTranscript`). `claude -p`
-  # and the SDK are a program's.
+  # and the SDK are a program's. Who has one open is its list of live processes', which a
+  # scan reads too, so a session that list does not name is free.
   @impl true
   def source do
     %{
       time_trusted: true,
+      free_trusted: true,
       starts_program: false,
       origins: %{"cli" => :terminal, "ide" => :editor, "automation" => :program},
       followed: ["cli", "ide"]
@@ -112,6 +116,25 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @impl true
   def refresh(source, files, opts), do: ClaudeSource.refresh(source, files, opts)
+
+  # Its own list of the sessions its live processes have, which starts its program.
+  @impl true
+  def holds(opts) when is_list(opts) do
+    with {:ok, program} <- Vendors.binary(name(), opts),
+         {:ok, entries} <- ClaudeHost.agents(program, opts),
+         do: {:ok, ClaudeHost.holds(entries)}
+  end
+
+  @impl true
+  def live_session(said) when is_binary(said) do
+    case Jason.decode(said) do
+      {:ok, %{"sessionId" => id}} -> id
+      _tells_none -> nil
+    end
+  end
+
+  @impl true
+  def watches, do: []
 
   @impl true
   def driver, do: FermixCoding.Claude

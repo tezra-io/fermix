@@ -153,20 +153,21 @@ defmodule FermixCore.Coding.Executor.Live do
   def loaded(_s, _t), do: nil
 
   @doc """
-  Unload every kept Claude session another app has open too, of those Claude
-  Code lists as `{session, pid}` (`ClaudeHost.held/1`): it is that app's now, and
-  what Fermix holds in memory falls behind the history as that app goes on.
+  Unload every kept session of `harness` another app has open too, of those its
+  processes have as `{session, pid}` (`t:FermixCore.Coding.Harness.holds/0`): it is that
+  app's now, and what Fermix holds in memory falls behind the history as that app goes on.
   """
-  @spec yield(atom(), [{String.t(), integer()}]) :: :ok
-  def yield(registry, held) when is_atom(registry) and is_list(held) do
+  @spec yield(atom(), String.t(), [{String.t(), integer()}]) :: :ok
+  def yield(registry, harness, held)
+      when is_atom(registry) and is_binary(harness) and is_list(held) do
     if Process.whereis(registry),
-      do: Registry.dispatch(registry, :retained, &yield_kept(&1, held))
+      do: Registry.dispatch(registry, :retained, &yield_kept(&1, harness, held))
 
     :ok
   end
 
-  defp yield_kept(entries, held) do
-    for {pid, {{_home, _owner, "claude"}, own}} <- entries,
+  defp yield_kept(entries, harness, held) do
+    for {pid, {{_home, _owner, ^harness}, own}} <- entries,
         Enum.any?(held, &elsewhere?(&1, own)),
         do: send(pid, :release)
   end
@@ -1416,7 +1417,7 @@ defmodule FermixCore.Coding.Executor.Live do
     loaded = loaded_with(s)
     profile = {s.scope.home, s.scope.owner, s.c.agent}
     own = {s.binding["native_id"], s.stream.pgid}
-    # `release/2` reads this entry by profile, `yield/2` by the session's own
+    # `release/2` reads this entry by profile, `yield/3` by the session's own
     # process. A displacement needs no lookup: the store watches this owner
     # and asks it to unload (`Harness.MachineStore`).
     {:ok, _} = Registry.register(streams(s.scope), :retained, {profile, own})

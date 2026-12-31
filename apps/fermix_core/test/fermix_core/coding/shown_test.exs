@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.ShownTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -59,12 +60,13 @@ defmodule FermixCore.Coding.ShownTest do
         Shown,
         # No timer runs: a look and a tick come when the test sends them.
         name: nil,
+        harness: "claude",
         store: store,
         registry: registry,
         task_supervisor: start_supervised!(Task.Supervisor),
-        list: fn ->
+        holds: fn "claude", _opts ->
           send(test, {:listed, self()})
-          Agent.get(live, & &1)
+          said(live)
         end,
         now: fn -> :atomics.get(clock, 1) end,
         send_after: fn _to, _message, _ms -> make_ref() end,
@@ -96,6 +98,11 @@ defmodule FermixCore.Coding.ShownTest do
   end
 
   defp answers(ctx, list), do: Agent.update(ctx.live, fn _ -> list end)
+
+  # Who has a session by that list, as Claude Code's harness tells it.
+  defp said(live) do
+    with {:ok, entries} <- Agent.get(live, & &1), do: {:ok, ClaudeHost.holds(entries)}
+  end
 
   # Claude Code writes the file of process `pid`, and removes it as it ends.
   defp writes(ctx, pid, status, session \\ "native_1") do
@@ -342,19 +349,19 @@ defmodule FermixCore.Coding.ShownTest do
   test "a look before a refusal reads the list once and moves the hold", ctx do
     test = self()
 
-    list = fn ->
+    holds = fn "claude", _opts ->
       send(test, {:listed, self()})
-      Agent.get(ctx.live, & &1)
+      said(ctx.live)
     end
 
-    opts = [store: ctx.store, registry: ctx.registry, claude_list: list]
+    opts = [store: ctx.store, registry: ctx.registry, holds: holds]
     assert hold(ctx) == {"external", "open_elsewhere"}
     answers(ctx, {:error, :agent_list_unavailable})
-    assert {:error, :agent_list_unavailable} = Shown.fresh([ctx.source], opts)
+    assert {:error, :agent_list_unavailable} = Shown.fresh("claude", [ctx.source], opts)
     assert_received {:listed, ^test}
     assert hold(ctx) == {"external", "open_elsewhere"}
     answers(ctx, {:ok, []})
-    assert :ok = Shown.fresh([ctx.source], opts)
+    assert :ok = Shown.fresh("claude", [ctx.source], opts)
     assert_received {:listed, ^test}
     refute_received {:listed, _}
     assert_received {:coding_index, _}

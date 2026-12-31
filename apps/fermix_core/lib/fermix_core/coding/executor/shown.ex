@@ -1,60 +1,70 @@
 defmodule FermixCore.Coding.Executor.Shown do
   @moduledoc """
-  Who holds the Claude sessions of this computer. Claude Code lists every
-  session a live process has here, and each Claude session's hold follows that
-  list, which takes its CLI up to a second to give. It is read:
+  Who has the sessions of one harness open, on this computer and besides Fermix. One
+  of these runs for each harness that can be asked (`c:FermixCore.Coding.Harness.holds/1`),
+  and the hold of each of its sessions follows the answer. That can take the harness a
+  second, as Claude Code's list of its live processes does, which starts its CLI. So it
+  is asked:
 
   - when the owner opens a session in Code and every few seconds while it stays
     open. Each app that has one open holds a lease of its own, which its reads
     renew; these reads end when every app has closed the session or let its
     lease expire.
-  - when a process came or went, with no session open in Code (`changed/2`).
-    Claude Code keeps a small file for each of its live processes, and a change
-    there asks for a look at those files. The list is read when they are not
-    what they were before its last read: at most every five seconds where a
+  - when a process came or went, with no session open in Code (`changed/2`). A
+    harness can keep a small file for each of its live processes, and a change
+    there asks for a look at those files. The harness is asked when they are not
+    what they were before its last answer: at most every five seconds where a
     process came, went or took another session, and at most every thirty where
     only what a file says of one changed, as it does at every turn. Files that
-    say what they said, and a directory nothing changes in, read nothing.
-  - once before a turn or a message is refused for a hold (`fresh/2`).
+    say what they said, and a directory nothing changes in, ask nothing.
+  - once before a turn or a message is refused for a hold (`fresh/3`).
 
-  The files are a sign only: who holds what is the list's to say. A session
-  Fermix keeps loaded that another app has open too unloads. Codex's sessions
-  are followed by its locks (`CodexWatch`). The list is read off this process.
+  The files are a sign only: who has what is the harness's to say. A session
+  Fermix keeps loaded that another app has open too unloads. The sessions of a harness
+  that cannot be asked are followed by processes of its own
+  (`c:FermixCore.Coding.Harness.watches/0`), and what those find is taken in here too
+  (`take/4`). The harness is asked off this process.
   """
   use GenServer
   require Logger
 
   alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
-  alias FermixCore.Harness.Vendors
   alias FermixCore.RawFile
 
   @every_ms 5_000
   @status_ms 30_000
-  # A burst of signs is one look. The list is then read in a later second than
-  # whatever ended a turn or a process: the store takes nothing from a list that
+  # A burst of signs is one look. The harness is then asked in a later second than
+  # whatever ended a turn or a process: the store takes nothing from an answer that
   # may be as old as that (`Store.Inventory.holders/5`).
   @settle_ms 1_000
   # A failed read is tried again as often, then waits for the next sign.
   @retries 3
-  # Claude Code keeps one file of a few hundred bytes for each live process.
+  # A harness keeps one file of a few hundred bytes for each live process.
   @files 256
   @file_bytes 65_536
   @lease_ms 600_000
   @most 64
 
+  @doc "Asks the harness that `opts` name as `:harness`."
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts) when is_list(opts),
-    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  def start_link(opts) when is_list(opts) do
+    name = Keyword.get_lazy(opts, :name, fn -> server(Keyword.fetch!(opts, :harness)) end)
+    GenServer.start_link(__MODULE__, opts, name: name)
+  end
 
-  @doc "The owner opened this Claude session: read the list now and while it stays open."
+  @doc "The process that asks the harness of that name. Any other name raises."
+  @spec server(String.t()) :: atom()
+  def server(harness), do: Module.concat(__MODULE__, Harnesses.fetch!(harness).name())
+
+  @doc "The owner opened this session: ask who has it now and while it stays open."
   @spec open(GenServer.server(), map(), String.t()) :: :ok
   def open(server, scope, id) when is_binary(id),
     do: GenServer.cast(server, {:lease, lease(scope, id), :read})
 
-  @doc "The owner read this Claude session again, which keeps it open."
+  @doc "The owner read this session again, which keeps it open."
   @spec renew(GenServer.server(), map(), String.t()) :: :ok
   def renew(server, scope, id) when is_binary(id),
     do: GenServer.cast(server, {:lease, lease(scope, id), :keep})
@@ -65,8 +75,8 @@ defmodule FermixCore.Coding.Executor.Shown do
     do: GenServer.cast(server, {:close, lease(scope, id)})
 
   @doc """
-  A process of Claude Code came, went or wrote its file in `source`'s directory
-  of live ones: look at that directory, and read the list if it asks for it.
+  A process of the harness came, went or wrote its file in `source`'s directory
+  of live ones: look at that directory, and ask the harness if it calls for that.
   """
   @spec changed(GenServer.server(), map()) :: :ok
   def changed(server, %{home: h, owner: o, executor_id: e, live_dir: dir})
@@ -74,21 +84,30 @@ defmodule FermixCore.Coding.Executor.Shown do
       do: GenServer.cast(server, {:changed, {h, o, e}, dir})
 
   @doc """
-  Reads the list once, now and in the caller, for the sessions of `sources`:
+  Asks the harness once, now and in the caller, for the sessions of `sources`:
   what is about to be refused for a hold the store keeps may go in, since the app
   that had the session can have closed it since. `opts` name the store and what
-  a CLI of Fermix's runs with. The hold stays as it was where the list cannot be
-  read.
+  a CLI of Fermix's runs with. The hold stays as it was where the harness gives no
+  answer, and where it cannot be asked (`:unasked`), since nothing newer than what is
+  kept is to be had then.
   """
-  @spec fresh([map()], keyword()) :: :ok | {:error, term()}
-  def fresh(sources, opts) when is_list(sources) and is_list(opts) do
-    vendor = opts |> Keyword.get(:vendor_opts, []) |> Keyword.merge(Keyword.take(opts, [:worker]))
-    list = Keyword.get(opts, :claude_list, fn -> held(vendor) end)
-    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
-    scopes = for %{home: h, owner: o, executor_id: e} <- sources, uniq: true, do: {h, o, e}
-    result = apply_list(scopes, list, Keyword.get(opts, :store, MachineStore), registry)
+  @spec fresh(String.t(), [map()], keyword()) :: :ok | :unasked | {:error, term()}
+  def fresh(harness, sources, opts) when is_list(sources) and is_list(opts),
+    do: if(Harnesses.can?(harness, :holds), do: anew(harness, sources, opts), else: :unasked)
 
-    with {:error, reason} <- result do
+  defp anew(harness, sources, opts) do
+    worker = Keyword.take(opts, [:worker])
+    scopes = for %{home: h, owner: o, executor_id: e} <- sources, uniq: true, do: {h, o, e}
+
+    deps = %{
+      harness: harness,
+      holds: Keyword.get(opts, :holds, &asked/2),
+      vendor_opts: opts |> Keyword.get(:vendor_opts, []) |> Keyword.merge(worker),
+      store: Keyword.get(opts, :store, MachineStore),
+      registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+    }
+
+    with {:error, reason} <- ask(scopes, deps) do
       Logger.warning("Code refuses on a hold it could not look at anew: #{inspect(reason)}")
       {:error, reason}
     end
@@ -101,13 +120,12 @@ defmodule FermixCore.Coding.Executor.Shown do
 
   @impl true
   def init(opts) do
-    vendor = Keyword.get(opts, :vendor_opts, [])
-
     {:ok,
      %{
+       harness: Keyword.fetch!(opts, :harness),
        leases: %{},
        # The directory of live processes of each source a sign came from, what
-       # was there before the last read that worked, and before the one that runs.
+       # was there before the last answer, and before the one that is awaited.
        watched: %{},
        seen: nil,
        reading: nil,
@@ -121,7 +139,8 @@ defmodule FermixCore.Coding.Executor.Shown do
        store: Keyword.get(opts, :store, MachineStore),
        registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
        task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
-       list: Keyword.get(opts, :list, fn -> held(vendor) end),
+       holds: Keyword.get(opts, :holds, &asked/2),
+       vendor_opts: Keyword.get(opts, :vendor_opts, []),
        now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
        send_after: Keyword.get(opts, :send_after, &Process.send_after/3),
        every_ms: Keyword.get(opts, :every_ms, @every_ms)
@@ -218,23 +237,20 @@ defmodule FermixCore.Coding.Executor.Shown do
         name <- names |> Enum.filter(&String.ends_with?(&1, ".json")) |> Enum.take(@files),
         path = Path.join(dir, name),
         into: %{},
-        do: {path, said(path)}
+        do: {path, said(path, Harnesses.fetch!(state.harness))}
   end
 
   # Which session a process has, and a mark of all its file says, of which
   # nothing else is kept. One that cannot be read says why, which is a change too.
-  defp said(path) do
+  defp said(path, harness) do
     with {:ok, %{type: :regular}} <- RawFile.lstat(path),
          {:ok, {:ok, data}} <-
            File.open(path, [:read, :raw], &:file.read(&1, @file_bytes)) do
-      {session(Jason.decode(data)), :erlang.phash2(data)}
+      {harness.live_session(data), :erlang.phash2(data)}
     else
       other -> {nil, :erlang.phash2(other)}
     end
   end
-
-  defp session({:ok, %{"sessionId" => id}}), do: id
-  defp session(_other), do: nil
 
   defp scopes(state) do
     leased = for {scope, _actor, _id} <- Map.keys(state.leases), do: scope
@@ -249,12 +265,8 @@ defmodule FermixCore.Coding.Executor.Shown do
 
   defp read(state) do
     scopes = scopes(state)
-    %{list: list, store: store, registry: registry} = state
-
-    task =
-      Task.Supervisor.async_nolink(state.task_supervisor, fn ->
-        apply_list(scopes, list, store, registry)
-      end)
+    deps = Map.take(state, [:harness, :holds, :vendor_opts, :store, :registry])
+    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> ask(scopes, deps) end)
 
     %{state | read: task, again: false, reading: files(state), read_from: state.now.()}
   end
@@ -264,7 +276,7 @@ defmodule FermixCore.Coding.Executor.Shown do
     if state.again, do: read(state), else: state
   end
 
-  # What changed while the list was read is told by a sign of its own.
+  # What changed while the harness was asked is told by a sign of its own.
   defp settled(state, :ok), do: %{state | seen: state.reading, reading: nil, fails: 0}
 
   # A session that is open is read again by its own tick, and the others by
@@ -279,38 +291,45 @@ defmodule FermixCore.Coding.Executor.Shown do
   defp report(%{failure: failure} = state, {:error, failure}), do: state
 
   defp report(state, {:error, reason}) do
-    Logger.warning("Code cannot read Claude Code's live sessions: #{inspect(reason)}")
+    Logger.warning("Code cannot read #{whose(state)} live sessions: #{inspect(reason)}")
     %{state | failure: reason}
   end
 
   defp report(%{failure: nil} = state, :ok), do: state
 
   defp report(state, :ok) do
-    Logger.info("Code reads Claude Code's live sessions again")
+    Logger.info("Code reads #{whose(state)} live sessions again")
     %{state | failure: nil}
   end
 
-  defp apply_list(scopes, list, store, registry) do
+  defp whose(state), do: Harnesses.label(state.harness) <> "'s"
+
+  defp asked(harness, opts), do: Harnesses.fetch!(harness).holds(opts)
+
+  # The answer unloads what Fermix keeps of a session another app has too, and is kept.
+  defp ask(scopes, %{harness: harness, store: store, registry: registry} = deps) do
     read_at = System.os_time(:second)
 
-    with {:ok, entries} <- list.() do
-      :ok = Live.yield(registry, ClaudeHost.held(entries))
-      taken(scopes, {ClaudeHost.live(entries), read_at}, store, registry)
+    with {:ok, %{held: held, processes: processes}} <- deps.holds.(harness, deps.vendor_opts) do
+      :ok = Live.yield(registry, harness, processes)
+      taken(scopes, harness, {held, read_at}, store, registry)
     end
   end
 
-  defp taken([], _held, _store, _registry), do: :ok
+  defp taken([], _harness, _held, _store, _registry), do: :ok
 
-  defp taken([{home, owner, executor} | rest], held, store, registry) do
-    source = %{home: home, owner: owner, executor_id: executor, vendor: "claude"}
-    with :ok <- take(source, held, store, registry), do: taken(rest, held, store, registry)
+  defp taken([{home, owner, executor} | rest], harness, held, store, registry) do
+    source = %{home: home, owner: owner, executor_id: executor, vendor: harness}
+
+    with :ok <- take(source, held, store, registry),
+         do: taken(rest, harness, held, store, registry)
   end
 
   @doc """
-  Takes in who holds the sessions of `source`, as `ClaudeHost.live/1` or
-  Codex's locks (`CodexWatch`) had it at `read_at`. A moved hold reaches every
-  list on this source as a row change. One a newer list overtook has nothing to
-  say, as that one has said it.
+  Takes in who has the sessions of `source` open, as its harness or a process that
+  watches for it had that at `read_at` (`t:FermixCore.Coding.Harness.holds/0`). A moved
+  hold reaches every list on this source as a row change. One a newer answer overtook has
+  nothing to say, as that one has said it.
   """
   @spec take(map(), {map(), integer()}, GenServer.server(), atom()) :: :ok | {:error, term()}
   def take(%{home: home, owner: owner, vendor: _} = source, {live, read_at}, store, registry)
@@ -327,9 +346,5 @@ defmodule FermixCore.Coding.Executor.Shown do
   defp signal(registry, home, owner, executor) do
     :ok = Activity.look(registry: registry)
     Activity.signal([registry: registry], {:index, home, owner}, {:coding_index, executor})
-  end
-
-  defp held(opts) do
-    with {:ok, exe} <- Vendors.binary("claude", opts), do: ClaudeHost.agents(exe, opts)
   end
 end

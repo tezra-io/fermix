@@ -61,6 +61,17 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert_raise ArgumentError, fn -> Harnesses.source("cursor") end
     end
 
+    # Codex tells nobody who asks which of its sessions are open. Nobody but Fermix
+    # opens Paper's.
+    test "is told of who has a session open too" do
+      can = fn question ->
+        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+      end
+
+      assert can.(:holds) == ~w(claude pencil)
+      assert can.(:live_session) == ~w(claude)
+    end
+
     test "is asked of a known name, and only where a harness may answer no" do
       assert_raise ArgumentError, fn -> Harnesses.can?("cursor", :login) end
       assert_raise KeyError, fn -> Harnesses.can?("codex", :account) end
@@ -98,6 +109,16 @@ defmodule FermixCore.Coding.HarnessesTest do
 
         assert Enum.uniq(Map.values(origins)) -- [:terminal, :editor, :program, :helper] == [],
                name
+      end
+    end
+
+    # A file its processes keep is only a sign to ask who has what, so one that keeps
+    # them can be asked, and says what such a file tells.
+    test "can be asked who has a session open where its processes keep files" do
+      for harness <- Harnesses.all(), name = harness.name() do
+        kept = harness.profile().live != nil
+        assert Harnesses.can?(name, :live_session) == kept, name
+        assert Harnesses.can?(name, :holds) or not kept, name
       end
     end
 

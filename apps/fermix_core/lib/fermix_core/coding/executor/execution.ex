@@ -176,17 +176,17 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  # The hold of a Claude session is as old as the last read of Claude Code's
-  # list, so one that would refuse this turn is looked at once more. Codex's locks
-  # are looked at every few seconds (`CodexWatch`).
-  defp anew(s, %{agent: "claude"} = task, word) when not is_nil(word) do
-    case Shown.fresh([s], [store: s.store] ++ s.opts) do
+  # The hold is as old as the harness's last answer, so one that would refuse this
+  # turn is asked about once more, where the harness can be asked.
+  defp anew(_s, task, nil), do: {:ok, task}
+
+  defp anew(s, task, _word) do
+    case Shown.fresh(task.agent, [s], [store: s.store] ++ s.opts) do
       :ok -> freed(task, catalog(s, {:open, s, task.task_id}))
+      :unasked -> {:ok, task}
       {:error, _reason} -> {:ok, task}
     end
   end
-
-  defp anew(_s, task, _word), do: {:ok, task}
 
   # The request names the session as it was shown, before this look moved its
   # hold. Nothing else moved it where its revision is the next one.

@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.SessionToolsTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.SessionTools
   alias FermixTestSupport.CodingPeers
   alias FermixTestSupport.TelemetryCapture
@@ -136,13 +137,13 @@ defmodule FermixCore.Coding.SessionToolsTest do
       test = self()
       held = [%{"sessionId" => "boats", "pid" => 99, "status" => "idle"}]
 
-      answering = fn entries ->
-        list = fn ->
+      answering = fn list ->
+        holds = fn "claude", _opts ->
           send(test, :listed)
-          entries
+          with {:ok, entries} <- list, do: {:ok, ClaudeHost.holds(entries)}
         end
 
-        put_in(ctx.scope.opts[:claude_list], list)
+        put_in(ctx.scope.opts[:holds], holds)
       end
 
       for list <- [{:ok, held}, {:error, :agent_list_unavailable}] do
@@ -161,6 +162,30 @@ defmodule FermixCore.Coding.SessionToolsTest do
       refute_received :listed
     end
 
+    # So is any harness that can be asked, and about its own session alone.
+    test "looks once at who has the session of a third harness open too", ctx do
+      pencil = %{ctx.source | vendor: "pencil"}
+      catalog(ctx, {:activate, pencil})
+      place = %{cwd: ctx.harbour, root: ctx.harbour, folder_id: "harbour"}
+      map = %{title: "Draw the map", agent: "pencil", holder: "external"}
+      seen(%{ctx | source: pencil}, "map", Map.merge(place, map))
+      test = self()
+
+      for {held, said} <- [{%{"map" => :quiet}, "open in another app"}, {%{}, "starts on it now"}] do
+        holds = fn -> send(test, :asked) && {:ok, %{held: held, processes: []}} end
+
+        opts =
+          Keyword.put(Keyword.delete(ctx.scope.opts, :holds), :vendor_opts, pencil_holds: holds)
+
+        assert {text, _refused} =
+                 write(put_in(ctx.scope.opts, opts), "Draw the map", "Is it done?")
+
+        assert text =~ said
+        assert_received :asked
+        refute_received :asked
+      end
+    end
+
     # Codex's locks are looked at every few seconds, and Claude Code may not even
     # be installed.
     test "asks Claude Code nothing of a Codex session another app has open", ctx do
@@ -170,7 +195,8 @@ defmodule FermixCore.Coding.SessionToolsTest do
       oars = %{title: "Shape the oars", agent: "codex", holder: "external"}
       seen(%{ctx | source: codex}, "oars", Map.merge(place, oars))
       test = self()
-      ctx = put_in(ctx.scope.opts[:claude_list], fn -> send(test, :listed) && {:ok, []} end)
+      asked = fn _harness, _opts -> send(test, :listed) && {:ok, ClaudeHost.holds([])} end
+      ctx = put_in(ctx.scope.opts[:holds], asked)
       assert {text, true} = write(ctx, "Shape the oars", "Are the oars done?")
       assert text =~ "open in another app"
       refute_received :listed

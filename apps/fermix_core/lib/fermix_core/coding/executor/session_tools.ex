@@ -154,13 +154,13 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     end
   end
 
-  # The app that has a Claude session open may have closed it since that was last
-  # read, so the word that would refuse this is looked at once more. Codex's locks
-  # are looked at every few seconds (`CodexWatch`).
+  # The app that has the session open may have closed it since that was last asked,
+  # so what would refuse this is asked once more, where its harness can be asked.
   defp written(scope, op) do
-    with {:error, {:open_elsewhere, "claude"}} = refused <- store(scope, op) do
-      case Shown.fresh([scope], [store: scope.store] ++ scope.opts) do
+    with {:error, {:open_elsewhere, agent}} = refused <- store(scope, op) do
+      case Shown.fresh(agent, [scope], [store: scope.store] ++ scope.opts) do
         :ok -> store(scope, op)
+        :unasked -> refused
         {:error, _reason} -> refused
       end
     end

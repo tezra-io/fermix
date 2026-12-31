@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.TerminalCardsTest do
   import ExUnit.CaptureLog
   import FermixTestSupport.CodingDriver, only: [request: 3]
 
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Shown
@@ -578,10 +579,11 @@ defmodule FermixCore.Coding.TerminalCardsTest do
       start_supervised!(
         {Shown,
          name: nil,
+         harness: "claude",
          store: ctx.store,
          registry: ctx.s.opts[:registry],
          task_supervisor: start_supervised!(Task.Supervisor),
-         list: fn -> {:ok, []} end,
+         holds: fn "claude", _opts -> {:ok, ClaudeHost.holds([])} end,
          now: fn -> :counters.get(ctx.at, 1) end,
          every_ms: 3_600_000}
       )

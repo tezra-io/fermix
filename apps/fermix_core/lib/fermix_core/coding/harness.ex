@@ -43,6 +43,11 @@ defmodule FermixCore.Coding.Harness do
       and one whose sessions are files has `c:folders/1`, `c:files/2` and
       `c:refresh/3` too. Without them its part of the list is the sessions Fermix
       started in it: nothing is watched, looked for or asked.
+    * Every harness says how Fermix learns who else has its sessions open. One that can
+      be asked has `c:holds/1`, and nothing of its own need run. One that cannot names
+      the processes that follow it (`c:watches/0`). What either finds is taken in at one
+      place (`FermixCore.Coding.Executor.Shown.take/4`), and no rule that reads a hold
+      asks whose it is.
     * A name on no list fails loudly (`Harnesses.fetch!/1`), except where a
       name comes from outside this engine: a request, a file or another
       computer is checked with `Harnesses.member?/1` and refused.
@@ -60,9 +65,10 @@ defmodule FermixCore.Coding.Harness do
     * `folder_set`: the folder the owner's settings name, nil for none.
     * `sessions`: the one folder in it that holds its sessions, nil where they are
       in the config folder itself.
-    * `live`: the folder in it where it keeps a small file for each of its processes
-      while that runs, nil where it keeps none. A change there is a sign that who has
-      which session open may have changed.
+    * `live`: the folder in it where it keeps a small `.json` file for each of its
+      processes while that runs, nil where it keeps none. A change there is a sign that
+      who has which session open may have changed: what a file says of that is
+      `c:live_session/1`, and who has it, `c:holds/1`.
     * `sign_in_file`: the file in it that holds the sign-in.
     * `sign_in_also`: the file in it that can change whose sign-in is used, nil
       where the sign-in file alone decides it, so that what was found of an account
@@ -130,6 +136,9 @@ defmodule FermixCore.Coding.Harness do
       last worked in. Where it is not, that time is a hint: it places a session where
       the list first has it, and after that it moves no session, makes none open
       elsewhere and is the end of no work a recap is owed for.
+    * `free_trusted`: whether a session it lists as open in no other app is free. Where
+      it is not, the harness lists one that another process has as free too, so a look at
+      a session ends no hold: only the answer to who has it open does.
     * `starts_program`: whether each look at a changed file starts its program, so
       that changes are gathered until its files are quiet.
     * `origins`: its own words for where a session came from (a row's `source`), each
@@ -143,6 +152,7 @@ defmodule FermixCore.Coding.Harness do
   """
   @type source :: %{
           time_trusted: boolean(),
+          free_trusted: boolean(),
           starts_program: boolean(),
           origins: %{String.t() => :terminal | :editor | :program | :helper},
           followed: [String.t()]
@@ -166,6 +176,21 @@ defmodule FermixCore.Coding.Harness do
           settled: ([Path.t()] -> {:ok, %{Path.t() => String.t()}} | {:error, term()}),
           holds: (map(), read_at :: integer() ->
                     {:ok, [String.t()]} | {:error, :older_list | term()})
+        }
+
+  @typedoc """
+  Who has its sessions open besides Fermix:
+
+    * `held`: each session another app has open, by the harness's own ID. It is `:working`
+      where that app is at work in it and `:quiet` where it is at its prompt; neither
+      takes a turn of Fermix's. `:unsaid` is one the harness could not tell of this time,
+      which leaves what was known of it. A session that is not there is free.
+    * `processes`: which process has which session, where the harness names one. Fermix
+      unloads what it keeps loaded of a session that such a process has too.
+  """
+  @type holds :: %{
+          held: %{(session :: String.t()) => :working | :quiet | :unsaid},
+          processes: [{session :: String.t(), pid :: integer()}]
         }
 
   @typedoc """
@@ -281,6 +306,27 @@ defmodule FermixCore.Coding.Harness do
               {:ok, [map()]} | {:error, term()}
 
   @doc """
+  Who has its sessions open now, on this computer and besides Fermix? It may take a second
+  to say, so no process that others wait for asks. It is asked again and again while an app
+  has one of its sessions open in Code, when its `live` folder changed, and once before a
+  turn or a message is refused for what was known.
+  """
+  @callback holds(opts :: keyword()) :: {:ok, holds()} | {:error, term()}
+
+  @doc """
+  Which session does one of its processes have, by what that process's file in the `live`
+  folder says? Nil is none, or none that the file tells.
+  """
+  @callback live_session(said :: binary()) :: String.t() | nil
+
+  @doc """
+  Which processes of its own must run for Fermix to learn who has its sessions open? None
+  where it can be asked (`c:holds/1`), and none where nobody but Fermix opens them. Each
+  is a child of the executor's supervisor and starts with nothing known.
+  """
+  @callback watches() :: [Supervisor.child_spec() | {module(), term()} | module()]
+
+  @doc """
   Which driver speaks with it, and reads what it recorded? A module of the coding worker
   (`FermixCoding.Driver`), which the engine has too.
   """
@@ -330,5 +376,7 @@ defmodule FermixCore.Coding.Harness do
                       scan: 3,
                       folders: 1,
                       files: 2,
-                      refresh: 3
+                      refresh: 3,
+                      holds: 1,
+                      live_session: 1
 end

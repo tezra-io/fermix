@@ -9,7 +9,8 @@ defmodule FermixTestSupport.PencilHarness do
   lists sessions is whether it has the callback, and because a store asks for a
   harness by its name alone. The sessions it lists are the ones its caller's options
   hold (`:pencil_sessions`), so nothing is kept between two tests, and so is the turn that
-  runs in one (`:pencil_turn`). It gives no history: that is what a harness does whose
+  runs in one (`:pencil_turn`) and who has them open (`:pencil_holds`, a function, which
+  tells the test that it was asked). It gives no history: that is what a harness does whose
   records Fermix cannot read.
   """
 
@@ -56,6 +57,7 @@ defmodule FermixTestSupport.PencilHarness do
   def source do
     %{
       time_trusted: false,
+      free_trusted: false,
       starts_program: true,
       origins: %{
         "desk" => :terminal,
@@ -72,6 +74,12 @@ defmodule FermixTestSupport.PencilHarness do
     sessions = Keyword.fetch!(opts, :pencil_sessions)
     keep.pages.(fn nil -> {:ok, sessions, nil} end, nil)
   end
+
+  @impl true
+  def holds(opts), do: Keyword.fetch!(opts, :pencil_holds).()
+
+  @impl true
+  def watches, do: []
 
   @impl true
   def driver, do: FermixTestSupport.PaperDriver

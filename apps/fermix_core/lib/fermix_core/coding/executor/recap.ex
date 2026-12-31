@@ -76,14 +76,14 @@ defmodule FermixCore.Coding.Executor.Recap do
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
       when is_binary(id) and is_list(opts) do
-    _harness = Harnesses.fetch!(agent)
+    harness = Harnesses.fetch!(agent)
     opts = Keyword.put_new(opts, :answer_ms, (Recaps.asking_s() - @around_s) * 1_000)
 
     with :ok <- on_its_model(job),
          {:ok, last} <- Recap.from_kept(job.last),
          {:ok, exe} <- Vendors.binary(agent, opts),
          :ok <- reviewed(s, job),
-         {:ended, outcome} <- outcome(s, job, exe, opts),
+         {:ended, outcome} <- outcome(harness, s, job, opts),
          :ok <- reviewed(s, job),
          {:ok, said} <- answered(job, exe, RecapQuestion.ask(last), opts),
          {:ok, recap} <- RecapQuestion.read(said.text) do
@@ -105,24 +105,33 @@ defmodule FermixCore.Coding.Executor.Recap do
   end
 
   # How the last turn ended is Fermix's to know for a turn it ran. A turn of a
-  # terminal is read from its session's file. Claude Code also lists the
-  # processes at work in its sessions, so a turn that ended nowhere and that
-  # none of them works on was cut off. Codex lists nothing of the kind.
-  defp outcome(_s, %{outcome: known}, _exe, _opts) when is_binary(known), do: {:ended, known}
+  # terminal is read from its session's file. A harness that can be asked who is at work
+  # in its sessions says that too, so a turn that ended nowhere and that no app works on
+  # was cut off. Where it cannot be asked, or cannot tell of this one, the turn is waited
+  # for until its session has long been quiet.
+  defp outcome(_harness, _s, %{outcome: known}, _opts) when is_binary(known),
+    do: {:ended, known}
 
-  defp outcome(s, %{agent: "claude", native_id: id} = job, exe, opts) do
+  defp outcome(harness, s, job, opts) do
+    if Harnesses.can?(harness.name(), :holds),
+      do: asked(harness, s, job, opts),
+      else: quiet(job, opts)
+  end
+
+  defp asked(harness, s, %{native_id: id} = job, opts) do
     read_at = System.os_time(:second)
 
-    with {:ok, entries} <- ClaudeHost.agents(exe, opts),
-         live = ClaudeHost.live(entries),
-         :ok <- held(s, live, read_at) do
-      if live[id] == :working,
-        do: :later,
-        else: {:ended, written(job, "interrupted", opts)}
+    with {:ok, %{held: held}} <- harness.holds(opts),
+         :ok <- taken(harness, s, {held, read_at}) do
+      case Map.get(held, id, :free) do
+        :working -> :later
+        rests when rests in [:quiet, :free] -> {:ended, written(job, "interrupted", opts)}
+        _untold -> quiet(job, opts)
+      end
     end
   end
 
-  defp outcome(_s, %{agent: "codex", quiet_s: quiet} = job, _exe, opts) do
+  defp quiet(%{quiet_s: quiet} = job, opts) do
     case written(job, :running, opts) do
       :running when quiet < @running_s -> :later
       :running -> {:ended, nil}
@@ -131,10 +140,10 @@ defmodule FermixCore.Coding.Executor.Recap do
   end
 
   # No app may have a session open, so this is when a hold that ended is seen.
-  defp held(s, live, read_at) do
+  defp taken(harness, s, held) do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
-    source = Map.put(Map.take(s, [:home, :owner, :executor_id]), :vendor, "claude")
-    Shown.take(source, {live, read_at}, s.store, registry)
+    source = Map.put(Map.take(s, [:home, :owner, :executor_id]), :vendor, harness.name())
+    Shown.take(source, held, s.store, registry)
   end
 
   defp written(job, running, opts) do

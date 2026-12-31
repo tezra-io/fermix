@@ -233,7 +233,7 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_close", "task_id" => id}) do
-    :ok = Shown.close(Keyword.get(scope.opts, :shown, Shown), scope, id)
+    :ok = closed(scope, id)
     :ok = Tail.close(scope, id)
     with :ok <- Preview.close(scope, id), do: {:ok, %{closed: id, executor_id: scope.executor_id}}
   end
@@ -489,11 +489,23 @@ defmodule FermixCore.Coding.Executor do
 
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
 
-  # Only Claude Code lists who holds a session, so only its sessions are read.
-  defp shown(scope, %{agent: "claude", task_id: id}, lease),
-    do: lease.(Keyword.get(scope.opts, :shown, Shown), scope, id)
+  # Who has a session open is asked again while an app has it open here, of a harness
+  # that can be asked.
+  defp shown(scope, %{agent: agent, task_id: id}, lease) do
+    if Harnesses.can?(agent, :holds), do: lease.(asker(scope, agent), scope, id), else: :ok
+  end
 
-  defp shown(_scope, _task, _lease), do: :ok
+  # A close names no harness, and the session can be forgotten by now, so whichever
+  # process has it takes note.
+  defp closed(scope, id) do
+    for name <- Harnesses.names(scope.opts),
+        Harnesses.can?(name, :holds),
+        do: :ok = Shown.close(asker(scope, name), scope, id)
+
+    :ok
+  end
+
+  defp asker(scope, agent), do: Keyword.get(scope.opts, :shown) || Shown.server(agent)
 
   # A Fermix turn's own view while one runs, otherwise the app's tail, with what
   # the owner's terminal waits for.
