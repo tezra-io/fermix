@@ -693,5 +693,10 @@ defmodule FermixCore.Management.Settings do
   defp family_rows(PhoneCalls, section, snapshot, opts),
     do: PhoneCalls.rows(section, snapshot, Keyword.take(opts, [:phone_calls]))
 
+  # Speech on the computer is offered by whether this machine has a build for
+  # it, and its rows say where it runs, which a test names.
+  defp family_rows(Voice, section, snapshot, opts),
+    do: Voice.rows(section, snapshot, Keyword.take(opts, [:releases, :always_on_server]))
+
   defp family_rows(module, section, snapshot, _opts), do: module.rows(section, snapshot)
 end

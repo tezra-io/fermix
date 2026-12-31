@@ -1948,9 +1948,7 @@ defmodule Fermix.CLI.Doctor.Checks do
   end
 
   defp missing_half(:sidecar_not_installed), do: "needs its sidecar"
-
-  defp missing_half(missing) when missing in [:model_not_installed, :model_pins_missing],
-    do: "needs its speech model"
+  defp missing_half(:pack_not_installed), do: "needs its language pack"
 
   @doc """
   Meeting-notetaker readiness (M21 Phase 3): which lane can place a bot, and the

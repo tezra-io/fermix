@@ -160,29 +160,37 @@ defmodule FermixChannels.Companion.DictationTest do
   end
 
   describe "a provider that is not ready" do
-    # The four sentences of a choice that cannot dictate, and the two of no
-    # choice at all. The other provider is offered, never used.
-    for {title, chosen, keys, reason, message} <- [
-          {"no key, and none elsewhere", :openai, [], "not_configured",
+    # The sentences of a choice that cannot dictate, and the two of no choice at
+    # all. The other provider is offered, never used. Speech on the computer is
+    # asked on a machine with a build (`:pinned`) or with none (`:unpinned`).
+    for {title, chosen, keys, machine, reason, message} <- [
+          {"no key, and none elsewhere", :openai, [], :unpinned, "not_configured",
            "Dictation uses OpenAI, and it has no key yet. Add one in Voice settings."},
-          {"no key, and SpaceXAI has one", :openai, [xai_api_key: "k"], "not_configured",
+          {"no key, and SpaceXAI has one", :openai, [xai_api_key: "k"], :unpinned,
+           "not_configured",
            "Dictation uses OpenAI, and it has no key yet. Add one in Voice settings, " <>
              "or choose SpaceXAI there under Dictation, which has a key."},
-          {"cannot go live, and no other has a key", :local, [], "not_live",
-           "On-device transcription cannot dictate live. " <>
+          {"speech on the computer, still to be installed", :local, [], :pinned, "not_configured",
+           "Dictation's speech is still being installed. " <>
+             "Try again once Voice settings shows it is ready."},
+          {"speech on the computer with no build, and no other has a key", :local, [], :unpinned,
+           "not_configured",
+           "Dictation's speech has no build for the computer Fermix runs on. " <>
              "Choose another provider under Dictation in Voice settings."},
-          {"cannot go live, and SpaceXAI has a key", :local, [xai_api_key: "k"], "not_live",
-           "On-device transcription cannot dictate live. " <>
+          {"speech on the computer with no build, and SpaceXAI has a key", :local,
+           [xai_api_key: "k"], :unpinned, "not_configured",
+           "Dictation's speech has no build for the computer Fermix runs on. " <>
              "Choose SpaceXAI, which has a key, under Dictation in Voice settings."},
-          {"none chosen, and none has a key", nil, [], "not_configured",
+          {"none chosen, and none has a key", nil, [], :unpinned, "not_configured",
            "Dictation has no provider yet. Choose one under Dictation in Voice settings."},
-          {"none chosen, and SpaceXAI has a key", nil, [xai_api_key: "k"], "not_configured",
+          {"none chosen, and SpaceXAI has a key", nil, [xai_api_key: "k"], :unpinned,
+           "not_configured",
            "Dictation has no provider yet. " <>
              "Choose SpaceXAI, which has a key, under Dictation in Voice settings."}
         ] do
       test title do
         choose(unquote(chosen), unquote(keys))
-        dictation = start([])
+        dictation = start(stream: machine(unquote(machine)))
         # Nothing is said to have started, and nothing was dialled.
         assert_receive {:companion_dictation, ^dictation, event}, @arrival_ms
 
@@ -581,6 +589,9 @@ defmodule FermixChannels.Companion.DictationTest do
       {:no_provider, "SpaceXAI"},
       {:not_configured, "OpenAI", nil},
       {:not_configured, "OpenAI", "SpaceXAI"},
+      :not_installed,
+      {:no_build, nil},
+      {:no_build, "SpaceXAI"},
       {:not_live, nil},
       {:not_live, "SpaceXAI"},
       {:refused, "OpenAI"},
@@ -634,6 +645,9 @@ defmodule FermixChannels.Companion.DictationTest do
     config = [backend: Atom.to_string(backend)] ++ keys
     Application.put_env(:fermix_core, :transcription, config)
   end
+
+  defp machine(:pinned), do: [releases: FermixTestSupport.SttPins.for_this_host()]
+  defp machine(:unpinned), do: [releases: %{}]
 
   defp stream(socket_mod \\ VendorSocket),
     do: [backend: OpenAI, api_key: "sk-test", socket_mod: socket_mod]

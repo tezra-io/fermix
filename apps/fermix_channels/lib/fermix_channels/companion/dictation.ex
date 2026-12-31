@@ -486,6 +486,8 @@ defmodule FermixChannels.Companion.Dictation do
   # The end.
 
   defp unready({:not_configured, name}), do: {:not_configured, Registry.label(name), other()}
+  defp unready({:not_installed, _name}), do: :not_installed
+  defp unready({:no_build, _name}), do: {:no_build, other()}
   defp unready({:not_live, _name}), do: {:not_live, other()}
   defp unready(:no_backend), do: {:no_provider, other()}
 

@@ -718,6 +718,26 @@ defmodule FermixCore.Management.ProtocolContractTest do
              Enum.find(live["rows"], &(&1["key"] == "realtime_conversation"))
   end
 
+  # M129: the Dictation section with speech on the computer chosen on a machine
+  # that has a build for it and has not installed it yet: the case an app
+  # draws the install for. The backend row and the Speech language row are
+  # the daemon's own, exactly.
+  test "the golden dictation section is the one the daemon publishes with speech on the computer" do
+    transcription = [backend: "openai", dictation_backend: "local", speech_language: "en"]
+
+    snapshot =
+      Map.update(ConfigStore.current_snapshot(), :fermix_core, [], fn core ->
+        Keyword.put(core, :transcription, transcription)
+      end)
+
+    opts = [releases: FermixTestSupport.SttPins.for_this_host(), always_on_server: false]
+    {:ok, dictation} = Settings.get("dictation", [snapshot: snapshot] ++ opts)
+    golden = named_fixture_result("settings_get_dictation")
+
+    assert json(dictation) == golden
+    assert Enum.map(golden["rows"], & &1["key"]) == ~w(dictation_backend speech_language)
+  end
+
   # Grok (M70 §06) publishes the task-engine rows Live does, its own voices, and
   # the SpaceXAI provider's key row where the other engines publish OpenAI's, so
   # its section has a golden of its own: the same rows in the same order, and
@@ -1465,20 +1485,22 @@ defmodule FermixCore.Management.ProtocolContractTest do
   # an older engine's notetaker row has none, which a newer app reads as
   # available. So the schema lets the notetaker's row leave it out, and still
   # keeps it off every other row.
-  test "a notetaker row may leave available out, and no other row carries it", %{
+  # The notetaker's row and speech on the computer's (M129) carry it; an older
+  # engine's rows have none, and no other row ever does.
+  test "the notetaker and speech rows may leave available out, and no other row carries it", %{
     schema: schema
   } do
     result = schema["$defs"]["detectResult"]
     refute "available" in result["required"]
 
-    meetbot =
+    carriers =
       Enum.find(
         result["allOf"],
-        &(get_in(&1, ["if", "properties", "target", "const"]) == "meetbot")
+        &(get_in(&1, ["if", "properties", "target", "enum"]) == ["meetbot", "local_stt"])
       )
 
-    refute "available" in (get_in(meetbot, ["then", "required"]) || [])
-    assert meetbot["else"] == %{"not" => %{"required" => ["available"]}}
+    refute "available" in (get_in(carriers, ["then", "required"]) || [])
+    assert carriers["else"] == %{"not" => %{"required" => ["available"]}}
   end
 
   # M97 D28: a computer linked to its server lists the server's jobs, then the
@@ -3741,7 +3763,9 @@ defmodule FermixCore.Management.ProtocolContractTest do
         meetbot_installed: fn -> true end,
         meetbot_browser_installed: fn -> true end,
         meetbot_signed_in: fn -> true end,
-        meet_here: fn -> :ok end
+        meet_here: fn -> :ok end,
+        local_stt_ready: fn -> {:error, :pack_not_installed} end,
+        local_stt_available: fn -> true end
       ]
     ]
   end

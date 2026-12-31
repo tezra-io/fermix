@@ -22,12 +22,30 @@ defmodule FermixCore.Net.StreamDownload do
   @doc """
   Stream a URL to `path`. `req_options` are merged into (and override) the
   `Req.get/2` call (tests pass `plug:` for in-process stubbing). Only HTTP 200
-  is success.
+  is success. `on_bytes` is told the size of each piece of a 200 response's body
+  as it is written, so a caller can show progress; the file is closed on every
+  path.
   """
-  @spec download(String.t(), Path.t(), keyword()) :: :ok | {:error, term()}
-  def download(url, path, req_options \\ [])
-      when is_binary(url) and is_binary(path) and is_list(req_options) do
-    base = [raw: true, into: File.stream!(path), receive_timeout: @receive_timeout_ms]
+  @spec download(String.t(), Path.t(), keyword(), (non_neg_integer() -> any())) ::
+          :ok | {:error, term()}
+  def download(url, path, req_options \\ [], on_bytes \\ fn _bytes -> :ok end)
+      when is_binary(url) and is_binary(path) and is_list(req_options) and
+             is_function(on_bytes, 1) do
+    case File.open(path, [:write, :binary, :raw]) do
+      {:ok, file} ->
+        try do
+          request(url, req_options, writer(file, on_bytes))
+        after
+          File.close(file)
+        end
+
+      {:error, reason} ->
+        {:error, {:download_failed, reason, url}}
+    end
+  end
+
+  defp request(url, req_options, into) do
+    base = [raw: true, into: into, receive_timeout: @receive_timeout_ms]
 
     request =
       [method: :get, url: url]
@@ -39,6 +57,33 @@ defmodule FermixCore.Net.StreamDownload do
       {:ok, %Req.Response{status: 200}} -> :ok
       {:ok, %Req.Response{status: status}} -> {:error, {:download_status, status, url}}
       {:error, reason} -> {:error, {:download_failed, reason, url}}
+    end
+  end
+
+  # Req hands this every response's body: a redirect's text, an error page, and
+  # each retry's 200 from its first byte again. Only a 200 body is the file, and
+  # the first piece of each one starts the file over, so neither a redirect's
+  # body nor a dropped try's bytes stay in front of it.
+  defp writer(file, on_bytes) do
+    fn
+      {:data, data}, {request, %Req.Response{status: 200} = response} ->
+        response = start_body(file, response)
+        :ok = :file.write(file, data)
+        on_bytes.(byte_size(data))
+        {:cont, {request, response}}
+
+      {:data, _not_the_file}, acc ->
+        {:cont, acc}
+    end
+  end
+
+  defp start_body(file, response) do
+    if Req.Response.get_private(response, :download_started) do
+      response
+    else
+      {:ok, 0} = :file.position(file, 0)
+      :ok = :file.truncate(file)
+      Req.Response.put_private(response, :download_started, true)
     end
   end
 

@@ -181,7 +181,11 @@ defmodule FermixCore.Transcription.Eval do
     end
   end
 
-  defp summarize(results, backends, threshold) do
+  @doc "The run's tallies: rows that passed, per backend and overall, of either tier."
+  @spec summarize([%{backend: atom(), pass?: boolean()}], [{atom(), module()}], float()) ::
+          summary()
+  def summarize(results, backends, threshold)
+      when is_list(results) and is_list(backends) and is_float(threshold) do
     per_backend =
       Map.new(backends, fn {name, _module} ->
         rows = Enum.filter(results, &(&1.backend == name))

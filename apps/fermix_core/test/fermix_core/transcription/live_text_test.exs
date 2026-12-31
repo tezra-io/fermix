@@ -40,6 +40,31 @@ defmodule FermixCore.Transcription.LiveTextTest do
       assert heard([{0, "Hello.", true}, {900, "uh", false}, {900, "", false}]) == "Hello."
       assert heard([{0, "Hello.", true}, {0, "", false}]) == "Hello."
     end
+
+    test "a segment that joins the text before it gets no space, guess or settled" do
+      joined = fn heard, {t0_ms, text, final?} ->
+        LiveText.put(heard, %Segment{
+          text: text,
+          t0_ms: t0_ms,
+          t1_ms: t0_ms,
+          final?: final?,
+          join?: true
+        })
+      end
+
+      heard = LiveText.put(LiveText.new(), %Segment{text: "你好", t0_ms: 0, t1_ms: 600})
+      assert heard |> joined.({700, "世", false}) |> LiveText.text() == "你好世"
+      heard = heard |> joined.({700, "世", false}) |> joined.({700, "世界", true})
+      assert LiveText.text(heard) == "你好世界"
+
+      heard = LiveText.put(heard, %Segment{text: "Then", t0_ms: 2000, t1_ms: 2400, final?: false})
+      assert LiveText.text(heard) == "你好世界 Then"
+    end
+
+    test "the first words of all have no space before them, joined or not" do
+      segment = %Segment{text: "世界", t0_ms: 0, t1_ms: 100, join?: true}
+      assert LiveText.new() |> LiveText.put(segment) |> LiveText.text() == "世界"
+    end
   end
 
   describe "LiveTail" do

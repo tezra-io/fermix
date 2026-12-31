@@ -103,9 +103,9 @@ defmodule FermixCore.Transcription.LiveStreamTest do
   end
 
   describe "which backend can go live" do
-    test "OpenAI, SpaceXAI and Deepgram say they can, and the on-device one says it cannot" do
+    test "every shipped backend says it can, the on-device one included" do
       live = for {name, module} <- Registry.backends(), module.capabilities().live?, do: name
-      assert live == [:deepgram, :openai, :xai]
+      assert live == [:deepgram, :local, :openai, :xai]
 
       for {_name, module} <- Registry.backends(), module.capabilities().live? do
         Code.ensure_loaded!(module)
@@ -113,13 +113,14 @@ defmodule FermixCore.Transcription.LiveStreamTest do
       end
     end
 
-    test "only OpenAI says a stream of its can wait for its words, and can say with what" do
+    test "OpenAI and the on-device one say a stream of theirs can wait, and can say with what" do
       waits = for {name, module} <- Registry.backends(), module.capabilities()[:waits?], do: name
-      assert waits == [:openai]
+      assert waits == [:local, :openai]
 
       choose(openai_api_key: "a-key", deepgram_api_key: "a-key", xai_api_key: "a-key")
       assert {:ok, {OpenAI, _digest}} = Transcription.live_settings(OpenAI, [])
       for module <- [Deepgram, XAI], do: assert(Transcription.live_settings(module, []) == :none)
+      assert Transcription.live_settings(Local, releases: %{}) == :none
 
       choose([])
       assert Transcription.live_settings(OpenAI, []) == :none
@@ -137,10 +138,15 @@ defmodule FermixCore.Transcription.LiveStreamTest do
       refute_received {:vendor_dial, _session, _ref, _url, _headers}
     end
 
-    test "the on-device one is refused for that, whether or not it is installed" do
+    test "the on-device one is named as still to be installed, or as having no build here" do
       choose(backend: "local")
-      assert Transcription.live_backend() == {:error, {:not_live, :local}}
-      assert Transcription.open_live(self(), backend: Local) == {:error, {:not_live, :local}}
+      pinned = [releases: FermixTestSupport.SttPins.for_this_host()]
+
+      assert Transcription.live_backend(pinned) == {:error, {:not_installed, :local}}
+      assert Transcription.live_backend(releases: %{}) == {:error, {:no_build, :local}}
+
+      assert Transcription.open_live(self(), [backend: Local] ++ pinned) ==
+               {:error, {:not_installed, :local}}
     end
 
     test "dictation's own choice wins over voice notes', and blank is voice notes'" do
@@ -199,7 +205,7 @@ defmodule FermixCore.Transcription.LiveStreamTest do
 
     test "every shipped backend has the name a person reads" do
       assert Enum.map(Registry.backends(), fn {name, _module} -> Registry.label(name) end) ==
-               ["Deepgram", "On this device", "OpenAI", "SpaceXAI"]
+               ["Deepgram", "On your computer", "OpenAI", "SpaceXAI"]
     end
   end
 

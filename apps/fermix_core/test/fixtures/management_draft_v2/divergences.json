@@ -44,6 +44,12 @@
     },
     {
       "method": "(schema)",
+      "field": "detect_targets:local_stt",
+      "kind": "engine_only",
+      "why": "M129: the daemon answers a seventh detection target, local_stt, which reports whether speech on the computer is installed (the sidecar and the Speech language's pack) and, as available, whether this machine has a build for it. The Voice pane starts the install where the Voice section has it chosen and this row says it is absent, as on a new computer. The draft predates speech on the computer; an engine before it refuses the target as invalid_params on targets, so the app asks it in a request of its own, and adds it when it re-vendors."
+    },
+    {
+      "method": "(schema)",
       "field": "job_failure_codes:open",
       "kind": "engine_only",
       "why": "The draft types jobFailure.code as an open string; the daemon closes it to unavailable, refused, timed_out and internal_error so a client can branch on the kind rather than parse the sentence. An open decoder still accepts every value, so this widens what the app can rely on rather than breaking it."
@@ -970,7 +976,7 @@
       "method": "settings.get:transcription",
       "field": "rows:transcription_local_state",
       "kind": "draft_only",
-      "why": "There is no row for the local transcription install state: the daemon has no probe that answers it without spawning, and a row whose value is always unknown reads as a broken control. The install itself is capabilities.install.start."
+      "why": "There is no row for the local transcription install state: the daemon has no probe that answers it without spawning, and a row whose value is always unknown reads as a broken control. The install itself is capabilities.install.start, and whether it is installed is setup.detect's local_stt row (M129)."
     },
     {
       "method": "settings.get:web_search",
@@ -4028,15 +4034,15 @@
     },
     {
       "method": "settings.get:dictation",
-      "field": "rows:deepgram_api_key",
-      "kind": "engine_only",
-      "why": "M126: a key row, for a provider dictation uses and voice notes does not. The draft predates the section; it is an ordinary secret row."
-    },
-    {
-      "method": "settings.get:dictation",
       "field": "rows:dictation_backend",
       "kind": "engine_only",
       "why": "M126: dictation has a provider of its own, or follows voice notes, so it is a section of its own after Voice notes. The draft predates it; it is an ordinary choice row the pane renders through the descriptor form."
+    },
+    {
+      "method": "settings.get:dictation",
+      "field": "rows:speech_language",
+      "kind": "engine_only",
+      "why": "M129 D6: the one language speech on the computer hears, for dictation, voice notes and meetings alike, set where dictation is and shown wherever speech on the computer can be chosen. The draft predates it; it is an ordinary choice row whose options are the languages the packs carry, and a change installs that language's pack."
     }
   ]
 }

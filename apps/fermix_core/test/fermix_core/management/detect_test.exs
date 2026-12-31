@@ -15,7 +15,11 @@ defmodule FermixCore.Management.DetectTest do
       sign_in_marks: fn -> {:ok, %{}} end,
       machine: fn -> "this computer" end,
       engine_role: fn -> :primary end
-    ] ++ meetbot_probes(true, true, true)
+    ] ++ meetbot_probes(true, true, true) ++ local_stt_probes(:ok, true)
+  end
+
+  defp local_stt_probes(ready, available?) do
+    [local_stt_ready: fn -> ready end, local_stt_available: fn -> available? end]
   end
 
   defp meetbot_probes(installed?, browser?, signed_in?) do
@@ -51,14 +55,14 @@ defmodule FermixCore.Management.DetectTest do
 
     for row <- results do
       # The per-target extras beside the three fields every row carries: the
-      # harness row's vendors and guidance, the notetaker row's sign-in and
-      # whether Google Meet can run here.
+      # harness row's vendors and guidance, the notetaker row's sign-in, and
+      # whether Google Meet or speech on the computer can run here.
       extras = ~w(vendors guidance signed_in available)
       assert row |> Map.drop(extras) |> Map.keys() |> Enum.sort() == ~w(detail present target)
 
       assert is_boolean(row["present"])
       assert is_nil(row["detail"]) or is_binary(row["detail"])
-      assert Map.has_key?(row, "available") == (row["target"] == "meetbot")
+      assert Map.has_key?(row, "available") == row["target"] in ~w(meetbot local_stt)
     end
   end
 
@@ -490,9 +494,51 @@ defmodule FermixCore.Management.DetectTest do
     end
   end
 
+  # M129: an app that finds speech on the computer chosen in the Voice section
+  # and this row absent starts the install on a new computer. `present` is the
+  # sidecar and the Speech language's pack both installed; `available` is
+  # whether this machine has a build at all, so an app never starts an install
+  # that can only refuse.
+  describe "the local_stt row" do
+    test "installed is present" do
+      probes = Keyword.merge(probes(), local_stt_probes(:ok, true))
+
+      assert %{"results" => [row]} = Detect.run(["local_stt"], probes: probes)
+
+      assert row == %{
+               "target" => "local_stt",
+               "present" => true,
+               "detail" => nil,
+               "available" => true
+             }
+    end
+
+    test "a missing half is absent, and the machine can still install it" do
+      for reason <- [:sidecar_not_installed, :pack_not_installed, {:unknown_language, "xx"}] do
+        probes = Keyword.merge(probes(), local_stt_probes({:error, reason}, true))
+
+        assert %{"results" => [row]} = Detect.run(["local_stt"], probes: probes)
+
+        assert row == %{
+                 "target" => "local_stt",
+                 "present" => false,
+                 "detail" => nil,
+                 "available" => true
+               }
+      end
+    end
+
+    test "a machine with no build says so" do
+      probes = Keyword.merge(probes(), local_stt_probes({:error, :no_release_pinned}, false))
+
+      assert %{"results" => [row]} = Detect.run(["local_stt"], probes: probes)
+      assert %{"present" => false, "available" => false} = row
+    end
+  end
+
   test "the published target catalog is closed" do
     assert Detect.targets() ==
-             ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot)
+             ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot local_stt)
 
     assert Enum.all?(Detect.targets(), &Detect.target?/1)
     refute Detect.target?("something_else")

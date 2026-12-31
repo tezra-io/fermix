@@ -3,45 +3,75 @@ defmodule FermixCore.Transcription.Local.Sidecar do
   Port owner and codec for the `fermix-stt` sidecar.
 
   The wire is **NDJSON in both directions** — one JSON object per line, UTF-8,
-  `\\n`-terminated — with PCM riding base64 inside `audio` frames. At 16 kHz mono
+  `\\n`-terminated — with audio riding base64 inside frames. At 16 kHz mono
   s16le that is ~43 KB/s over a local pipe, so the bandwidth a binary framing
   would save is not worth running two framing disciplines on one file
-  descriptor. The compux sidecar set the precedent, down to the perl fake this
-  module is tested against.
+  descriptor.
 
   Frames the sidecar sends carry `"event"`; frames fermix sends carry `"op"`.
-  The full vocabulary and the sidecar's obligations live in the fermix-stt
-  repo's PROTOCOL.md, seeded from this contract; the golden fixtures beside the
-  tests pin the exact bytes.
+  The vocabulary and the sidecar's obligations are `priv/stt/PROTOCOL.md`, the
+  export of this module and `FermixCore.Transcription.Local.StreamSession`; the
+  fixtures beside it pin the exact bytes, and the fermix-stt repo vendors both.
 
   `hello` is refused on any `protocol_version` other than the one this build
   speaks — the compiled-in codec and a separately installed binary must never
   silently drift, and the version is never negotiated.
 
+  ## What the sidecar may reach
+
+  One process holds one language pack: it is started as
+  `fermix-stt --pack <dir>` with an **empty environment**, so it holds no key,
+  token or home of the daemon's. A recording reaches it over stdin like live
+  sound, so it opens no file but its pack. On macOS it starts through the
+  `disclaim` exec shim, so it holds none of Fermix's privacy grants, under a
+  Seatbelt profile (`profile/0`) that denies everything but running its own
+  binary and reading its pack and the system's libraries: no network, no other
+  file, no other program. On Linux the sidecar locks itself the same way
+  (Landlock and seccomp) before its hello. Both paths are symlink-resolved
+  first, since the kernel matches the resolved path and a rule for another
+  spelling would match nothing.
+
   There is no process here on purpose: the caller owns the port, so port
   messages land in the caller's mailbox. `batch/2` is a one-shot call frame
-  (spawn → hello → transcribe → result → shutdown); a stream is owned by
-  `FermixCore.Transcription.Local.StreamSession`. Both close the port on every
-  exit path.
+  (spawn → hello → transcribe → recording → result → shutdown); a stream is
+  owned by `FermixCore.Transcription.Local.StreamSession`. Both close the port
+  on every exit path.
   """
 
   alias FermixCore.ProcessGroup
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Timeouts
-  alias FermixCore.Transcription.Local
-  alias FermixCore.Transcription.Local.ModelStore
   alias FermixCore.Transcription.Local.SidecarInstaller
 
-  @protocol_version 1
+  @protocol_version 2
 
   # The port's line-reassembly window. Lines are routinely longer than this (a
-  # 64 KB PCM chunk is ~87 KB of base64, a batch transcript can reach ~1 MB), so
+  # 64 KB PCM chunk is ~87 KB of base64, a transcript can reach ~1 MB), so
   # `{:noeol, _}` fragments are the normal case, not an error case.
   @line_bytes 65_536
   # The bound on that reassembly: a line past this is a protocol error, never
   # more buffering.
   @max_line_bytes 8_388_608
-  # Raw PCM bytes per `audio` frame, before base64.
+  # Raw bytes per `audio` or `recording` frame, before base64.
   @audio_chunk_bytes 65_536
+  # The largest recording the protocol takes.
+  @max_recording_bytes 104_857_600
+
+  @sandbox_exec "/usr/bin/sandbox-exec"
+  @shim_missing_message "macOS disclaim shim is not built — rebuild fermix (mix compile) or reinstall"
+
+  # Apple's dyld-support profile is what lets a program start under
+  # `deny default` at all: without it dyld is refused the shared cache and
+  # aborts. Paths travel only as the BINARY and PACK parameters.
+  @profile """
+  (version 1)
+  (deny default)
+  (import "dyld-support.sb")
+  (allow process-exec (literal (param "BINARY")))
+  (allow file-read* (literal (param "BINARY")) (subpath (param "PACK")))
+  (allow file-read* file-map-executable (subpath "/usr/lib") (subpath "/System/Library"))
+  (allow sysctl-read)
+  """
 
   @typedoc """
   An open sidecar: its port, the child's OS pid (its own process-group id — the
@@ -56,10 +86,17 @@ defmodule FermixCore.Transcription.Local.Sidecar do
           shutdown_grace_ms: pos_integer()
         }
 
+  @typedoc "What starts the sidecar: the executable and its arguments."
+  @type plan :: {Path.t(), [String.t()]}
+
   # How long close/1 waits for the sidecar to honor the `shutdown` op before
   # SIGKILLing its process group. A healthy exit lands in milliseconds and pays
-  # nothing; only a sidecar wedged in model load or inference burns the grace.
+  # nothing; only a sidecar wedged in recognition burns the grace.
   @shutdown_grace_ms 500
+
+  # How long a synchronous send waits before it offers a frame to a full pipe
+  # again, within its deadline.
+  @busy_retry_ms 10
 
   @typedoc "One decoded NDJSON frame from the sidecar."
   @type frame :: map()
@@ -71,6 +108,10 @@ defmodule FermixCore.Transcription.Local.Sidecar do
   @doc "Raw PCM bytes carried per `audio` frame."
   @spec audio_chunk_bytes() :: pos_integer()
   def audio_chunk_bytes, do: @audio_chunk_bytes
+
+  @doc "The Seatbelt profile the sidecar runs under on macOS: parameters, never a path."
+  @spec profile() :: String.t()
+  def profile, do: @profile
 
   @doc "Encodes one op map as an NDJSON line."
   @spec encode(map()) :: iodata()
@@ -88,7 +129,7 @@ defmodule FermixCore.Transcription.Local.Sidecar do
 
   @doc """
   Splits PCM into frames of at most `audio_chunk_bytes/0`. Sample alignment is
-  preserved because the cap is even and callers push s16le.
+  preserved because the cap is even and callers push whole s16le samples.
   """
   @spec chunk_pcm(binary()) :: [binary()]
   def chunk_pcm(pcm) when is_binary(pcm) and byte_size(pcm) <= @audio_chunk_bytes, do: [pcm]
@@ -99,32 +140,83 @@ defmodule FermixCore.Transcription.Local.Sidecar do
   end
 
   @doc """
-  Spawns the sidecar and completes the `hello` handshake, returning an open
-  state ready for ops.
+  What starts the sidecar on `os` for `pack`: through the disclaim shim and
+  Seatbelt on macOS, directly elsewhere. Both paths must already be resolved.
+  """
+  @spec spawn_plan(Path.t(), Path.t(), {atom(), atom()}, Path.t() | nil) ::
+          {:ok, plan()} | {:error, {:disclaim_shim_missing, String.t()}}
+  def spawn_plan(binary, pack, os, shim) when is_binary(binary) and is_binary(pack),
+    do: confine(binary, ["--pack", pack], pack, os, shim)
 
-  `opts` carries the DI seams `binary_path:`, `env:`, `args:`,
-  `hello_timeout_ms:` and `shutdown_grace_ms:`; production callers pass none
-  of them.
+  @doc """
+  What runs `binary args` held to `binary` and `pack`, as `spawn_plan/4` does
+  for the sidecar. Public so a test can see each refusal with a system binary.
+  """
+  @spec confine(Path.t(), [String.t()], Path.t(), {atom(), atom()}, Path.t() | nil) ::
+          {:ok, plan()} | {:error, {:disclaim_shim_missing, String.t()}}
+  def confine(_binary, _args, _pack, {:unix, :darwin}, nil),
+    do: {:error, {:disclaim_shim_missing, @shim_missing_message}}
+
+  def confine(binary, args, pack, {:unix, :darwin}, shim) when is_binary(shim) do
+    parameters = ["-D", "BINARY=" <> binary, "-D", "PACK=" <> pack]
+    {:ok, {shim, [@sandbox_exec, "-p", @profile | parameters] ++ [binary | args]}}
+  end
+
+  def confine(binary, args, _pack, _os, _shim) when is_binary(binary) and is_list(args),
+    do: {:ok, {binary, args}}
+
+  @doc """
+  Spawns the sidecar for `opts[:pack]` and completes the `hello` handshake,
+  returning an open state ready for ops.
+
+  `opts` carries the DI seams `binary_path:`, `os:` (the platform),
+  `hello_timeout_ms:` and `shutdown_grace_ms:`; production callers pass only
+  `pack:` and `session_id:`.
   """
   @spec open(keyword()) :: {:ok, state()} | {:error, term()}
   def open(opts) when is_list(opts) do
+    pack = Keyword.fetch!(opts, :pack)
+
     with {:ok, binary} <- binary_path(opts),
          :ok <- ensure_binary(binary),
-         {:ok, state} <- spawn_port(binary, opts) do
+         {:ok, binary} <- resolve(binary),
+         {:ok, pack} <- resolve(pack),
+         {:ok, plan} <- spawn_plan(binary, pack, Keyword.get(opts, :os, :os.type()), shim()),
+         {:ok, state} <- spawn(plan, opts) do
       handshake(state, hello_timeout(opts))
     end
   end
 
   @doc """
-  The model directory the sidecar loads for this build's engine/model, or the
-  `model_dir:` override. Never downloads.
+  Starts `plan` as a port with an empty environment: every variable the daemon
+  has is unset for the child. `opts` gives `session_id:` and `shutdown_grace_ms:`.
   """
-  @spec model_dir(keyword()) :: {:ok, Path.t()} | {:error, :model_not_installed}
-  def model_dir(opts) when is_list(opts) do
-    case Keyword.fetch(opts, :model_dir) do
-      {:ok, dir} -> {:ok, dir}
-      :error -> resolved_model_dir()
-    end
+  @spec spawn(plan(), keyword()) :: {:ok, state()} | {:error, {:spawn_failed, Path.t()}}
+  def spawn({executable, args}, opts) when is_binary(executable) and is_list(opts) do
+    port =
+      Port.open({:spawn_executable, executable}, [
+        :binary,
+        {:line, @line_bytes},
+        :use_stdio,
+        :exit_status,
+        :hide,
+        {:args, args},
+        {:env, empty_environment()}
+      ])
+
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+
+    {:ok,
+     %{
+       port: port,
+       os_pid: os_pid,
+       acc: "",
+       session_id: Keyword.get(opts, :session_id),
+       shutdown_grace_ms: Keyword.get(opts, :shutdown_grace_ms, @shutdown_grace_ms)
+     }}
+  rescue
+    # A present but non-executable file: Port.open refuses with ArgumentError.
+    ArgumentError -> {:error, {:spawn_failed, executable}}
   end
 
   @doc "The hello/stream-start deadline, honoring the `hello_timeout_ms:` test seam."
@@ -137,16 +229,74 @@ defmodule FermixCore.Transcription.Local.Sidecar do
   def flush_timeout(opts) when is_list(opts),
     do: Keyword.get(opts, :flush_timeout_ms, Timeouts.stt_sidecar_flush())
 
-  @doc "Sends one op frame. `{:error, :closed}` once the sidecar is gone."
-  @spec send_op(state(), map()) :: :ok | {:error, :closed}
+  @doc """
+  Offers one op frame and never waits: `:busy` when the sidecar's input is full
+  and the frame was not taken, `{:error, :closed}` once the sidecar is gone. A
+  sidecar that stops reading can therefore never suspend its owner, whose own
+  bounds decide what a full input means.
+  """
+  @spec send_op(state(), map()) :: :ok | :busy | {:error, :closed}
   def send_op(%{port: nil}, _op), do: {:error, :closed}
 
   def send_op(%{port: port}, op) when is_map(op) do
-    Port.command(port, encode(op))
-    :ok
+    if Port.command(port, encode(op), [:nosuspend]), do: :ok, else: :busy
   rescue
     # Port.command raises once the port is closed — the sidecar is gone.
     ArgumentError -> {:error, :closed}
+  end
+
+  @doc """
+  Sends one op frame, offering it again while the sidecar's input is full, until
+  `deadline` (monotonic milliseconds): `{:error, :busy}` if it is full still.
+  """
+  @spec send_by(state(), map(), integer()) :: :ok | {:error, :busy | :closed}
+  def send_by(state, op, deadline) when is_map(op) and is_integer(deadline) do
+    case send_op(state, op) do
+      :ok -> :ok
+      :busy -> send_again_by(state, op, deadline)
+      {:error, :closed} -> {:error, :closed}
+    end
+  end
+
+  defp send_again_by(state, op, deadline) do
+    if System.monotonic_time(:millisecond) >= deadline do
+      {:error, :busy}
+    else
+      Process.sleep(@busy_retry_ms)
+      send_by(state, op, deadline)
+    end
+  end
+
+  @doc """
+  The port ended with no exit status, which an owner that traps exits hears as
+  its EXIT: a write met a closed pipe (`:epipe`). The sidecar closed its input
+  but may still run, so its group is killed. Returns the reason to report.
+  """
+  @spec exited(state(), term()) :: {:sidecar_exit, term()}
+  def exited(%{os_pid: os_pid}, reason) do
+    ProcessGroup.signal(os_pid, :sigkill)
+    {:sidecar_exit, reason}
+  end
+
+  @doc """
+  Why a port that a send found closed ended. A write that meets a closed pipe is
+  taken, and the port's end reaches the owner later, so a send after it finds
+  the port gone first. What the port left in the mailbox says why: its exit
+  status, the sidecar gone; or its EXIT for an owner that traps exits, or
+  nothing, and the group is killed (`exited/2`). Returns the reason and the
+  state with no port.
+  """
+  @spec closed(state()) :: {{:sidecar_exit, term()}, state()}
+  def closed(%{port: port} = state) do
+    reason =
+      receive do
+        {^port, {:exit_status, status}} -> {:sidecar_exit, status}
+        {:EXIT, ^port, why} -> exited(state, why)
+      after
+        0 -> exited(state, :closed)
+      end
+
+    {reason, %{state | port: nil}}
   end
 
   @doc """
@@ -194,9 +344,9 @@ defmodule FermixCore.Transcription.Local.Sidecar do
 
   A healthy sidecar honors the `shutdown` op within milliseconds and its
   `exit_status` is observed while the port is still attached. One that is
-  wedged in ONNX compute reads neither the op nor the port's EOF, so after
+  wedged in recognition reads neither the op nor the port's EOF, so after
   `@shutdown_grace_ms` its process group is SIGKILLed — Port.close alone only
-  closes the pipe and would orphan the child with the model resident (rule 4:
+  closes the pipe and would orphan the child with the pack resident (rule 4:
   own resources on every path). `:esrch` on an already-gone group is silent
   success.
   """
@@ -210,6 +360,7 @@ defmodule FermixCore.Transcription.Local.Sidecar do
     if Port.info(port), do: shut_down(state), else: :ok
   end
 
+  # A full input takes no `shutdown`: the grace runs out and the group is killed.
   defp shut_down(%{port: port, os_pid: os_pid} = state) do
     _ = send_op(state, %{"op" => "shutdown"})
     graceful? = await_exit(port, state.shutdown_grace_ms)
@@ -233,33 +384,118 @@ defmodule FermixCore.Transcription.Local.Sidecar do
   end
 
   @doc """
-  One whole-file recognition: spawn, handshake, transcribe, shut down. The port
-  is closed on every exit path, including a timeout or a sidecar crash.
+  One whole recording in `opts[:language]`: spawn, handshake, send its bytes,
+  await the transcript, shut down. The recording is checked before anything
+  starts, and the port is closed on every exit path, a timeout or a sidecar
+  crash included.
+
+  The port belongs to a process of its own that traps exits, and the caller
+  waits for its answer: a sidecar that dies while the recording is still being
+  written ends its port with `:epipe`, which is then an error tuple here and
+  never an exit of a caller that traps nothing. That process ends within the
+  batch deadline and the shutdown grace, so the wait does too.
   """
   @spec batch(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def batch(path, opts) when is_binary(path) and is_list(opts) do
-    with {:ok, dir} <- model_dir(opts),
-         {:ok, state} <- open(opts) do
-      run_batch(state, path, dir, opts)
+    language = Keyword.fetch!(opts, :language)
+
+    with {:ok, bytes} <- recording_size(path) do
+      owned(fn -> open_and_run(path, bytes, language, opts) end)
     end
   end
 
-  defp run_batch(state, path, dir, opts) do
-    op = %{
-      "op" => "transcribe",
-      "id" => "b1",
-      "path" => Path.expand(path),
-      "model_dir" => dir
-    }
+  defp open_and_run(path, bytes, language, opts) do
+    with {:ok, state} <- open(opts), do: run_batch(state, path, bytes, language, opts)
+  end
 
-    case send_op(state, op) do
-      :ok -> await_result(state, batch_timeout(opts))
-      {:error, :closed} -> finish_batch(state, {:error, {:sidecar_exit, :closed}})
+  defp owned(work) do
+    caller = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.flag(:sensitive, true)
+        Process.flag(:trap_exit, true)
+        send(caller, {self(), work.()})
+      end)
+
+    receive do
+      {^pid, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        {:error, {:batch_crashed, reason}}
     end
   end
 
-  defp await_result(state, timeout_ms) do
-    case await(state, timeout_ms, :stt_sidecar_batch) do
+  defp recording_size(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, size: 0}} -> {:error, :empty_recording}
+      {:ok, %File.Stat{type: :regular, size: size}} -> sized(size)
+      {:ok, %File.Stat{type: type}} -> {:error, {:recording_unreadable, type}}
+      {:error, reason} -> {:error, {:recording_unreadable, reason}}
+    end
+  end
+
+  defp sized(size) when size > @max_recording_bytes,
+    do: {:error, {:recording_too_large, size, @max_recording_bytes}}
+
+  defp sized(size), do: {:ok, size}
+
+  # One deadline covers the whole recording: sending it, which a sidecar that
+  # stops reading would otherwise hold forever, and waiting for its words.
+  defp run_batch(state, path, bytes, language, opts) do
+    budget = batch_timeout(opts)
+    deadline = System.monotonic_time(:millisecond) + budget
+    op = %{"op" => "transcribe", "id" => "b1", "language" => language, "bytes" => bytes}
+
+    with :ok <- send_by(state, op, deadline),
+         :ok <- send_recording(state, path, deadline) do
+      await_result(state, deadline, budget)
+    else
+      {:error, :closed} -> closed_batch(state)
+      {:error, :busy} -> finish_batch(state, {:error, batch_expired(state, budget)})
+      {:error, reason} -> finish_batch(state, {:error, reason})
+    end
+  end
+
+  # Read in the caller, a frame at a time, so a long recording is never whole
+  # in memory twice; the file is closed on every path.
+  defp send_recording(state, path, deadline) do
+    case File.open(path, [:read, :binary, :raw]) do
+      {:ok, file} ->
+        try do
+          send_frames(state, file, deadline)
+        after
+          File.close(file)
+        end
+
+      {:error, reason} ->
+        {:error, {:recording_unreadable, reason}}
+    end
+  end
+
+  defp send_frames(state, file, deadline) do
+    case :file.read(file, @audio_chunk_bytes) do
+      {:ok, data} -> send_frame(state, file, data, deadline)
+      :eof -> :ok
+      {:error, reason} -> {:error, {:recording_unreadable, reason}}
+    end
+  end
+
+  defp send_frame(state, file, data, deadline) do
+    op = %{"op" => "recording", "id" => "b1", "data" => Base.encode64(data)}
+
+    case send_by(state, op, deadline) do
+      :ok -> send_frames(state, file, deadline)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp batch_expired(state, budget), do: timeout_reason(state, :stt_sidecar_batch, budget)
+
+  defp await_result(state, deadline, budget) do
+    case receive_line(state, deadline, :stt_sidecar_batch, budget) do
       {:ok, %{"event" => "result", "text" => text}, state} when is_binary(text) ->
         finish_batch(state, {:ok, text})
 
@@ -272,6 +508,11 @@ defmodule FermixCore.Transcription.Local.Sidecar do
       {:error, reason, state} ->
         finish_batch(state, {:error, reason})
     end
+  end
+
+  defp closed_batch(state) do
+    {reason, state} = closed(state)
+    finish_batch(state, {:error, reason})
   end
 
   defp finish_batch(state, result) do
@@ -316,6 +557,9 @@ defmodule FermixCore.Transcription.Local.Sidecar do
 
       {^port, {:exit_status, status}} ->
         {:error, {:sidecar_exit, status}, %{state | port: nil}}
+
+      {:EXIT, ^port, reason} ->
+        {:error, exited(state, reason), %{state | port: nil}}
     after
       remaining -> {:error, timeout_reason(state, name, budget_ms), state}
     end
@@ -349,41 +593,25 @@ defmodule FermixCore.Transcription.Local.Sidecar do
         {:line, frame, %{state | acc: ""}}
 
       {:error, {:malformed, detail}} ->
-        {:error, {:protocol_error, {:malformed, detail}}, blank(state)}
+        {:error, {:protocol_error, {:malformed, detail}}, %{state | acc: ""}}
     end
   end
 
-  defp blank(state), do: %{state | acc: ""}
-
-  defp spawn_port(binary, opts) do
-    port =
-      Port.open({:spawn_executable, binary}, [
-        :binary,
-        {:line, @line_bytes},
-        :use_stdio,
-        :exit_status,
-        :hide,
-        {:args, Keyword.get(opts, :args, [])},
-        {:env, Keyword.get(opts, :env, [])}
-      ])
-
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
-
-    {:ok,
-     %{
-       port: port,
-       os_pid: os_pid,
-       acc: "",
-       session_id: Keyword.get(opts, :session_id),
-       shutdown_grace_ms: Keyword.get(opts, :shutdown_grace_ms, @shutdown_grace_ms)
-     }}
-  rescue
-    # A present but non-executable file: Port.open refuses with ArgumentError.
-    ArgumentError -> {:error, {:spawn_failed, binary}}
+  # The port's env option adds to the daemon's environment; naming every
+  # variable the daemon has, unset, leaves the child none.
+  defp empty_environment do
+    Enum.map(System.get_env(), fn {name, _value} -> {String.to_charlist(name), false} end)
   end
 
   defp ensure_binary(path) do
     if File.regular?(path), do: :ok, else: {:error, {:sidecar_missing, path}}
+  end
+
+  defp resolve(path) do
+    case PathPolicy.resolve_links(path) do
+      {:ok, resolved} -> {:ok, resolved}
+      {:error, reason} -> {:error, {:unresolvable_path, path, reason}}
+    end
   end
 
   defp binary_path(opts) do
@@ -393,9 +621,9 @@ defmodule FermixCore.Transcription.Local.Sidecar do
     end
   end
 
-  defp resolved_model_dir do
-    %{engine: engine, model: model} = Local.identity()
-    ModelStore.model_dir(engine, model)
+  defp shim do
+    path = Application.app_dir(:fermix_nif, "priv/disclaim")
+    if File.regular?(path), do: path, else: nil
   end
 
   defp batch_timeout(opts), do: Keyword.get(opts, :batch_timeout_ms, Timeouts.stt_sidecar_batch())

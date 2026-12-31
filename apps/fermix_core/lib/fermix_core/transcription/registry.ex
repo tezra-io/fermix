@@ -8,8 +8,8 @@ defmodule FermixCore.Transcription.Registry do
   runtime default-and-continue. An unknown name (or a missing `backend` setting)
   fails loud (Rule #12); every hosted backend is keyed and there is no keyless
   degrade path. The on-device `local` backend is keyed like the rest; what it
-  needs instead of a key is an installed sidecar and model, which its own
-  `configured?/1` reports.
+  needs instead of a key is an installed sidecar and language pack, which its
+  own `configured?/1` reports.
   """
 
   alias FermixCore.Transcription.Deepgram
@@ -25,12 +25,13 @@ defmodule FermixCore.Transcription.Registry do
     "local" => {:local, Local}
   }
 
-  # What a person reads for each backend, on every surface that names one.
+  # What a person reads for each backend, on every surface that names one. A
+  # phone shows these names too, where "this device" would mean the phone.
   @labels %{
     "openai" => "OpenAI",
     "xai" => "SpaceXAI",
     "deepgram" => "Deepgram",
-    "local" => "On this device"
+    "local" => "On your computer"
   }
 
   # Curated model ids the setup surface offers per backend, head = the backend's
@@ -40,8 +41,8 @@ defmodule FermixCore.Transcription.Registry do
   # backend's default on a backend switch — otherwise e.g. Deepgram would inherit
   # the OpenAI-shaped default model and 400 (M21 §5.4 coherence caveat). xai and
   # local are modelless (xai's endpoint runs a single fixed model and takes no
-  # `model` param; local's checkpoint is an internal ModelStore catalog entry,
-  # never a user menu), represented by an empty list: a KNOWN-modelless backend,
+  # `model` param; local's model is the Speech language's pack, never a user
+  # menu), represented by an empty list: a KNOWN-modelless backend,
   # distinct from an unknown one — the setup surface hides the model field and
   # never snaps a default for it. `gpt-transcribe` is OpenAI's newer full-size model; the
   # default stays `gpt-4o-mini-transcribe` until the cheaper tier is retired,
@@ -57,7 +58,7 @@ defmodule FermixCore.Transcription.Registry do
   Every shipped backend as `{name_atom, module}`, in name order — the enumeration
   the transcription eval sweeps over, config-independent. `local` is in the set:
   the eval filters on `configured?/1`, which for the on-device backend means an
-  installed sidecar and model rather than a resolvable key.
+  installed sidecar and language pack rather than a resolvable key.
   """
   @spec backends() :: [{atom(), module()}]
   def backends do

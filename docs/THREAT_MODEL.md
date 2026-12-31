@@ -104,6 +104,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 ### Updates and servers
 
 - `fermix upgrade` and every plugin install check the publisher's signature first.
+- Speech on the computer downloads a helper program and a speech model. Fermix checks both against checksums written into Fermix itself before it uses them. The helper can read only that model and the system's own libraries, with no network and no other file or program: Seatbelt holds it on a Mac, and on Linux it locks itself with Landlock and seccomp or does not start.
 - An Always On server that is already set up installs an update only when two checks agree: the checksum that fermix.ai lists, and the signature from the automated job that builds our releases. Neither the website alone nor GitHub alone can put an update on it.
 - A move between a computer and a server keeps one Fermix in charge at a time. The code that lets a server take over is given only to the linked computer, over the encrypted connection.
 - On the server, only the administrator account can read the setup data that carries the first code.

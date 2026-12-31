@@ -54,6 +54,109 @@ defmodule FermixCore.Net.StreamDownloadTest do
     end
   end
 
+  describe "download/4" do
+    def chunked_plug(%Plug.Conn{} = conn) do
+      conn = Plug.Conn.send_chunked(conn, 200)
+      {:ok, conn} = Plug.Conn.chunk(conn, "first-")
+      {:ok, conn} = Plug.Conn.chunk(conn, "second")
+      conn
+    end
+
+    test "tells each piece's size as it arrives, and they add up to the file", %{tmp: tmp} do
+      path = Path.join(tmp, "out.bin")
+      test_pid = self()
+
+      assert :ok =
+               StreamDownload.download(
+                 "https://example.com/a",
+                 path,
+                 [plug: &__MODULE__.chunked_plug/1],
+                 &send(test_pid, {:bytes, &1})
+               )
+
+      assert File.read!(path) == "first-second"
+      assert Enum.sum(received_bytes()) == byte_size("first-second")
+    end
+
+    test "counts nothing of a body that is not the file", %{tmp: tmp} do
+      path = Path.join(tmp, "out.bin")
+      test_pid = self()
+
+      assert {:error, {:download_status, 404, _url}} =
+               StreamDownload.download(
+                 "https://example.com/a",
+                 path,
+                 [plug: &__MODULE__.not_found_plug/1],
+                 &send(test_pid, {:bytes, &1})
+               )
+
+      assert received_bytes() == []
+    end
+
+    # A file host answers the URL with a redirect whose body is a line of text.
+    def redirect_plug(%Plug.Conn{request_path: "/a"} = conn) do
+      conn
+      |> Plug.Conn.put_resp_header("location", "https://example.com/b")
+      |> Plug.Conn.send_resp(302, "Found. Redirecting to https://example.com/b")
+    end
+
+    def redirect_plug(%Plug.Conn{request_path: "/b"} = conn), do: chunked_plug(conn)
+
+    test "writes only the file's body when the URL redirects with a body", %{tmp: tmp} do
+      path = Path.join(tmp, "out.bin")
+      test_pid = self()
+
+      assert :ok =
+               StreamDownload.download(
+                 "https://example.com/a",
+                 path,
+                 [plug: &__MODULE__.redirect_plug/1],
+                 &send(test_pid, {:bytes, &1})
+               )
+
+      assert File.read!(path) == "first-second"
+      assert Enum.sum(received_bytes()) == byte_size("first-second")
+    end
+
+    # The connection drops partway through the file, and the retry starts the
+    # file over; what the first try wrote is not kept.
+    test "starts the file over when a dropped download is retried", %{tmp: tmp} do
+      path = Path.join(tmp, "out.bin")
+      {:ok, tries} = Agent.start_link(fn -> 0 end)
+
+      adapter = fn request ->
+        write = fn data, acc ->
+          {:cont, acc} = request.into.({:data, data}, acc)
+          acc
+        end
+
+        acc = write.("first-", {request, Req.Response.new(status: 200)})
+
+        case Agent.get_and_update(tries, &{&1, &1 + 1}) do
+          0 -> {request, %Req.TransportError{reason: :closed}}
+          1 -> write.("second", acc)
+        end
+      end
+
+      assert :ok =
+               StreamDownload.download("https://example.com/a", path,
+                 adapter: adapter,
+                 retry_delay: 0,
+                 retry_log_level: false
+               )
+
+      assert File.read!(path) == "first-second"
+    end
+
+    defp received_bytes do
+      receive do
+        {:bytes, bytes} -> [bytes | received_bytes()]
+      after
+        0 -> []
+      end
+    end
+  end
+
   describe "check_sha256/2" do
     test "accepts a matching hash (case-insensitive)", %{tmp: tmp} do
       path = Path.join(tmp, "blob")

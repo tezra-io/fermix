@@ -17,8 +17,10 @@ defmodule FermixChannels.Companion.DictationEnd do
   @type provider :: String.t()
 
   @typedoc """
-  Why a dictation is over. Of the first three, `other` is a provider that could
-  dictate as this home is set up. `:no_credit` and `:no_access` are an account
+  Why a dictation is over. Where a why carries `other`, it is a provider that
+  could dictate as this home is set up. `:not_installed` is speech on the
+  computer the engine runs on, chosen and still to be installed there, and
+  `:no_build` that speech on a machine with no build of it. `:no_credit` and `:no_access` are an account
   that cannot pay, or may not use the model. `:unreachable` never had a
   connection, `:lost` had one, and `:proxied` may not have one, since the stream
   cannot go through the network proxy that is set; `:silent` is no sound for too
@@ -28,6 +30,8 @@ defmodule FermixChannels.Companion.DictationEnd do
           :done
           | {:no_provider, other :: provider() | nil}
           | {:not_configured, provider(), other :: provider() | nil}
+          | :not_installed
+          | {:no_build, other :: provider() | nil}
           | {:not_live, other :: provider() | nil}
           | {:refused | :no_credit | :no_access, provider()}
           | {:unreachable | :proxied | :lost | :failed, provider()}
@@ -69,10 +73,22 @@ defmodule FermixChannels.Companion.DictationEnd do
        "Dictation uses #{provider}, and it has no key yet. Add one in Voice settings, " <>
          "or choose #{other} there under Dictation, which has a key."}
 
+  defp said(:not_installed),
+    do:
+      {"not_configured",
+       "Dictation's speech is still being installed. Try again once Voice settings shows " <>
+         "it is ready."}
+
+  defp said({:no_build, other}),
+    do:
+      {"not_configured",
+       "Dictation's speech has no build for the computer Fermix runs on. " <>
+         choose(other, "another provider")}
+
   defp said({:not_live, other}),
     do:
       {"not_live",
-       "On-device transcription cannot dictate live. " <> choose(other, "another provider")}
+       "The provider voice notes use cannot dictate live. " <> choose(other, "another provider")}
 
   defp said({:refused, provider}),
     do:

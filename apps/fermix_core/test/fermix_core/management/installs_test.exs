@@ -11,12 +11,13 @@ defmodule FermixCore.Management.InstallsTest do
 
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.Browser.Error, as: BrowserError
   alias FermixCore.Management.Capabilities
   alias FermixCore.Management.ComputerUse
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Meetings
-  alias FermixCore.Transcription.Local, as: LocalTranscription
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
   alias FermixTestSupport.ManagementJob
 
@@ -165,58 +166,38 @@ defmodule FermixCore.Management.InstallsTest do
     end
 
     # The app's install row runs on every Mac, so a machine this build has no
-    # sidecar for is answered in the words the rest of setup uses for it.
+    # sidecar for is answered in the words the rest of setup uses for it, and a
+    # failed install chooses nothing.
     test "an on-device speech install on a machine with no build says so", %{jobs: jobs} do
       install = fn _opts -> {:error, :no_release_pinned} end
+      choose = fn -> flunk("chose a backend that did not install") end
 
       assert {:ok, started} =
                Capabilities.install_start("local_stt",
                  jobs: jobs,
                  install: install,
-                 offered?: true
+                 choose_dictation: choose
                )
 
       assert {:ok, done} = terminal(jobs, started["job_id"])
 
       assert done["status"] == "failed"
-
       assert done["failure"]["sentence"] == SttInstaller.error_message(:no_release_pinned)
     end
 
-    # The macOS app draws the install row whatever setup offers, so the job is
-    # the gate: a long download for a backend nobody can select is refused.
-    test "an on-device speech install is refused while setup does not offer it", %{jobs: jobs} do
-      install = fn _opts -> flunk("installed a backend setup does not offer") end
-
-      assert {:ok, started} =
-               Capabilities.install_start("local_stt",
-                 jobs: jobs,
-                 install: install,
-                 offered?: false
-               )
-
-      assert {:ok, done} = terminal(jobs, started["job_id"])
-
-      assert done["status"] == "failed"
-      assert done["failure"]["sentence"] == LocalTranscription.unoffered_message()
-    end
-
-    test "the on-device speech install reports its two stages as phases", %{jobs: jobs} do
+    # A ring fills from the first byte: the whole is known before anything moves.
+    test "the on-device speech install reports the bytes of all it downloads", %{jobs: jobs} do
       owner = self()
 
       install = fn opts ->
         progress = Keyword.fetch!(opts, :progress)
-        progress.({:sidecar, :downloading})
-        send(owner, {:staged, self()})
+        progress.({:bytes, 0, 35_337_796})
+        send(owner, {:started, self()})
 
         receive do
           :finish ->
-            progress.({:sidecar, :done})
-            send(owner, :model)
-
-            receive do
-              :done -> :ok
-            end
+            progress.({:bytes, 35_337_796, 35_337_796})
+            :ok
         end
       end
 
@@ -224,21 +205,85 @@ defmodule FermixCore.Management.InstallsTest do
                Capabilities.install_start("local_stt",
                  jobs: jobs,
                  install: install,
-                 offered?: true
+                 starts: fn -> :ok end,
+                 choose_dictation: fn -> send(owner, :chosen) && :ok end
                )
 
-      assert_receive {:staged, pid}
-      assert {:ok, first} = Jobs.get(started["job_id"], jobs)
-      assert first["phase"] == "sidecar_downloading"
+      assert_receive {:started, pid}
+      assert {:ok, running} = Jobs.get(started["job_id"], jobs)
+      assert running["phase"] == "downloading"
+      assert running["progress"] == %{"done" => 0, "total" => 35_337_796, "unit" => "bytes"}
 
       send(pid, :finish)
-      assert_receive :model
-      assert {:ok, second} = Jobs.get(started["job_id"], jobs)
-      assert second["phase"] == "downloading"
-
-      send(pid, :done)
       assert {:ok, done} = terminal(jobs, started["job_id"])
       assert done["status"] == "completed"
+      assert_received :chosen
+    end
+
+    # The download is in, so the job says so, and why dictation did not follow.
+    test "an install whose dictation could not be set says both", %{jobs: jobs} do
+      choose = fn -> {:error, {:unavailable, "Speech on your computer is installed, but no."}} end
+
+      assert {:ok, started} =
+               Capabilities.install_start("local_stt",
+                 jobs: jobs,
+                 install: fn _opts -> :ok end,
+                 starts: fn -> :ok end,
+                 choose_dictation: choose
+               )
+
+      assert {:ok, done} = terminal(jobs, started["job_id"])
+      assert done["status"] == "failed"
+      assert done["failure"]["sentence"] == "Speech on your computer is installed, but no."
+    end
+
+    # A download that cannot run on this computer must not take dictation from
+    # a provider that works.
+    test "an install whose speech does not start here sets nothing, and says why",
+         %{jobs: jobs} do
+      for {reason, sentence} <- [
+            {{:sidecar_exit, 4},
+             "Speech on your computer was downloaded, but this computer cannot lock it " <>
+               "away from everything else: it needs Linux 5.13 or newer with Landlock " <>
+               "turned on. Dictation was not changed."},
+            {{:sidecar_exit, 3},
+             "Speech on your computer was downloaded, but it did not start on this " <>
+               "computer. Dictation was not changed."}
+          ] do
+        assert {:ok, started} =
+                 Capabilities.install_start("local_stt",
+                   jobs: jobs,
+                   install: fn _opts -> :ok end,
+                   starts: fn -> {:error, reason} end,
+                   choose_dictation: fn -> flunk("chose speech that does not start") end
+                 )
+
+        {done, _log} = with_log(fn -> terminal(jobs, started["job_id"]) end)
+        assert {:ok, %{"status" => "failed", "failure" => %{"sentence" => ^sentence}}} = done
+      end
+    end
+
+    # Each of the installers' refusals has a sentence of its own, never the
+    # residue's.
+    test "an on-device speech install that fails a check says which", %{jobs: jobs} do
+      for {reason, sentence} <- [
+            {{:checksum_mismatch, "en-ru-uk.tzf.gz", "a", "b"},
+             "The download did not match the checksum it was published with."},
+            {{:size_mismatch, "en-ru-uk.tzf.gz", 10, 9},
+             "The download was not the size it was published at, so it was not installed."},
+            {{:download_status, 404, "https://stt.test/x"},
+             "The download server answered 404, so nothing was installed."}
+          ] do
+        assert {:ok, started} =
+                 Capabilities.install_start("local_stt",
+                   jobs: jobs,
+                   install: fn _opts -> {:error, reason} end,
+                   choose_dictation: fn -> flunk("chose after a failed install") end
+                 )
+
+        assert {:ok, done} = terminal(jobs, started["job_id"])
+        assert done["failure"]["sentence"] == sentence
+      end
     end
 
     # A reason with no sentence of its own carries the operator's own paths, so

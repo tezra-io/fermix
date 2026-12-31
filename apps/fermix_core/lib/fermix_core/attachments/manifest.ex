@@ -142,7 +142,7 @@ defmodule FermixCore.Attachments.Manifest do
   defp sound_failure({:file_too_large, size_mb, cap_mb}),
     do: "it is #{size_mb} MB, over the #{cap_mb} MB transcription limit"
 
-  defp sound_failure(reason) when reason in [:sidecar_not_installed, :model_not_installed],
+  defp sound_failure(reason) when reason in [:sidecar_not_installed, :pack_not_installed],
     do: "on-device transcription is selected but not installed"
 
   defp sound_failure(:no_release_pinned),

@@ -6,6 +6,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Speech on your computer.** **On your computer** is now a choice for
+  dictation, voice notes and the meeting notetaker wherever Fermix has a build
+  for the machine (Apple Silicon Macs and 64-bit Linux). It runs Telegram's
+  TinyASR on the machine that runs Fermix, so no sound leaves it, and it
+  dictates live: the words come as you speak and settle within a fraction of a
+  second. Nothing ships inside Fermix. Choosing it downloads a small helper and
+  one language pack in the background, each checked against a pinned checksum,
+  and a home that never chose where it dictates dictates on the computer once
+  the download is done and the helper has started there. **Speech language**
+  under **Dictation** in Voice settings is the one language it hears, English by
+  default, from 81. The helper gets no network and reads only its language
+  pack: a sandbox profile holds it on a Mac, and on Linux it locks itself and
+  will not start on a kernel that cannot. An earlier version will not start on a
+  home whose dictation is on the computer: before going back, remove
+  `dictation_backend = "local"` from `config.toml`.
+
+### Changed
+
+- **`local_offered` is retired.** The switch that put the unshipped on-device
+  choice back in setup is no longer read: a home that set it boots, says so once
+  in the log, and the next settings save writes the file without it.
+
 ### Fixed
 
 - **An upgrade over a slow line no longer goes back to the old version.** With

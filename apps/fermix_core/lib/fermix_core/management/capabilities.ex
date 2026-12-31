@@ -20,6 +20,14 @@ defmodule FermixCore.Management.Capabilities do
   nothing on an Always On server, where Google Meet is unavailable and Zoom
   needs no binary (M97 D24, `FermixCore.Meetings.meet_here/1`, whose
   `:always_on_server` seam `opts` carries).
+
+  On-device speech (`local_stt`) is the one install that reports bytes: the
+  job's `progress` counts the sidecar and the Speech language's pack together,
+  so a surface can fill a ring from the first byte. Once its download is
+  checked, a home that never chose a dictation backend dictates on this
+  computer: the job writes `dictation_backend = "local"` through
+  `settings.apply`, and only to an unset key, so a provider someone chose is
+  kept (M129 §03).
   """
 
   alias FermixCore.Auth.Redaction
@@ -27,9 +35,12 @@ defmodule FermixCore.Management.Capabilities do
   alias FermixCore.ComputerUse.SidecarInstaller, as: ComputerUseInstaller
   alias FermixCore.IMessage.HelperInstaller, as: IMessageHelper
   alias FermixCore.Management.Jobs
+  alias FermixCore.Management.Settings
+  alias FermixCore.Management.Settings.Source
   alias FermixCore.Meetings
   alias FermixCore.Meetings.BrowserInstall
   alias FermixCore.Meetings.SidecarInstaller, as: MeetbotInstaller
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Transcription.Local, as: LocalTranscription
   alias FermixCore.Transcription.Local.SidecarInstaller, as: LocalSttInstaller
 
@@ -171,18 +182,22 @@ defmodule FermixCore.Management.Capabilities do
     end
   end
 
-  # Setup does not offer on-device speech yet, and an install nobody can then
-  # select would spend a long download on a backend that cannot be chosen, so
-  # the job refuses in the same sentence the panes show.
+  # Dictation is set to on-device speech only once it has started here: a
+  # download this computer cannot run must not take dictation from a provider
+  # that works. `:install`, `:starts` and `:choose_dictation` stand for the
+  # download, that check and the one settings write in a test.
   defp install_run("local_stt", opts) do
     install = Keyword.get(opts, :install, &LocalTranscription.ensure_installed/1)
-    offered? = Keyword.get(opts, :offered?, LocalTranscription.offered?())
+    starts = Keyword.get(opts, :starts, &LocalTranscription.starts/0)
+    choose = Keyword.get(opts, :choose_dictation, &choose_local_dictation/0)
 
     fn _job_id, report ->
-      if offered? do
-        done("local_stt", install.(progress: local_progress(report)))
-      else
-        {:error, {:unavailable, LocalTranscription.unoffered_message()}}
+      report.({:phase, "downloading"})
+
+      with {:ok, installed} <- done("local_stt", install.(progress: local_progress(report))),
+           :ok <- started(starts.()),
+           :ok <- choose.() do
+        {:ok, installed}
       end
     end
   end
@@ -221,16 +236,62 @@ defmodule FermixCore.Management.Capabilities do
     done("meetbot", install_browser.())
   end
 
-  # The on-device backend installs a sidecar and then a model. The two stages
-  # are the two phases: nothing here invents byte progress the installers do not
-  # report.
+  defp started(:ok), do: :ok
+  defp started({:error, reason}), do: {:error, {:unavailable, unstarted(reason)}}
+
+  # Exit 4 is the sidecar's refusal before `hello` when the kernel cannot hold
+  # its lock (priv/stt/PROTOCOL.md, "The process").
+  defp unstarted({:sidecar_exit, 4}),
+    do:
+      "Speech on your computer was downloaded, but this computer cannot lock it away from " <>
+        "everything else: it needs Linux 5.13 or newer with Landlock turned on. " <>
+        "Dictation was not changed."
+
+  defp unstarted(reason) do
+    Logger.error(
+      "management capabilities: speech on the computer did not start: " <>
+        Redaction.format(reason)
+    )
+
+    "Speech on your computer was downloaded, but it did not start on this computer. " <>
+      "Dictation was not changed."
+  end
+
   defp local_progress(report) do
-    fn
-      {:sidecar, :downloading} -> report.({:phase, "sidecar_downloading"})
-      {:sidecar, :done} -> report.({:phase, "downloading"})
-      _stage -> :ok
+    fn {:bytes, done, total} ->
+      report.({:progress, %{done: done, total: total, unit: "bytes"}})
     end
   end
+
+  # Read from the file the write lands in, not from the environment, so a key
+  # written by hand since boot counts as chosen.
+  defp choose_local_dictation do
+    chosen =
+      ConfigStore.current_snapshot()
+      |> Source.core(:transcription)
+      |> Source.string(:dictation_backend)
+
+    if chosen == "",
+      do: chosen(Settings.apply("dictation", %{"dictation_backend" => "local"})),
+      else: :ok
+  end
+
+  defp chosen({:ok, _applied}), do: :ok
+
+  defp chosen({:error, {:invalid_params, _field, sentence}}),
+    do: {:error, {:unavailable, installed_unchosen(sentence)}}
+
+  defp chosen({:error, {:config_unreadable, sentence}}),
+    do: {:error, {:unavailable, installed_unchosen(sentence)}}
+
+  defp chosen({:error, {:external_change, _sections}}),
+    do:
+      {:error,
+       {:unavailable,
+        installed_unchosen("The settings file changed on disk: reload it, then install again.")}}
+
+  defp installed_unchosen(sentence),
+    do: "Speech on your computer is installed, but dictation could not be set to it. " <> sentence
 
   defp done(target, :ok), do: {:ok, installed(target)}
   defp done(target, {:ok, _value}), do: {:ok, installed(target)}
@@ -276,6 +337,23 @@ defmodule FermixCore.Management.Capabilities do
   defp sentence(:no_release_pinned),
     do: LocalSttInstaller.error_message(:no_release_pinned)
 
+  defp sentence({:unknown_language, _code}),
+    do: "Speech on your computer has no pack for the language chosen in Voice settings."
+
+  defp sentence({:download_status, status, _url}),
+    do: "The download server answered #{status}, so nothing was installed."
+
+  defp sentence({:download_failed, reason, _url}) do
+    Logger.error("management capabilities: a download failed: #{Redaction.format(reason)}")
+    "The download could not reach its server, so nothing was installed."
+  end
+
+  defp sentence({:size_mismatch, _file, _pinned, _got}),
+    do: "The download was not the size it was published at, so it was not installed."
+
+  defp sentence({:checksum_mismatch, _file, _expected, _actual}),
+    do: "The download did not match the checksum it was published with."
+
   defp sentence({:no_pinned_artifact, _tag, _target}),
     do: "The pinned release carries no build for this Mac."
 
@@ -284,12 +362,6 @@ defmodule FermixCore.Management.Capabilities do
 
   defp sentence({:sha256_mismatch, _detail}),
     do: "The download did not match the checksum it was published with."
-
-  defp sentence(:model_pins_missing),
-    do: "This build pins no checksums for that model, so it will not download it."
-
-  defp sentence({:unknown_model, _engine, _model}),
-    do: "This build does not know the model that step asked for."
 
   defp sentence(:timeout),
     do: "The download did not finish in time."

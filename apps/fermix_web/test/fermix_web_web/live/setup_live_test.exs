@@ -23,8 +23,6 @@ defmodule FermixWebWeb.SetupLiveTest do
   alias FermixCore.Providers.PrimaryConfig
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
-  alias FermixCore.Transcription.Local, as: LocalTranscription
-  alias FermixCore.Transcription.Local.ModelStore, as: LocalModelStore
   alias FermixCore.Transcription.Local.SidecarInstaller, as: LocalSttInstaller
   alias FermixCore.Transcription.Registry, as: TranscriptionRegistry
   alias FermixTestSupport.DistFetcherStub
@@ -2400,15 +2398,13 @@ defmodule FermixWebWeb.SetupLiveTest do
   describe "Transcription form — on-device backend (M21 2b)" do
     # A release is pinned, so the real installer would download; every test here
     # drives the UI, not the network, so default the seam to the fail-loud refusal
-    # (tests that assert a different outcome override it). Setup does not offer
-    # the backend in a shipped build, so these cases say so: they are about the
-    # flow behind `local_offered`, and the cases below cover the shipped posture.
+    # (tests that assert a different outcome override it).
     setup do
       Application.put_env(:fermix_web, :local_installer, fn _opts ->
         {:error, :no_release_pinned}
       end)
 
-      offer_local()
+      set_transcription()
       :ok
     end
 
@@ -2425,8 +2421,8 @@ defmodule FermixWebWeb.SetupLiveTest do
         )
         |> render_change()
 
-      assert html =~ "On-device"
-      assert html =~ "no audio leaves the host"
+      assert html =~ "On your computer"
+      assert html =~ "no audio leaves it"
       # Modelless like xai — the shared model dropdown is hidden.
       refute html =~ ~r{<select[^>]*name="transcription_form\[model\]"}
       # Neither half is installed on a fresh home, and the card says which.
@@ -2436,21 +2432,48 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert render_async(view) =~ escaped(LocalSttInstaller.error_message(:no_release_pinned))
     end
 
-    # Offered and disabled rather than hidden: the operator learns why, and a
-    # disabled control cannot start an install that could only refuse.
-    test "on a machine with no build the choice is disabled and says why", %{conn: conn} do
+    # Choosing where dictation runs is an install trigger too.
+    test "choosing it for dictation installs it", %{conn: conn} do
+      owner = self()
+
+      Application.put_env(:fermix_web, :local_installer, fn _opts ->
+        send(owner, :install_started)
+        :ok
+      end)
+
+      {:ok, view, _html} = live(conn, "/setup")
+      view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
+
+      view
+      |> form("form[phx-submit=\"save_transcription\"]",
+        transcription_form: %{dictation_backend: "local"}
+      )
+      |> render_change()
+
+      render_async(view)
+      assert_received :install_started
+    end
+
+    # Nothing to choose on a machine that cannot run it, in either picker.
+    test "on a machine with no build neither picker lists it", %{conn: conn} do
       Application.put_env(:fermix_web, :local_transcription_opts, releases: %{})
 
       {:ok, view, _html} = live(conn, "/setup")
+      view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
 
-      html = view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
+      refute has_element?(view, ~s(input[name="transcription_form[backend]"][value="local"]))
 
-      assert has_element?(
+      refute has_element?(
                view,
-               ~s(input[name="transcription_form[backend]"][value="local"][disabled])
+               ~s(select[name="transcription_form[dictation_backend]"] option[value="local"])
              )
 
-      assert html =~ escaped(LocalSttInstaller.error_message(:no_release_pinned))
+      open_meetings_config(view)
+
+      refute has_element?(
+               view,
+               ~s(select[name="meetings_form[transcription_backend]"] option[value="local"])
+             )
     end
 
     # The disabled control is presentation; the handlers are the boundary, so a
@@ -2487,14 +2510,21 @@ defmodule FermixWebWeb.SetupLiveTest do
                "openai"
     end
 
+    # A home that already selects it shows what is in force, disabled with the
+    # reason, rather than a picker with nothing selected or an install.
     test "an on-device choice already in force on such a machine names that, not an install",
          %{conn: conn} do
       Application.put_env(:fermix_web, :local_transcription_opts, releases: %{})
-      offer_local(backend: "local")
+      set_transcription(backend: "local")
 
       {:ok, view, _html} = live(conn, "/setup")
 
       html = view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
+
+      assert has_element?(
+               view,
+               ~s(input[name="transcription_form[backend]"][value="local"][disabled][checked])
+             )
 
       assert html =~ escaped(LocalSttInstaller.error_message(:no_release_pinned))
       refute html =~ "the speech engine is missing"
@@ -2519,22 +2549,6 @@ defmodule FermixWebWeb.SetupLiveTest do
       refute html =~ escaped(LocalSttInstaller.error_message(:no_release_pinned))
     end
 
-    test "an unpinned model renders the model-pins copy verbatim", %{conn: conn} do
-      Application.put_env(:fermix_web, :local_installer, fn _opts ->
-        {:error, :model_pins_missing}
-      end)
-
-      {:ok, view, _html} = live(conn, "/setup")
-
-      view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
-
-      view
-      |> form("form[phx-submit=\"save_transcription\"]", transcription_form: %{backend: "local"})
-      |> render_change()
-
-      assert render_async(view) =~ escaped(LocalModelStore.error_message(:model_pins_missing))
-    end
-
     test "install progress is rendered as it arrives", %{conn: conn} do
       # Selection starts a real install; the progress path is driven directly so
       # the assertion does not race the installer's own outcome.
@@ -2547,9 +2561,9 @@ defmodule FermixWebWeb.SetupLiveTest do
       |> render_change()
 
       render_async(view)
-      send(view.pid, {:local_install_progress, {:model, :downloading}})
+      send(view.pid, {:local_install_progress, {:bytes, 17_000_000, 34_000_000}})
 
-      assert render(view) =~ "Downloading the speech model…"
+      assert render(view) =~ "Installing speech on your computer… 50%"
     end
 
     test "install shows transient progress, not a lingering installed line",
@@ -2569,8 +2583,8 @@ defmodule FermixWebWeb.SetupLiveTest do
 
       # Progress shows while installing; the finished state is the card itself,
       # not a persistent success banner cluttering the page.
-      assert html =~ "Installing on-device speech…"
-      refute render_async(view) =~ "On-device speech is installed and ready."
+      assert html =~ "Installing speech on your computer…"
+      refute render_async(view) =~ "Speech on your computer is installed and ready."
     end
 
     test "saving the on-device backend persists it with no model key", %{
@@ -2595,76 +2609,13 @@ defmodule FermixWebWeb.SetupLiveTest do
 
       transcription = Application.get_env(:fermix_core, :transcription, [])
       assert Keyword.get(transcription, :backend) == "local"
-      # The on-device checkpoint is a ModelStore catalog entry, never a user menu,
-      # so the shared `model` key is dropped rather than left OpenAI-shaped.
+      # The on-device model is the Speech language's pack, never a user menu, so
+      # the shared `model` key is dropped rather than left OpenAI-shaped.
       refute Keyword.has_key?(transcription, :model)
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))
       assert contents =~ ~s(backend = "local")
       refute contents =~ "gpt-4o-mini-transcribe"
-    end
-  end
-
-  # The shipped posture: picking on-device speech downloads a model on the spot
-  # and that flow is unproven, so nothing offers the choice.
-  describe "Transcription form — on-device speech a shipped build does not offer" do
-    test "neither picker lists it", %{conn: conn} do
-      {:ok, view, _html} = live(conn, "/setup")
-
-      html = view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
-
-      refute html =~ ~s(value="local")
-      refute has_element?(view, ~s(input[name="transcription_form[backend]"][value="local"]))
-
-      open_meetings_config(view)
-
-      refute has_element?(
-               view,
-               ~s(select[name="meetings_form[transcription_backend]"] option[value="local"])
-             )
-    end
-
-    test "a hand-made request for it is refused in the reason's own words", %{conn: conn} do
-      owner = self()
-
-      Application.put_env(:fermix_web, :local_installer, fn _opts ->
-        send(owner, :install_started)
-        :ok
-      end)
-
-      {:ok, view, _html} = live(conn, "/setup")
-      view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
-
-      render_change(view, "transcription_changed", %{
-        "transcription_form" => %{"backend" => "local"}
-      })
-
-      render_async(view)
-      refute_received :install_started
-      assert has_element?(view, ~s([role="alert"]), LocalTranscription.unoffered_message())
-
-      render_submit(view, "save_transcription", %{"transcription_form" => %{"backend" => "local"}})
-
-      assert Keyword.get(Application.get_env(:fermix_core, :transcription, []), :backend) ==
-               "openai"
-    end
-
-    # A home that already selects it keeps transcribing on-device, so the pane
-    # shows what is in force rather than a picker with nothing selected.
-    test "a configuration already naming it shows it, disabled, with that reason", %{conn: conn} do
-      Application.put_env(:fermix_core, :transcription, backend: "local", max_file_mb: 20)
-
-      {:ok, view, _html} = live(conn, "/setup")
-
-      html = view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
-
-      assert has_element?(
-               view,
-               ~s(input[name="transcription_form[backend]"][value="local"][disabled][checked])
-             )
-
-      assert html =~ escaped(LocalTranscription.unoffered_message())
-      refute html =~ "Parakeet on this machine"
     end
   end
 
@@ -2675,13 +2626,11 @@ defmodule FermixWebWeb.SetupLiveTest do
     view |> element(~s|button[phx-click="open_meetings_config"]|) |> render_click()
   end
 
-  # Puts the on-device backend back in setup's pickers, which a shipped build
-  # does not do: `local_offered` is how its whole flow is walked before it ships.
-  defp offer_local(transcription \\ []) do
+  defp set_transcription(transcription \\ []) do
     Application.put_env(
       :fermix_core,
       :transcription,
-      Keyword.merge([backend: "openai", max_file_mb: 20, local_offered: true], transcription)
+      Keyword.merge([backend: "openai", max_file_mb: 20], transcription)
     )
   end
 
@@ -2755,9 +2704,9 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert html =~ "meetings_form[zoom_client_secret]"
       assert html =~ "meetings_form[zoom_ws_subscription_id]"
 
-      # Blank = the Voice notes choice; every backend setup offers is listed.
+      # Blank = the Voice notes choice; every backend this machine can run is listed.
       assert html =~ "Global default"
-      refute html =~ ~s(value="local")
+      assert html =~ ~s(value="local")
 
       for {name, _module} <- TranscriptionRegistry.backends(), name != :local do
         assert html =~ ~s(value="#{name}")
@@ -3020,11 +2969,11 @@ defmodule FermixWebWeb.SetupLiveTest do
       refute html =~ "Meetings saved. Restart to apply"
     end
 
-    test "on a machine with no on-device build, that transcription choice is disabled", %{
+    test "on a machine with no on-device build, a choice in force is shown disabled", %{
       conn: conn
     } do
       Application.put_env(:fermix_web, :local_transcription_opts, releases: %{})
-      offer_local()
+      Application.put_env(:fermix_core, :meetings, enabled: false, transcription_backend: "local")
 
       {:ok, view, _html} = live(conn, "/setup")
       open_meetings_config(view)
@@ -3066,7 +3015,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       conn: conn
     } do
       Application.put_env(:fermix_web, :local_transcription_opts, releases: %{})
-      offer_local()
+      set_transcription()
 
       {:ok, view, _html} = live(conn, "/setup")
       open_meetings_config(view)

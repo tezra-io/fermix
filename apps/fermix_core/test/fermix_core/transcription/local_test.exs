@@ -1,20 +1,30 @@
 defmodule FermixCore.Transcription.LocalTest do
-  # async: false — every test repoints FERMIX_HOME and the plugins app env.
+  # async: false — every test repoints FERMIX_HOME and the plugins and
+  # transcription app env.
   use ExUnit.Case, async: false
 
   alias FermixCore.Transcription.Local
-  alias FermixCore.Transcription.Local.ModelStore
+  alias FermixCore.Transcription.Local.Packs
   alias FermixCore.Transcription.Local.SidecarInstaller
+  alias FermixCore.Transcription.Segment
+  alias FermixCore.Transcription.StreamSession
+  alias FermixTestSupport.FakeStt
 
-  @fake Path.expand("fake_stt_sidecar.pl", __DIR__)
+  @model "a recognizer's bytes\n"
+  @vad "a voice detector's bytes\n"
+
+  # The stand-in is a script, which only an unconfined spawn can run.
+  @unconfined [os: {:unix, :linux}]
 
   setup do
     prev_home = System.get_env("FERMIX_HOME")
     prev_plugins = Application.get_env(:fermix_core, :plugins)
+    prev_transcription = Application.get_env(:fermix_core, :transcription)
 
     home = FermixTestSupport.SafeRm.make_tmp_dir!("fermix-stt-local")
     System.put_env("FERMIX_HOME", home)
     Application.delete_env(:fermix_core, :plugins)
+    Application.put_env(:fermix_core, :transcription, [])
 
     on_exit(fn ->
       case prev_home do
@@ -22,28 +32,51 @@ defmodule FermixCore.Transcription.LocalTest do
         value -> System.put_env("FERMIX_HOME", value)
       end
 
-      case prev_plugins do
-        nil -> Application.delete_env(:fermix_core, :plugins)
-        value -> Application.put_env(:fermix_core, :plugins, value)
-      end
-
+      restore(:plugins, prev_plugins)
+      restore(:transcription, prev_transcription)
       FermixTestSupport.SafeRm.rm_rf(home)
     end)
 
+    FermixTestSupport.NamedAgent.start!(:stt_local_requests, fn -> [] end)
     %{home: home}
   end
 
+  defp restore(key, nil), do: Application.delete_env(:fermix_core, key)
+  defp restore(key, value), do: Application.put_env(:fermix_core, key, value)
+
+  def serve(%Plug.Conn{} = conn) do
+    Agent.update(:stt_local_requests, &[conn.request_path | &1])
+
+    case Path.basename(conn.request_path) do
+      "fermix-stt" -> Plug.Conn.send_resp(conn, 200, File.read!(FakeStt.binary()))
+      "fr-de.tzf.gz" -> Plug.Conn.send_resp(conn, 200, :zlib.gzip(@model))
+      "silero_vad.onnx.gz" -> Plug.Conn.send_resp(conn, 200, :zlib.gzip(@vad))
+      _other -> Plug.Conn.send_resp(conn, 404, "no such file")
+    end
+  end
+
   describe "backend metadata" do
-    test "declares itself streaming and on-device" do
+    test "declares itself streaming, on-device, live, and able to wait" do
       assert Local.name() == :local
-      assert Local.capabilities() == %{streaming?: true, local?: true, live?: false}
+
+      assert Local.capabilities() == %{
+               streaming?: true,
+               local?: true,
+               live?: true,
+               waits?: true
+             }
+    end
+  end
+
+  describe "language/1" do
+    test "is English for a home that never chose one" do
+      assert Local.language() == "en"
     end
 
-    test "identity names the engine and checkpoint doctor and telemetry report" do
-      assert Local.identity() == %{
-               engine: "sherpa-onnx",
-               model: "parakeet-tdt-0.6b-v3-int8"
-             }
+    test "is the Speech language setting, or the one a caller names" do
+      Application.put_env(:fermix_core, :transcription, speech_language: "uk")
+      assert Local.language() == "uk"
+      assert Local.language(language: "fr") == "fr"
     end
   end
 
@@ -63,43 +96,32 @@ defmodule FermixCore.Transcription.LocalTest do
     end
   end
 
-  # Setup does not offer the backend yet: the model download that a selection
-  # starts has never been walked end to end, so the choice is listed only where
-  # a configuration already names it.
-  describe "offer/3" do
-    test "is hidden, with the sentence a door answers with, by default" do
-      assert Local.offer([], "openai", pinned()) ==
-               {:hidden, Local.unoffered_message()}
+  # On-device speech is offered wherever the machine can run it.
+  describe "offer/2" do
+    test "is offered on a machine with a build" do
+      assert Local.offer("openai", pinned()) == :offer
+      assert Local.offer("local", pinned()) == :offer
     end
 
-    test "is shown and refused where a configuration already names it" do
-      assert Local.offer([], "local", pinned()) == {:shown, Local.unoffered_message()}
+    test "is left out on a machine with no build, with the sentence a door answers" do
+      assert Local.offer("openai", releases: %{}) ==
+               {:hidden, SidecarInstaller.error_message(:no_release_pinned)}
     end
 
-    test "is offered once the build offers it and the machine has a sidecar" do
-      assert Local.offer([local_offered: true], "openai", pinned()) == :offer
-    end
-
-    test "offered on a machine with no sidecar is shown with that reason instead" do
-      assert Local.offer([local_offered: true], "openai", releases: %{}) ==
+    test "is shown and refused where a configuration names it on a machine with no build" do
+      assert Local.offer("local", releases: %{}) ==
                {:shown, SidecarInstaller.error_message(:no_release_pinned)}
-    end
-
-    test "offered? reads the one setting that puts it back" do
-      refute Local.offered?([])
-      refute Local.offered?(local_offered: false)
-      assert Local.offered?(local_offered: true)
     end
   end
 
   describe "configured?/1" do
-    test "reports a missing sidecar distinctly from a missing model", %{home: home} do
+    test "reports a missing sidecar distinctly from a missing pack", %{home: home} do
       assert Local.configured?(pinned()) == {:error, :sidecar_not_installed}
 
       install_sidecar(home)
-      assert Local.configured?(pinned()) == {:error, :model_not_installed}
+      assert Local.configured?(pinned()) == {:error, :pack_not_installed}
 
-      install_model(home)
+      install_pack("en-ru-uk")
       assert Local.configured?(pinned()) == :ok
     end
 
@@ -109,22 +131,21 @@ defmodule FermixCore.Transcription.LocalTest do
       assert Local.configured?(releases: %{}) == {:error, :no_release_pinned}
     end
 
-    test "a present sidecar moves past the pin question to the model", %{home: home} do
+    test "the installed pack is the Speech language's, and only that one counts", %{home: home} do
       install_sidecar(home)
+      install_pack("en-ru-uk")
 
-      assert Local.configured?(releases: %{}) == {:error, :model_not_installed}
+      Application.put_env(:fermix_core, :transcription, speech_language: "ru")
+      assert Local.configured?([]) == :ok
+
+      Application.put_env(:fermix_core, :transcription, speech_language: "fr")
+      assert Local.configured?([]) == {:error, :pack_not_installed}
     end
 
-    test "an incomplete model directory is not configured", %{home: home} do
+    test "a language no pack has is named", %{home: home} do
       install_sidecar(home)
-      %{engine: engine, model: model} = Local.identity()
-      {:ok, [first | _rest]} = ModelStore.file_names(engine, model)
 
-      dir = Path.join([home, "models", "stt", engine, model])
-      File.mkdir_p!(dir)
-      File.write!(Path.join(dir, first), "x")
-
-      assert Local.configured?([]) == {:error, :model_not_installed}
+      assert Local.configured?(language: "tlh") == {:error, {:unknown_language, "tlh"}}
     end
   end
 
@@ -138,104 +159,212 @@ defmodule FermixCore.Transcription.LocalTest do
     end
 
     test "an unconfigured call still emits an errored provider span" do
-      handler = attach_span_handler()
-      on_exit(fn -> :telemetry.detach(handler) end)
+      attach_spans()
 
       assert Local.transcribe("/tmp/note.ogg", pinned()) == {:error, :sidecar_not_installed}
 
       assert_receive {:span, _measurements, metadata}
       assert metadata.provider == :local
-      assert metadata.model == "parakeet-tdt-0.6b-v3-int8"
+      assert metadata.model == "tinyasr/en-ru-uk"
       assert metadata.status == :error
       assert metadata.error_code == "provider_error"
     end
 
-    test "runs through the sidecar once both halves are installed", %{home: home} do
+    test "runs through the sidecar in the Speech language", %{home: home} do
       install_sidecar(home)
-      install_model(home)
-      handler = attach_span_handler()
-      on_exit(fn -> :telemetry.detach(handler) end)
+      install_pack("en-ru-uk", mode: "echo")
+      Application.put_env(:fermix_core, :transcription, speech_language: "uk")
+      note = Path.join(home, "note.ogg")
+      File.write!(note, "an ogg's bytes")
+      attach_spans()
 
-      assert Local.transcribe("/tmp/note.ogg", batch_timeout_ms: 2_000) ==
-               {:ok, "fake transcript"}
+      assert {:ok, text} = Local.transcribe(note, [{:batch_timeout_ms, 2_000} | @unconfined])
+      assert text =~ "language=uk bytes=14 received=14 frames=1 env=0 args=--pack "
+      assert text =~ "/models/stt/tinyasr/#{Packs.revision()}/en-ru-uk"
 
       assert_receive {:span, measurements, metadata}
       assert metadata.provider == :local
+      assert metadata.model == "tinyasr/en-ru-uk"
       assert metadata.purpose == :transcription
       assert metadata.status == :ok
-      assert metadata.tokens == %{}
       assert is_integer(measurements.duration_ms)
     end
   end
 
-  describe "open_stream/2" do
-    test "refuses before starting a process when nothing is installed" do
+  describe "open_stream/2 and open_live/2" do
+    test "refuse before starting a process when nothing is installed" do
       assert Local.open_stream(self(), pinned()) == {:error, :sidecar_not_installed}
+      assert Local.open_live(self(), pinned()) == {:error, :sidecar_not_installed}
     end
 
-    test "refuses before starting a process on a machine with no pinned sidecar" do
+    test "refuse before starting a process on a machine with no pinned sidecar" do
       assert Local.open_stream(self(), releases: %{}) == {:error, :no_release_pinned}
+    end
+
+    test "open a stream on the installed pack, live only when asked", %{home: home} do
+      install_sidecar(home)
+      install_pack("en-ru-uk", mode: "echo")
+
+      {:ok, stream} = Local.open_stream(self(), @unconfined)
+      StreamSession.finish(stream)
+      assert_receive {:transcript_segment, ^stream, %Segment{text: text}}, 2_000
+      assert text =~ "language=en live=false pcm=0 "
+
+      {:ok, live} = Local.open_live(self(), @unconfined)
+      StreamSession.finish(live)
+      assert_receive {:transcript_segment, ^live, %Segment{text: text}}, 2_000
+      assert text =~ "language=en live=true pcm=0 "
+    end
+  end
+
+  describe "starts/1" do
+    test "starts the sidecar on the installed pack, and lets it go", %{home: home} do
+      install_sidecar(home)
+      install_pack("en-ru-uk")
+
+      assert Local.starts(@unconfined) == :ok
+    end
+
+    test "says why speech does not start", %{home: home} do
+      install_sidecar(home)
+      install_pack("en-ru-uk", mode: "error")
+
+      assert {:error, {:sidecar_error, "decode_failed", _message}} = Local.starts(@unconfined)
+    end
+
+    test "says what is missing before it starts anything" do
+      assert Local.starts(pinned()) == {:error, :sidecar_not_installed}
+    end
+  end
+
+  describe "live_settings/1" do
+    test "is the same while the sidecar, the pack and the language are", %{home: home} do
+      install_sidecar(home)
+      install_pack("en-ru-uk")
+
+      assert {:ok, english} = Local.live_settings([])
+      assert Local.live_settings([]) == {:ok, english}
+      assert {:ok, russian} = Local.live_settings(language: "ru")
+      refute russian == english
+    end
+
+    test "is an error while the backend cannot run" do
+      assert Local.live_settings(pinned()) == {:error, :sidecar_not_installed}
     end
   end
 
   describe "ensure_installed/1" do
     test "refuses loud while the sidecar has no pinned release" do
-      # Inject an empty releases table so the refusal is exercised on any host,
-      # including macos-aarch64 where the shipped path would really download.
       assert Local.ensure_installed(releases: %{}) == {:error, :no_release_pinned}
     end
 
-    test "reaches the model step once the sidecar is present", %{home: home} do
-      install_sidecar(home)
-      me = self()
+    test "installs the sidecar and the Speech language's pack, telling bytes of the whole",
+         %{home: home} do
+      Application.put_env(:fermix_core, :transcription, speech_language: "de")
+      test_pid = self()
+      seams = seams()
+      total = File.stat!(FakeStt.binary()).size + Packs.download_bytes("fr-de", seams)
 
-      # The sidecar is present (dev_local), so ensure_installed skips straight to
-      # the model step; `sha256_pinned: false` makes that step refuse before any
-      # download, proving the ordering without fetching the real model.
-      assert Local.ensure_installed(
-               sha256_pinned: false,
-               progress: fn event -> send(me, {:progress, event}) end
-             ) == {:error, :model_pins_missing}
+      assert Local.ensure_installed([{:progress, &send(test_pid, {:progress, &1})} | seams]) ==
+               :ok
 
-      refute_received {:progress, {:sidecar, :downloading}}
+      assert Packs.installed?("fr-de")
+      assert SidecarInstaller.installed?()
+      assert_received {:progress, {:bytes, 0, ^total}}
+      assert {:bytes, ^total, ^total} = last_progress()
+      assert File.ls!(Path.join([home, "plugins", "stt"])) == [SidecarInstaller.version()]
     end
 
-    test "is a no-op on both halves once everything is present", %{home: home} do
+    test "removes every other pack and the Parakeet model once the new one is in", %{home: home} do
       install_sidecar(home)
-      install_model(home)
+      english = install_pack("en-ru-uk")
+      parakeet = Path.join([home, "models", "stt", "sherpa-onnx", "parakeet-tdt-0.6b-v3-int8"])
+      File.mkdir_p!(parakeet)
 
-      assert Local.ensure_installed(catalog: fake_catalog()) == :ok
+      assert Local.ensure_installed([{:language, "fr"} | seams()]) == :ok
+
+      assert Packs.installed?("fr-de")
+      refute File.exists?(english)
+      refute File.exists?(Path.dirname(parakeet))
+    end
+
+    test "a failed download changes nothing and keeps the pack in use", %{home: home} do
+      install_sidecar(home)
+      english = install_pack("en-ru-uk")
+
+      assert {:error, {:download_status, 404, _url}} =
+               Local.ensure_installed([{:language, "ja"} | seams()])
+
+      assert File.exists?(english)
+      refute Packs.installed?("ja")
+    end
+
+    test "is a no-op, with no request and no progress, once everything is present",
+         %{home: home} do
+      install_sidecar(home)
+      install_pack("en-ru-uk")
+      test_pid = self()
+
+      assert Local.ensure_installed([{:progress, &send(test_pid, {:progress, &1})} | seams()]) ==
+               :ok
+
+      assert Agent.get(:stt_local_requests, & &1) == []
+      refute_received {:progress, _event}
     end
   end
 
   defp install_sidecar(home) do
     path = Path.join([home, "dev-plugins", "stt_sidecar", "bin", target(), "fermix-stt"])
     File.mkdir_p!(Path.dirname(path))
-    File.cp!(@fake, path)
-    File.chmod!(path, 0o755)
+    File.ln_s!(FakeStt.binary(), path)
     Application.put_env(:fermix_core, :plugins, dev_local: Path.join(home, "dev-plugins"))
     path
   end
 
-  defp install_model(home) do
-    %{engine: engine, model: model} = Local.identity()
-    {:ok, names} = ModelStore.file_names(engine, model)
-    dir = Path.join([home, "models", "stt", engine, model])
+  # `mode` is the stand-in's: what it answers with (`FakeStt`).
+  defp install_pack(pack, opts \\ []) do
+    dir = Packs.dir(pack)
     File.mkdir_p!(dir)
-    Enum.each(names, &File.write!(Path.join(dir, &1), "fake-weights"))
+    File.write!(Path.join(dir, "model.tzf"), @model)
+    File.write!(Path.join(dir, "silero_vad.onnx"), @vad)
+    File.write!(Path.join(dir, "mode"), Keyword.get(opts, :mode, "ok"))
     dir
   end
 
-  # The already-installed short circuit runs before any catalog lookup, so an
-  # empty catalog proves nothing is downloaded.
-  defp fake_catalog do
-    %{engine: engine, model: model} = Local.identity()
-    {:ok, names} = ModelStore.file_names(engine, model)
+  defp seams do
+    sidecar = File.read!(FakeStt.binary())
 
-    %{
-      {engine, model} =>
-        Enum.map(names, &%{name: &1, url: "http://models.test/#{&1}", sha256: ""})
-    }
+    [
+      releases: %{
+        target() => %{
+          url: "https://stt.test/fermix-stt",
+          sha256: sha256(sidecar),
+          bytes: byte_size(sidecar)
+        }
+      },
+      catalog: %{
+        "en-ru-uk.tzf.gz" => pinned_gzip(@model),
+        "fr-de.tzf.gz" => pinned_gzip(@model),
+        "ja.tzf.gz" => pinned_gzip(@model),
+        "silero_vad.onnx.gz" => pinned_gzip(@vad)
+      },
+      req_options: [plug: &__MODULE__.serve/1]
+    ]
+  end
+
+  defp pinned_gzip(bytes) do
+    gzip = :zlib.gzip(bytes)
+    {sha256(gzip), byte_size(gzip)}
+  end
+
+  defp sha256(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+
+  defp last_progress(last \\ nil) do
+    receive do
+      {:progress, event} -> last_progress(event)
+    after
+      0 -> last
+    end
   end
 
   defp target do
@@ -246,7 +375,7 @@ defmodule FermixCore.Transcription.LocalTest do
   # A machine this build pins a sidecar for, whichever one the suite runs on.
   defp pinned, do: [releases: FermixTestSupport.SttPins.for_this_host()]
 
-  defp attach_span_handler do
+  defp attach_spans do
     handler = "stt-local-#{System.unique_integer([:positive])}"
     test_pid = self()
 
@@ -259,6 +388,6 @@ defmodule FermixCore.Transcription.LocalTest do
       nil
     )
 
-    handler
+    on_exit(fn -> :telemetry.detach(handler) end)
   end
 end

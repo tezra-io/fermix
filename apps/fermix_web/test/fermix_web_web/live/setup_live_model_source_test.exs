@@ -480,8 +480,7 @@ defmodule FermixWebWeb.SetupLiveModelSourceTest do
 
       Application.put_env(:fermix_core, :transcription,
         backend: "openai",
-        max_file_mb: 20,
-        local_offered: true
+        max_file_mb: 20
       )
 
       Application.put_env(:fermix_web, :local_installer, fn _opts ->

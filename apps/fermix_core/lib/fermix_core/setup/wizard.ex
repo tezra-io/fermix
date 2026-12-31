@@ -90,6 +90,7 @@ defmodule FermixCore.Setup.Wizard do
           | {:transcription_api_key, String.t()}
           | {:dictation_backend, String.t()}
           | {:dictation_api_key, String.t()}
+          | {:speech_language, String.t()}
           | {:telegram_bot_token, String.t()}
           | {:telegram_owner_user_id, String.t()}
           | {:whatsapp_access_token, String.t()}
@@ -2500,12 +2501,19 @@ defmodule FermixCore.Setup.Wizard do
   # The backend dictation uses, in the same table. A blank one is a choice, "the
   # same as voice notes", so it deletes the key. Any other is checked here, where
   # the answer can name the flag: the normalizer's names a config.toml that holds
-  # no such value yet.
+  # no such value yet. The Speech language is checked where config.toml is read,
+  # against the languages on-device speech has a pack for.
   defp put_dictation_config(snapshot, answers) do
     snapshot
     |> put_dictation_backend(Keyword.get(answers, :dictation_backend))
     |> put_dictation_api_key(Keyword.get(answers, :dictation_api_key))
+    |> put_speech_language(Keyword.get(answers, :speech_language))
   end
+
+  defp put_speech_language(snapshot, nil), do: snapshot
+
+  defp put_speech_language(snapshot, language),
+    do: update_transcription_config(snapshot, speech_language: language)
 
   defp put_dictation_backend(snapshot, nil), do: snapshot
 

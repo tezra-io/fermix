@@ -5,7 +5,7 @@ defmodule FermixCore.Setup.DoctorTest do
   alias FermixCore.Auth.Store
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Setup.Doctor
-  alias FermixCore.Transcription.Local.ModelStore
+  alias FermixCore.Transcription.Local.Packs
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
 
   defmodule HealthyChannel do
@@ -1872,31 +1872,21 @@ defmodule FermixCore.Setup.DoctorTest do
       assert %{status: :needs_install, missing: :sidecar_not_installed, remedy: remedy} =
                Doctor.transcription_report(releases: FermixTestSupport.SttPins.for_this_host())
 
-      assert remedy =~ "sidecar is not installed"
+      assert remedy == "Speech on your computer is not installed. Install it in Voice settings."
     end
 
-    test "an installed sidecar with unpinned model files reports the model pins, not the model",
-         ctx do
+    test "an installed sidecar without the Speech language's pack names the pack", ctx do
       install_fake_stt_sidecar(ctx.home)
 
-      assert %{status: :needs_install, missing: :model_pins_missing, remedy: remedy} =
-               Doctor.transcription_report(pins_pinned?: false)
+      assert %{status: :needs_install, missing: :pack_not_installed, remedy: remedy} =
+               Doctor.transcription_report()
 
-      assert remedy =~ "sha256 pins"
-    end
-
-    test "with pins minted, a missing model is an ordinary install", ctx do
-      install_fake_stt_sidecar(ctx.home)
-
-      assert %{status: :needs_install, missing: :model_not_installed, remedy: remedy} =
-               Doctor.transcription_report(pins_pinned?: true)
-
-      assert remedy =~ "model is not installed"
+      assert remedy =~ "Speech language's pack"
     end
 
     test "both halves installed reports the on-device backend as configured", ctx do
       install_fake_stt_sidecar(ctx.home)
-      install_fake_stt_model(ctx.home)
+      install_fake_stt_pack()
 
       assert %{status: :configured, backend: :local, credential_present?: true} =
                Doctor.transcription_report()
@@ -2098,14 +2088,10 @@ defmodule FermixCore.Setup.DoctorTest do
     File.chmod!(path, 0o755)
   end
 
-  defp install_fake_stt_model(_home) do
-    engine = "sherpa-onnx"
-    model = "parakeet-tdt-0.6b-v3-int8"
-    {:ok, names} = ModelStore.file_names(engine, model)
-    dir = Path.join([ModelStore.model_root(), engine, model])
-
+  defp install_fake_stt_pack do
+    dir = Packs.dir("en-ru-uk")
     File.mkdir_p!(dir)
-    Enum.each(names, &File.write!(Path.join(dir, &1), ""))
+    for file <- ~w(model.tzf silero_vad.onnx), do: File.write!(Path.join(dir, file), "")
   end
 
   defp restore_fermix_home(nil), do: System.delete_env("FERMIX_HOME")

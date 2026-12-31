@@ -1640,7 +1640,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
           xai_api_key: "@keyring",
           deepgram_api_key: "@keyring",
           max_file_mb: 25,
-          local_offered: true
+          speech_language: "uz-Cyrl"
         ]
       ],
       fermix_channels: [],
@@ -1655,8 +1655,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert contents =~ ~s(dictation_backend = "xai")
     assert contents =~ ~s(model = "nova-3")
     assert contents =~ "max_file_mb = 25"
-    # The one switch that puts on-device speech back in setup's pickers.
-    assert contents =~ "local_offered = true"
+    assert contents =~ ~s(speech_language = "uz-Cyrl")
     # Each per-backend keyring sentinel round-trips (never plaintext).
     assert contents =~ ~s(openai_api_key = "@keyring")
     assert contents =~ ~s(xai_api_key = "@keyring")
@@ -1672,7 +1671,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert Keyword.get(transcription, :xai_api_key) == "@keyring"
     assert Keyword.get(transcription, :deepgram_api_key) == "@keyring"
     assert Keyword.get(transcription, :max_file_mb) == 25
-    assert Keyword.get(transcription, :local_offered) == true
+    assert Keyword.get(transcription, :speech_language) == "uz-Cyrl"
   end
 
   test "load refuses to boot on an unknown transcription key (M21)" do
@@ -1759,11 +1758,35 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert load.(" Deepgram ")[:dictation_backend] == "deepgram"
     refute Keyword.has_key?(load.(""), :dictation_backend)
 
-    for refused <- ["local", "orchard"] do
-      assert_raise ArgumentError, ~r/unknown dictation_backend.*#{refused}/s, fn ->
-        load.(refused)
-      end
+    assert_raise ArgumentError, ~r/unknown dictation_backend.*orchard/s, fn ->
+      load.("orchard")
     end
+  end
+
+  # The language on-device speech hears is one it has a pack for, as TinyASR
+  # names it; any other stops the boot.
+  test "the Speech language is one a pack has, and any other stops the boot" do
+    tmp_home =
+      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+    System.put_env("FERMIX_HOME", tmp_home)
+    File.mkdir_p!(tmp_home)
+
+    load = fn language ->
+      File.write!(Path.join(tmp_home, "config.toml"), """
+      [fermix_core.transcription]
+      speech_language = "#{language}"
+      """)
+
+      {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      Keyword.get(loaded.fermix_core, :transcription, [])
+    end
+
+    assert load.("no-Bokmål")[:speech_language] == "no-Bokmål"
+    assert load.(" uk ")[:speech_language] == "uk"
+
+    assert_raise ArgumentError, ~r/unknown speech_language.*"tlh"/s, fn -> load.("tlh") end
   end
 
   # An absent one means "the same as voice notes", so it must not stay in force
@@ -3990,6 +4013,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   [fermix_core.computer_history]
   sites = ["example.org"]
 
+  [fermix_core.transcription]
+  backend = "openai"
+  local_offered = true
+
   [fermix_core.plugins]
   enabled = ["github", "eden"]
 
@@ -4022,6 +4049,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     "config.toml [fermix_core.providers.openai_codex] key(s) fast are retired",
     ~s(config.toml [fermix_core.tools.generate_image] backend "openai_codex" is retired),
     "computer_history.sites is retired",
+    "config.toml [fermix_core.transcription] local_offered is retired",
     ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugins]},
     ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugin_secrets]},
     "config.toml [fermix_channels.mobile.fcm] is retired",
@@ -4053,6 +4081,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
      "[fermix_core.realtime]\nmax_estimated_cost_cents_per_session = 250\n", "",
      "config.toml [fermix_core.realtime] max_estimated_cost_cents_per_session is retired: " <>
        "max_session_minutes is the one limit on a voice call"},
+    {"the switch that offered speech on the computer",
+     "[fermix_core.transcription]\nlocal_offered = true\n", "",
+     "config.toml [fermix_core.transcription] local_offered is retired: speech on your " <>
+       "computer is offered wherever this machine has a build"},
     {"a retired plugin enabled", ~s([fermix_core.plugins]\nenabled = [" eden "]\n), "",
      ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugins]}},
     {"a retired plugin's section",
@@ -4091,6 +4123,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
             assert loaded.fermix_core[:plugins][:enabled] == ["github"]
             refute Keyword.has_key?(loaded.fermix_channels[:mobile], :fcm)
             refute Keyword.has_key?(loaded.fermix_core[:computer_history], :sites)
+            assert loaded.fermix_core[:transcription] == [backend: "openai"]
             assert :ok = ConfigStore.apply_mcp_config()
           end
         end)
@@ -4158,7 +4191,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
             ~s(backend = "openai_codex"),
             "eden",
             "fcm",
-            "mcp.inbound"
+            "mcp.inbound",
+            "local_offered"
           ] do
         refute config =~ gone, "config.toml still carries #{gone}:\n#{config}"
       end
@@ -4259,7 +4293,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
        ~s(backend "openai_codex" is retired), "openai_codex"},
       {"[fermix_channels.mobile.fcm]\nenabled = true\n", "",
        "[fermix_channels.mobile.fcm] is retired", "fcm"},
-      {"[mcp.inbound]\nenabled = false\n", "", "[mcp.inbound] is retired", "mcp.inbound"}
+      {"[mcp.inbound]\nenabled = false\n", "", "[mcp.inbound] is retired", "mcp.inbound"},
+      {"[fermix_core.transcription]\nlocal_offered = true\n", "",
+       "[fermix_core.transcription] local_offered is retired", "local_offered"}
     ]
 
     providers ++ history ++ harness ++ realtime ++ plugins ++ tables
@@ -5289,7 +5325,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {"fermix_core.jobs", "network_readiness_enabled", ~s("orchard")},
       {"fermix_core.providers.openai", "reasoning_effort", ~s("orchard")},
       {"fermix_core.providers.openai", "fast", ~s("orchard")},
-      {"fermix_core.transcription", "local_offered", ~s("orchard")},
+      {"fermix_core.transcription", "speech_language", ~s("orchard")},
       {"fermix_core.meetings", "announce", ~s("orchard")},
       {"fermix_core.meetings", "retain_audio", ~s("orchard")}
     ]

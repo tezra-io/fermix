@@ -44,7 +44,9 @@ defmodule FermixCore.Transcription.StreamSession do
       `t0_ms`: a later guess at the same speech, or the settled words for it;
     * a settled segment (`final?: true`) is never replaced;
     * a segment with an empty text puts nothing in their place;
-    * the text is what is left, in order, joined by a space.
+    * the text is what is left, in order, joined by a space, except before a
+      segment with `join?: true`, whose first word goes on the word before it
+      (a language written without spaces, or a word cut in two by a pause).
 
   What is still unsettled when the stream closes stands as it was last sent.
 

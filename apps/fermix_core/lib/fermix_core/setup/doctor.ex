@@ -45,7 +45,6 @@ defmodule FermixCore.Setup.Doctor do
   alias FermixCore.Tools.SearchCredential
   alias FermixCore.Tools.WebSearch
   alias FermixCore.Transcription
-  alias FermixCore.Transcription.Local.ModelStore
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
 
   @type provider ::
@@ -108,7 +107,7 @@ defmodule FermixCore.Setup.Doctor do
           | %{status: :unconfigured}
           | %{status: :error, error: String.t()}
   @type local_missing ::
-          :sidecar_not_installed | :no_release_pinned | :model_not_installed | :model_pins_missing
+          :sidecar_not_installed | :no_release_pinned | :pack_not_installed
   @type transcription_report ::
           %{:status => :configured, :backend => atom(), :credential_present? => boolean()}
           | %{
@@ -191,10 +190,10 @@ defmodule FermixCore.Setup.Doctor do
   # "cannot be installed here" sentences belong to the installer modules (they
   # own the reason) and are rendered verbatim; these two cover the ordinary
   # "nothing has been installed yet" case.
-  @local_sidecar_remedy "The on-device speech sidecar is not installed. " <>
-                          "Install it from fermix setup → Voice notes (the on-device backend)."
-  @local_model_remedy "The on-device speech model is not installed. " <>
-                        "Install it from fermix setup → Voice notes (the on-device backend)."
+  @local_sidecar_remedy "Speech on your computer is not installed. " <>
+                          "Install it in Voice settings."
+  @local_pack_remedy "The Speech language's pack for speech on your computer is not " <>
+                       "installed. Install it in Voice settings."
   # The daemon never reads inside the profile; it knows only whether a sign-in
   # finished (a marker `SidecarInstaller` writes) and whether the profile it
   # wrote still exists. The named surface is the Meeting Notetaker card's
@@ -761,10 +760,10 @@ defmodule FermixCore.Setup.Doctor do
   compile-time default backend, so an absent/unknown backend is an `:error`.
 
   The on-device `local` backend has no credential at all — what it needs is an
-  installed sidecar and an installed model — so it answers `:needs_install` with
-  the missing half named and the one sentence that fixes it. `opts` reach the
-  backend's own `configured?/1`, whose `releases:` seam stands for the machine's
-  pin, and `pins_pinned?:` is the test seam for the far side of the model pins.
+  installed sidecar and the installed pack of the Speech language — so it
+  answers `:needs_install` with the missing half named and the one sentence
+  that fixes it. `opts` reach the backend's own `configured?/1`, whose
+  `releases:` seam stands for the machine's pin.
   """
   @spec transcription_report(keyword()) :: transcription_report()
   def transcription_report(opts \\ []) do
@@ -794,16 +793,11 @@ defmodule FermixCore.Setup.Doctor do
       {:error, :no_release_pinned} ->
         needs_install(:no_release_pinned, SttInstaller.error_message(:no_release_pinned))
 
-      {:error, :model_not_installed} ->
-        local_model_missing(opts)
-    end
-  end
+      {:error, :pack_not_installed} ->
+        needs_install(:pack_not_installed, @local_pack_remedy)
 
-  defp local_model_missing(opts) do
-    if Keyword.get(opts, :pins_pinned?, ModelStore.pins_pinned?()) do
-      needs_install(:model_not_installed, @local_model_remedy)
-    else
-      needs_install(:model_pins_missing, ModelStore.error_message(:model_pins_missing))
+      {:error, {:unknown_language, code}} ->
+        %{status: :error, error: "Speech on your computer has no pack for #{inspect(code)}."}
     end
   end
 

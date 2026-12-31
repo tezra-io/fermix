@@ -420,12 +420,12 @@ defmodule FermixChannels.Gateway do
   # An uninstalled on-device backend is an install state, not a transient
   # failure: "please try again" is a remedy that can never work, so each half
   # names the install that fixes it (the doctor wording, D14).
-  @sidecar_not_installed_reply "I couldn't transcribe your voice note — on-device " <>
-                                 "transcription is selected but its speech sidecar is not " <>
-                                 "installed. Install it in Fermix's Voice notes settings."
-  @model_not_installed_reply "I couldn't transcribe your voice note — on-device " <>
-                               "transcription is selected but its speech model is not " <>
-                               "installed. Install it in Fermix's Voice notes settings."
+  @sidecar_not_installed_reply "I couldn't transcribe your voice note — speech on your " <>
+                                 "computer is selected but not installed yet. Install it " <>
+                                 "in Fermix's Voice settings."
+  @pack_not_installed_reply "I couldn't transcribe your voice note — speech on your " <>
+                              "computer is selected but the Speech language's pack is not " <>
+                              "installed yet. Install it in Fermix's Voice settings."
   # Neither a retry nor an install fixes a machine this build has no on-device
   # speech for; choosing another backend is the only remedy.
   @no_on_device_build_reply "I couldn't transcribe your voice note — on-device " <>
@@ -647,7 +647,7 @@ defmodule FermixChannels.Gateway do
   defp transcription_failure_copy(:not_configured), do: @not_configured_reply
   defp transcription_failure_copy({:unsupported_auth_mode, _mode}), do: @not_configured_reply
   defp transcription_failure_copy(:sidecar_not_installed), do: @sidecar_not_installed_reply
-  defp transcription_failure_copy(:model_not_installed), do: @model_not_installed_reply
+  defp transcription_failure_copy(:pack_not_installed), do: @pack_not_installed_reply
   defp transcription_failure_copy(:no_release_pinned), do: @no_on_device_build_reply
   defp transcription_failure_copy(:empty_transcription), do: @no_speech_reply
 

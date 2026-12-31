@@ -2131,7 +2131,7 @@ defmodule FermixWebWeb.SetupLive.Components do
             <.transcription_backend_option
               :if={local_listed?(@transcription_form.local_offer)}
               value="local"
-              label="On-device"
+              label="On your computer"
               description={local_backend_description(@transcription_form.local_offer)}
               checked={@transcription_form.backend == :local}
               disabled={@transcription_form.local_offer != :offer}
@@ -2182,12 +2182,15 @@ defmodule FermixWebWeb.SetupLive.Components do
           <%!-- Where the choice cannot be made the option card above carries the
                reason, and nothing below would be true there. --%>
           <div
-            :if={@transcription_form.backend == :local and @transcription_form.local_offer == :offer}
+            :if={
+              :local in [@transcription_form.backend, local_dictation(@transcription_form)] and
+                @transcription_form.local_offer == :offer
+            }
             class="space-y-2"
           >
             <p class="text-sm text-base-content/70">
-              No key needed. Selecting this backend installs the speech engine and its
-              model into your Fermix home; nothing is downloaded until you pick it.
+              No key needed. Selecting it installs the speech engine and the Speech
+              language's pack into your Fermix home; nothing is downloaded until you pick it.
             </p>
             <p class={local_state_class(@transcription_form.local_state)}>
               {local_state_message(@transcription_form.local_state)}
@@ -2237,15 +2240,9 @@ defmodule FermixWebWeb.SetupLive.Components do
             {label}
           </option>
         </select>
-        <span
-          :if={@form.dictation_backend == "" and @form.backend == :local}
-          class="label pt-1 text-xs text-base-content/60"
-        >
-          On-device transcription cannot dictate live. Choose another.
-        </span>
       </label>
       <.secret_input
-        :if={@form.dictation_backend not in ["", Atom.to_string(@form.backend)]}
+        :if={@form.dictation_backend not in ["", "local", Atom.to_string(@form.backend)]}
         label={dictation_key_label(@form)}
         name="transcription_form[dictation_api_key]"
         set={dictation_key_set?(@form)}
@@ -4626,8 +4623,8 @@ defmodule FermixWebWeb.SetupLive.Components do
   defp local_state_message({:error, :sidecar_not_installed}),
     do: "Not installed yet; the speech engine is missing."
 
-  defp local_state_message({:error, :model_not_installed}),
-    do: "Speech engine installed; the model is still missing."
+  defp local_state_message({:error, :pack_not_installed}),
+    do: "Speech engine installed; the Speech language's pack is still missing."
 
   defp local_state_class(:ok), do: "text-sm text-success"
   defp local_state_class({:error, _reason}), do: "text-sm text-warning"
@@ -4723,12 +4720,15 @@ defmodule FermixWebWeb.SetupLive.Components do
     "flex min-w-0 cursor-not-allowed gap-3 rounded-field border border-base-300 bg-base-100 p-3 text-sm opacity-60"
   end
 
+  defp local_dictation(%{dictation_backend: "local"}), do: :local
+  defp local_dictation(_form), do: nil
+
   # A choice that cannot be made carries the reason where its description goes.
   defp local_listed?({:hidden, _sentence}), do: false
   defp local_listed?(_local_offer), do: true
 
   defp local_backend_description(:offer),
-    do: "Parakeet on this machine · no key, no audio leaves the host"
+    do: "On this machine · no key, and no audio leaves it"
 
   defp local_backend_description({_listing, sentence}), do: sentence
 

@@ -145,9 +145,9 @@ defmodule FermixChannels.DispatcherTest do
     def transcribe(_path, _opts), do: {:error, :sidecar_not_installed}
   end
 
-  defmodule ModelNotInstalledBackend do
+  defmodule PackNotInstalledBackend do
     def name, do: :local
-    def transcribe(_path, _opts), do: {:error, :model_not_installed}
+    def transcribe(_path, _opts), do: {:error, :pack_not_installed}
   end
 
   # The on-device backend selected on a machine this build has no sidecar for.
@@ -939,14 +939,14 @@ defmodule FermixChannels.DispatcherTest do
       end)
 
       assert_receive {:ingress_reply, reply}
-      assert reply =~ "sidecar is not installed"
-      assert reply =~ "Install it in Fermix's Voice notes settings."
+      assert reply =~ "speech on your computer is selected but not installed yet"
+      assert reply =~ "Install it in Fermix's Voice settings."
       # A retry can never install anything — the generic remedy must not appear.
       refute reply =~ "try again"
       refute_received {:agent_message, _agent_message}
     end
 
-    test "an uninstalled local speech model names the install instead of \"try again\"" do
+    test "an uninstalled language pack names the install instead of \"try again\"" do
       test_pid = self()
 
       capture_log(fn ->
@@ -955,14 +955,14 @@ defmodule FermixChannels.DispatcherTest do
                    channel: AudioChannel,
                    agent: CapturingAgent,
                    agent_server: test_pid,
-                   transcription: [backend: ModelNotInstalledBackend],
+                   transcription: [backend: PackNotInstalledBackend],
                    reply_fn: capture_reply(test_pid)
                  )
       end)
 
       assert_receive {:ingress_reply, reply}
-      assert reply =~ "speech model is not installed"
-      assert reply =~ "Install it in Fermix's Voice notes settings."
+      assert reply =~ "the Speech language's pack is not installed yet"
+      assert reply =~ "Install it in Fermix's Voice settings."
       refute reply =~ "try again"
       refute_received {:agent_message, _agent_message}
     end

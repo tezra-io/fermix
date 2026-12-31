@@ -13,6 +13,7 @@ defmodule FermixCore.Management.SettingsTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Browser.Error, as: BrowserError
+  alias FermixCore.Management.Capabilities
   alias FermixCore.Management.Copy
   alias FermixCore.Management.Router
   alias FermixCore.Management.Secrets
@@ -31,6 +32,7 @@ defmodule FermixCore.Management.SettingsTest do
   alias FermixCore.Setup.SecretWriter
   alias FermixCore.Transcription
   alias FermixCore.Transcription.Local, as: LocalTranscription
+  alias FermixCore.Transcription.Local.Packs
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
@@ -508,57 +510,44 @@ defmodule FermixCore.Management.SettingsTest do
   # which voices exist, whether reasoning effort is a setting at all, and whether
   # the backend that answers is worth naming. A client renders whichever list it
   # is handed, so the engine-scoped half is pinned here rather than trusted.
-  # On-device speech runs only where this build pins a sidecar for the machine.
-  # It is offered and disabled rather than hidden, so a pane says why, and the
-  # write refuses the disabled choice instead of trusting every client to grey
-  # it out.
+  # On-device speech runs only where this build pins a sidecar for the machine,
+  # and is offered there before anything is installed: choosing it is what an
+  # install follows. On a machine with no build it is listed only where a
+  # configuration names it, disabled with the reason, and the write refuses the
+  # disabled choice instead of trusting every client to grey it out.
   describe "the on-device transcription option" do
     @backend_rows [
       {"transcription", "transcription_backend"},
+      {"dictation", "dictation_backend"},
       {"meetings", "meetings_transcription_backend"}
     ]
 
-    # The shipped posture: picking on-device downloads a speech model on the
-    # spot, a flow that has not been proven, so no pane lists the choice.
-    test "is not published at all while this build does not offer it" do
+    test "is offered by name wherever this machine can run it, before any install" do
       put_transcription(backend: "openai")
 
       for {section, key} <- @backend_rows do
-        refute local_option(section, key, pinned()),
-               "#{section}/#{key} publishes a choice setup does not offer"
-      end
-    end
-
-    # A configuration that already names it keeps transcribing on-device, so the
-    # pane shows what is in force rather than a picker with nothing selected.
-    test "is shown, disabled, where a configuration already names it" do
-      put_transcription(backend: "local")
-      put_meetings(transcription_backend: "local")
-
-      for {section, key} <- @backend_rows do
         option = local_option(section, key, pinned())
 
-        assert option["label"] == "On this device"
-        assert option["disabled"] == true
-        assert option["hint"] == LocalTranscription.unoffered_message()
-        assert Copy.violations(option["hint"], :prose) == []
-      end
-    end
-
-    test "is offered by name once the build offers it, on a machine with a sidecar" do
-      put_transcription(backend: "openai", local_offered: true)
-
-      for {section, key} <- @backend_rows do
-        option = local_option(section, key, pinned())
-
-        assert option["label"] == "On this device"
+        assert option["label"] == "On your computer"
         assert option["disabled"] == false
         assert option["hint"] == nil
       end
     end
 
-    test "is disabled, with the machine's own reason, where it is offered but has no sidecar" do
-      put_transcription(backend: "openai", local_offered: true)
+    test "is not published on a machine with no build for it" do
+      put_transcription(backend: "openai")
+
+      for {section, key} <- @backend_rows do
+        refute local_option(section, key, releases: %{}),
+               "#{section}/#{key} publishes a choice this machine cannot run"
+      end
+    end
+
+    # A configuration that already names it shows what is in force rather than
+    # a picker with nothing selected.
+    test "is shown, disabled with the machine's reason, where a configuration names it" do
+      put_transcription(backend: "local", dictation_backend: "local")
+      put_meetings(transcription_backend: "local")
 
       for {section, key} <- @backend_rows do
         option = local_option(section, key, releases: %{})
@@ -580,10 +569,10 @@ defmodule FermixCore.Management.SettingsTest do
 
     test "the write refuses a disabled option in the reason's own words" do
       put_transcription(backend: "local")
-      row = backend_row("transcription", "transcription_backend", pinned())
+      row = backend_row("transcription", "transcription_backend", releases: %{})
 
       assert AnswerMap.answer("transcription", row, "local") ==
-               {:error, LocalTranscription.unoffered_message()}
+               {:error, SttInstaller.error_message(:no_release_pinned)}
 
       assert AnswerMap.answer("transcription", row, "deepgram") ==
                {:ok, {:transcription_backend, "deepgram"}}
@@ -593,10 +582,111 @@ defmodule FermixCore.Management.SettingsTest do
     # asking for an unlisted value gets.
     test "the write refuses it outright where it is not published" do
       put_transcription(backend: "openai")
-      row = backend_row("transcription", "transcription_backend", pinned())
+      row = backend_row("transcription", "transcription_backend", releases: %{})
 
       assert AnswerMap.answer("transcription", row, "local") ==
                {:error, "This setting takes one of its published values."}
+    end
+
+    # An app reads the footer to start the install on a computer that has none,
+    # after a move or on a new one, and on a server it says where the sound goes.
+    test "a row with it in force says it is still to be installed, or where it runs", %{
+      home: home
+    } do
+      put_transcription(backend: "openai", dictation_backend: "local")
+      here = [always_on_server: false] ++ pinned()
+      server = [always_on_server: true] ++ pinned()
+
+      assert backend_row("dictation", "dictation_backend", here)["footer"] ==
+               "Speech on your computer is not installed yet."
+
+      assert backend_row("dictation", "dictation_backend", server)["footer"] ==
+               "Speech on your server is not installed yet."
+
+      install_fake_speech(home)
+      assert backend_row("dictation", "dictation_backend", here)["footer"] == nil
+
+      assert backend_row("dictation", "dictation_backend", server)["footer"] ==
+               "Speech runs on your server, and the sound goes there and to no one else."
+
+      put_transcription(backend: "local")
+
+      assert backend_row("transcription", "transcription_backend", server)["footer"] ==
+               "Speech runs on your server, and the sound goes there and to no one else."
+
+      assert backend_row("transcription", "transcription_backend", here)["footer"] == nil
+    end
+  end
+
+  # D6: one language on-device speech hears, for dictation, voice notes and
+  # meetings alike, set where dictation is.
+  describe "the Speech language" do
+    test "is a row under Dictation wherever on-device speech can be chosen" do
+      put_transcription(backend: "openai")
+
+      row = backend_row("dictation", "speech_language", [always_on_server: false] ++ pinned())
+      assert row["label"] == "Speech language"
+      assert row["value"] == "en"
+      assert row["footer"] == "Speech on your computer hears only this language."
+      assert length(row["options"]) == length(Packs.languages())
+      assert Row.option("uk", "Ukrainian") in row["options"]
+
+      server = backend_row("dictation", "speech_language", [always_on_server: true] ++ pinned())
+      assert server["footer"] == "Speech on your server hears only this language."
+
+      refute backend_row("dictation", "speech_language", releases: %{})
+    end
+
+    test "is written, read back and read by on-device speech", %{home: home} do
+      put_transcription(backend: "openai")
+      install_fake_speech(home)
+
+      assert {:ok, result} = Settings.apply("dictation", %{"speech_language" => "uk"})
+      assert result["applied"] == ["speech_language"]
+      assert row("dictation", "speech_language")["value"] == "uk"
+      assert LocalTranscription.language() == "uk"
+
+      assert {:error, {:invalid_params, "speech_language", _sentence}} =
+               Settings.apply("dictation", %{"speech_language" => "tlh"})
+    end
+  end
+
+  # M129 §03: once a download is checked, a home that never chose where it
+  # dictates dictates on its computer; a provider someone chose is kept.
+  describe "the on-device install" do
+    setup context do
+      tasks = :"settings_install_tasks_#{:erlang.phash2(context.test)}"
+      start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+
+      server =
+        start_supervised!(
+          {FermixCore.Management.Jobs,
+           name: :"settings_install_jobs_#{:erlang.phash2(context.test)}", task_supervisor: tasks}
+        )
+
+      install_fake_speech(context.home)
+      %{jobs: [server: server]}
+    end
+
+    test "sets dictation to on-device only where no backend was chosen", %{jobs: jobs} do
+      put_transcription(backend: "openai")
+      assert installed(jobs)["status"] == "completed"
+      assert row("dictation", "dictation_backend")["value"] == "local"
+
+      assert {:ok, _result} = Settings.apply("dictation", %{"dictation_backend" => "deepgram"})
+      assert installed(jobs)["status"] == "completed"
+      assert row("dictation", "dictation_backend")["value"] == "deepgram"
+    end
+
+    defp installed(jobs) do
+      {:ok, started} =
+        Capabilities.install_start("local_stt",
+          jobs: jobs,
+          install: fn _opts -> :ok end,
+          starts: fn -> :ok end
+        )
+
+      FermixTestSupport.ManagementJob.ended!(started["job_id"], jobs)
     end
   end
 
@@ -612,17 +702,6 @@ defmodule FermixCore.Management.SettingsTest do
 
       assert Enum.map(row["options"], & &1["label"]) ==
                ["Same as voice notes", "Deepgram", "OpenAI", "SpaceXAI"]
-    end
-
-    test "never offers the on-device backend, which cannot write words live" do
-      put_transcription(backend: "local", local_offered: true)
-      refute "local" in option_values("dictation", "dictation_backend")
-
-      assert row("dictation", "dictation_backend")["footer"] ==
-               "On-device transcription cannot dictate live. Choose another."
-
-      put_transcription(backend: "local", dictation_backend: "deepgram")
-      assert row("dictation", "dictation_backend")["footer"] == nil
     end
 
     test "asks for a key only of a provider voice notes does not use" do
@@ -2917,6 +2996,19 @@ defmodule FermixCore.Management.SettingsTest do
 
   # A machine this build pins a sidecar for, whichever one the suite runs on.
   defp pinned, do: [releases: FermixTestSupport.SttPins.for_this_host()]
+
+  # The stand-in sidecar where an install puts it, and the English pack: on-device
+  # speech installed, as far as anything reading the home can tell.
+  defp install_fake_speech(home) do
+    {:ok, target} = SttInstaller.target()
+    sidecar = Path.join([home, "plugins", "stt", SttInstaller.version(), target, "fermix-stt"])
+    File.mkdir_p!(Path.dirname(sidecar))
+    File.ln_s!(FermixTestSupport.FakeStt.binary(), sidecar)
+
+    pack = Packs.dir("en-ru-uk")
+    File.mkdir_p!(pack)
+    for file <- ~w(model.tzf silero_vad.onnx), do: File.write!(Path.join(pack, file), file)
+  end
 
   defp put_transcription(config), do: Application.put_env(:fermix_core, :transcription, config)
 

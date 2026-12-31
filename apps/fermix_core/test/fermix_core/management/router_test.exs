@@ -4,6 +4,7 @@ defmodule FermixCore.Management.RouterTest do
   alias FermixCore.BuildInfo
   alias FermixCore.Computers.Computer
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Management.Detect
   alias FermixCore.Management.Doctor
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Lifecycle
@@ -731,6 +732,23 @@ defmodule FermixCore.Management.RouterTest do
                )
 
       assert row == %{"target" => "claude_code", "present" => true, "detail" => nil}
+    end
+
+    # The ceiling is the catalog: a request may ask every target once, and a
+    # longer list can only repeat one.
+    test "detection takes as many targets as the catalog holds", %{operation_opts: opts} do
+      opts = Keyword.put(opts, :probes, claude_code: fn -> true end)
+      most = List.duplicate("claude_code", length(Detect.targets()))
+
+      assert {:ok, %{"results" => rows}} =
+               Router.route(v2("setup.detect", %{"targets" => most}), operation_opts: opts)
+
+      assert length(rows) == length(most)
+
+      assert {:error, :invalid_params, %{"field" => "targets"}} =
+               Router.route(v2("setup.detect", %{"targets" => ["claude_code" | most]}),
+                 operation_opts: opts
+               )
     end
 
     test "a detection target this daemon has no probe for is refused by field" do

@@ -1277,7 +1277,7 @@ defmodule FermixCore.Setup.RuntimeTest do
       prepare(home)
       {puts, _collector} = puts_collector()
 
-      for name <- ["local", "whisper-cpp"], key <- [[], [dictation_api_key: "a-key"]] do
+      for name <- ["whisper-cpp"], key <- [[], [dictation_api_key: "a-key"]] do
         error =
           assert_raise ArgumentError, fn ->
             Runtime.run(
@@ -1288,7 +1288,7 @@ defmodule FermixCore.Setup.RuntimeTest do
           end
 
         assert error.message ==
-                 "--dictation-backend takes deepgram, openai or xai; got #{inspect(name)}"
+                 "--dictation-backend takes deepgram, local, openai or xai; got #{inspect(name)}"
       end
     end
 

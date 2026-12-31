@@ -11,20 +11,28 @@ defmodule Mix.Tasks.Fermix.Eval.Transcription do
   not a test — and reads the operator's runtime config from `FERMIX_HOME`
   (default `~/.fermix`) without starting the daemon supervision tree.
 
-      mix fermix.eval.transcription [--backend openai|xai|deepgram] [--threshold 0.8]
+      mix fermix.eval.transcription [--backend openai|xai|deepgram|local] [--threshold 0.8] [--live]
 
-  With no `--backend` it evals every backend whose key resolves. When no backend
-  is configured (or the named one is not), it prints a SKIP message and exits 0.
-  It exits non-zero when any eval'd fixture fails its recall threshold.
+  With no `--backend` it evals every backend whose key resolves (for `local`,
+  whose sidecar and Speech language pack are installed). When no backend is
+  configured (or the named one is not), it prints a SKIP message and exits 0.
+  It exits non-zero when any eval'd fixture fails.
+
+  `--live` streams each clip in real time instead, as dictation does, through
+  every backend a live stream can be opened on, and prints how long each stream
+  took to open, to show its first words and to settle once the sound ended
+  (`FermixCore.Transcription.Eval.Live`). On-device speech also fails a clip
+  whose text took more than 500 ms to settle.
   """
 
   use Mix.Task
 
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Transcription.Eval
+  alias FermixCore.Transcription.Eval.Live
   alias FermixCore.Transcription.Registry
 
-  @switches [backend: :string, threshold: :float]
+  @switches [backend: :string, threshold: :float, live: :boolean]
 
   @impl Mix.Task
   def run(args) do
@@ -66,7 +74,8 @@ defmodule Mix.Tasks.Fermix.Eval.Transcription do
 
   defp execute(opts) do
     backend = parse_backend(Keyword.get(opts, :backend))
-    result = Eval.run(run_opts(backend, opts))
+    run = if Keyword.get(opts, :live, false), do: &Live.run/1, else: &Eval.run/1
+    result = run.(run_opts(backend, opts))
 
     case result.results do
       [] -> skip(backend)
@@ -102,9 +111,21 @@ defmodule Mix.Tasks.Fermix.Eval.Transcription do
   end
 
   defp print_row(%{backend: backend, file: file, recall: recall, pass?: pass?} = row) do
-    Mix.shell().info("#{verdict(pass?)}  #{backend}  #{file}  recall=#{percent(recall)}")
+    Mix.shell().info(
+      "#{verdict(pass?)}  #{backend}  #{file}  recall=#{percent(recall)}#{times(row)}"
+    )
+
     unless pass?, do: print_detail(row)
   end
+
+  # A live row's times; a recording's row has none.
+  defp times(%{open_ms: open, first_ms: first, final_ms: final}),
+    do: "  open=#{ms(open)} first=#{ms(first)} final=#{ms(final)}"
+
+  defp times(_row), do: ""
+
+  defp ms(nil), do: "-"
+  defp ms(value), do: "#{value}ms"
 
   defp print_detail(%{error: nil, transcript: transcript}) do
     Mix.shell().info("        transcript: #{inspect(transcript)}")

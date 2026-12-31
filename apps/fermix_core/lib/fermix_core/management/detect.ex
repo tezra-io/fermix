@@ -24,6 +24,11 @@ defmodule FermixCore.Management.Detect do
   `Meetings.meet_here/1`): not on an Always On server (M97 D24), whose row's
   `detail` is then the sentence every surface says, with what Zoom does
   there by whether its app is set up.
+
+  The `local_stt` row is speech on the computer (M129): `present` when the
+  sidecar and the Speech language's pack are both installed, and `available`
+  when this machine has a build at all. An app that finds it chosen in the
+  Voice section and absent here starts its install on a new computer.
   """
 
   require Logger
@@ -41,8 +46,9 @@ defmodule FermixCore.Management.Detect do
   alias FermixCore.Meetings.SidecarInstaller
   alias FermixCore.Providers.ModelListing
   alias FermixCore.Providers.PrimaryConfig
+  alias FermixCore.Transcription.Local
 
-  @targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot)
+  @targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot local_stt)
   @no_cli "No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix " <>
             "to enable coding harnesses."
   @not_cleared "Fermix could not read the coding harnesses' sign-in marks here, so none was " <>
@@ -200,6 +206,17 @@ defmodule FermixCore.Management.Detect do
       "detail" => meetbot_detail(available?, signed_in?, opts),
       "signed_in" => signed_in?,
       "available" => available?
+    }
+  end
+
+  # Whether speech on the computer is here is read apart from whether it can
+  # be, so a machine with no build still says what is installed.
+  defp row("local_stt", opts) do
+    %{
+      "target" => "local_stt",
+      "present" => source(opts, :local_stt_ready, fn -> Local.configured?([]) end) == :ok,
+      "detail" => nil,
+      "available" => source(opts, :local_stt_available, &Local.available?/0)
     }
   end
 

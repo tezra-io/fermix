@@ -159,9 +159,10 @@ defmodule FermixCore.Management.Placement do
   @home_install_targets ~w(meetbot local_stt)
   # What `setup.detect` probes for the home (the provider the home's settings
   # chose, the coding agents the server runs, the provider sign-ins it
-  # imports, a local model server, the notetaker); a request for only these
-  # is the server's, any other is this machine's.
-  @home_detect_targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot)
+  # imports, a local model server, the notetaker, the speech it runs); a
+  # request for only these is the server's, any other is this machine's.
+  @home_detect_targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot
+                          local_stt)
   # The requests besides settings and secrets the rule moved to the server
   # (`server_machine_request?/2`).
   @rule_methods ~w(coding_agents.check capabilities.install.start setup.detect)

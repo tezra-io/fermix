@@ -1817,8 +1817,8 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   | `reason` | When | `action` |
   |---|---|---|
   | `done` | After `dictation_finish`, once the last words are in. The only end with no `message`. | |
-  | `not_configured` | No provider is chosen, or the one chosen has no key. Nothing was connected. | `voice_settings` |
-  | `not_live` | The provider chosen cannot write words as they are spoken (on-device). | `voice_settings` |
+  | `not_configured` | No provider is chosen, or the one chosen has no key; or speech on the computer the engine runs on is chosen and is still being installed there, or has no build for it. Nothing was connected. | `voice_settings` |
+  | `not_live` | The provider voice notes use, which dictation follows, cannot write words as they are spoken. No shipped provider is such now. | `voice_settings` |
   | `provider_refused` | The provider did not accept the key, or its account is out of credit, at its spending limit, or may not use the model. | `voice_settings` |
   | `provider_unreachable` | The provider could not be reached, or the connection to it was lost, or it stopped taking the sound, of which the daemon holds 30 seconds at most. | |
   | `limit` | Ten minutes of sound, whose last words are still sent first; or the text would pass 24,576 bytes, and the last text that fitted stands. | |

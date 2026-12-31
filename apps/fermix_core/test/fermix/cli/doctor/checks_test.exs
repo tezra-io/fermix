@@ -2420,13 +2420,13 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
       refute result.detail =~ "dev_local"
     end
 
-    test "names the missing model once the sidecar is present", ctx do
+    test "names the missing language pack once the sidecar is present", ctx do
       install_fake_stt_sidecar(ctx.home)
 
       result = Checks.transcription()
 
       assert result.status == :warn
-      assert result.detail =~ "backend local needs its speech model"
+      assert result.detail =~ "backend local needs its language pack"
     end
   end
 

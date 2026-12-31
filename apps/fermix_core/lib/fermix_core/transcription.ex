@@ -23,7 +23,7 @@ defmodule FermixCore.Transcription do
   go live, each naming it; or no backend is chosen that Fermix knows.
   """
   @type not_live_ready ::
-          {:not_configured, atom()} | {:not_live, atom()} | :no_backend
+          {:not_configured | :not_installed | :no_build | :not_live, atom()} | :no_backend
 
   @doc """
   Transcribes `path` through the active backend.
@@ -82,6 +82,9 @@ defmodule FermixCore.Transcription do
   live stream on it could be opened: it can go live, and its key is set. Opens
   nothing, so a caller can answer before the vendor does. `opts[:backend]` is
   the seam of `transcribe/2`.
+
+  An on-device backend has no key: it is `:not_installed` while an install
+  would fix it, and `:no_build` on a machine this build has none for.
   """
   @spec live_backend(keyword()) :: {:ok, active()} | {:error, not_live_ready()}
   def live_backend(opts \\ []) when is_list(opts) do
@@ -170,9 +173,15 @@ defmodule FermixCore.Transcription do
     case {module.capabilities(), module.configured?(opts)} do
       {%{live?: false}, _configured} -> {:error, {:not_live, name}}
       {%{live?: true}, :ok} -> {:ok, {name, module}}
-      {%{live?: true}, {:error, _reason}} -> {:error, {:not_configured, name}}
+      {%{live?: true}, {:error, reason}} -> {:error, {unready(reason), name}}
     end
   end
+
+  defp unready(reason) when reason in [:sidecar_not_installed, :pack_not_installed],
+    do: :not_installed
+
+  defp unready(:no_release_pinned), do: :no_build
+  defp unready(_reason), do: :not_configured
 
   defp own_model(opts, name) do
     with false <- match?({:ok, {^name, _module}}, active_backend()),

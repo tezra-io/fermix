@@ -1,12 +1,13 @@
 defmodule FermixCore.Transcription.Local.SidecarTest do
-  # async: true — every case drives its own Port against the perl fake and
-  # touches no global state.
+  # async: true — every case drives its own Port against the stand-in sidecar,
+  # in a pack folder of its own, and touches no global state.
   use ExUnit.Case, async: true
 
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Transcription.Local.Sidecar
+  alias FermixTestSupport.FakeStt
 
-  @fake Path.expand("fake_stt_sidecar.pl", __DIR__)
-  @fixtures Path.expand("fixtures/stt_sidecar", __DIR__)
+  @fixtures Path.expand("../../../priv/stt/fixtures", __DIR__)
 
   # Short deadlines so the hang cases fail fast; production callers pass none of
   # these and get the FermixCore.Timeouts values.
@@ -16,9 +17,14 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
   # take seconds to spawn one.
   @arrival_ms 10_000
 
+  # The stand-in is a perl script, which no Seatbelt profile for one binary can
+  # run, so it is started as on Linux; the macOS spawn is proven below with
+  # system binaries under the real profile.
+  @unconfined {:unix, :linux}
+
   describe "codec" do
-    test "decodes every golden frame" do
-      assert {:ok, %{"event" => "hello", "protocol_version" => 1, "engine" => "sherpa-onnx"}} =
+    test "decodes every protocol fixture" do
+      assert {:ok, %{"event" => "hello", "protocol_version" => 2, "engine" => "tinyasr"}} =
                decode_fixture("hello.json")
 
       assert {:ok, %{"event" => "result", "id" => "b1", "text" => text}} =
@@ -26,8 +32,11 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
 
       assert text =~ "quick brown fox"
 
-      assert {:ok, %{"event" => "segment", "t0_ms" => 0, "t1_ms" => 1200}} =
+      assert {:ok,
+              %{"event" => "segment", "t0_ms" => 280, "t1_ms" => 1200, "final" => false} = seg} =
                decode_fixture("segment.json")
+
+      assert seg["join"] == false
 
       assert {:ok, %{"event" => "stream_done", "segments" => 2}} =
                decode_fixture("stream_done.json")
@@ -37,6 +46,8 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
 
       assert {:ok, %{"event" => "stream_started", "id" => "s1"}} =
                decode_fixture("stream_started.json")
+
+      assert {:ok, %{"event" => "pong", "id" => "s1"}} = decode_fixture("pong.json")
     end
 
     test "the golden hello matches the version this build speaks" do
@@ -106,52 +117,161 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
     end
   end
 
+  describe "spawn_plan/4" do
+    test "macOS starts it through the disclaim shim, under its Seatbelt profile" do
+      assert {:ok, {"/priv/disclaim", args}} =
+               Sidecar.spawn_plan(
+                 "/stt/fermix-stt",
+                 "/packs/en",
+                 {:unix, :darwin},
+                 "/priv/disclaim"
+               )
+
+      assert ["/usr/bin/sandbox-exec", "-p", profile | rest] = args
+
+      assert rest == [
+               "-D",
+               "BINARY=/stt/fermix-stt",
+               "-D",
+               "PACK=/packs/en",
+               "/stt/fermix-stt",
+               "--pack",
+               "/packs/en"
+             ]
+
+      assert profile == Sidecar.profile()
+    end
+
+    test "macOS without the disclaim shim refuses instead of starting it bare" do
+      assert Sidecar.spawn_plan("/stt/fermix-stt", "/packs/en", {:unix, :darwin}, nil) ==
+               {:error,
+                {:disclaim_shim_missing,
+                 "macOS disclaim shim is not built — rebuild fermix (mix compile) or reinstall"}}
+    end
+
+    test "Linux starts it directly: the sidecar locks itself" do
+      assert Sidecar.spawn_plan("/stt/fermix-stt", "/packs/en", {:unix, :linux}, nil) ==
+               {:ok, {"/stt/fermix-stt", ["--pack", "/packs/en"]}}
+    end
+
+    test "the profile denies by default and names its paths only as parameters" do
+      profile = Sidecar.profile()
+
+      assert profile =~ "(deny default)"
+      assert profile =~ ~s|(allow process-exec (literal (param "BINARY")))|
+      assert profile =~ ~s|(subpath (param "PACK"))|
+      refute profile =~ "network"
+      refute profile =~ "file-write"
+    end
+  end
+
+  if match?({:unix, :darwin}, :os.type()) do
+    # Each refusal is seen to happen: system binaries stand in for the sidecar
+    # under the real profile, started by the sidecar's own spawn.
+    describe "the macOS lock" do
+      setup do
+        pack = FakeStt.pack!()
+        outside = FermixTestSupport.SafeRm.make_tmp_dir!("fake-stt-outside")
+        File.write!(Path.join(pack, "inside.txt"), "inside\n")
+        File.write!(Path.join(outside, "outside.txt"), "outside\n")
+
+        on_exit(fn ->
+          FakeStt.remove!(pack)
+          FermixTestSupport.SafeRm.rm_rf!(outside)
+        end)
+
+        {:ok, pack} = PathPolicy.resolve_links(pack)
+        {:ok, outside} = PathPolicy.resolve_links(outside)
+        %{pack: pack, outside: outside}
+      end
+
+      test "it reads its pack", %{pack: pack} do
+        assert {["inside"], 0} = run("/bin/cat", [Path.join(pack, "inside.txt")], pack)
+      end
+
+      test "it reads no file outside its pack", %{pack: pack, outside: outside} do
+        assert {_said, status} = run("/bin/cat", [Path.join(outside, "outside.txt")], pack)
+        assert status != 0
+      end
+
+      test "it reaches no network", %{pack: pack} do
+        {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+        on_exit(fn -> :gen_tcp.close(listener) end)
+        {:ok, port} = :inet.port(listener)
+
+        assert {_said, status} = run("/usr/bin/nc", ["-z", "127.0.0.1", "#{port}"], pack)
+        assert status != 0
+        assert :gen_tcp.accept(listener, 0) == {:error, :timeout}
+      end
+
+      test "it starts no other program", %{pack: pack} do
+        assert {said, status} = run("/usr/bin/env", ["/bin/echo", "started"], pack)
+        assert status != 0
+        refute "started" in said
+      end
+    end
+
+    defp run(binary, args, pack) do
+      shim = Application.app_dir(:fermix_nif, "priv/disclaim")
+      {:ok, plan} = Sidecar.confine(binary, args, pack, {:unix, :darwin}, shim)
+      {:ok, state} = Sidecar.spawn(plan, [])
+      collect(state.port, [])
+    end
+
+    defp collect(port, lines) do
+      receive do
+        {^port, {:data, {:eol, line}}} -> collect(port, [line | lines])
+        {^port, {:data, {:noeol, line}}} -> collect(port, [line | lines])
+        {^port, {:exit_status, status}} -> {Enum.reverse(lines), status}
+      after
+        @arrival_ms -> flunk("the confined program did not exit")
+      end
+    end
+  end
+
   describe "handshake" do
-    test "opens against the fake sidecar and closes cleanly" do
-      assert {:ok, state} = Sidecar.open(binary_path: @fake)
+    test "opens against the stand-in and closes cleanly" do
+      pack = pack!()
+      assert {:ok, state} = Sidecar.open(open_opts(pack))
       assert is_port(state.port)
       assert Sidecar.close(state) == :ok
     end
 
     test "refuses a protocol-version mismatch" do
-      assert {:error, {:protocol_mismatch, %{fermix: 1, sidecar: 2}}} =
-               Sidecar.open(binary_path: @fake, env: [{~c"FAKE_STT_PROTO", ~c"2"}])
+      pack = pack!(proto: 1)
+
+      assert {:error, {:protocol_mismatch, %{fermix: 2, sidecar: 1}}} =
+               Sidecar.open(open_opts(pack))
     end
 
     test "a missing binary fails loud without spawning anything" do
-      assert Sidecar.open(binary_path: "/no/such/fermix-stt") ==
+      pack = pack!()
+
+      assert Sidecar.open(binary_path: "/no/such/fermix-stt", pack: pack, os: @unconfined) ==
                {:error, {:sidecar_missing, "/no/such/fermix-stt"}}
     end
 
     test "a silent sidecar trips the hello deadline with the Timeouts shape" do
+      pack = pack!(mode: "hang_hello")
+
       assert {:error, {:timeout, :stt_sidecar_hello, 300}} =
-               Sidecar.open(
-                 binary_path: @fake,
-                 hello_timeout_ms: 300,
-                 env: [{~c"FAKE_STT_MODE", ~c"hang_hello"}]
-               )
+               Sidecar.open(open_opts(pack, hello_timeout_ms: 300))
     end
 
     # Rule 4 (own resources on every path): a sidecar wedged in compute is not
     # reading stdin, so the shutdown op and the port's EOF are never observed —
     # close must SIGKILL its process group after the grace, or every timeout
-    # teardown orphans a fermix-stt with the model resident. ERTS makes each
+    # teardown orphans a fermix-stt with the pack resident. ERTS makes each
     # spawn_executable child its own group leader, so kill(-os_pid) is exactly
     # the sidecar (and :esrch — already exited — is silent success).
     test "close kills a sidecar that ignores shutdown instead of orphaning it" do
-      assert {:ok, state} =
-               Sidecar.open(binary_path: @fake, env: [{~c"FAKE_STT_MODE", ~c"hang"}])
-
+      pack = pack!(mode: "hang")
+      assert {:ok, state} = Sidecar.open(open_opts(pack))
       assert is_integer(state.os_pid) and state.os_pid > 0
 
-      # Wedge it: `hang` sleeps 10s inside transcribe, reading nothing.
-      :ok =
-        Sidecar.send_op(state, %{
-          "op" => "transcribe",
-          "id" => "w1",
-          "path" => "/nonexistent.wav",
-          "model_dir" => "/nonexistent"
-        })
+      # Wedge it: `hang` sleeps 10s once the recording is in, reading nothing.
+      :ok = Sidecar.send_op(state, %{"op" => "transcribe", "id" => "w1", "bytes" => 1})
+      :ok = Sidecar.send_op(state, %{"op" => "recording", "id" => "w1", "data" => "AA=="})
 
       assert Sidecar.close(state) == :ok
 
@@ -164,21 +284,15 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
     # and the port exits with that reason and no exit status. To an owner that
     # traps exits, that EXIT ends close's wait as an exit status does, and the
     # group is still killed: a closed input does not prove the sidecar gone.
-    # The fake closes its input before its hello and stays up 60s, so only the
-    # closed pipe can end the wait, and the grace is an hour.
+    # The stand-in closes its input before its hello and stays up 60s, so only
+    # the closed pipe can end the wait, and the grace is an hour.
     test "close of a sidecar whose input is closed kills it at once" do
       test_pid = self()
+      pack = pack!(mode: "deaf")
 
       spawn_link(fn ->
         Process.flag(:trap_exit, true)
-
-        {:ok, state} =
-          Sidecar.open(
-            binary_path: @fake,
-            env: [{~c"FAKE_STT_MODE", ~c"deaf"}],
-            shutdown_grace_ms: 3_600_000
-          )
-
+        {:ok, state} = Sidecar.open(open_opts(pack, shutdown_grace_ms: 3_600_000))
         send(test_pid, {:sidecar, state.os_pid})
         send(test_pid, {:closed, Sidecar.close(state)})
       end)
@@ -186,6 +300,23 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
       assert_receive {:sidecar, os_pid}, @arrival_ms
       assert_receive {:closed, :ok}, @arrival_ms
       assert eventually_dead(os_pid, @arrival_ms)
+    end
+  end
+
+  # Whether no process runs with `pack` in its arguments, the stand-in's
+  # `--pack <dir>`, a folder of this test's own; `pgrep` signals nothing.
+  defp eventually_gone(pack, budget_ms) do
+    deadline = System.monotonic_time(:millisecond) + budget_ms
+    poll_gone(pack, deadline)
+  end
+
+  defp poll_gone(pack, deadline) do
+    {_out, status} = System.cmd("pgrep", ["-f", "--pack " <> pack], stderr_to_stdout: true)
+
+    cond do
+      status != 0 -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> Process.sleep(25) && poll_gone(pack, deadline)
     end
   end
 
@@ -215,43 +346,113 @@ defmodule FermixCore.Transcription.Local.SidecarTest do
   end
 
   describe "batch/2" do
-    test "returns the sidecar's transcript" do
-      assert Sidecar.batch("/tmp/note.ogg", batch_opts()) == {:ok, "fake transcript"}
+    setup do
+      dir = FermixTestSupport.SafeRm.make_tmp_dir!("stt-recordings")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+      note = Path.join(dir, "note.ogg")
+      File.write!(note, :binary.copy(<<7>>, 1_000))
+      %{dir: dir, note: note}
     end
 
-    test "reassembles a transcript far longer than the port's line window" do
-      assert {:ok, text} = Sidecar.batch("/tmp/note.ogg", batch_opts(~c"long"))
+    test "returns the sidecar's transcript", %{note: note} do
+      assert Sidecar.batch(note, batch_opts(pack!())) ==
+               {:ok, "The quick brown fox jumps over the lazy dog."}
+    end
+
+    test "sends the language, the size and the recording itself in frames of 64 KiB",
+         %{dir: dir} do
+      note = Path.join(dir, "long.ogg")
+      File.write!(note, :binary.copy(<<1, 2, 3>>, 50_000))
+
+      assert {:ok, text} = Sidecar.batch(note, batch_opts(pack!(mode: "echo"), language: "uk"))
+      assert text =~ "language=uk bytes=150000 received=150000 frames=3 "
+    end
+
+    test "starts it with an empty environment and nothing but its pack", %{note: note} do
+      pack = pack!(mode: "echo")
+      {:ok, resolved} = PathPolicy.resolve_links(pack)
+
+      assert {:ok, text} = Sidecar.batch(note, batch_opts(pack))
+      assert text =~ ~r/ env=0 args=--pack #{Regex.escape(resolved)}\z/
+    end
+
+    test "reassembles a transcript far longer than the port's line window", %{note: note} do
+      assert {:ok, text} = Sidecar.batch(note, batch_opts(pack!(mode: "long")))
 
       assert byte_size(text) > 65_536
       assert String.starts_with?(text, "fake ")
     end
 
-    test "surfaces an error frame with its code and message" do
-      assert {:error, {:sidecar_error, "decode_failed", message}} =
-               Sidecar.batch("/tmp/note.ogg", batch_opts(~c"error"))
-
-      assert message == "fake decode failure"
+    test "surfaces an error frame with its code and message", %{note: note} do
+      assert Sidecar.batch(note, batch_opts(pack!(mode: "error"))) ==
+               {:error, {:sidecar_error, "decode_failed", "unsupported container: audio/amr"}}
     end
 
-    test "a sidecar that dies mid-request reports its exit status" do
-      assert Sidecar.batch("/tmp/note.ogg", batch_opts(~c"die")) ==
-               {:error, {:sidecar_exit, 3}}
+    test "a sidecar that dies mid-request reports its exit status", %{note: note} do
+      assert Sidecar.batch(note, batch_opts(pack!(mode: "die"))) == {:error, {:sidecar_exit, 3}}
     end
 
-    test "a sidecar that never answers trips the batch deadline" do
+    # The stand-in exits on the first frame while the rest are still going out,
+    # so the port can end with :epipe and no exit status. This test process
+    # traps nothing, as the gateway's does not: it gets an error tuple.
+    test "a sidecar that dies while the recording is still going out is an error",
+         %{dir: dir} do
+      note = Path.join(dir, "long.ogg")
+      File.write!(note, :binary.copy(<<1, 2, 3>>, 700_000))
+
+      assert {:error, {:sidecar_exit, _why}} = Sidecar.batch(note, batch_opts(pack!(mode: "die")))
+    end
+
+    # The stand-in closes its input before its hello and stays up: the write
+    # meets a closed pipe, and the sidecar is killed, not left running.
+    test "a sidecar that closed its input is an error, and is killed", %{note: note} do
+      pack = pack!(mode: "deaf")
+      {:ok, resolved} = PathPolicy.resolve_links(pack)
+
+      assert {:error, {:sidecar_exit, _why}} = Sidecar.batch(note, batch_opts(pack))
+      assert eventually_gone(resolved, @arrival_ms)
+    end
+
+    test "a sidecar that never answers trips the batch deadline", %{note: note} do
       assert {:error, {:timeout, :stt_sidecar_batch, 500}} =
-               Sidecar.batch("/tmp/note.ogg", batch_opts(~c"hang"))
+               Sidecar.batch(note, batch_opts(pack!(mode: "hang")))
     end
 
-    test "an unresolvable model directory refuses before spawning" do
-      assert Sidecar.batch("/tmp/note.ogg", binary_path: @fake) ==
-               {:error, :model_not_installed}
+    test "an empty recording refuses before spawning", %{dir: dir} do
+      empty = Path.join(dir, "empty.ogg")
+      File.write!(empty, "")
+
+      assert Sidecar.batch(empty, batch_opts("/no/such/pack")) == {:error, :empty_recording}
+    end
+
+    test "a recording past 100 MiB refuses before spawning", %{dir: dir} do
+      big = Path.join(dir, "big.ogg")
+      {:ok, file} = File.open(big, [:write, :raw, :binary])
+      :ok = :file.pwrite(file, 104_857_600, <<0>>)
+      :ok = File.close(file)
+
+      assert Sidecar.batch(big, batch_opts("/no/such/pack")) ==
+               {:error, {:recording_too_large, 104_857_601, 104_857_600}}
+    end
+
+    test "a recording that cannot be read refuses before spawning", %{dir: dir} do
+      assert Sidecar.batch(Path.join(dir, "missing.ogg"), batch_opts("/no/such/pack")) ==
+               {:error, {:recording_unreadable, :enoent}}
     end
   end
 
-  defp batch_opts(mode \\ nil) do
-    env = if mode, do: [{~c"FAKE_STT_MODE", mode}], else: []
-    Keyword.merge(@fast, binary_path: @fake, model_dir: "/tmp/fake-model", env: env)
+  defp pack!(opts \\ []) do
+    pack = FakeStt.pack!(opts)
+    on_exit(fn -> FakeStt.remove!(pack) end)
+    pack
+  end
+
+  defp open_opts(pack, extra \\ []) do
+    Keyword.merge([binary_path: FakeStt.binary(), pack: pack, os: @unconfined], extra)
+  end
+
+  defp batch_opts(pack, extra \\ []) do
+    @fast |> Keyword.merge(open_opts(pack, language: "en")) |> Keyword.merge(extra)
   end
 
   defp decode_fixture(name) do

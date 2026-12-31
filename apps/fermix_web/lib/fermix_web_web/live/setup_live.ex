@@ -62,7 +62,6 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
   alias FermixCore.Tools.PlaceSearch
   alias FermixCore.Transcription.Local, as: LocalTranscription
-  alias FermixCore.Transcription.Local.ModelStore, as: LocalModelStore
   alias FermixCore.Transcription.Local.SidecarInstaller, as: LocalSttInstaller
   alias FermixCore.Transcription.Registry, as: TranscriptionRegistry
   alias FermixWebWeb.SetupLive.Accessories
@@ -129,8 +128,8 @@ defmodule FermixWebWeb.SetupLive do
   @plugin_start_ms 70_000
   @reload_settings_action "Reload settings from disk"
   @settings_reloaded_message "Settings reloaded from the settings file."
-  @local_installing_message "Installing on-device speech…"
-  @local_ready_message "On-device speech is installed and ready."
+  @local_installing_message "Installing speech on your computer…"
+  @local_ready_message "Speech on your computer is installed and ready."
   @meetbot_installing_message "Downloading the meeting notetaker…"
   @meetbot_browser_installing_message "Downloading the browser the notetaker uses…"
   @meetbot_signin_running_message "A browser window is opening; sign the bot's Google account in there, and it closes when done."
@@ -578,7 +577,13 @@ defmodule FermixWebWeb.SetupLive do
     previous = form.backend
     backend = normalize_transcription_backend(Map.get(params, "backend"))
 
-    refusal = local_switch_refusal(backend, previous, form.local_offer)
+    refusal =
+      local_switch_refusal(backend, previous, form.local_offer) ||
+        local_switch_refusal(
+          params["dictation_backend"],
+          form.dictation_backend,
+          form.local_offer
+        )
 
     if is_binary(refusal) do
       {:noreply, flash_error(socket, refusal)}
@@ -591,13 +596,20 @@ defmodule FermixWebWeb.SetupLive do
       {:noreply,
        socket
        |> assign(:transcription_form, selected)
-       |> maybe_install_local_stt(previous, backend)}
+       |> maybe_install_local_stt(local_chosen?(form), local_chosen?(selected))}
     end
   end
 
   def handle_event("save_transcription", %{"transcription_form" => params} = root, socket) do
     form = socket.assigns.transcription_form
-    refusal = local_switch_refusal(params["backend"], form.backend, form.local_offer)
+
+    refusal =
+      local_switch_refusal(params["backend"], form.backend, form.local_offer) ||
+        local_switch_refusal(
+          params["dictation_backend"],
+          form.dictation_backend,
+          form.local_offer
+        )
 
     if is_binary(refusal) do
       {:noreply, flash_error(socket, refusal)}
@@ -2414,14 +2426,16 @@ defmodule FermixWebWeb.SetupLive do
     backend = normalize_transcription_backend(Keyword.get(transcription, :backend))
     options = transcription_models_for(backend)
     local_opts = local_transcription_opts()
+    dictation = safe_string(Keyword.get(transcription, :dictation_backend))
+    local_offer = LocalTranscription.offer(Atom.to_string(backend), local_opts)
 
     %{
       backend: backend,
       model_options: options,
       model: transcription_model_for_options(Keyword.get(transcription, :model), options),
-      dictation_backend: safe_string(Keyword.get(transcription, :dictation_backend)),
-      dictation_options: dictation_options(),
-      local_offer: LocalTranscription.offer(transcription, Atom.to_string(backend), local_opts),
+      dictation_backend: dictation,
+      dictation_options: dictation_options(dictation, local_offer),
+      local_offer: local_offer,
       local_state: LocalTranscription.configured?(local_opts),
       openai_api_key_set: secret_set?(transcription, :openai_api_key),
       xai_api_key_set: secret_set?(transcription, :xai_api_key),
@@ -2430,11 +2444,19 @@ defmodule FermixWebWeb.SetupLive do
   end
 
   # What a person may dictate with: voice notes' backend, or one of its own that
-  # writes words as they are spoken.
-  defp dictation_options do
-    live = for {name, _module} <- TranscriptionRegistry.live_backends(), do: Atom.to_string(name)
+  # writes words as they are spoken. On-device speech is listed where this
+  # machine can run it, or where it is already chosen.
+  defp dictation_options(chosen, local_offer) do
+    live =
+      for {name, _module} <- TranscriptionRegistry.live_backends(),
+          name = Atom.to_string(name),
+          name != "local" or local_offer == :offer or chosen == "local",
+          do: name
+
     [{"", "Same as voice notes"} | Enum.map(live, &{&1, TranscriptionRegistry.label(&1)})]
   end
+
+  defp local_chosen?(form), do: form.backend == :local or form.dictation_backend == "local"
 
   defp put_dictation_selection(form, chosen) do
     if List.keymember?(form.dictation_options, chosen, 0),
@@ -2493,12 +2515,7 @@ defmodule FermixWebWeb.SetupLive do
     meetings = get_fermix_core(snapshot, :meetings)
     in_force = normalize_meetings_backend(Keyword.get(meetings, :transcription_backend))
 
-    offer =
-      LocalTranscription.offer(
-        get_fermix_core(snapshot, :transcription),
-        in_force,
-        local_transcription_opts()
-      )
+    offer = LocalTranscription.offer(in_force, local_transcription_opts())
 
     %{
       enabled: Keyword.get(meetings, :enabled, false) == true,
@@ -2696,10 +2713,11 @@ defmodule FermixWebWeb.SetupLive do
     end
   end
 
-  # Choosing the on-device backend is the install trigger (§2b: nothing downloads
-  # at boot, and hand-editing config.toml installs nothing). Already-installed
-  # selects say so instead of re-running the installer.
-  defp maybe_install_local_stt(socket, previous, :local) when previous != :local do
+  # Choosing the on-device backend, for voice notes or for dictation, is the
+  # install trigger (§2b: nothing downloads at boot, and hand-editing config.toml
+  # installs nothing). Already-installed selects say so instead of re-running
+  # the installer.
+  defp maybe_install_local_stt(socket, false, true) do
     cond do
       LocalTranscription.configured?(local_transcription_opts()) == :ok ->
         assign(socket, :local_install, done(@local_ready_message))
@@ -2712,7 +2730,7 @@ defmodule FermixWebWeb.SetupLive do
     end
   end
 
-  defp maybe_install_local_stt(socket, _previous, _backend), do: socket
+  defp maybe_install_local_stt(socket, _had_local?, _wants_local?), do: socket
 
   defp start_local_install(socket) do
     parent = self()
@@ -2725,9 +2743,8 @@ defmodule FermixWebWeb.SetupLive do
     end)
   end
 
-  # Injectable so a LiveView test never reaches the network, and so both
-  # fail-loud refusals (`:no_release_pinned`, `:model_pins_missing`) can be
-  # rendered without a half-installed host.
+  # Injectable so a LiveView test never reaches the network, and so a fail-loud
+  # refusal (`:no_release_pinned`) can be rendered without a half-installed host.
   defp local_installer do
     Application.get_env(:fermix_web, :local_installer, &LocalTranscription.ensure_installed/1)
   end
@@ -2752,26 +2769,17 @@ defmodule FermixWebWeb.SetupLive do
     Application.get_env(:fermix_web, :local_transcription_opts, [])
   end
 
-  defp local_progress_message({:sidecar, :downloading}), do: "Downloading the speech engine…"
-
-  defp local_progress_message({:sidecar, :done}),
-    do: "Speech engine installed. Fetching the model…"
-
-  defp local_progress_message({:model, :downloading}), do: "Downloading the speech model…"
-  defp local_progress_message({:model, :verifying}), do: "Verifying the speech model…"
-  defp local_progress_message({:model, :done}), do: @local_ready_message
+  defp local_progress_message({:bytes, done, total}),
+    do: "Installing speech on your computer… #{div(done * 100, total)}%"
 
   defp local_install_error(:no_release_pinned),
     do: LocalSttInstaller.error_message(:no_release_pinned)
 
-  defp local_install_error(:model_pins_missing),
-    do: LocalModelStore.error_message(:model_pins_missing)
-
   defp local_install_error({:unsupported_target, target}),
-    do: "No on-device speech build for this machine (#{target})."
+    do: "Speech on your computer has no build for this machine (#{target})."
 
   defp local_install_error(reason),
-    do: "On-device speech install failed: #{Redaction.format(reason)}"
+    do: "Speech on your computer could not be installed: #{Redaction.format(reason)}"
 
   defp installing(message), do: %{kind: :info, running?: true, message: message}
   defp done(message), do: %{kind: :info, running?: false, message: message}

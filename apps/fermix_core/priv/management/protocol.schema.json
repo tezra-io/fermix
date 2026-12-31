@@ -2767,7 +2767,7 @@
       }
     },
     "detectTarget": {
-      "enum": ["existing_primary", "claude_code", "codex_cli", "ollama", "harness_vendors", "meetbot"]
+      "enum": ["existing_primary", "claude_code", "codex_cli", "ollama", "harness_vendors", "meetbot", "local_stt"]
     },
     "harnessVendor": {
       "type": "object",
@@ -2807,7 +2807,7 @@
         "if": { "properties": { "target": { "const": "harness_vendors" } } },
         "else": { "not": { "anyOf": [{ "required": ["vendors"] }, { "required": ["guidance"] }] } }
       }, {
-        "if": { "properties": { "target": { "const": "meetbot" } } },
+        "if": { "properties": { "target": { "enum": ["meetbot", "local_stt"] } } },
         "else": { "not": { "required": ["available"] } }
       }]
     },
@@ -2816,7 +2816,7 @@
       "required": ["targets"],
       "additionalProperties": false,
       "properties": {
-        "targets": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/detectTarget" } }
+        "targets": { "type": "array", "maxItems": 7, "items": { "$ref": "#/$defs/detectTarget" } }
       }
     },
     "setup_detect_result": {
@@ -2824,7 +2824,7 @@
       "required": ["results"],
       "additionalProperties": false,
       "properties": {
-        "results": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/detectResult" } }
+        "results": { "type": "array", "maxItems": 7, "items": { "$ref": "#/$defs/detectResult" } }
       }
     },
     "codingAccount": {

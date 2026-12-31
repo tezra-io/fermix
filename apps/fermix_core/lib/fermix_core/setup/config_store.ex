@@ -53,6 +53,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
   alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
+  alias FermixCore.Transcription.Local.Packs, as: SpeechPacks
   alias FermixCore.Transcription.Registry, as: TranscriptionRegistry
 
   require Logger
@@ -2802,6 +2803,7 @@ defmodule FermixCore.Setup.ConfigStore do
     {core,
      providers_retired ++
        RealtimeConfig.retired_notices(realtime) ++
+       retired_transcription(get_in(document, ["fermix_core", "transcription"])) ++
        history_retired ++ tools_retired ++ plugins_retired ++ secrets_retired}
   end
 
@@ -3105,13 +3107,20 @@ defmodule FermixCore.Setup.ConfigStore do
   # Each backend has its own optional API-key slot (secure-on-save): openai/xai
   # keys OVERRIDE the reused chat-provider key; deepgram has no chat provider to
   # reuse, so its key is the only source.
-  # `local_offered` is the one switch that puts the on-device backend back in
-  # setup's pickers while its download-on-select flow is proven; it is absent
-  # from a shipped configuration and defaults to false.
   # `dictation_backend` is the backend live dictation uses, one that can go live;
-  # absent, dictation uses `backend`.
+  # absent, dictation uses `backend`. `speech_language` is the one language
+  # on-device speech hears, a code `Transcription.Local.Packs` has a pack for;
+  # absent, English.
   @transcription_keys ~w(backend dictation_backend model openai_api_key xai_api_key
-                         deepgram_api_key max_file_mb local_offered)
+                         deepgram_api_key max_file_mb speech_language)
+  # The switch that put the unshipped on-device choice back in setup (M129):
+  # accepted, dropped and named, so a home that set it boots.
+  @retired_transcription %{
+    "local_offered" =>
+      "config.toml [fermix_core.transcription] local_offered is retired: speech on your " <>
+        "computer is offered wherever this machine has a build, so the key is ignored, and " <>
+        "the next settings save writes the file without it."
+  }
 
   defp normalize_transcription(nil), do: []
 
@@ -3145,18 +3154,23 @@ defmodule FermixCore.Setup.ConfigStore do
       normalize_transcription_max_file_mb(lookup(config, "max_file_mb", :max_file_mb))
     )
     |> put_if_present(
-      :local_offered,
-      normalize_boolean(lookup(config, "local_offered", :local_offered))
+      :speech_language,
+      normalize_speech_language(lookup(config, "speech_language", :speech_language))
     )
   end
 
   defp normalize_transcription(_config), do: []
 
+  defp retired_transcription(config) when is_map(config),
+    do: for({key, sentence} <- @retired_transcription, is_map_key(config, key), do: sentence)
+
+  defp retired_transcription(_config), do: []
+
   defp validate_transcription_keys!(config) do
     unknown =
       config
       |> section_keys()
-      |> Enum.reject(&(&1 in @transcription_keys))
+      |> Enum.reject(&(&1 in @transcription_keys or is_map_key(@retired_transcription, &1)))
       |> Enum.sort()
 
     if unknown != [] do
@@ -3213,6 +3227,31 @@ defmodule FermixCore.Setup.ConfigStore do
       """
     end
   end
+
+  defp normalize_speech_language(nil), do: nil
+
+  defp normalize_speech_language(value) when is_binary(value) do
+    language = String.trim(value)
+
+    if language in speech_language_codes() do
+      language
+    else
+      raise ArgumentError, """
+      config.toml [fermix_core.transcription] has an unknown speech_language: #{inspect(language)}.
+
+      Allowed languages: #{Enum.join(speech_language_codes(), ", ")}.
+      Remove or fix `speech_language`; the daemon will not boot until this is fixed.
+      """
+    end
+  end
+
+  defp normalize_speech_language(value) do
+    raise ArgumentError,
+          "config.toml [fermix_core.transcription] speech_language #{inspect(value)} " <>
+            "must be a language code"
+  end
+
+  defp speech_language_codes, do: Enum.map(SpeechPacks.languages(), &elem(&1, 0))
 
   # The shipped backend set is the registry's: a backend added there becomes
   # selectable the same day, and one withdrawn stops parsing without a second
@@ -4632,7 +4671,7 @@ defmodule FermixCore.Setup.ConfigStore do
         network_readiness_enabled: boolean_domain(),
         confirm_sign_in_jobs: boolean_domain()
       },
-      "fermix_core.transcription" => %{local_offered: boolean_domain()},
+      "fermix_core.transcription" => %{speech_language: {:exact, speech_language_codes()}},
       "fermix_core.meetings" => %{announce: boolean_domain(), retain_audio: boolean_domain()},
       "fermix_core.compaction" => %{
         reasoning_effort: {:folded, Enum.map(ReasoningEffort.levels(), &Atom.to_string/1)}

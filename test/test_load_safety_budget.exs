@@ -101,7 +101,6 @@
     "apps/fermix_core/test/fermix_core/tools/support_test.exs" => 2,
     "apps/fermix_core/test/fermix_core/tools/view_image_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/tools/voice_call_context_test.exs" => 1,
-    "apps/fermix_core/test/fermix_core/tools/web_tools_test.exs" => 1,
-    "apps/fermix_core/test/fermix_core/transcription/local_stream_session_test.exs" => 2
+    "apps/fermix_core/test/fermix_core/tools/web_tools_test.exs" => 1
   }
 }

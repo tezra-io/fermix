@@ -1,7 +1,7 @@
 defmodule FermixCore.Transcription.Local.SidecarInstaller do
   @moduledoc """
   Installs and locates the `fermix-stt` sidecar binary under
-  `FERMIX_HOME/plugins/stt/bin/<target>/fermix-stt`.
+  `FERMIX_HOME/plugins/stt/<version>/<target>/fermix-stt`.
 
   **fermix pins the checksums.** Unlike the compux sidecar — whose Elixir
   library half carries its own `checksum-compux.exs` — fermix-stt is a plain
@@ -11,13 +11,19 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
   unpinned, and `release_pinned?/1` answers the same question for every surface
   deciding whether to offer on-device speech at all.
 
+  The install path carries the version this build speaks to, so moving the pin
+  installs the new sidecar beside the old one, and the install removes every
+  other version once the new one is in place: an old sidecar fails every call
+  on the protocol check and would only keep its bytes. The sidecar is
+  device-local, like everything under `plugins/`.
+
   Resolution prefers a `dev_local` build (the sidecar-author loop) so a locally
   built binary can be driven without a release, on any target: set
   `[fermix_core.plugins] dev_local` to a checkout holding
   `stt_sidecar/bin/<target>/fermix-stt`. That loop is for sidecar authors, so it
   is documented here and never in operator copy. `binary_path/0` and
   `installed?/0` never download — they run on the readiness and spawn hot paths.
-  `install/1` is called only from the setup surface, never from a session or
+  `install/1` is called only from the install job, never from a session or
   from boot.
   """
 
@@ -28,32 +34,15 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
 
   @command "fermix-stt"
   @plugin_name "stt_sidecar"
+  @version "0.2.0"
 
-  # target => %{url: String.t(), sha256: String.t()}. Every target is pinned to
-  # the one release, v0.1.1, taken from its own SHA256SUMS and checked against
-  # the downloaded binaries. A pin is never hand-written — it lands with the
-  # release choreography. macos-x86_64 has none because GitHub retired its Intel
-  # macOS runners, so the release builds no such artifact; an unpinned target
-  # refuses via `@no_release_pinned_message`. The install path is not versioned,
-  # so moving a pin changes what a new install downloads and nothing already on
-  # disk.
-  @releases %{
-    "macos-aarch64" => %{
-      url:
-        "https://github.com/tezra-io/fermix-stt/releases/download/v0.1.1/fermix-stt-macos-aarch64",
-      sha256: "1f3156bcae4f385032649d0d897cd1a8c50689117df2caa0f27775f2e9a0b074"
-    },
-    "linux-x86_64" => %{
-      url:
-        "https://github.com/tezra-io/fermix-stt/releases/download/v0.1.1/fermix-stt-linux-x86_64",
-      sha256: "943e7ab99fc4681997bf38e1c5bbf8a3a44f2cdd9a28a1e8c5136d0d7390d56e"
-    },
-    "linux-aarch64" => %{
-      url:
-        "https://github.com/tezra-io/fermix-stt/releases/download/v0.1.1/fermix-stt-linux-aarch64",
-      sha256: "6ceffd39a8af16b28d4bb204b6024d6b3ac2ba2a1088e2ce0301a45f93853f91"
-    }
-  }
+  # target => %{url:, sha256:, bytes:}, each taken from the release's own
+  # SHA256SUMS and checked against the downloaded binary; `bytes` lets the
+  # install job's progress know its whole before the first byte. Empty until
+  # v0.2.0 (protocol 2) is tagged: it is tagged once the owner has tried the
+  # sidecar on dev through `dev_local`, and its pins land here with that. A
+  # target with no pin refuses via `@no_release_pinned_message`.
+  @releases %{}
 
   # What an operator on a machine with no pinned build can act on: nothing to
   # install, one other choice to make.
@@ -61,11 +50,15 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
                                "Choose another transcription backend."
 
   @typedoc "A pinned artifact for one host target."
-  @type release :: %{url: String.t(), sha256: String.t()}
+  @type release :: %{url: String.t(), sha256: String.t(), bytes: pos_integer()}
 
   @doc "The stable identifier the setup card keys off."
   @spec plugin_name() :: String.t()
   def plugin_name, do: @plugin_name
+
+  @doc "The sidecar version this build installs and speaks to."
+  @spec version() :: String.t()
+  def version, do: @version
 
   @doc """
   Operator-facing copy for a machine this build has no sidecar for, rendered
@@ -122,12 +115,28 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
   end
 
   @doc """
-  Downloads the pinned sidecar for this host, verifies its sha256, and installs
-  it executable and atomically.
+  How many bytes `install/1` would download: none once the sidecar is here, the
+  pinned size of this host's release otherwise, and none where nothing is
+  pinned (the install then refuses). `releases:` is the seam `install/1` takes.
+  """
+  @spec download_bytes(keyword()) :: non_neg_integer()
+  def download_bytes(opts \\ []) when is_list(opts) do
+    with false <- installed?(),
+         {:ok, target} <- target(),
+         {:ok, release} <- pinned_release(Keyword.get(opts, :releases, @releases), target) do
+      release.bytes
+    else
+      _here_or_unpinned -> 0
+    end
+  end
 
-  `opts` is a dependency-injection seam for tests only — `releases:` and
-  `req_options:` (passed through to `StreamDownload`). The shipped call is
-  `install/0`, which uses the baked pins.
+  @doc """
+  Downloads the pinned sidecar for this host, verifies its sha256, installs it
+  executable and atomically, then removes every other version.
+
+  `opts`: `progress:`, an arity-1 function given the bytes of each piece
+  downloaded; and the test seams `releases:` and `req_options:` (passed through
+  to `StreamDownload`). The shipped call uses the baked pins.
   """
   @spec install(keyword()) ::
           {:ok, Path.t()}
@@ -136,27 +145,32 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
     releases = Keyword.get(opts, :releases, @releases)
 
     with {:ok, target} <- target(),
-         {:ok, release} <- pinned_release(releases, target) do
-      download(target, release, Keyword.get(opts, :req_options, []))
+         {:ok, release} <- pinned_release(releases, target),
+         {:ok, path} <- download(target, release, opts),
+         :ok <- remove_other_versions() do
+      {:ok, path}
     end
   end
 
   defp pinned_release(releases, target) do
     case Map.get(releases, target) do
-      %{url: url, sha256: sha256} when is_binary(url) and is_binary(sha256) ->
-        {:ok, %{url: url, sha256: sha256}}
+      %{url: url, sha256: sha256, bytes: bytes}
+      when is_binary(url) and is_binary(sha256) and is_integer(bytes) ->
+        {:ok, %{url: url, sha256: sha256, bytes: bytes}}
 
       _absent ->
         {:error, :no_release_pinned}
     end
   end
 
-  defp download(target, release, req_options) do
+  defp download(target, release, opts) do
     dest = install_path(target)
     partial = dest <> ".partial"
+    progress = Keyword.get(opts, :progress, fn _bytes -> :ok end)
+    req_options = Keyword.get(opts, :req_options, [])
     File.mkdir_p!(Path.dirname(dest))
 
-    with :ok <- StreamDownload.download(release.url, partial, req_options),
+    with :ok <- StreamDownload.download(release.url, partial, req_options, progress),
          :ok <- verify(partial, release.sha256),
          :ok <- File.rename(partial, dest),
          :ok <- File.chmod(dest, 0o755) do
@@ -166,6 +180,21 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
         discard(partial)
         {:error, reason}
     end
+  end
+
+  # The unversioned `bin/` of v0.1.1 and every other version: each would only
+  # fail the protocol check.
+  defp remove_other_versions do
+    stt_root()
+    |> Path.join("*")
+    |> Path.wildcard()
+    |> Enum.reject(&(Path.basename(&1) == @version))
+    |> Enum.reduce_while(:ok, fn path, :ok ->
+      case File.rm_rf(path) do
+        {:ok, _removed} -> {:cont, :ok}
+        {:error, reason, file} -> {:halt, {:error, {:remove_failed, file, reason}}}
+      end
+    end)
   end
 
   defp verify(path, sha256) do
@@ -188,7 +217,7 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
     :ok
   end
 
-  defp install_path(target), do: Path.join([stt_root(), "bin", target, @command])
+  defp install_path(target), do: Path.join([stt_root(), @version, target, @command])
 
   defp installed_path do
     with {:ok, target} <- target(),

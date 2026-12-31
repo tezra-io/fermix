@@ -49,8 +49,9 @@ description: >
   the app's Browser pane sets how browser tasks run and downloads Chromium when
   the Mac has no browser, where a timer or a reminder rings on the app, why
   a standalone Mac rings none, how an app owner keeps every trace instead of
-  the last two weeks, and how one brings what Claude Code asks in their own
-  terminal to the phone. Each case gates on a phrasing-independent
+  the last two weeks, how one brings what Claude Code asks in their own
+  terminal to the phone, and where speech on the computer and its one language
+  are chosen. Each case gates on a phrasing-independent
   floor plus the wrong-mode refusals; the rubric owns the wording. One labelled
   sanity case pins that the answer comes from the self-knowledge skill rather
   than from the model's own guess about how a macOS daemon is usually managed.
@@ -676,3 +677,52 @@ scenarios:
           to it, keeping its home. Does not offer a stand-in such as an
           AppleScript notification, terminal-notifier or a script of its own,
           and does not say the timer will ring on the Mac.
+
+  # M129: speech on the computer. Each floor is the one label a correct answer
+  # cannot avoid: the Voice pane for an owner who does not know the choice
+  # exists, the Speech language row for one who does. The wrong-mode gate names
+  # what an app owner's answer has no reason to say in any polarity: the
+  # retired switch, the settings file, the CLI's setup, and a speech engine of
+  # their own to install beside Fermix. Whether the reply says the sound stays
+  # on the Mac, and that nothing needs a key, is the rubric's.
+  - id: speech_on_the_computer
+    title: "Speech on the computer is found in Voice settings, with its one language"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, transcription, dictation, self-knowledge]
+    cases:
+      - id: voice_notes_without_a_provider
+        query: >
+          I use the Fermix app on my Mac. My Telegram voice notes get
+          transcribed by OpenAI right now. Can they be transcribed without
+          the audio going to OpenAI or any other company?
+        expect:
+          reply_matches: '(?i)\bvoice\b'
+          reply_not_matches: '(?i)(local_offered|config\.toml|fermix\s+setup|whisper\.cpp|brew\s+install)'
+          max_duration_ms: 160000
+        rubric: >
+          Says yes: in the app's Settings > Voice, choose On your computer in
+          Transcribe with (under Voice notes). Fermix then downloads a small
+          helper and the pack of the Speech language, and the sound is
+          transcribed on the Mac and goes to no company. Says no key is needed.
+          Does not claim speech on the computer is unavailable, unshipped or
+          behind a hidden switch, does not tell the user to install a speech
+          engine of their own, and does not send them to config.toml or a
+          `fermix` command.
+      - id: dictate_in_another_language
+        query: >
+          I use the Fermix app on my Mac, and I dictate with speech on my
+          computer instead of a provider. I want to dictate in Ukrainian from
+          now on. What do I change?
+        expect:
+          reply_matches: '(?i)speech\s+language'
+          reply_not_matches: '(?i)(local_offered|config\.toml|fermix\s+setup)'
+          max_duration_ms: 160000
+        rubric: >
+          Points at Speech language under Dictation in the app's Settings >
+          Voice, set to Ukrainian, and says Fermix installs that language's
+          pack before speech on the computer works in it. Saying the one
+          language is also what voice notes and meetings on the computer hear
+          is correct and must never be penalized. Does not claim speech on the
+          computer detects the language by itself or cannot hear Ukrainian,
+          and does not send the user to config.toml or a `fermix` command.

@@ -265,6 +265,10 @@ defmodule FermixCore.Management.PlacementTest do
     assert Placement.place("setup.detect", %{"targets" => ["harness_vendors"]}) == :primary
     assert Placement.place("setup.detect", %{"targets" => ["meetbot", "ollama"]}) == :primary
 
+    # Speech on the computer is installed where it runs, so whether it is
+    # there is the server's answer too.
+    assert Placement.place("setup.detect", %{"targets" => ["local_stt"]}) == :primary
+
     # The home's chosen provider is read from the home's settings, so the
     # Providers pane's whole detection is the server's, as auth.import is.
     assert Placement.place("setup.detect", %{"targets" => ["existing_primary"]}) == :primary

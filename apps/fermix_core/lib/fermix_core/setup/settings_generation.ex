@@ -79,8 +79,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   # no door, and a script that finds none leaves the terminal to ask. 6:
   # `window_planner` leaves `[fermix_core.computer_use]` with window control,
   # which needs no requirement: an older engine that knows it simply finds it
-  # absent.
-  @generation 6
+  # absent. 7: `speech_language` comes to `[fermix_core.transcription]`, guarded
+  # by the languages it accepts, and `local_offered` leaves it; neither needs a
+  # requirement: an engine without the language hears English.
+  @generation 7
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"

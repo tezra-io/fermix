@@ -20,6 +20,7 @@ defmodule FermixCore.Management.Settings.Voice do
   label cannot, and a row whose label says it all has none.
   """
 
+  alias FermixCore.Home.AlwaysOn
   alias FermixCore.Management.Settings.Row
   alias FermixCore.Management.Settings.Source
   alias FermixCore.Meetings
@@ -29,6 +30,7 @@ defmodule FermixCore.Management.Settings.Voice do
   alias FermixCore.Providers.PrimaryConfig
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Transcription.Local, as: LocalTranscription
+  alias FermixCore.Transcription.Local.Packs, as: SpeechPacks
   alias FermixCore.Transcription.Registry, as: TranscriptionRegistry
 
   @sections [
@@ -91,10 +93,10 @@ defmodule FermixCore.Management.Settings.Voice do
   @doc """
   The rows of one owned section.
 
-  `opts` reach `FermixCore.Transcription.Local.available?/1`, whose `releases:`
-  seam stands for the machine's pin, and `FermixCore.Meetings.meet_here/1`,
-  whose `:always_on_server` seam stands for whether this is an Always On
-  server. The settings methods pass none.
+  `opts` reach `FermixCore.Transcription.Local`, whose `releases:` seam stands
+  for the machine's pin, and `FermixCore.Meetings.meet_here/1`, whose
+  `:always_on_server` seam stands for whether this is an Always On server,
+  which the on-device rows read too. The settings methods pass none.
   """
   @spec rows(String.t(), Source.snapshot(), keyword()) :: [Row.t()]
   def rows(section, snapshot, opts \\ [])
@@ -113,32 +115,38 @@ defmodule FermixCore.Management.Settings.Voice do
     block = Source.core(snapshot, :transcription)
     backend = Source.string(block, :backend, "openai")
     restart = Row.restart?(:transcription)
-    options = backend_options(block, backend, opts)
+    options = backend_options(backend, opts)
 
-    transcription_choice_rows(block, backend, options, restart) ++
+    transcription_choice_rows(block, backend, options, restart, opts) ++
       transcription_key_row(snapshot, backend, restart)
   end
 
   # Dictation's key row is only for a provider of its own: voice notes' is the
-  # row above, and one key is never asked for twice.
-  def rows("dictation", snapshot, _opts) do
+  # row above, and one key is never asked for twice. The Speech language is
+  # on-device speech's, for voice notes and meetings as well, and is shown
+  # wherever on-device speech can be chosen.
+  def rows("dictation", snapshot, opts) do
     block = Source.core(snapshot, :transcription)
     voice_notes = Source.string(block, :backend, "openai")
     chosen = Source.string(block, :dictation_backend)
+    in_force = if chosen == "", do: voice_notes, else: chosen
+    offer = LocalTranscription.offer(in_force, opts)
     restart = Row.restart?(:transcription)
-    row = dictation_backend_row(chosen, voice_notes, restart)
+    row = dictation_backend_row(chosen, in_force, offer, restart, opts)
 
-    if chosen in ["", voice_notes],
-      do: [row],
-      else: [row | transcription_key_row(snapshot, chosen, restart)]
+    key_rows =
+      if chosen in ["", voice_notes],
+        do: [],
+        else: transcription_key_row(snapshot, chosen, restart)
+
+    [row | key_rows] ++ speech_language_rows(block, offer, restart, opts)
   end
 
   def rows("meetings", snapshot, opts) do
     block = Source.core(snapshot, :meetings)
-    transcription = Source.core(snapshot, :transcription)
     in_force = Source.string(block, :transcription_backend)
     restart = Row.restart?(:meetings)
-    options = backend_options(transcription, in_force, opts)
+    options = backend_options(in_force, opts)
 
     meetings_bot_rows(block, restart, opts) ++
       meetings_zoom_rows(block, snapshot, restart) ++
@@ -272,9 +280,10 @@ defmodule FermixCore.Management.Settings.Voice do
     ]
   end
 
-  defp transcription_choice_rows(block, backend, backend_options, restart) do
+  defp transcription_choice_rows(block, backend, backend_options, restart, opts) do
     [
       Row.new("transcription_backend", :choice, "Transcribe with",
+        footer: local_footer(backend, opts),
         value: backend,
         options: backend_options,
         restart: restart
@@ -288,24 +297,51 @@ defmodule FermixCore.Management.Settings.Voice do
     ]
   end
 
-  defp dictation_backend_row(chosen, voice_notes, restart) do
+  defp dictation_backend_row(chosen, in_force, offer, restart, opts) do
+    live = Enum.map(TranscriptionRegistry.live_backends(), fn {name, _module} -> "#{name}" end)
+
     Row.new("dictation_backend", :choice, "Dictate with",
-      footer: dictation_footer(chosen, voice_notes),
+      footer: local_footer(in_force, opts),
       value: chosen,
-      options: [
-        Row.option("", "Same as voice notes")
-        | Enum.map(TranscriptionRegistry.live_backends(), fn {name, _module} ->
-            backend_option(Atom.to_string(name), nil)
-          end)
-      ],
+      options: [Row.option("", "Same as voice notes") | offered(live, offer)],
       restart: restart
     )
   end
 
-  defp dictation_footer("", "local"),
-    do: "On-device transcription cannot dictate live. Choose another."
+  defp speech_language_rows(_block, {:hidden, _sentence}, _restart, _opts), do: []
 
-  defp dictation_footer(_chosen, _voice_notes), do: nil
+  defp speech_language_rows(block, _offer, restart, opts) do
+    [
+      Row.new("speech_language", :choice, "Speech language",
+        footer: "Speech on your #{place(opts)} hears only this language.",
+        value: Source.string(block, :speech_language, SpeechPacks.default_language()),
+        options:
+          Enum.map(SpeechPacks.languages(), fn {code, label} -> Row.option(code, label) end),
+        restart: restart
+      )
+    ]
+  end
+
+  # What a row with on-device speech in force says the label cannot: that it is
+  # still to be installed here, which an app answers by starting the install,
+  # or, on an Always On server, where the sound goes.
+  defp local_footer("local", opts) do
+    case LocalTranscription.configured?(opts) do
+      {:error, missing} when missing in [:sidecar_not_installed, :pack_not_installed] ->
+        "Speech on your #{place(opts)} is not installed yet."
+
+      _ready_or_unavailable ->
+        if on_server?(opts),
+          do: "Speech runs on your server, and the sound goes there and to no one else.",
+          else: nil
+    end
+  end
+
+  defp local_footer(_in_force, _opts), do: nil
+
+  defp place(opts), do: if(on_server?(opts), do: "server", else: "computer")
+
+  defp on_server?(opts), do: Keyword.get_lazy(opts, :always_on_server, &AlwaysOn.here?/0)
 
   # One key row, for the backend in force. Publishing every backend's slot would
   # ask an operator to store three keys to use one.
@@ -441,14 +477,15 @@ defmodule FermixCore.Management.Settings.Voice do
     Enum.map(TranscriptionRegistry.backends(), fn {name, _module} -> Atom.to_string(name) end)
   end
 
-  # Every shipped backend setup offers, plus the one a configuration already
-  # names. On-device speech is not offered yet, so a pane lists it only where it
-  # is in force, disabled with the reason it cannot be chosen — and
-  # `settings.apply` refuses a disabled option in that same sentence.
-  defp backend_options(transcription, in_force, opts) do
-    offer = LocalTranscription.offer(transcription, in_force, opts)
+  # Every shipped backend. On-device speech is listed wherever this machine can
+  # run it; on one with no build only where a configuration already names it,
+  # disabled with the reason — and `settings.apply` refuses a disabled option in
+  # that same sentence.
+  defp backend_options(in_force, opts),
+    do: offered(backend_names(), LocalTranscription.offer(in_force, opts))
 
-    backend_names()
+  defp offered(backends, offer) do
+    backends
     |> Enum.reject(&(&1 == "local" and match?({:hidden, _sentence}, offer)))
     |> Enum.map(&backend_option(&1, offer))
   end

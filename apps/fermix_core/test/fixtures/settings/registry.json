@@ -1,5 +1,5 @@
 {
-  "generation": 6,
+  "generation": 7,
   "files": {
     "config.toml": {
       "fermix_channels.acp": [
@@ -387,10 +387,10 @@
         "backend",
         "deepgram_api_key",
         "dictation_backend",
-        "local_offered",
         "max_file_mb",
         "model",
         "openai_api_key",
+        "speech_language",
         "xai_api_key"
       ],
       "fermix_web": [
@@ -1693,15 +1693,92 @@
       "fermix_core.transcription": [
         {
           "withholds": [
-            "local_offered"
+            "speech_language"
           ],
           "accepts": {
-            "local_offered": {
+            "speech_language": {
               "exact": [
-                false,
-                true,
-                "false",
-                "true"
+                "af",
+                "am",
+                "ar",
+                "as",
+                "az",
+                "ba",
+                "be",
+                "bg",
+                "bn",
+                "bs",
+                "cs",
+                "da",
+                "de",
+                "el",
+                "en",
+                "es",
+                "et",
+                "fa",
+                "fi",
+                "fr",
+                "gu",
+                "he",
+                "hi",
+                "hr",
+                "hu",
+                "hy",
+                "id",
+                "is",
+                "it",
+                "ja",
+                "ja-Hira",
+                "ja-Kana",
+                "ka",
+                "kk",
+                "km",
+                "kn",
+                "ko",
+                "ku-Kurmanji",
+                "ku-Sorani",
+                "ky",
+                "lo",
+                "lt",
+                "lv",
+                "mk",
+                "ml",
+                "mn",
+                "mr",
+                "ms",
+                "my",
+                "nl",
+                "no-Bokmål",
+                "no-Nynorsk",
+                "or",
+                "pa",
+                "pl",
+                "pt",
+                "ro",
+                "ru",
+                "si",
+                "sk",
+                "sl",
+                "sq",
+                "sr",
+                "sr_latn",
+                "sv",
+                "ta",
+                "te",
+                "tg",
+                "th",
+                "tk",
+                "tr",
+                "tt",
+                "uk",
+                "ur",
+                "uz-Cyrl",
+                "uz-Latin-Russian",
+                "uz-Latn",
+                "vi",
+                "yue",
+                "zh-Hans",
+                "zh-Hant"
               ]
             }
           }

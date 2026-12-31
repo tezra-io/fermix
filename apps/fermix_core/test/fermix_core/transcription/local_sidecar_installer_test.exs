@@ -43,13 +43,11 @@ defmodule FermixCore.Transcription.Local.SidecarInstallerTest do
     assert target in ~w(macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64)
   end
 
-  test "the shipped build pins Apple Silicon and both Linux targets, and no Intel Mac", %{
-    target: target
-  } do
-    # `release_pinned?/0` reads the baked table for this host without downloading.
-    # The release builds no macos-x86_64 artifact, so that target stays unpinned.
-    assert SidecarInstaller.release_pinned?() ==
-             target in ~w(macos-aarch64 linux-x86_64 linux-aarch64)
+  # Protocol 2's sidecar is tagged only once the owner has tried it on dev:
+  # until then no target is pinned, and a dev_local build is the only one.
+  test "the shipped build pins no release of protocol 2's sidecar yet" do
+    refute SidecarInstaller.release_pinned?()
+    assert SidecarInstaller.version() == "0.2.0"
   end
 
   describe "install/1 with no pinned release" do
@@ -61,7 +59,7 @@ defmodule FermixCore.Transcription.Local.SidecarInstallerTest do
 
     test "a releases table without an entry for this host refuses the same way" do
       assert SidecarInstaller.install(
-               releases: %{"solaris-sparc" => %{url: "http://x/y", sha256: @artifact_sha256}}
+               releases: %{"solaris-sparc" => pin("http://x/y", @artifact_sha256)}
              ) == {:error, :no_release_pinned}
     end
 
@@ -84,25 +82,69 @@ defmodule FermixCore.Transcription.Local.SidecarInstallerTest do
 
     test "a table pinning only other targets does not pin this one" do
       refute SidecarInstaller.release_pinned?(
-               releases: %{"solaris-sparc" => %{url: "http://x/y", sha256: @artifact_sha256}}
+               releases: %{"solaris-sparc" => pin("http://x/y", @artifact_sha256)}
              )
     end
   end
 
   describe "install/1 with a pinned release" do
-    test "downloads, verifies, and installs executable", %{home: home, target: target} do
+    test "downloads, verifies, and installs executable under its version", %{
+      home: home,
+      target: target
+    } do
       assert {:ok, path} =
                SidecarInstaller.install(
                  releases: releases(target, @artifact_sha256),
                  req_options: [plug: &__MODULE__.artifact_plug/1]
                )
 
-      assert path == Path.join([home, "plugins", "stt", "bin", target, "fermix-stt"])
+      assert path == Path.join([home, "plugins", "stt", "0.2.0", target, "fermix-stt"])
       assert File.read!(path) == @artifact
       assert {:ok, %File.Stat{mode: mode}} = File.stat(path)
       assert Bitwise.band(mode, 0o111) != 0
       assert SidecarInstaller.installed?()
       assert SidecarInstaller.binary_path() == {:ok, path}
+    end
+
+    test "tells every byte it downloads, and knows the whole before the first", %{
+      target: target
+    } do
+      test_pid = self()
+      releases = releases(target, @artifact_sha256)
+
+      assert SidecarInstaller.download_bytes(releases: releases) == byte_size(@artifact)
+
+      assert {:ok, _path} =
+               SidecarInstaller.install(
+                 releases: releases,
+                 req_options: [plug: &__MODULE__.artifact_plug/1],
+                 progress: &send(test_pid, {:bytes, &1})
+               )
+
+      assert_received {:bytes, bytes}
+      assert bytes == byte_size(@artifact)
+      assert SidecarInstaller.download_bytes(releases: releases) == 0
+    end
+
+    # An installed sidecar of another version would fail every call on the
+    # protocol check, and the unversioned v0.1.1 install would keep its bytes.
+    test "removes every other version once this one is in place", %{
+      home: home,
+      target: target
+    } do
+      stt = Path.join([home, "plugins", "stt"])
+      old = Path.join([stt, "bin", target, "fermix-stt"])
+      older = Path.join([stt, "0.1.9", target, "fermix-stt"])
+      Enum.each([old, older], &write_binary!/1)
+
+      assert {:ok, path} =
+               SidecarInstaller.install(
+                 releases: releases(target, @artifact_sha256),
+                 req_options: [plug: &__MODULE__.artifact_plug/1]
+               )
+
+      assert File.ls!(stt) == ["0.2.0"]
+      assert File.regular?(path)
     end
 
     test "a checksum mismatch installs nothing and leaves no partial file", %{
@@ -118,7 +160,7 @@ defmodule FermixCore.Transcription.Local.SidecarInstallerTest do
                )
 
       assert actual == @artifact_sha256
-      assert File.ls!(Path.join([home, "plugins", "stt", "bin", target])) == []
+      assert File.ls!(Path.join([home, "plugins", "stt", "0.2.0", target])) == []
       refute SidecarInstaller.installed?()
     end
   end
@@ -152,8 +194,15 @@ defmodule FermixCore.Transcription.Local.SidecarInstallerTest do
     end
   end
 
-  defp releases(target, sha256),
-    do: %{target => %{url: "http://stt.test/fermix-stt", sha256: sha256}}
+  defp releases(target, sha256), do: %{target => pin("http://stt.test/fermix-stt", sha256)}
+
+  defp pin(url, sha256), do: %{url: url, sha256: sha256, bytes: byte_size(@artifact)}
+
+  defp write_binary!(path) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\n")
+    File.chmod!(path, 0o755)
+  end
 
   defp dev_local_binary(home, target, mode) do
     path = Path.join([home, "dev-plugins", "stt_sidecar", "bin", target, "fermix-stt"])
