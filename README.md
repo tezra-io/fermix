@@ -540,6 +540,8 @@ Use `--scope <conversation-key>` for checkpoint resources. Checkpoint rollback i
 - [`CHANGELOG.md`](CHANGELOG.md) — release history (Keep a Changelog format, semver)
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — development workflow, quality gates, and PR process
 - [`SECURITY.md`](SECURITY.md) — supported versions and vulnerability reporting
+- [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) — what Fermix protects, from whom, and which limits are accepted
+- [`docs/PRODUCT.md`](docs/PRODUCT.md) — the product principles every feature follows
 
 ## Support Fermix
 

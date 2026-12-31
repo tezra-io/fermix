@@ -173,7 +173,7 @@ defmodule FermixCore.Capabilities.UntrustedContentTest do
       assert UntrustedContent.outside_source(Builtin.from_tool_module(SkillView)) == nil
     end
 
-    # The rule SECURITY.md states: what the owner's own files say is the
+    # The rule docs/THREAT_MODEL.md states: what the owner's own files say is the
     # owner's, as a command's own output is, whoever wrote the file.
     test "the workspace readers and a command's output are not an outside source" do
       for module <- [FileRead, ViewImage, GitRead, ContentSearch, GlobSearch, Shell] do
