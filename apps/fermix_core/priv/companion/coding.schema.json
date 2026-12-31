@@ -30,6 +30,7 @@
         "vendor_config_changed",
         "external_writer",
         "held_elsewhere",
+        "hold_unknown",
         "outcome_unknown",
         "missing_native_session",
         "verification_required",
@@ -178,7 +179,9 @@
         "git_unavailable",
         "handshake_timeout",
         "held_elsewhere",
+        "history_too_large",
         "history_unavailable",
+        "hold_unknown",
         "holder_busy",
         "host_sign_in_required",
         "incompatible",
@@ -5688,6 +5691,9 @@
                 "type": "boolean"
               },
               "free_text": {
+                "type": "boolean"
+              },
+              "required": {
                 "type": "boolean"
               }
             }

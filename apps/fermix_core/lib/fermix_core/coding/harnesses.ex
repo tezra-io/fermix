@@ -11,7 +11,7 @@ defmodule FermixCore.Coding.Harnesses do
       way the caller's other options go.
     * Which harness is this name? Everything else answers from every known one.
       A check on a stored or received name often has no options to look in, so
-      the list is set when the engine is compiled, and the test build knows two
+      the list is set when the engine is compiled, and the test build knows three
       harnesses more (`config/test.exs`). No setting reaches it.
   """
 
@@ -99,12 +99,24 @@ defmodule FermixCore.Coding.Harnesses do
   Whether an app may ask for `action`, a word of `allowed_actions` in coding.schema.json, on a
   session of the harness of that name. What offers an action and what takes the request both
   ask here, so none is offered that would be refused.
+
+  `can` is what the harness's program on that computer said it can do (`reported/1`), which can
+  be less than the harness can. nil is for one that says nothing of it: the harness alone
+  decides.
   """
-  @spec offers?(term(), String.t()) :: boolean()
-  def offers?(name, action) when is_binary(action) do
+  @spec offers?(term(), String.t(), [String.t()] | nil) :: boolean()
+  def offers?(name, action, can \\ nil)
+      when is_binary(action) and (is_nil(can) or is_list(can)) do
     question = @some_can[action]
-    is_nil(question) or can?(name, question)
+    is_nil(question) or (can?(name, question) and (is_nil(can) or action in can))
   end
+
+  @doc """
+  Which of the actions only some harnesses take a program says it can do, by its driver's
+  words for what it does with its sessions (`can`).
+  """
+  @spec reported([String.t()]) :: [String.t()]
+  def reported(can) when is_list(can), do: Enum.filter(Map.keys(@some_can), &(&1 in can))
 
   @doc """
   Whether the harness of that name works on the files of its session's folder

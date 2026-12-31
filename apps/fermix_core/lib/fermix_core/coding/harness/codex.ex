@@ -89,6 +89,7 @@ defmodule FermixCore.Coding.Harness.Codex do
     %{
       time_trusted: true,
       free_trusted: false,
+      free_known: true,
       starts_program: true,
       origins: %{
         "cli" => :terminal,

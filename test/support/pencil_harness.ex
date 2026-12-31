@@ -64,6 +64,7 @@ defmodule FermixTestSupport.PencilHarness do
     %{
       time_trusted: false,
       free_trusted: false,
+      free_known: true,
       starts_program: true,
       origins: %{
         "desk" => :terminal,

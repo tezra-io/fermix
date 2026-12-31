@@ -1,8 +1,8 @@
 defmodule FermixTestSupport.ThirdHarness do
   @moduledoc """
-  A computer with a script in the place of the program of `FermixTestSupport.PaperHarness` and
-  `FermixTestSupport.PencilHarness`, so that what an app asks of either goes all the way to
-  the program as it does for the harnesses Fermix ships: its version, its account, the menus
+  A computer with a script in the place of the program of `FermixTestSupport.PaperHarness`,
+  `FermixTestSupport.PencilHarness` and `FermixTestSupport.ChalkHarness`, so that what an app
+  asks of one goes all the way to the program as it does for the harnesses Fermix ships: its version, its account, the menus
   and the launch.
   """
   import ExUnit.Assertions
@@ -56,7 +56,8 @@ defmodule FermixTestSupport.ThirdHarness do
       user: "someone",
       system_root: home,
       find_executable: fn _name -> cli end,
-      pencil_account: @account
+      pencil_account: @account,
+      chalk_account: @account
     ]
 
     opts = s.opts |> Keyword.drop([:prepare, :check]) |> Keyword.put(:vendor_opts, vendor ++ more)

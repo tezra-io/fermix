@@ -29,11 +29,13 @@ defmodule FermixCore.Coding.Executor.Sources do
     %{
       pages: &Discovery.batch(source, store, &1, current(opts), &2),
       settled: &catalog(store, {:settled, source, &1}),
-      holds: fn live, read_at ->
-        with true <- current(opts).() or {:error, :profile_changed},
-             do: catalog(store, {:holders, source, live, read_at})
-      end
+      holds: &still(opts, store, {:holders, source, &1, &2}),
+      abilities: &still(opts, store, {:abilities, source, &1})
     }
+  end
+
+  defp still(opts, store, op) do
+    with true <- current(opts).() or {:error, :profile_changed}, do: catalog(store, op)
   end
 
   defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)

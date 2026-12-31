@@ -67,6 +67,10 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       # sign-in or its settings changed while that finishes its last read.
       {DynamicSupervisor,
        strategy: :one_for_one, name: FermixCore.Coding.Readers, max_children: 8},
+      # One reader per open session whose program alone says its history. Each keeps what was
+      # said, up to 16 MB of it as it came; past the cap a session's history is refused.
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: FermixCore.Coding.Replays, max_children: 16},
       Login,
       AccountCheck,
       AgentFacts,

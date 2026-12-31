@@ -167,7 +167,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp target(s, %{"intent" => "fork", "task_id" => id, "expected_rev" => rev}) do
     with {:ok, source} <- catalog(s, {:open, s, id}) do
       cond do
-        not Harnesses.offers?(source.agent, "fork") -> {:error, :unsupported_operation}
+        not can_fork?(source) -> {:error, :unsupported_operation}
         source.revision != rev -> {:error, {:stale_revision, source.revision}}
         source.holder == "managed" -> {:error, :turn_active}
         is_nil(source.native_id) -> {:error, :missing_native_session}
@@ -178,18 +178,18 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  # The refusal says to fork only a session whose harness can make a copy of it.
-  defp elsewhere(%{agent: agent}, :held_elsewhere = word) do
-    if Harnesses.offers?(agent, "fork"),
-      do: word,
-      else: {word, Protocol.failure_message(Atom.to_string(word), agent)}
-  end
+  # The refusal says to fork only a session that can be copied.
+  defp elsewhere(%{agent: agent} = task, word) when word in [:held_elsewhere, :hold_unknown],
+    do: Protocol.held(word, agent, can_fork?(task))
 
   defp elsewhere(_task, word), do: word
 
+  defp can_fork?(%{agent: agent, abilities: can}), do: Harnesses.offers?(agent, "fork", can)
+
   # The hold is as old as the harness's last answer, so one that would refuse this
-  # turn is asked about once more, where the harness can be asked.
-  defp anew(_s, task, nil), do: {:ok, task}
+  # turn is asked about once more, where the harness can be asked. No answer lifts one
+  # that nothing can know to be over.
+  defp anew(_s, task, word) when word in [nil, :hold_unknown], do: {:ok, task}
 
   defp anew(s, task, _word) do
     case Shown.fresh(task.agent, [s], [store: s.store] ++ s.opts) do

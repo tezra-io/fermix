@@ -1642,18 +1642,28 @@ and what does it both ask `Harnesses.can?/2`. Listing its own sessions is one:
 the harness finds them and `Executor.Sources` and `Executor.Repair` keep what it
 finds, and one that lists none has only the sessions Fermix started in it. Where
 the sessions are files, a look every 15 minutes finds what the watch of them
-missed; where they are not, that look reads the whole list again. A harness also
+missed; where they are not, that look reads the whole list again. A harness
+whose program alone knows its sessions has it asked, for its list and for all of
+one session, each time by a start of its own (`Executor.ProgramSessions`). A
+session said again that way is kept for a while and paged from there
+(`Executor.ReplayReader`), has no tail, and is without the turn Fermix runs in
+it. Such a program also reports which optional actions it can do. That is kept
+with the harness's source (`coding_sources.abilities`), before any session of
+its list is, and `Harnesses.offers?/3` asks it beside the callback. A harness also
 says whether the time it lists a session by can be trusted, and
 `Store.Inventory` keeps none that cannot, so no rule that reads a session's time
-has to ask again. What a session says and how a turn of it ended, every harness
-answers, each from its own records: `Executor.History` keeps what holds for all
-(the seal on a page's cursor, what a missing history means), and
-`Executor.NativeEvidence` how a file proves an end. A turn whose end Fermix lost
-is asked about again (`Executor.NativeOutcomes`) once its session's file
-changed, and for a harness without files at each of those looks, for a week. The
-items of a record come from the harness's driver in the coding worker
-(`FermixCoding.Driver`), which the harness's module names, so a turn's live
-view, its history and a tail are made in one place (`Executor.HistoryRecord`).
+has to ask again. It says too whether it can be known that a session is open in no
+other app (`free_known`). Where it cannot, one that Fermix did not start takes no
+message and is offered as a copy (`Store.Pages.hold/1`). What a session says and
+how a turn of it ended, every harness answers, each from its own records:
+`Executor.History` keeps what holds for all (the seal on a page's cursor, what
+a missing history means), and `Executor.NativeEvidence` how a file proves an
+end. A turn whose end Fermix lost is asked about again
+(`Executor.NativeOutcomes`) once its session's file changed, and for a harness
+without files at each of those looks, for a week. The items of a record come
+from the harness's driver in the coding worker (`FermixCoding.Driver`), which
+the harness's module names, so a turn's live view, its history and a tail are
+made in one place (`Executor.HistoryRecord`).
 Who else has a session open, a harness is asked
 (`c:Harness.holds/1`) or processes it names follow (`c:Harness.watches/0`):
 `Executor.Supervisor` starts those, and one `Executor.Shown` for each harness that can

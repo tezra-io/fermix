@@ -267,6 +267,10 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   defp state(%{holder: "external"}), do: "open in another app, so it takes no message"
   defp state(%{activity: "open_elsewhere"}), do: "open in another app, so it takes no message"
+
+  defp state(%{restriction: "hold_unknown"}),
+    do: "may be open in another app, so it takes no message"
+
   defp state(%{activity: "running"}), do: "working"
   defp state(%{activity: "stopping"}), do: "stopping"
   defp state(%{activity: "needs_answer"}), do: "waiting for the person's answer"
@@ -317,6 +321,11 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   defp refusal(_name, {:open_elsewhere, _agent}),
     do: "Nothing was sent: that session is open in another app, such as a terminal."
+
+  defp refusal(_name, :hold_unknown) do
+    "Nothing was sent: that session was started outside Fermix and may still be open in another app, " <>
+      "such as a terminal."
+  end
 
   defp refusal(_name, :message_too_long),
     do: "Nothing was sent: the message is longer than 32 KB. Shorten it."

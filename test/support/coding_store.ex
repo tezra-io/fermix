@@ -45,6 +45,7 @@ defmodule FermixTestSupport.CodingStore do
     ALTER TABLE coding_turns DROP COLUMN steer;
     ALTER TABLE coding_sources DROP COLUMN listed_at;
     ALTER TABLE coding_sources DROP COLUMN no_recaps;
+    ALTER TABLE coding_sources DROP COLUMN abilities;
     DROP TABLE coding_recaps;
     DROP TABLE coding_recap_projects;
     CREATE TABLE coding_briefs (owner TEXT, project_id TEXT, task_id TEXT);

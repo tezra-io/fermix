@@ -4,7 +4,8 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
   `FermixTestSupport.PencilHarness` can be asked, so an open session of it, a turn and a
   recap ask it, and take its answer as they take Claude Code's and Codex's.
   `FermixTestSupport.PaperHarness` has sessions that nobody but Fermix opens, so nothing
-  runs or is asked for it.
+  runs or is asked for it. `FermixTestSupport.ChalkHarness` cannot always tell, so a session
+  of it that Fermix did not start takes no message.
   """
   use ExUnit.Case, async: true
 
@@ -17,7 +18,10 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.ChalkHarness
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.PencilHarness
@@ -33,7 +37,7 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
       {:ok, %{held: Agent.get(held, & &1), processes: []}}
     end
 
-    %{held: held, vendor_opts: [pencil_holds: holds]}
+    %{held: held, vendor_opts: [pencil_holds: holds, chalk_holds: holds]}
   end
 
   defp has(ctx, held), do: Agent.update(ctx.held, fn _ -> held end)
@@ -106,6 +110,73 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
     end
   end
 
+  # Nothing says of such a session whether a terminal still has it: its own list does not,
+  # and nobody can be asked who always knows.
+  describe "a session that nothing can say is closed elsewhere" do
+    setup :listed
+
+    @sentence "This session was started outside Fermix and may still be open in Chalk Harness. " <>
+                "Fork it to continue here."
+
+    test "takes no turn, and a copy of it does", ctx do
+      row = row!(ctx, "slate")
+
+      assert Map.take(row, ~w(activity holder restriction allowed_actions)) == %{
+               "activity" => "idle",
+               "holder" => "idle",
+               "restriction" => "hold_unknown",
+               "allowed_actions" => ~w(open history fork update forget)
+             }
+
+      assert {:error, {:hold_unknown, @sentence} = why} = sent(ctx, "slate")
+      assert %{code: "hold_unknown", message: @sentence} = Protocol.error("r", why)
+      # Whatever a new look said, it would not be that the session is free.
+      refute_received {:asked, _}
+      refute_received {:prepared, _}
+
+      assert sent(ctx, "slate", "fork") == {:error, :stale_options}
+      assert_received {:prepared, "chalk"}
+    end
+
+    test "says who has it while that is known, and no longer once it is over", ctx do
+      for {held, word} <- [{:quiet, "held_elsewhere"}, {:working, "external_writer"}] do
+        has(ctx, %{"slate" => held})
+        assert asked_anew(ctx) == :ok
+        assert row(ctx, "slate") == %{"holder" => "external", "restriction" => word}
+        assert sent(ctx, "slate") == {:error, String.to_existing_atom(word)}
+      end
+
+      has(ctx, %{})
+      assert asked_anew(ctx) == :ok
+      assert row(ctx, "slate") == %{"holder" => "idle", "restriction" => "hold_unknown"}
+      assert {:error, {:hold_unknown, _}} = sent(ctx, "slate")
+    end
+
+    # Those Fermix keeps nowhere else, so who has one open is known.
+    test "is not one Fermix started, nor one of a harness that says who has it" do
+      for source <- ["code", "one_shot"] do
+        task = %{agent: "chalk", source: source, holder: "idle", quiet: false}
+        assert {source, Pages.hold(task)} == {source, nil}
+      end
+
+      for agent <- ["codex", "claude", "pencil", "paper"] do
+        task = %{agent: agent, source: "listed", holder: "idle", quiet: false}
+        assert {agent, Pages.hold(task)} == {agent, nil}
+      end
+    end
+
+    test "is pinned, and leaves the list, as the owner says", ctx do
+      %{"task_id" => id, "revision" => rev} = row!(ctx, "slate")
+      pin = %{"task_id" => id, "expected_rev" => rev, "pinned" => true}
+      assert {:ok, %{"revision" => rev}} = Service.call(ctx.s, request(ctx.s, "update", pin))
+      assert %{"restriction" => "hold_unknown", "pinned" => true} = row!(ctx, "slate")
+      gone = %{"task_id" => id, "expected_rev" => rev}
+      assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "forget", gone))
+      assert {:ok, %{"rows" => rows}} = Service.call(ctx.s, request(ctx.s, "list"))
+      refute "slate" in Enum.map(rows, & &1["title"])
+    end
+  end
+
   # What Fermix keeps loaded falls behind once a process of another app goes on with it.
   test "a session Fermix keeps loaded is unloaded for its own harness's answer alone", ctx do
     registry = registry()
@@ -163,6 +234,7 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
             {Harness.Codex, [CodexWatch]},
             {Harness.Claude, [{Shown, "claude"}]},
             {PencilHarness, [{Shown, "pencil"}]},
+            {ChalkHarness, [{Shown, "chalk"}]},
             {PaperHarness, []}
           ],
           do: assert(ids.(CodingSupervisor.discovery(harnesses: [harness])) == [Index | own])
@@ -211,15 +283,15 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
 
   # --- the computer -----------------------------------------------------------
 
-  # A granted folder with one session of Pencil's that its list found, and one of Paper's
-  # that Fermix started.
+  # A granted folder with a session of Pencil's and one of Chalk's that their lists found, and
+  # one of Paper's that Fermix started.
   defp listed(ctx) do
     c = CodeProjects.start!()
     test = self()
     {:ok, %{cwd: cwd, root: root}} = Folders.folder(c.dir, c.s, c.opts)
     place = %{cwd: cwd, root: root, folder_id: c.folder, project_id: c.project}
 
-    for {vendor, id} <- [{"pencil", "one"}, {"paper", "crane"}] do
+    for {vendor, id} <- [{"pencil", "one"}, {"paper", "crane"}, {"chalk", "slate"}] do
       source = Map.merge(c.source, %{vendor: vendor, account_id: "a"})
       found = Map.merge(%{native_id: id, title: id, agent: vendor, source: "desk"}, place)
       found = Map.merge(found, %{holder: "idle", updated_at: c.now - 600, archived: false})
@@ -228,7 +300,7 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
     end
 
     opts = [
-      harnesses: [Harness.Codex, Harness.Claude, PaperHarness, PencilHarness],
+      harnesses: [Harness.Codex, Harness.Claude, PaperHarness, PencilHarness, ChalkHarness],
       active: registry(:unique),
       registry: registry(),
       tails: start_supervised!({DynamicSupervisor, strategy: :one_for_one}),
@@ -292,11 +364,16 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
     assert :ok = Shown.take(source, {%{native => word}, earlier}, ctx.store, nil)
   end
 
-  defp sent(ctx, native) do
+  defp asked_anew(ctx) do
+    chalk = Map.put(ctx.source, :vendor, "chalk")
+    Shown.fresh("chalk", [chalk], [store: ctx.store] ++ ctx.s.opts)
+  end
+
+  defp sent(ctx, native, intent \\ "continue") do
     row = row!(ctx, native)
 
     fields = %{
-      "intent" => "continue",
+      "intent" => intent,
       "task_id" => row["task_id"],
       "expected_rev" => row["revision"],
       "text" => "Count the pencils"

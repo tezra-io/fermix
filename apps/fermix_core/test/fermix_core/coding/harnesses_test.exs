@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.HarnessesTest do
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
+  alias FermixTestSupport.ChalkHarness
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.PencilHarness
@@ -170,6 +171,20 @@ defmodule FermixCore.Coding.HarnessesTest do
 
       assert_raise ArgumentError, fn -> Harnesses.offers?("cursor", "fork") end
     end
+
+    # nil is a program that says nothing of what it can do, as Codex and Claude Code.
+    test "is left out too where its program says it cannot do that" do
+      for {can, offered} <- [{nil, true}, {["fork"], true}, {[], false}],
+          do: assert(Harnesses.offers?("chalk", "fork", can) == offered)
+
+      # A program cannot give its harness what it has no way to take, nor take away the rest.
+      refute Harnesses.offers?("paper", "fork", ["fork"])
+      assert Harnesses.offers?("chalk", "update", [])
+
+      # Its driver has words for more than an app is offered.
+      assert Harnesses.reported(["close", "list", "fork"]) == ["fork"]
+      assert Harnesses.reported(["list"]) == []
+    end
   end
 
   describe "a planned launch" do
@@ -185,7 +200,8 @@ defmodule FermixCore.Coding.HarnessesTest do
     test "says what holds for it, whichever session its turn is in" do
       spoken = CodingDriver.stays_up()
       once = %{runs: :once, message: :argument, no_result: :unknown}
-      facts = %{"codex" => spoken, "claude" => spoken, "paper" => once, "pencil" => spoken}
+      facts = Map.new(~w(codex claude pencil chalk), &{&1, spoken})
+      facts = Map.put(facts, "paper", once)
       assert Enum.sort(Map.keys(facts)) == Enum.sort(Enum.map(Harnesses.all(), & &1.name()))
 
       for {name, launch} <- facts, session <- [%{}, %{native_id: "n-1"}, %{fork_of: "n-0"}] do
@@ -240,6 +256,13 @@ defmodule FermixCore.Coding.HarnessesTest do
       end
     end
 
+    # One that cannot be known to be free is not free because a list says so.
+    test "says of who has a session open no more than it can know" do
+      sources = for harness <- Harnesses.all(), s = Harnesses.source(harness.name()), do: s
+      assert Enum.any?(sources, &(not &1.free_known))
+      for source <- sources, do: assert(source.free_known or not source.free_trusted)
+    end
+
     # The menus are made of several answers, and one without the others would draw half of
     # them. One that renames says what that takes.
     test "answers all that a menu is made of, or nothing" do
@@ -251,10 +274,10 @@ defmodule FermixCore.Coding.HarnessesTest do
       end
     end
 
-    # Of the two that nothing else in the tree names, one does and one does not.
+    # Of those that nothing else in the tree names, one does not.
     test "says whether it works in its session's folder" do
-      works = Enum.filter(~w(codex claude paper pencil), &Harnesses.works_in_folder?/1)
-      assert works == ~w(codex claude pencil)
+      works = Enum.filter(~w(codex claude paper pencil chalk), &Harnesses.works_in_folder?/1)
+      assert works == ~w(codex claude pencil chalk)
       assert_raise ArgumentError, fn -> Harnesses.works_in_folder?("cursor") end
     end
 
@@ -311,7 +334,8 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     test "answers each question under a name of its own" do
       known = Harnesses.all()
-      assert [Harness.Codex, Harness.Claude, PaperHarness, PencilHarness] == known
+      ours = [PaperHarness, PencilHarness, ChalkHarness]
+      assert [Harness.Codex, Harness.Claude | ours] == known
       names = Enum.map(known, & &1.name())
       assert names == Enum.uniq(names)
 

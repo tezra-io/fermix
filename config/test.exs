@@ -107,12 +107,13 @@ config :fermix_core, :repo_call_ms, 30_000
 # runner has taken longer.
 config :fermix_core, :coding_worker_boot_ms, 45_000
 
-# Two coding harnesses no computer has, known to the test build alone, so that every
+# Three coding harnesses no computer has, known to the test build alone, so that every
 # check and label is tried with one that nothing in the tree names
 # (`FermixCore.Coding.Harnesses`). They are offered only to a test that asks for them.
 config :fermix_core, :test_harnesses, [
   FermixTestSupport.PaperHarness,
-  FermixTestSupport.PencilHarness
+  FermixTestSupport.PencilHarness,
+  FermixTestSupport.ChalkHarness
 ]
 
 config :fermix_core, :memory,

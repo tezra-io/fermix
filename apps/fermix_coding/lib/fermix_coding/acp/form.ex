@@ -5,6 +5,7 @@ defmodule FermixCoding.Acp.Form do
   answer as text, or as a list of texts, and `content/2` makes of them what each field
   takes.
   """
+  alias FermixCoding.Wire
 
   # What one card holds, as the engine takes it (`FermixCore.Coding.Executor.Decision`).
   @fields 12
@@ -16,12 +17,16 @@ defmodule FermixCoding.Acp.Form do
     "date-time" => "a date and a time"
   }
 
+  # The numbers, as a card's field names them (`Wire.number/2`).
+  @numbers ~w(whole_number number)
+
   @typedoc "What a field takes, and whether it may not stay empty."
-  @type taken :: {:text | :whole_number | :number | :yes_or_no | :several, boolean()}
+  @type taken :: {:text | :yes_or_no | :several | String.t(), boolean()}
 
   @doc """
   A form's card: its title and words, its fields, and what each field takes. A field says
-  `required` as the program's schema does. `:error` is a form no card can show whole.
+  `required` as the program's schema does, and one that takes a number says that it does.
+  `:error` is a form no card can show whole.
   """
   @spec card(map()) ::
           {:ok, %{title: String.t(), detail: String.t()}, [map()], %{String.t() => taken()}}
@@ -57,6 +62,7 @@ defmodule FermixCoding.Acp.Form do
         "required" => required?
       }
 
+      view = if takes in @numbers, do: Map.put(view, "takes", takes), else: view
       {view, {id, {takes, required?}}}
     end
   end
@@ -76,8 +82,8 @@ defmodule FermixCoding.Acp.Form do
     do: {:ok, :text, [Map.get(@formats, format, format)], []}
 
   defp takes(%{"type" => "string"}), do: {:ok, :text, [], []}
-  defp takes(%{"type" => "integer"}), do: {:ok, :whole_number, ["whole number"], []}
-  defp takes(%{"type" => "number"}), do: {:ok, :number, ["number"], []}
+  defp takes(%{"type" => "integer"}), do: {:ok, "whole_number", ["whole number"], []}
+  defp takes(%{"type" => "number"}), do: {:ok, "number", ["number"], []}
 
   defp takes(%{"type" => "boolean"}),
     do: chosen(:yes_or_no, [option("Yes", "true"), option("No", "false")])
@@ -167,16 +173,8 @@ defmodule FermixCoding.Acp.Form do
   defp value({:yes_or_no, _}, text) when text in ["true", "false"], do: {:ok, text == "true"}
   defp value({:several, _}, values) when is_list(values), do: {:ok, values}
 
-  defp value({:whole_number, _}, text) when is_binary(text),
-    do: whole(Integer.parse(String.trim(text)))
-
-  defp value({:number, needed?}, text) when is_binary(text) do
-    with :error <- value({:whole_number, needed?}, text),
-         do: whole(Float.parse(String.trim(text)))
-  end
+  defp value({number, _}, text) when number in @numbers and is_binary(text),
+    do: Wire.number(number, text)
 
   defp value(_taken, _value), do: :error
-
-  defp whole({number, ""}), do: {:ok, number}
-  defp whole(_part_or_none), do: :error
 end

@@ -105,6 +105,7 @@ defmodule FermixCore.Coding.Harness.Claude do
     %{
       time_trusted: true,
       free_trusted: true,
+      free_known: true,
       starts_program: false,
       origins: %{"cli" => :terminal, "ide" => :editor, "automation" => :program},
       followed: ["cli", "ide"]

@@ -79,7 +79,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # its index: floor 0. 40 keeps until when a session is asked for no recap, a
   # column with no default that an engine without it never reads: floor 0. 42
   # keeps whether a turn takes more words while it runs, whose default is what an
-  # engine without it takes for granted: floor 0.
+  # engine without it takes for granted: floor 0. 44 keeps what a harness's program said it
+  # can do, a column with no default that an engine without it never reads: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -122,7 +123,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {40, 0, &Schema.held_recaps/0},
     {41, 0, &Schema.newest_lists/0},
     {42, 0, &Schema.steered_turns/0},
-    {43, 0, &Schema.any_mark/0}
+    {43, 0, &Schema.any_mark/0},
+    {44, 0, &Schema.abilities/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

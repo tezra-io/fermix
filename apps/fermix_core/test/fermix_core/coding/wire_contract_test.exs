@@ -259,6 +259,29 @@ defmodule FermixCore.Coding.WireContractTest do
            ]
   end
 
+  # A session that a harness's program lists, and that nothing can say is closed there: what
+  # an app is offered, what a Send there answers, and its history and its form.
+  test "the examples of a session started outside are the engine's own" do
+    frames = frames("coding_outside.jsonl")
+    [%{"rows" => rows} | _] = frames
+
+    assert Enum.map(rows, &{&1["activity"], &1["restriction"], &1["allowed_actions"]}) == [
+             {"idle", "hold_unknown", ~w(open history fork update forget)},
+             {"idle", "hold_unknown", ~w(open history update forget)}
+           ]
+
+    said = for %{"type" => "coding_error"} = error <- frames, do: Map.delete(error, "coding_v")
+
+    assert said == [
+             wire(Protocol.error("send", Protocol.held(:hold_unknown, "paper", true))),
+             wire(Protocol.error("send2", Protocol.held(:hold_unknown, "paper", false))),
+             wire(Protocol.error("past", :history_too_large))
+           ]
+
+    %{"result" => %{"fields" => [_fold, sheets]}} = List.last(frames)
+    assert sheets["required"] == false
+  end
+
   # An app that lets go of a session raises its revision, and the end of the
   # minute after another app's last write does not (`Store.Pages.lapse/3`), so
   # an app reads its open session again by more than the revision.

@@ -1097,8 +1097,9 @@ defmodule FermixCoding.AcpTest do
     end
   end
 
-  # No recording has a form: each is built from the protocol, and nothing here was seen
-  # to come from the real program.
+  # The one form the real program was seen to ask is `FakeAgy.questionnaire/4`: a text field
+  # with answers to choose from and one to write in. Every other kind of field here is built
+  # from the protocol, and nothing says that the program asks one.
   describe "a form" do
     @fields %{
       "properties" => %{
@@ -1141,6 +1142,10 @@ defmodule FermixCoding.AcpTest do
                "herb" => false,
                "days" => false
              }
+
+      # A text that is no number is refused before the card is used up.
+      assert for({id, %{"takes" => takes}} <- fields, do: {id, takes}) |> Enum.sort() ==
+               [{"rows", "whole_number"}, {"space", "number"}]
 
       assert fields["bed"]["label"] == "Bed: Where to sow"
       assert fields["rows"]["label"] == "rows (whole number, between 1 and 9)"

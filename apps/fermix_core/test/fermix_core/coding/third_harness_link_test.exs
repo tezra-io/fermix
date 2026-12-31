@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.DesktopLink
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.ChalkHarness
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.PaperHarness
@@ -247,6 +248,34 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
         opts = Keyword.put(there.opts, :invoke, fn _, _, _, _, _, _ -> {:ok, told} end)
         assert {:error, why} = Route.call(%{there | opts: opts}, turn(there, "t", 1))
         assert %{code: "held_elsewhere", message: ^message} = Protocol.error("r", why)
+      end
+    end
+
+    test "says of one that may be open there what its computer says", ctx do
+      ctx = update_in(ctx.coding[:harnesses], &(&1 ++ [ChalkHarness]))
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
+      assert {:ok, sources} = machine.(:sources)
+      chalk = Enum.find(sources, &(&1.vendor == "chalk"))
+      assert :ok = Shown.take(chalk, {%{}, System.os_time(:second) + 1}, ctx.store, nil)
+
+      assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
+      assert %{"restriction" => "hold_unknown"} = Enum.find(rows, &(&1["title"] == "chalk"))
+      said = "started outside Fermix and may still be open in Chalk Harness. Fork it"
+      assert {:error, why} = sent(there, "chalk")
+      assert %{code: "hold_unknown", message: message} = Protocol.error("r", why)
+      assert message =~ said
+
+      # Of a harness this home has never heard of, only the code speaks.
+      for words <- [String.replace(message, "Chalk", "Marble"), nil] do
+        answer = %{"error" => "hold_unknown", "message" => words}
+        told = %Outcome{status: :ok, computer: @device, result: answer}
+        opts = Keyword.put(there.opts, :invoke, fn _, _, _, _, _, _ -> {:ok, told} end)
+        assert {:error, why} = Route.call(%{there | opts: opts}, turn(there, "t", 1))
+        assert %{code: "hold_unknown", message: general} = Protocol.error("r", why)
+        assert general =~ "may still be open there"
       end
     end
 

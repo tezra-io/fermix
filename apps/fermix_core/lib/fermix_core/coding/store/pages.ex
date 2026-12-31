@@ -120,12 +120,12 @@ defmodule FermixCore.Coding.Store.Pages do
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for},#{@carded},v.steer
+    #{@waiting_for},#{@carded},v.steer,s.abilities
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    terminal_cards steer automated)a
+    terminal_cards steer abilities automated)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -135,6 +135,10 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id)
   """
   @tables "FROM coding_tasks t " <> @joined
+
+  # Where a session Fermix started came from, as its row keeps it (`source`): Code, or a run
+  # that was started once.
+  @ours ~w(code one_shot)
 
   # The session's latest Fermix turn, whose model, effort and Ultracode
   # position the next one keeps. A turn another app ran says nothing of them.
@@ -593,7 +597,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read the kind of
     # a hold from `restriction` and `allowed_actions`. The vendor's own word
     # for where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :fenced, :terminal_cards])
+    |> Map.drop([:status, :source, :quiet, :fenced, :terminal_cards, :abilities])
   end
 
   # Every row names its working folder, which can be below the project
@@ -650,18 +654,21 @@ defmodule FermixCore.Coding.Store.Pages do
         fenced: data.fenced == 1,
         terminal_cards: data.terminal_cards == 1,
         automated: data.automated == 1,
+        abilities: data.abilities && Jason.decode!(data.abilities),
         git: GitState.read(data.git)
     }
 
     merged = Map.merge(fields, data)
-    {reason, actions} = actions(Map.put(merged, :steer, steer == 1), resumable)
+    stands = Map.merge(merged, %{steer: steer == 1, hold: hold(merged)})
+    {reason, actions} = actions(stands, resumable)
 
     Map.merge(merged, %{
       last_result: Protocol.outcome(merged.last_result),
       restriction: reason,
-      # The states above say what a session can take now, and its harness what it can
-      # take at all.
-      allowed_actions: Enum.filter(actions, &Harnesses.offers?(merged.agent, &1)),
+      # The states above say what a session can take now, and its harness and that one's
+      # program what it can take at all.
+      allowed_actions:
+        Enum.filter(actions, &Harnesses.offers?(merged.agent, &1, merged.abilities)),
       needs_input: merged.status == "needs_input",
       activity: activity(Map.put(merged, :written, written == 1))
     })
@@ -691,7 +698,7 @@ defmodule FermixCore.Coding.Store.Pages do
       do: Map.fetch!(@turn_activity, status)
 
   def activity(row) when is_map(row) do
-    if hold(row) == :external_writer or row[:written] == true,
+    if external(row) == :external_writer or row[:written] == true,
       do: "open_elsewhere",
       else: "idle"
   end
@@ -702,11 +709,24 @@ defmodule FermixCore.Coding.Store.Pages do
   the session open at its prompt, nil where none has it. Codex lets no one else
   write to such a session, and a terminal's Claude Code never shows what another
   process sent there, so neither takes a turn until that app closes it.
+  `hold_unknown` is a session another app started, whose harness has no way to say
+  that it is closed there (`free_known` of `t:FermixCore.Coding.Harness.source/0`).
   """
-  @spec hold(map()) :: :external_writer | :held_elsewhere | nil
-  def hold(%{holder: "external", quiet: false}), do: :external_writer
-  def hold(%{holder: "external", quiet: true}), do: :held_elsewhere
-  def hold(%{holder: h, quiet: q}) when is_binary(h) and is_boolean(q), do: nil
+  @spec hold(map()) :: :external_writer | :held_elsewhere | :hold_unknown | nil
+  def hold(row) when is_map(row), do: external(row) || unknown(row)
+
+  defp external(%{holder: "external", quiet: false}), do: :external_writer
+  defp external(%{holder: "external", quiet: true}), do: :held_elsewhere
+  defp external(%{holder: h, quiet: q}) when is_binary(h) and is_boolean(q), do: nil
+
+  defp unknown(%{source: source}) when source in @ours, do: nil
+
+  defp unknown(%{agent: agent}) do
+    case Harnesses.source(agent) do
+      %{free_known: false} -> :hold_unknown
+      _known_or_none -> nil
+    end
+  end
 
   @doc "When the earliest minute of another app's writes open at `now` ends, nil when none is open."
   @spec writes(term(), integer()) :: {:ok, integer() | nil} | {:error, term()}
@@ -903,13 +923,13 @@ defmodule FermixCore.Coding.Store.Pages do
     do: {"vendor_config_changed", ~w(open history configuration)}
 
   # A session another app works in takes no turn, and neither does one it has
-  # open at its prompt (`hold/1`). That one has no turn there to follow, and
-  # Code's own list still changes it.
-  defp actions(%{holder: "external", quiet: false}, _),
+  # open at its prompt, or may have (`hold/1`). Those have no turn there to follow,
+  # and Code's own list still changes them.
+  defp actions(%{hold: :external_writer}, _),
     do: {"external_writer", ~w(open history notify fork)}
 
-  defp actions(%{holder: "external"}, _),
-    do: {"held_elsewhere", ~w(open history fork update forget)}
+  defp actions(%{hold: hold}, _) when hold in [:held_elsewhere, :hold_unknown],
+    do: {Atom.to_string(hold), ~w(open history fork update forget)}
 
   defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}
 
@@ -968,7 +988,8 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
       h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
-      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes},#{automated()}
+      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,v.native_turn,
+      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes},#{automated()}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -1007,7 +1028,7 @@ defmodule FermixCore.Coding.Store.Pages do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message observed_model
-       observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode)a
+       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)

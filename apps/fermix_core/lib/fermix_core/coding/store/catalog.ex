@@ -23,6 +23,11 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   @source "home=? AND owner=? AND vendor=?"
   @generation @source <> " AND generation=?"
+  # A harness has sessions here, by a source's key.
+  @has_sessions """
+  EXISTS (SELECT 1 FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3)
+  """
   # The most transcripts one complete scan looks for.
   @transcripts 4096
 
@@ -154,8 +159,7 @@ defmodule FermixCore.Coding.Store.Catalog do
     returning = """
     UPDATE coding_index SET revision=revision+1
     WHERE NOT EXISTS (SELECT 1 FROM coding_sources WHERE home=?1 AND owner=?2 AND vendor=?3)
-      AND EXISTS (SELECT 1 FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
-        WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3)
+      AND #{@has_sessions}
     """
 
     sql = """
@@ -231,6 +235,25 @@ defmodule FermixCore.Coding.Store.Catalog do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # What a harness's program says it can do is on every row of its sessions, so where it says
+  # something else than before, an app reads the list again. Answers how much moved.
+  def execute(conn, {:abilities, s, can}) when is_map(s) and is_list(can) do
+    said = can |> Enum.sort() |> Jason.encode!()
+
+    keep = """
+    UPDATE coding_sources SET abilities=?1
+    WHERE home=?2 AND owner=?3 AND vendor=?4 AND generation=?5 AND abilities IS NOT ?1
+    """
+
+    moved = "UPDATE coding_index SET revision=revision+1 WHERE #{@has_sessions}"
+
+    DB.in_transaction(conn, fn ->
+      with {:ok, _} <- execute(conn, {:progress, s}),
+           {:ok, 1} <- DB.execute_changes(conn, keep, [said | binding_key(s)]),
+           do: DB.execute_changes(conn, moved, key(s))
+    end)
   end
 
   # An incomplete list names why, in the words an app reads.

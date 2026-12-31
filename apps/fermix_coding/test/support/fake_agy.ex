@@ -7,9 +7,10 @@ defmodule FermixTestSupport.FakeAgy do
   read back and the list have the shapes and the order the real program had, version 1.6.4,
   recorded on 30 December 2026. So have its thoughts, its questions as a form, a file it
   writes and both of those read back, version 1.6.7, recorded a day later. Every value in
-  them is invented. What a test calls built from the protocol was in no recording: a form
-  of any other fields, an edit of a file there was, a command that ended well and a plan.
-  They prove nothing of the real program.
+  them is invented. The recordings of that day also have a command that ended well and an
+  edit of a file there was, as the tests have them. What a test calls built from the protocol
+  was in no recording: a form of any other fields and a plan. They prove nothing of the real
+  program.
   """
 
   @script Path.join(__DIR__, "fake_agy.sh")

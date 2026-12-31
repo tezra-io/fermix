@@ -187,6 +187,23 @@ defmodule FermixCore.Coding.SessionToolsTest do
       end
     end
 
+    # No look would say that it is free, so none is asked for and nothing waits for it.
+    test "sends nothing to a session that may be open elsewhere, and lists it as one", ctx do
+      chalk = %{ctx.source | vendor: "chalk"}
+      catalog(ctx, {:activate, chalk})
+      place = %{cwd: ctx.harbour, root: ctx.harbour, folder_id: "harbour"}
+      board = %{title: "Clean the board", agent: "chalk", holder: "idle", source: "listed"}
+      seen(%{ctx | source: chalk}, "board", Map.merge(place, board))
+      ctx = put_in(ctx.scope.opts[:holds], fn _harness, _opts -> flunk("asked") end)
+
+      assert {text, true} = write(ctx, "Clean the board", "Is it clean?")
+      assert text =~ "started outside Fermix and may still be open in another app"
+      assert message(ctx, :due) == {:ok, []}
+      %{"sessions" => sessions} = listed(ctx, %{"query" => "board"})
+      assert [%{"state" => state}] = sessions
+      assert state == "may be open in another app, so it takes no message"
+    end
+
     # Codex's locks are looked at every few seconds, and Claude Code may not even
     # be installed.
     test "asks Claude Code nothing of a Codex session another app has open", ctx do

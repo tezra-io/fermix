@@ -118,6 +118,22 @@ defmodule FermixCoding.Wire do
   def failure_detail(_event), do: nil
 
   @doc """
+  The number the owner typed for a field of a card that `takes` one, `:error` for a text that
+  is none. The engine asks before it sends the answer, since a card is answered once, and the
+  driver as it writes it.
+  """
+  @spec number(String.t(), String.t()) :: {:ok, number()} | :error
+  def number("whole_number", text) when is_binary(text),
+    do: whole(text |> String.trim() |> Integer.parse())
+
+  def number("number", text) when is_binary(text) do
+    with :error <- number("whole_number", text), do: whole(text |> String.trim() |> Float.parse())
+  end
+
+  defp whole({number, ""}), do: {:ok, number}
+  defp whole(_part_or_none), do: :error
+
+  @doc """
   The event that ends a turn for a `line` of its program's output that is no
   JSON object, with the end of that line. The program wrote it for a person to
   read, so the engine shows it to one (`last_words/2`).

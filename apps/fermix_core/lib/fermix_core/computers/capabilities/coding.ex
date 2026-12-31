@@ -132,8 +132,8 @@ defmodule FermixCore.Computers.Capabilities.Coding do
         {:ok, %{"error" => "stale_revision", "revision" => rev}, nil}
 
       # What its home says of it turns on the harness, so it goes along (`Protocol.linked/2`).
-      {:error, {:held_elsewhere, said}} ->
-        {:ok, %{"error" => "held_elsewhere", "message" => said}, nil}
+      {:error, {word, said}} when word in [:held_elsewhere, :hold_unknown] ->
+        {:ok, %{"error" => Atom.to_string(word), "message" => said}, nil}
 
       {:error, reason} ->
         {:ok, %{"error" => Protocol.error(nil, reason).code}, nil}

@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Executor.Decision do
   A projection of one live provider request. Native ids and reply handles
   remain on the computer. No provider decision is implicit in a dismissal.
   """
+  alias FermixCoding.Wire
   alias FermixCore.Coding.Protocol
 
   @choices ~w(allow_once allow_session save_rule deny cancel submit)
@@ -130,6 +131,7 @@ defmodule FermixCore.Coding.Executor.Decision do
       for %{"id" => key, "label" => label} = f <- list,
           is_binary(key) and is_binary(label),
           valid_options?(Map.get(f, "options", []), f["free_text"] == true),
+          f["takes"] in [nil, "whole_number", "number"],
           do: field(key, label, f)
 
     if length(fields) == length(list) and length(Enum.uniq_by(fields, & &1.key)) == length(fields),
@@ -171,7 +173,10 @@ defmodule FermixCore.Coding.Executor.Decision do
       free_text: f["free_text"] == true
     }
 
-    %{view: view, key: key, values: Map.new(options, fn {k, v, _} -> {k, v} end)}
+    # Said of a field that may stay empty alone: every other needs its answer.
+    view = if f["required"] == false, do: Map.put(view, :required, false), else: view
+    values = Map.new(options, fn {k, v, _} -> {k, v} end)
+    %{view: view, key: key, values: values, takes: f["takes"]}
   end
 
   @doc "Issue a confirmation for this pairing, this exact offered rule and this live action window."
@@ -232,9 +237,18 @@ defmodule FermixCore.Coding.Executor.Decision do
 
   defp values(kind, _, []) when kind in ~w(deny cancel), do: {:ok, %{}}
 
-  defp values(_, fields, input) when length(fields) == length(input) do
+  # A field that may stay empty is not among the answers while it is.
+  defp values(_, fields, input) do
     values = Map.new(input, &{&1["field_id"], &1["value"]})
+    empty? = &(&1[:required] == false and not is_map_key(values, &1.field_id))
+    asked = Enum.reject(fields, &empty?.(&1.view))
 
+    if length(input) == length(asked),
+      do: results(asked, values),
+      else: {:error, :answer_required}
+  end
+
+  defp results(fields, values) do
     results =
       for f <- fields,
           entry = values[f.view.field_id],
@@ -246,13 +260,15 @@ defmodule FermixCore.Coding.Executor.Decision do
     if map_size(results) == length(fields), do: {:ok, results}, else: {:error, :invalid_answer}
   end
 
-  defp values(_, _, _), do: {:error, :answer_required}
-
   defp selected(%{view: %{multiple: true}, values: opts}, list)
        when is_list(list) and length(list) in 1..24 do
     values = Enum.map(list, &Map.get(opts, &1))
     if Enum.all?(values, &is_binary/1) and Enum.uniq(values) == values, do: values
   end
+
+  # Kept as it was typed: its driver reads the number.
+  defp selected(%{takes: number}, text) when is_binary(number) and is_binary(text),
+    do: if(match?({:ok, _}, Wire.number(number, text)), do: text)
 
   defp selected(f, text) when is_binary(text), do: f.values[text] || literal(f.view, text)
   defp selected(_, _), do: nil

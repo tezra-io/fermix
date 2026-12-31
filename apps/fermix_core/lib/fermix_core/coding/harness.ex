@@ -30,7 +30,9 @@ defmodule FermixCore.Coding.Harness do
       has the ones Fermix started in it, and nothing is watched or looked for.
     * `c:folders/1`, `c:files/2` and `c:refresh/3`: the sessions it lists are files, so what is
       new in one is seen as it is written. Without them its whole list is read again at each
-      regular check (`FermixCore.Coding.Executor.Index`).
+      regular check (`FermixCore.Coding.Executor.Index`). Where its program alone knows them, it
+      has the program asked (`FermixCore.Coding.Executor.ProgramSessions`), and what that one
+      says it can do narrows what is offered.
     * `c:holds/1`: it can be asked who else has a session open, and `c:live_session/1` goes with
       it where its profile has a `live` folder. One that cannot be asked can name processes that
       follow it (`c:watches/0`).
@@ -83,7 +85,9 @@ defmodule FermixCore.Coding.Harness do
 
   Its records are in the harness's own form, and its driver alone reads one. The harness finds
   them: those of a page (`c:page/4`), those written since (`c:anchor/2`, `c:since/3`) and the one a
-  handle names (`c:record/3`). The items an app reads are made of each in one place
+  handle names (`c:record/3`). One that keeps no file Fermix reads has its program say the session
+  again, and hands on what that said (`FermixCore.Coding.Executor.ReplayHistory`). Such a session
+  has no tail. The items an app reads are made of each in one place
   (`FermixCore.Coding.Executor.HistoryRecord`), so they are the same live, in history and in a tail.
   Who has a session open is taken in at one place too, whether it was asked or a process followed
   it (`FermixCore.Coding.Executor.Shown.take/4`), and no rule that reads a hold asks whose it is.
@@ -175,6 +179,9 @@ defmodule FermixCore.Coding.Harness do
     * `free_trusted`: whether a session it lists as open in no other app is free. Where
       it is not, the harness lists one that another process has as free too, so a look at
       a session ends no hold: only the answer to who has it open does.
+    * `free_known`: whether it can be known, by any way there is, that a session is open in no
+      other app. Where it cannot, a session Fermix did not start takes no message: a terminal
+      that still has it would show none of what was sent. The owner goes on in a copy.
     * `starts_program`: whether each look at a changed file starts its program, so
       that changes are gathered until its files are quiet.
     * `origins`: its own words for where a session came from (a row's `source`), each
@@ -189,6 +196,7 @@ defmodule FermixCore.Coding.Harness do
   @type source :: %{
           time_trusted: boolean(),
           free_trusted: boolean(),
+          free_known: boolean(),
           starts_program: boolean(),
           origins: %{String.t() => :terminal | :editor | :program | :helper},
           followed: [String.t()]
@@ -204,6 +212,10 @@ defmodule FermixCore.Coding.Harness do
     * `settled`: which of these files need no new look, each with the mark it had then.
     * `holds`: takes in who had its sessions open as read at that time, and answers the
       sessions that moved, or that a later reading came first.
+    * `abilities`: takes in which of the actions only some harnesses take its program says
+      it can do (`FermixCore.Coding.Harnesses.reported/1`), and answers how much of the list
+      moved with it. Only where the program says so, and before the first page: the rows
+      offer what it says. Where a scan never calls it, the harness's callbacks alone decide.
   """
   @type keep :: %{
           pages: ((place :: term() -> {:ok, [map()], place :: term()} | {:error, term()}),
@@ -211,7 +223,8 @@ defmodule FermixCore.Coding.Harness do
                     {:ok, map()} | {:error, term()}),
           settled: ([Path.t()] -> {:ok, %{Path.t() => String.t()}} | {:error, term()}),
           holds: (map(), read_at :: integer() ->
-                    {:ok, [String.t()]} | {:error, :older_list | term()})
+                    {:ok, [String.t()]} | {:error, :older_list | term()}),
+          abilities: ([String.t()] -> {:ok, non_neg_integer()} | {:error, term()})
         }
 
   @typedoc """

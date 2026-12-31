@@ -2383,6 +2383,16 @@ wrote there and the computer has yet to see whether it still works, which takes
 it about half a minute at most, the session reads `open_elsewhere` with
 `held_elsewhere`. A turn sent just as another app took the session fails with one
 of the two, and never ran.
+Not every harness can say that one of its sessions is closed. A session of such a
+harness that Fermix did not start has `restriction` `hold_unknown` while nobody is
+known to have it open: it is `idle` with `holder` `idle`, offers `history` and
+`fork`, `update` and `forget`, no `turn` and no `notify`, and a turn sent there is
+refused `hold_unknown`. In place of the message field say why, with the harness's
+`label`: "This session was started outside Fermix and may still be open in Paper
+Harness. Fork it to continue here." Where `allowed_actions` has no `fork`, "Continue
+it there." ends it. The refusal's `message` says the same. While another app is known
+to have it, it reads as any other. A session Fermix started there, a fork among them,
+takes a turn as ever. See `fixtures/coding_outside.jsonl`.
 Who has a Claude session open is what Claude Code's own list of its live sessions
 says: at work is a process it reports busy, or a background session that has not
 finished. The computer reads that list within a few seconds of a terminal opening
@@ -3047,6 +3057,10 @@ An existing session keeps its effective policy. A question that permits
 multiple selections accepts an array of unique option IDs. Where a field has
 `free_text`, a reply that the owner typed goes as one string, in place of an
 option's ID or of that array.
+A field with `required` false may stay empty: say so beside it, and leave it out of
+`answers` while it is, and `answers` out while every field is. Any other field needs
+an answer, one without `required` too. A field that takes a number says so in its
+`label`; a reply that is none is refused `invalid_answer`, and the card stays open.
 
 The `binding` in `coding_options` includes computer and binding revision,
 agent, folder and grant revision and, on resume, task and revision. Show a single Permissions control. Each `permission_fields`
@@ -3445,6 +3459,12 @@ cursor gets once its history is no longer the one it was read from: a
 Claude transcript written anew or cut shorter, or a Codex turn newer turns
 have pushed past reach.
 `history_unavailable` means the original history cannot be verified.
+`history_too_large` means that it is more than the computer can read at once:
+nothing of it is shown, and reading again answers the same.
+Some harnesses keep a session's history in no file the computer can follow, and
+their program says all of it again when it is asked. Such a session has no `tail`:
+what another app adds there shows once the newest page is read again, and a
+running turn's own messages and steps are in its live view alone until it ends.
 The first page ends before a line the agent is still writing, and the live
 tail shows that line once it is whole; a session Fermix started whose agent
 has yet to write its history

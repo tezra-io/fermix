@@ -328,6 +328,8 @@ defmodule FermixCore.Coding.Protocol do
     "stale_revision" => "This item changed. Refresh it before acting.",
     "history_unavailable" =>
       "This computer cannot verify the original session history. Check the provider’s saved session.",
+    "history_too_large" =>
+      "This session’s history is larger than Fermix can show. Open it in its harness on that computer.",
     "partial_history" =>
       "The provider has not finished writing this part of the history. Refresh when it is available.",
     "invalid_native_cursor" =>
@@ -352,6 +354,8 @@ defmodule FermixCore.Coding.Protocol do
       "This session is active elsewhere. Follow it here and answer where it started.",
     "held_elsewhere" =>
       "This session is open in a terminal. Fork it, or close it there to continue here. That can take up to a minute.",
+    "hold_unknown" =>
+      "This session was started outside Fermix and may still be open there. Fork it to continue here.",
     "no_live_external_turn" =>
       "There is no turn running in the other app to follow. Refresh the session to see where it stands.",
     "code_capacity_full" =>
@@ -583,12 +587,41 @@ defmodule FermixCore.Coding.Protocol do
   def failure_message(code, agent) when is_binary(agent), do: failure_message(code)
 
   @doc """
+  The reason for `error/2` when a session of `agent`'s takes no turn since another app has
+  it open, or may have (`Store.Pages.hold/1`). Its sentence says to fork the session only
+  where an app is offered that (`fork?`).
+  """
+  @spec held(:held_elsewhere | :hold_unknown, String.t(), boolean()) ::
+          :held_elsewhere | {:held_elsewhere | :hold_unknown, String.t()}
+  def held(:held_elsewhere, agent, true) when is_binary(agent), do: :held_elsewhere
+
+  def held(:held_elsewhere, agent, false) when is_binary(agent),
+    do: {:held_elsewhere, @closed_elsewhere}
+
+  def held(:hold_unknown, agent, fork?) when is_binary(agent) and is_boolean(fork?) do
+    next = if fork?, do: "Fork it to continue here.", else: "Continue it there."
+    open = "may still be open in #{Harnesses.label(agent)}"
+    {:hold_unknown, "This session was started outside Fermix and #{open}. #{next}"}
+  end
+
+  @doc """
   The reason for `error/2` when a linked computer refused a request with `code` and `said`,
   its sentence or nil. Only a sentence that is Fermix's own here too is taken from it: for
   any other the code speaks.
   """
-  @spec linked(String.t(), term()) :: {:linked, String.t()} | {:held_elsewhere, String.t()}
+  @spec linked(String.t(), term()) ::
+          {:linked, String.t()} | {:held_elsewhere | :hold_unknown, String.t()}
   def linked("held_elsewhere", @closed_elsewhere = said), do: {:held_elsewhere, said}
+
+  def linked("hold_unknown", said) when is_binary(said) do
+    ours =
+      for harness <- Harnesses.all(),
+          fork? <- [true, false],
+          do: held(:hold_unknown, harness.name(), fork?)
+
+    Enum.find(ours, {:linked, "hold_unknown"}, &(&1 == {:hold_unknown, said}))
+  end
+
   def linked(code, _said) when is_binary(code), do: {:linked, code}
 
   @doc """
@@ -619,10 +652,15 @@ defmodule FermixCore.Coding.Protocol do
 
   # A code whose sentence says more than the code's own: the file by the name the
   # owner's app gave it, the harness that a request waits in, or what that one can do.
-  def error(id, {code, sentence})
-      when code in [:attachment_invalid, :outcome_unknown, :already_resolved, :held_elsewhere] and
-             is_binary(sentence),
-      do: %{failure(id, Atom.to_string(code)) | message: sentence}
+  @saying [
+    :attachment_invalid,
+    :outcome_unknown,
+    :already_resolved,
+    :held_elsewhere,
+    :hold_unknown
+  ]
+  def error(id, {code, sentence}) when code in @saying and is_binary(sentence),
+    do: %{failure(id, Atom.to_string(code)) | message: sentence}
 
   def error(id, reason) when is_atom(reason), do: failure(id, Atom.to_string(reason))
 

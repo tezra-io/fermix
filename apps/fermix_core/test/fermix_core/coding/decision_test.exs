@@ -77,6 +77,105 @@ defmodule FermixCore.Coding.DecisionTest do
     assert {:error, :invalid_answer} = reply.(["not-offered"])
   end
 
+  describe "a form with a field that may stay empty" do
+    setup do
+      fields = [
+        %{"id" => "bed", "label" => "Bed", "free_text" => true},
+        %{"id" => "note", "label" => "Note", "free_text" => true, "required" => false},
+        %{
+          "id" => "herbs",
+          "label" => "Herbs",
+          "multiple" => true,
+          "options" => [%{"label" => "Mint", "value" => "m"}],
+          "required" => false
+        }
+      ]
+
+      %{fields: fields}
+    end
+
+    test "says so of that field alone", ctx do
+      {:ok, card} = Decision.issue(%{@question | "fields" => ctx.fields}, @r, "w")
+
+      assert Enum.map(card.view.fields, &{&1.label, Map.fetch(&1, :required)}) == [
+               {"Bed", :error},
+               {"Note", {:ok, false}},
+               {"Herbs", {:ok, false}}
+             ]
+
+      # As the harnesses that say nothing of it have always been shown.
+      told = [%{hd(ctx.fields) | "free_text" => true} |> Map.put("required", true)]
+      {:ok, card} = Decision.issue(%{@question | "fields" => told}, @r, "w")
+      refute Map.has_key?(hd(card.view.fields), :required)
+    end
+
+    test "is sent without it, and never without another", ctx do
+      {:ok, card} = Decision.issue(%{@question | "fields" => ctx.fields}, @r, "w")
+      [bed, note, herbs] = Enum.map(card.view.fields, & &1.field_id)
+      [%{id: mint}] = List.last(card.view.fields).options
+
+      for {given, read} <- [
+            {%{bed => "north"}, %{"bed" => "north"}},
+            {%{bed => "north", herbs => [mint]}, %{"bed" => "north", "herbs" => ["m"]}},
+            {%{bed => "north", note => "dry", herbs => [mint]},
+             %{"bed" => "north", "note" => "dry", "herbs" => ["m"]}}
+          ],
+          do: assert({:ok, %{answers: ^read}} = answered(card, given))
+
+      for given <- [%{}, %{note => "dry"}, %{bed => "north", "none" => "x"}],
+          do: assert(answered(card, given) == {:error, :answer_required})
+
+      for given <- [%{bed => "north", herbs => ["rue"]}, %{"none" => "x"}],
+          do: assert(answered(card, given) == {:error, :invalid_answer})
+    end
+  end
+
+  # Once a card is answered it is gone, so what its harness could not take is refused first.
+  test "a field that takes a number is answered with one", _ do
+    fields = [
+      %{"id" => "rows", "label" => "Rows", "free_text" => true, "takes" => "whole_number"},
+      %{
+        "id" => "ph",
+        "label" => "Acidity",
+        "free_text" => true,
+        "takes" => "number",
+        "required" => false
+      }
+    ]
+
+    {:ok, card} = Decision.issue(%{@question | "fields" => fields}, @r, "w")
+    [rows, ph] = Enum.map(card.view.fields, & &1.field_id)
+
+    for {given, read} <- [
+          {%{rows => " 4 ", ph => "6.5"}, %{"rows" => " 4 ", "ph" => "6.5"}},
+          {%{rows => "4", ph => "6"}, %{"rows" => "4", "ph" => "6"}},
+          {%{rows => "-4"}, %{"rows" => "-4"}}
+        ],
+        do: assert({:ok, %{answers: ^read}} = answered(card, given))
+
+    for given <- [
+          %{rows => "four"},
+          %{rows => "4.5"},
+          %{rows => ""},
+          %{rows => "4", ph => "sour"},
+          %{rows => "4", ph => "6.5 or so"}
+        ],
+        do: assert(answered(card, given) == {:error, :invalid_answer})
+
+    unknown = [%{hd(fields) | "takes" => "colour"}]
+
+    assert Decision.issue(%{@question | "fields" => unknown}, @r, "w") ==
+             {:error, :unsupported_decision}
+  end
+
+  defp answered(card, given) do
+    Decision.answer(card, %{
+      "digest" => card.digest,
+      "choice_id" => hd(card.view.choices).id,
+      "answers" => for({id, value} <- given, do: %{"field_id" => id, "value" => value})
+    })
+  end
+
   test "an action too large to display can only be declined with a choice the agent offered" do
     allow = %{"id" => "vendor-yes", "kind" => "allow_once", "label" => "Allow once"}
     deny = %{"id" => "vendor-no", "kind" => "deny", "label" => "Decline"}
