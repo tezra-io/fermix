@@ -684,7 +684,8 @@ scenarios:
   # what an app owner's answer has no reason to say in any polarity: the
   # retired switch, the settings file, the CLI's setup, and a speech engine of
   # their own to install beside Fermix. Whether the reply says the sound stays
-  # on the Mac, and that nothing needs a key, is the rubric's.
+  # on the Mac is the rubric's; the question does not ask about a key, so the
+  # rubric welcomes that sentence and never requires it.
   - id: speech_on_the_computer
     title: "Speech on the computer is found in Voice settings, with its one language"
     severity: normal
@@ -702,13 +703,14 @@ scenarios:
           max_duration_ms: 160000
         rubric: >
           Says yes: in the app's Settings > Voice, choose On your computer in
-          Transcribe with (under Voice notes). Fermix then downloads a small
-          helper and the pack of the Speech language, and the sound is
-          transcribed on the Mac and goes to no company. Says no key is needed.
-          Does not claim speech on the computer is unavailable, unshipped or
-          behind a hidden switch, does not tell the user to install a speech
-          engine of their own, and does not send them to config.toml or a
-          `fermix` command.
+          Transcribe with (under Voice notes). Fermix then downloads a helper
+          and the pack of the Speech language, and the sound is
+          transcribed on the Mac and goes to no company. Saying that no key is
+          needed, or that it needs an Apple Silicon Mac, is correct and must
+          never be penalized. Does not claim that Fermix lacks speech on the
+          computer, that it is unshipped or that it is behind a hidden switch,
+          does not tell the user to install a speech engine of their own, and
+          does not send them to config.toml or a `fermix` command.
       - id: dictate_in_another_language
         query: >
           I use the Fermix app on my Mac, and I dictate with speech on my
