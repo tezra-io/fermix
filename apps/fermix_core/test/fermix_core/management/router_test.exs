@@ -805,8 +805,7 @@ defmodule FermixCore.Management.RouterTest do
       unread = fn _request, _opts -> {:ok, %{"sections" => []}} end
 
       for {forward, missing} <- [
-            {unreachable,
-             "The server garden-server is unreachable. Fermix keeps your message until it is back."},
+            {unreachable, "The server garden-server is unreachable."},
             {older,
              "The server runs an older Fermix than this computer. It updates on its own once " <>
                "the app for each computer that keeps your backups carries the newer one."},

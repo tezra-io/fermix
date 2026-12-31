@@ -258,12 +258,12 @@ primary's, exactly as its own socket would give it.
   primary's part is asked within 5 s;
   while it is missing this computer's part is still answered and
   `primary_missing` holds the sentence that says why: while the server is
-  unreachable or has not answered within 5 s, "The server <name> is
-  unreachable. Fermix keeps your message until it is back." ("Fermix cannot
-  reach its server. Fermix keeps your message until it is back." while its
-  name is unknown); while it runs a newer Fermix than this computer can talk
-  to (`client_too_old`), "The server runs a newer Fermix than this computer
-  can talk to, so update Fermix on this computer."; while it runs an older
+  unreachable, "The server <name> is unreachable." ("Fermix cannot reach its
+  server." while its name is unknown), and "The server <name> did not answer in
+  time. Try again." where it has not answered within 5 s; while it runs a newer
+  Fermix than this computer can talk to (`client_too_old`), "The server runs a
+  newer Fermix than this computer can talk to, so update Fermix on this
+  computer."; while it runs an older
   one (`daemon_too_old`), until its update takes this computer's, "The
   server runs an older Fermix than this computer. It updates on its own once
   the app for each computer that keeps your backups carries the newer one.";
@@ -304,8 +304,10 @@ primary's, exactly as its own socket would give it.
   the action the summary offers.`
 - While the primary cannot be reached, a primary-class request is answered
   `primary_unreachable`, `details.primary` naming it and `details.sentence`
-  saying so: `The server <name> is unreachable. Fermix keeps your message until
-  it is back.` One the primary did not answer within its forward deadline
+  saying so: `The server <name> is unreachable.` (`Fermix cannot reach its
+  server.` while its name is unknown). Nothing asked here is kept for later:
+  only the app's chat keeps a message until the server is back, and says so on
+  its own socket. One the primary did not answer within its forward deadline
   (below; work longer than that is a job on the primary, answered at once) is
   answered the same way, with the sentence that it did not answer in time. A
   desktop the primary revoked says so instead, and one whose session the
@@ -2937,8 +2939,8 @@ one, is `details.sentence`. Six codes carry one:
   computer can change what Fermix on your server may use on it: use the
   Fermix app or the setup page." And when the cues cannot reach their records, with the cues'
   sentence for why: memory is off, or the records could not be read.
-- `primary_unreachable` — "The server <name> is unreachable. Fermix keeps your
-  message until it is back.", or why this computer does not reach it.
+- `primary_unreachable` — "The server <name> is unreachable.", or why this
+  computer does not reach it.
 - `device_class_method` — "This request configures the computer it came
   from, so the server does not answer it."
 - `unconfirmed` — "The server <name> did not confirm in time whether the move

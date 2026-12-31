@@ -18,7 +18,9 @@ defmodule FermixChannels.Desktop.RelayTest do
   alias FermixCore.Home.ComputerKey
   alias FermixCore.Home.DesktopLink
 
-  @unreachable "The server fermix-vm is unreachable. Fermix keeps your message until it is back."
+  @unreachable "The server fermix-vm is unreachable."
+  # What the app's chat alone hears: it keeps what was written there.
+  @kept "The server fermix-vm is unreachable. Fermix keeps your message until it is back."
 
   # The keychain as a locked login keyring answers it, until the test opens
   # it; kept per profile, so each test's desktop home has its own. Reads and
@@ -793,7 +795,7 @@ defmodule FermixChannels.Desktop.RelayTest do
     refute_received :dialed
   end
 
-  test "a forwarded call while the link is down answers primary_unreachable, naming the primary" do
+  test "while the link is down each caller is told so, and only a chat that its message is kept" do
     primary = DesktopRail.primary!()
     root = DesktopRail.desktop_home!(primary)
     relay = DesktopRail.start_relay!(root, primary, connect: fn -> {:error, :econnrefused} end)
@@ -810,7 +812,59 @@ defmodule FermixChannels.Desktop.RelayTest do
              {:error, :primary_unreachable,
               %{"primary" => "fermix-vm", "sentence" => @unreachable}}
 
-    assert {:error, {:unreachable, @unreachable}} = Relay.open_channel(relay)
+    assert {:error, {:unreachable, @unreachable}} =
+             Relay.fetch_media(relay, String.duplicate("b", 64))
+
+    assert {:error, {:unreachable, @unreachable}} = Relay.upload_bound(relay)
+    assert {:error, {:unreachable, @unreachable}} = Relay.send_event(relay, %{"t" => "offers"})
+    assert {:error, {:unreachable, @kept}} = Relay.open_channel(relay)
+  end
+
+  test "an outage tells a chat its message is kept, and a call in flight only that it is out" do
+    # The primary takes the forwarded call and never answers it.
+    primary = DesktopRail.primary!(families: %{manage: {CaptureFamily, test: self()}})
+    root = DesktopRail.desktop_home!(primary)
+    relay = DesktopRail.start_relay!(root, primary)
+    DesktopRail.await_connected(relay)
+    {:ok, channel, _relay} = Relay.open_channel(relay)
+
+    request = %{request_id: "r-1", protocol_version: 2, method: "cues.status", params: %{}}
+    call = Task.async(fn -> Relay.forward(relay, request) end)
+    assert_receive {:primary_got, "manage", %{"method" => "cues.status"}, _params}, 10_000
+
+    # The primary's end of the stream dies without a close: an outage.
+    for {_id, pid, _type, _modules} <- DynamicSupervisor.which_children(primary.connections),
+        is_pid(pid),
+        do: Process.exit(pid, :kill)
+
+    assert Task.await(call, 10_000) ==
+             {:error, :primary_unreachable,
+              %{"primary" => "fermix-vm", "sentence" => @unreachable}}
+
+    assert_receive {:relay_down, ^channel, @kept}, 10_000
+  end
+
+  test "with no relay running only a chat hears that its message is kept" do
+    request = %{request_id: "r-1", protocol_version: 2, method: "cues.status", params: %{}}
+    unreachable = "Fermix cannot reach its server."
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :primary_unreachable, %{"sentence" => ^unreachable}} =
+                 Relay.forward(:no_relay_here, request)
+      end)
+
+    assert log =~ "found no relay running"
+    assert {:error, {:unreachable, ^unreachable}} = Relay.upload_bound(:no_relay_here)
+    assert {:error, {:unreachable, ^unreachable}} = Relay.open_call(:no_relay_here, "call-1")
+
+    assert {:error, {:unreachable, ^unreachable}} =
+             Relay.fetch_media(:no_relay_here, String.duplicate("b", 64))
+
+    assert {:error,
+            {:unreachable,
+             "Fermix cannot reach its server. Fermix keeps your message until it is back."}} =
+             Relay.open_channel(:no_relay_here)
   end
 
   test "the primary's route with another relay revision is kept and acknowledged at the next hello" do

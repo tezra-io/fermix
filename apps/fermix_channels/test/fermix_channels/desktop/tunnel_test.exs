@@ -281,6 +281,16 @@ defmodule FermixChannels.Desktop.TunnelTest do
              recv(client)
 
     assert closed?(client)
+
+    # The published golden is this refusal, word for word.
+    golden =
+      :fermix_core
+      |> Application.app_dir("priv/companion/fixtures/server_events.jsonl")
+      |> File.stream!()
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.find(&(&1["reason"] == "primary_unreachable"))
+
+    assert golden["message"] == @unreachable
   end
 
   test "a session that drops ends every open channel with the unreachable sentence", ctx do

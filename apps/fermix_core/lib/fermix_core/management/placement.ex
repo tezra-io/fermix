@@ -520,14 +520,14 @@ defmodule FermixCore.Management.Placement do
 
   @doc """
   The sentence a person is shown while the primary cannot be reached,
-  naming it when its name is known.
+  naming it when its name is known. It says nothing of a message: only the
+  app's chat keeps one, and the desktop's relay adds that for it alone.
   """
   @spec unreachable_sentence(String.t() | nil) :: String.t()
   def unreachable_sentence(name) when is_binary(name) and name != "",
-    do: "The server #{name} is unreachable. Fermix keeps your message until it is back."
+    do: "The server #{name} is unreachable."
 
-  def unreachable_sentence(nil),
-    do: "Fermix cannot reach its server. Fermix keeps your message until it is back."
+  def unreachable_sentence(nil), do: "Fermix cannot reach its server."
 
   @doc """
   The management refusal of a forwarded request while the primary cannot be

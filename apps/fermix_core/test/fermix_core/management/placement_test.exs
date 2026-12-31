@@ -326,7 +326,7 @@ defmodule FermixCore.Management.PlacementTest do
       Placement.unreachable("fermix-vm", Placement.unreachable_sentence("fermix-vm"))
     end
 
-    assert {:missing, "The server fermix-vm is unreachable." <> _rest} =
+    assert {:missing, "The server fermix-vm is unreachable."} =
              Placement.primary_part(unreachable, "settings.sections")
 
     unworded = fn _request, _opts -> {:error, :internal_error, %{}} end
@@ -433,15 +433,23 @@ defmodule FermixCore.Management.PlacementTest do
 
     assert details == %{
              "primary" => "fermix-vm",
-             "sentence" =>
-               "The server fermix-vm is unreachable. Fermix keeps your message until it is back."
+             "sentence" => "The server fermix-vm is unreachable."
            }
+
+    # The published golden is this refusal, word for word.
+    golden =
+      :fermix_core
+      |> Application.app_dir("priv/management/fixtures/errors.jsonl")
+      |> File.stream!()
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.find(&(&1["name"] == "primary_unreachable"))
+
+    assert golden["response"]["error"]["details"] == details
 
     assert {:error, :primary_unreachable, %{"sentence" => sentence}} =
              Placement.unreachable(nil, Placement.unreachable_sentence(nil))
 
-    assert sentence ==
-             "Fermix cannot reach its server. Fermix keeps your message until it is back."
+    assert sentence == "Fermix cannot reach its server."
 
     assert {:error, :device_class_method, %{"method" => "hello", "sentence" => _sentence}} =
              refusal = Placement.device_class_refusal("hello")

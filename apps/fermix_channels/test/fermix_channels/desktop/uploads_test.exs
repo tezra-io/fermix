@@ -198,7 +198,7 @@ defmodule FermixChannels.Desktop.UploadsTest do
     :ok = Uploads.take(uploads, attach!(ctx.inbox, "mac-att-6", @bytes, "a.pdf"), self())
     assert_receive {:sent, "attach_begin", _fields}, @arrival_ms
 
-    said = "The server garden server is unreachable. Fermix keeps your message until it is back."
+    said = "The server garden server is unreachable."
     :ok = Uploads.link_down(uploads, said)
     assert_receive {:upload_done, "mac-att-6", {:error, ^said}}, @arrival_ms
   end

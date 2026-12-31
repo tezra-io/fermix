@@ -30,6 +30,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every connection of the app's chat ended in an error and was tried again a
   second later. The app is now told where the join or the move stands, keeps
   what you wrote, and tries again every few seconds.
+- **Only the chat says that your message is kept.** While its server could not be
+  reached, a computer said "Fermix keeps your message until it is back." of
+  everything: settings, setup, Always On's steps, a file or a picture too. Those
+  now say only that the server is unreachable.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
 

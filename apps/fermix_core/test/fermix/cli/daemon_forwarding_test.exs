@@ -250,8 +250,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
       {:error, :primary_unreachable,
        %{
          "primary" => "fermix-vm",
-         "sentence" =>
-           "The server fermix-vm is unreachable. Fermix keeps your message until it is back."
+         "sentence" => "The server fermix-vm is unreachable."
        }}
 
     socket =
@@ -471,8 +470,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
         {:error, :primary_unreachable,
          %{
            "primary" => "fermix-vm",
-           "sentence" =>
-             "The server fermix-vm is unreachable. Fermix keeps your message until it is back."
+           "sentence" => "The server fermix-vm is unreachable."
          }}
       end
 
@@ -489,7 +487,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
 
       assert status["role"] == "device"
       assert status["primary_home"] == nil
-      assert status["primary_missing"] =~ "The server fermix-vm is unreachable."
+      assert status["primary_missing"] == "The server fermix-vm is unreachable."
 
       assert {:ok, %{"sections" => sections, "primary_missing" => missing}} =
                Client.request_v1("settings.sections", %{},
@@ -498,7 +496,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
                )
 
       assert Enum.map(sections, & &1["id"]) == ["computer.sandbox", "computer.computer_use"]
-      assert missing =~ "The server fermix-vm is unreachable."
+      assert missing == "The server fermix-vm is unreachable."
     end
 
     # M97 D28: the jobs this computer started itself are still listed while
@@ -508,8 +506,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
         {:error, :primary_unreachable,
          %{
            "primary" => "fermix-vm",
-           "sentence" =>
-             "The server fermix-vm is unreachable. Fermix keeps your message until it is back."
+           "sentence" => "The server fermix-vm is unreachable."
          }}
       end
 
@@ -527,7 +524,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
       assert {:ok, %{"jobs" => [%{"job_id" => ^mine}], "primary_missing" => missing}} =
                Client.request_v1("job.list", %{}, socket_path: socket, timeout: @reply_ms)
 
-      assert missing =~ "The server fermix-vm is unreachable."
+      assert missing == "The server fermix-vm is unreachable."
     end
 
     # M97 §19: the server's sections, its machine sections only where its

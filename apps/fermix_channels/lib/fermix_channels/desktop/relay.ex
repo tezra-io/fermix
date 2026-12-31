@@ -57,10 +57,11 @@ defmodule FermixChannels.Desktop.Relay do
   Every ending it did not ask for is retried after 1 s, doubling to 60 s, and
   the backoff starts over once a session is up. While the session is down,
   every caller hears that the primary is unreachable, by its name
-  (`FermixCore.Management.Placement.unreachable_sentence/1`), every open
-  channel ends with that sentence, and every forwarded call waiting for its
-  answer is answered with it. Its posture crossing into and out of that state
-  is the channel transport telemetry the other transports emit
+  (`FermixCore.Management.Placement.unreachable_sentence/1`), and every
+  forwarded call waiting for its answer is answered with it. Every open
+  channel ends with it too, and there alone it goes on that Fermix keeps the
+  message, since only the app's chat does. Its posture crossing into and out
+  of that state is the channel transport telemetry the other transports emit
   (`emit_transport(:desktop_relay, …)`), on transitions only.
 
   Two endings are not outages. A session the primary closes normally (`1000`)
@@ -507,7 +508,7 @@ defmodule FermixChannels.Desktop.Relay do
     GenServer.call(server, :open_channel, @status_wait_ms)
   catch
     :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown, :timeout] ->
-      {:error, {:unreachable, Placement.unreachable_sentence(nil)}}
+      {:error, {:unreachable, kept_sentence(nil)}}
   end
 
   @doc """
@@ -1925,7 +1926,7 @@ defmodule FermixChannels.Desktop.Relay do
     do: {:reply, {:error, {:revoked, state.sentence}}, state}
 
   defp open(_tunnel, state),
-    do: {:reply, {:error, {:unreachable, unreachable_sentence(state)}}, state}
+    do: {:reply, {:error, {:unreachable, chat_unreachable_sentence(state)}}, state}
 
   defp open_channel(tunnel, state) do
     channel = free_channel(state.next_channel, state.channels)
@@ -1942,7 +1943,7 @@ defmodule FermixChannels.Desktop.Relay do
         {:reply, {:error, :busy}, state}
 
       {:error, _reason, state} ->
-        {:reply, {:error, {:unreachable, unreachable_sentence(state)}}, state}
+        {:reply, {:error, {:unreachable, chat_unreachable_sentence(state)}}, state}
     end
   end
 
@@ -2384,7 +2385,7 @@ defmodule FermixChannels.Desktop.Relay do
     unless state.degraded?, do: state.emit.(:degraded, failures, error_class(reason))
 
     %{
-      fail_everyone(state, Placement.unreachable_sentence(state.link.primary.name))
+      cut_off(state)
       | phase: :waiting,
         word: outage_word(reason),
         since: nil,
@@ -2441,7 +2442,7 @@ defmodule FermixChannels.Desktop.Relay do
     unless state.degraded?, do: state.emit.(:degraded, state.failures + 1, :revoked)
 
     %{
-      fail_everyone(state, sentence, :relay_revoked)
+      fail_everyone(state, sentence, {:relay_revoked, sentence})
       | phase: :revoked,
         word: :revoked,
         since: nil,
@@ -2463,9 +2464,8 @@ defmodule FermixChannels.Desktop.Relay do
   defp released(state) do
     :ok = stop_connector(state)
     :ok = cancel(state, state.reconnect)
-    sentence = Placement.unreachable_sentence(name(state))
     Logger.info("desktop relay: this computer lets go of its link; nothing dials it again")
-    state = state |> stop_writer() |> fail_everyone(sentence)
+    state = state |> stop_writer() |> cut_off()
     :ok = state.status_changed.()
 
     %{
@@ -2479,7 +2479,7 @@ defmodule FermixChannels.Desktop.Relay do
         since: nil,
         down_since_ms: down_since(state),
         down_at: down_at(state),
-        sentence: sentence
+        sentence: Placement.unreachable_sentence(name(state))
     }
   end
 
@@ -2497,10 +2497,20 @@ defmodule FermixChannels.Desktop.Relay do
   defp backoff(failures),
     do: min(@first_backoff_ms * Integer.pow(2, min(failures - 1, 6)), @max_backoff_ms)
 
-  # Every open channel's tunnel hears `{tunnel_word, channel, sentence}`:
+  # The session is down and the primary out of reach: each caller is told so,
+  # and a chat that its message is kept too.
+  defp cut_off(state) do
+    name = name(state)
+    chat = {:relay_down, kept_sentence(name)}
+    fail_everyone(state, Placement.unreachable_sentence(name), chat)
+  end
+
+  defp fail_everyone(state, sentence), do: fail_everyone(state, sentence, {:relay_down, sentence})
+
+  # Every open channel's tunnel hears `{tunnel_word, channel, told}`:
   # `:relay_down` for an ending tried again, `:relay_revoked` for a primary
-  # that no longer knows this computer.
-  defp fail_everyone(state, sentence, tunnel_word \\ :relay_down)
+  # that no longer knows this computer. Everyone else hears `sentence`.
+  defp fail_everyone(state, sentence, {tunnel_word, told})
        when tunnel_word in [:relay_down, :relay_revoked] do
     :ok = to_family(state, :media, &MediaFetches.abort/1)
     state = fail_unwritten(state, sentence)
@@ -2508,7 +2518,7 @@ defmodule FermixChannels.Desktop.Relay do
 
     for {channel, %{pid: tunnel, monitor: monitor}} <- state.channels do
       Process.demonitor(monitor, [:flush])
-      send(tunnel, {tunnel_word, channel, sentence})
+      send(tunnel, {tunnel_word, channel, told})
     end
 
     for {_id, %{from: from, deadline: deadline, method: method}} <- state.calls do
@@ -2692,6 +2702,18 @@ defmodule FermixChannels.Desktop.Relay do
        do: sentence
 
   defp unreachable_sentence(state), do: Placement.unreachable_sentence(name(state))
+
+  # The app's chat keeps what was written there and sends it once a connection
+  # is carried again (`Desktop.Tunnel`). Nothing else the relay refuses is
+  # kept: not a settings call, a file, a picture or a voice call.
+  defp chat_unreachable_sentence(%{phase: phase, sentence: sentence})
+       when phase in [:refused, :revoked],
+       do: sentence
+
+  defp chat_unreachable_sentence(state), do: kept_sentence(name(state))
+
+  defp kept_sentence(name),
+    do: Placement.unreachable_sentence(name) <> " Fermix keeps your message until it is back."
 
   defp name(%{link: nil}), do: nil
   defp name(%{link: link}), do: link.primary.name

@@ -643,8 +643,10 @@ reminders, coding runs, meetings and calls as they were.
   <name> could not open port <port> to receive the sign-in reply: …"; free
   the port and sign in again.
 - While the primary is unreachable the app is told so by name: "The server
-  <name> is unreachable. Fermix keeps your message until it is back." The
-  app keeps unsent messages in its outbox and sends them once it reconnects.
+  <name> is unreachable." The chat adds "Fermix keeps your message until it is
+  back.": the app keeps unsent messages in its outbox and sends them once it
+  reconnects. Nothing else is kept: a setting, a step, a file, a picture or a
+  call has to be tried again.
   This Fermix tries again after 1 s, doubling to 60 s, and starts over once
   connected. A request the primary does not answer within 8 seconds (inside
   the apps' own 10-second wait) is answered that it did not answer in time.
