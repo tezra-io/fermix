@@ -36,8 +36,9 @@ defmodule FermixCore.Coding.Executor.Index do
   # next regular check or refresh; the list says why it is incomplete meanwhile.
   @rewatch_ms [5_000, 30_000, 120_000]
   @coalesce_ms 200
-  # Each look at a changed Codex rollout starts Codex: its changes wait for
-  # a quiet moment, though no longer than this many seconds after the first.
+  # Where each look at a changed file starts the harness's program, as Codex's do,
+  # its changes wait for a quiet moment, though no longer than this many seconds
+  # after the first.
   @quiet_ms 2_000
   @quiet_max_s 15
   @watch_start_ms 10_000
@@ -677,10 +678,19 @@ defmodule FermixCore.Coding.Executor.Index do
   defp schedule(state, k, item), do: put_in(state.sources[k], item)
 
   # How long the next job waits, and since when the source has waited for
-  # quiet, or nil to keep the timer already set. Each new change to a Codex
-  # rollout starts the quiet wait again until it has lasted @quiet_max_s.
-  defp wait(state, %{source: %{vendor: "codex"}, pending: %MapSet{}} = item) do
-    now = state.clock.()
+  # quiet, or nil to keep the timer already set. Where each look starts the
+  # harness's program, a new change to one of its files starts the quiet wait
+  # again until it has lasted @quiet_max_s.
+  defp wait(state, %{pending: %MapSet{}} = item) do
+    case Harnesses.source(item.source.vendor) do
+      %{starts_program: true} -> quiet(item, state.clock.())
+      _reads_files -> coalesce(item)
+    end
+  end
+
+  defp wait(_state, item), do: coalesce(item)
+
+  defp quiet(item, now) do
     since = item.quiet || now
 
     cond do
@@ -690,8 +700,8 @@ defmodule FermixCore.Coding.Executor.Index do
     end
   end
 
-  defp wait(_state, %{timer: nil}), do: {@coalesce_ms, nil}
-  defp wait(_state, _item), do: nil
+  defp coalesce(%{timer: nil}), do: {@coalesce_ms, nil}
+  defp coalesce(_item), do: nil
 
   defp launch(state, k, item) do
     cond do

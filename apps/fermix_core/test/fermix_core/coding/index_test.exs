@@ -1,9 +1,9 @@
 defmodule FermixCore.Coding.IndexTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.ClaudeSource
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Index
-  alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -48,7 +48,7 @@ defmodule FermixCore.Coding.IndexTest do
 
       if Agent.get_and_update(failures, &{&1, &1 - 1}) > 0,
         do: {:error, :rpc_rejected},
-        else: Discovery.batch(s, server, &Sources.claude_page(s, &1, [], options))
+        else: Discovery.batch(s, server, &ClaudeSource.page(s, &1, [], options))
     end
 
     index_opts = [

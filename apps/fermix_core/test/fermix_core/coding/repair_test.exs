@@ -1,9 +1,9 @@
 defmodule FermixCore.Coding.RepairTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Repair
-  alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.PathPolicy
@@ -116,7 +116,7 @@ defmodule FermixCore.Coding.RepairTest do
       result = %{"data" => [item]}
 
       assert {:ok, [seen], _} =
-               Sources.codex_page(ctx.source, Sources.codex_params(nil), result, ctx.opts)
+               CodexSource.page(ctx.source, CodexSource.params(nil), result, ctx.opts)
 
       seen
     end

@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.SourcesTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor.ClaudeSource
+  alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
@@ -74,9 +76,9 @@ defmodule FermixCore.Coding.SourcesTest do
         id
       end
 
-    assert {:ok, first, cursor} = Sources.claude_page(ctx.source, nil, [], ctx.opts)
+    assert {:ok, first, cursor} = ClaudeSource.page(ctx.source, nil, [], ctx.opts)
     assert length(first) == 50 and is_binary(cursor)
-    assert {:ok, second, nil} = Sources.claude_page(ctx.source, cursor, [], ctx.opts)
+    assert {:ok, second, nil} = ClaudeSource.page(ctx.source, cursor, [], ctx.opts)
     assert Enum.sort(Enum.map(first ++ second, & &1.native_id)) == expected
   end
 
@@ -98,7 +100,7 @@ defmodule FermixCore.Coding.SourcesTest do
     # One transcript the computer cannot read yet leaves the page whole.
     other = String.replace(ctx.transcript, @id, "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a09")
     File.write!(other, "{\"type\":\"us")
-    assert {:ok, [row], nil} = Sources.claude_page(ctx.source, nil, [], ctx.opts)
+    assert {:ok, [row], nil} = ClaudeSource.page(ctx.source, nil, [], ctx.opts)
     assert row.holder == "idle"
     assert row.source == "cli"
     refute inspect(row) =~ "private prompt"
@@ -173,19 +175,19 @@ defmodule FermixCore.Coding.SourcesTest do
     entry = &[%{"sessionId" => @id, "pid" => 321, "status" => &1}]
 
     assert {:ok, %{holder: "external", quiet: true}} =
-             Sources.claude_entry(ctx.transcript, ctx.source, entry.("idle"), ctx.opts)
+             ClaudeSource.entry(ctx.transcript, ctx.source, entry.("idle"), ctx.opts)
 
     # Any other word, one Fermix does not know included, reads as working.
     for status <- ~w(busy running waiting active unknown) do
       assert {:ok, %{holder: "external", quiet: false}} =
-               Sources.claude_entry(ctx.transcript, ctx.source, entry.(status), ctx.opts)
+               ClaudeSource.entry(ctx.transcript, ctx.source, entry.(status), ctx.opts)
     end
 
     assert {:ok, %{holder: "idle", quiet: false}} =
-             Sources.claude_entry(ctx.transcript, ctx.source, entry.("stopped"), ctx.opts)
+             ClaudeSource.entry(ctx.transcript, ctx.source, entry.("stopped"), ctx.opts)
 
     assert {:ok, %{holder: nil, quiet: nil}} =
-             Sources.claude_entry(ctx.transcript, ctx.source, :passive, ctx.opts)
+             ClaudeSource.entry(ctx.transcript, ctx.source, :passive, ctx.opts)
   end
 
   test "a background Claude session holds the session and works in it until it finishes", ctx do
@@ -193,11 +195,11 @@ defmodule FermixCore.Coding.SourcesTest do
     entry = &[%{"sessionId" => @id, "kind" => "background", "status" => "idle", "state" => &1}]
 
     assert {:ok, %{holder: "external", quiet: false}} =
-             Sources.claude_entry(ctx.transcript, ctx.source, entry.("blocked"), ctx.opts)
+             ClaudeSource.entry(ctx.transcript, ctx.source, entry.("blocked"), ctx.opts)
 
     for state <- ~w(completed failed stopped) do
       assert {:ok, %{holder: "idle", quiet: false}} =
-               Sources.claude_entry(ctx.transcript, ctx.source, entry.(state), ctx.opts)
+               ClaudeSource.entry(ctx.transcript, ctx.source, entry.(state), ctx.opts)
     end
   end
 
@@ -288,7 +290,7 @@ defmodule FermixCore.Coding.SourcesTest do
     row = %{"id" => "a", "cwd" => ctx.project, "updatedAt" => 1, "preview" => prompt}
 
     assert {:ok, [%{prompt_title: ^title}], _} =
-             Sources.codex_page(source, Sources.codex_params(nil), %{"data" => [row]}, ctx.opts)
+             CodexSource.page(source, CodexSource.params(nil), %{"data" => [row]}, ctx.opts)
   end
 
   test "a later prompt is never taken for a first one the header's opening does not hold", ctx do
@@ -488,7 +490,7 @@ defmodule FermixCore.Coding.SourcesTest do
 
   test "Codex covers every source kind and both archive states", ctx do
     source = %{ctx.source | vendor: "codex"}
-    params = Sources.codex_params(nil)
+    params = CodexSource.params(nil)
     assert params["limit"] == 50
     assert params["currentAccountOnly"]
 
@@ -508,15 +510,15 @@ defmodule FermixCore.Coding.SourcesTest do
     ]
 
     assert {:ok, [row], next} =
-             Sources.codex_page(source, params, %{"data" => data, "nextCursor" => nil}, ctx.opts)
+             CodexSource.page(source, params, %{"data" => data, "nextCursor" => nil}, ctx.opts)
 
     assert row.holder == "external"
     assert row.source == "vscode"
-    archived = Sources.codex_params(next)
+    archived = CodexSource.params(next)
     assert archived["archived"]
 
     assert {:ok, [%{archived: true}], nil} =
-             Sources.codex_page(source, archived, %{"data" => data}, ctx.opts)
+             CodexSource.page(source, archived, %{"data" => data}, ctx.opts)
   end
 
   test "a Codex thread with no name offers its first message's, the preview Codex lists", ctx do
@@ -532,7 +534,7 @@ defmodule FermixCore.Coding.SourcesTest do
     ]
 
     assert {:ok, rows, _} =
-             Sources.codex_page(source, Sources.codex_params(nil), %{"data" => data}, ctx.opts)
+             CodexSource.page(source, CodexSource.params(nil), %{"data" => data}, ctx.opts)
 
     assert Enum.map(rows, &{&1.native_id, &1.title, &1.prompt_title}) == [
              {"a", nil, "Fix the retries"},
@@ -544,20 +546,20 @@ defmodule FermixCore.Coding.SourcesTest do
 
   test "Codex names no hold another app-server cannot see, so only its resume arbitrates", ctx do
     source = %{ctx.source | vendor: "codex"}
-    params = Sources.codex_params(nil)
+    params = CodexSource.params(nil)
     base = %{"cwd" => ctx.project, "updatedAt" => 1}
 
     data =
       for {id, status} <- [a: "notLoaded", b: "idle", c: "active", d: "systemError"],
           do: Map.merge(base, %{"id" => "#{id}", "status" => %{"type" => status}})
 
-    assert {:ok, rows, _} = Sources.codex_page(source, params, %{"data" => data}, ctx.opts)
+    assert {:ok, rows, _} = CodexSource.page(source, params, %{"data" => data}, ctx.opts)
     assert Enum.map(rows, & &1.holder) == ~w(idle idle external unknown)
   end
 
   test "a Codex helper thread keeps its kind and the parent its source names", ctx do
     source = %{ctx.source | vendor: "codex"}
-    params = Sources.codex_params(nil)
+    params = CodexSource.params(nil)
     base = %{"cwd" => ctx.project, "updatedAt" => 1}
     spawn = %{"thread_spawn" => %{"parent_thread_id" => "parent-1", "depth" => 1}}
 
@@ -569,7 +571,7 @@ defmodule FermixCore.Coding.SourcesTest do
     ]
 
     assert {:ok, [guardian, spawned, review, custom], _} =
-             Sources.codex_page(source, params, %{"data" => data}, ctx.opts)
+             CodexSource.page(source, params, %{"data" => data}, ctx.opts)
 
     assert %{source: "subAgentOther", parent_id: nil} = guardian
     assert %{source: "subAgentThreadSpawn", parent_id: "parent-1"} = spawned
@@ -583,14 +585,14 @@ defmodule FermixCore.Coding.SourcesTest do
     File.mkdir_p!(Path.dirname(file))
     File.write!(file, "{}\n")
     row = %{"id" => @id, "cwd" => ctx.project, "updatedAt" => 2, "path" => file}
-    params = Sources.codex_params(nil)
+    params = CodexSource.params(nil)
 
     assert {:ok, [%{stamp: mark, source_path: ^file}], %{"archived" => true}} =
-             Sources.codex_page(source, params, %{"data" => [%{}, row]}, ctx.opts)
+             CodexSource.page(source, params, %{"data" => [%{}, row]}, ctx.opts)
 
     assert is_binary(mark)
     bad = Map.put(row, "path", Path.join(ctx.project, "outside.jsonl"))
-    assert {:ok, [item], _} = Sources.codex_page(source, params, %{"data" => [bad]}, ctx.opts)
+    assert {:ok, [item], _} = CodexSource.page(source, params, %{"data" => [bad]}, ctx.opts)
     refute Map.has_key?(item, :source_path)
   end
 
@@ -666,7 +668,7 @@ defmodule FermixCore.Coding.SourcesTest do
        ctx do
     entry = fn cwd ->
       File.write!(ctx.transcript, String.replace(user(ctx), ctx.project, cwd))
-      assert {:ok, row} = Sources.claude_entry(ctx.transcript, ctx.source, [], ctx.opts)
+      assert {:ok, row} = ClaudeSource.entry(ctx.transcript, ctx.source, [], ctx.opts)
       row
     end
 
@@ -789,7 +791,7 @@ defmodule FermixCore.Coding.SourcesTest do
     {store, _list, opts} = scanning(ctx)
     # As a look that read no prompt left it: its title a stand-in, its mark
     # the transcript's own.
-    {:ok, row} = Sources.claude_entry(ctx.transcript, ctx.source, [], ctx.opts)
+    {:ok, row} = ClaudeSource.entry(ctx.transcript, ctx.source, [], ctx.opts)
     page = {:page, ctx.source, [%{row | prompt_title: nil}], nil, :complete}
     assert {:ok, 1} = MachineStore.operation({:catalog, page}, server: store)
     assert %{"Claude Code session" => _} = rows(store, ctx)

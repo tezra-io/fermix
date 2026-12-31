@@ -1,10 +1,10 @@
 defmodule FermixCore.Coding.Executor.Watcher do
   @moduledoc """
   Native notifications are hints about files under an approved CLI profile.
-  Only the provider session subdirectories are watched, and Claude Code's
-  directory of live processes beside them (`live_dir`), where it keeps a small
-  file for each one while it runs. A file there names no session to read: it
-  says that who holds which session may have changed (`Shown.changed/2`). A
+  Only the folders a harness says its sessions' files are in are watched, and
+  beside them the one where it keeps a small file for each of its processes
+  while that runs (`live_dir`), if it has one. A file there names no session to
+  read: it says that who holds which session may have changed (`Shown.changed/2`). A
   missing listener is visible as unavailable and never starts an idle CLI poll.
 
   The listener is `fermix_watch` from `fermix_nif`, a small program of ours for
@@ -24,15 +24,10 @@ defmodule FermixCore.Coding.Executor.Watcher do
 
   def source(%{vendor: vendor} = s, opts) when is_list(opts) do
     folder = Identity.profile_dir(vendor, opts)
-    sessions = Harnesses.fetch!(vendor).profile().sessions
-    dir = if sessions, do: Path.join(folder, sessions), else: folder
-    s |> Map.put(:dir, dir) |> live(folder)
+    %{sessions: sessions, live: live} = Harnesses.fetch!(vendor).profile()
+    s = Map.put(s, :dir, if(sessions, do: Path.join(folder, sessions), else: folder))
+    if live, do: Map.put(s, :live_dir, Path.join(folder, live)), else: s
   end
-
-  defp live(%{vendor: "claude"} = s, folder),
-    do: Map.put(s, :live_dir, Path.join(folder, "sessions"))
-
-  defp live(s, _folder), do: s
 
   @spec open(map()) :: {:ok, [port()]} | {:error, term()}
   def open(source) when is_map(source) do
@@ -124,10 +119,9 @@ defmodule FermixCore.Coding.Executor.Watcher do
     end)
   end
 
-  defp directories(%{vendor: "claude", dir: dir}), do: [dir]
-
-  defp directories(%{vendor: "codex", dir: dir}),
-    do: Enum.map(["sessions", "archived_sessions"], &Path.join(dir, &1))
+  # None for a harness whose sessions are not files.
+  defp directories(%{vendor: vendor, dir: dir}),
+    do: if(Harnesses.can?(vendor, :folders), do: Harnesses.fetch!(vendor).folders(dir), else: [])
 
   # A profile without that directory, or with something else in its place, is
   # watched for its sessions alone.

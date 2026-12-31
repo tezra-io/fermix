@@ -2,7 +2,8 @@ defmodule FermixTestSupport.PaperHarness do
   @moduledoc """
   A coding harness that no computer has. It stands for the next one: whatever
   Code does for it, it does from what this module answers, because nothing else
-  in the tree knows its name.
+  in the tree knows its name. It lists no sessions of its own: the ones Code has of it
+  are those Fermix started. `FermixTestSupport.PencilHarness` is one that lists its own.
 
   `config/test.exs` puts it on the list of known harnesses
   (`FermixCore.Coding.Harnesses`), so every check and label meets it. A listing
@@ -37,6 +38,7 @@ defmodule FermixTestSupport.PaperHarness do
       folder_option: :paper_home,
       folder_set: nil,
       sessions: "sheets",
+      live: nil,
       sign_in_file: "token",
       sign_in_also: nil,
       settings: [{:folder, "paper.toml"}, {:system, "etc/paper/paper.toml"}]

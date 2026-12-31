@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Store.Pages do
   another app's writes, which no write marks, is told from that time. A change
   the journal cannot name leaves a gap in it, which is `stale_page`.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.GitState
@@ -96,13 +97,6 @@ defmodule FermixCore.Coding.Store.Pages do
   # The sessions the list has first. What this says of one, the row says
   # (`@status`), and no session is in two parts of the list or in none.
   @needs_answer "(v.status IS 'needs_input' OR #{@asks})"
-  # A session a program started (`claude -p`, the SDK, `codex exec`) that the owner
-  # has not taken up: they ran nothing in it from Fermix, and neither pinned nor
-  # named it. One that asks them something is never left out of a list for it.
-  @automated """
-  (h.source IN ('automation','exec') AND t.pinned=0 AND t.named=0 AND NOT #{@asks} AND NOT EXISTS (
-    SELECT 1 FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external'))
-  """
   @status "CASE WHEN #{@asks} THEN 'needs_input' WHEN v.status='observed' THEN #{@holder} ELSE v.status END"
 
   @attributes """
@@ -126,7 +120,7 @@ defmodule FermixCore.Coding.Store.Pages do
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for},#{@carded},#{@automated}
+    #{@waiting_for},#{@carded}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
@@ -155,7 +149,36 @@ defmodule FermixCore.Coding.Store.Pages do
       h.vendor,h.model,h.source,#{@holder},CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
       CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE #{@status} END,#{@attributes}
   """
-  @select "  SELECT " <> @columns <> @tables
+
+  # Whether it is automated comes last (`@attribute_keys`).
+  defp columns, do: @columns <> "," <> automated()
+  defp select, do: "  SELECT " <> columns() <> @tables
+
+  # A session a program started that the owner has not taken up: they ran nothing
+  # in it from Fermix, and neither pinned nor named it. One that asks them something
+  # is never left out of a list for it.
+  defp automated do
+    """
+    (#{by_program()} AND t.pinned=0 AND t.named=0 AND NOT #{@asks} AND NOT EXISTS (
+      SELECT 1 FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external'))
+    """
+  end
+
+  @doc """
+  Whether a program started a session by itself (`claude -p`, the SDK, `codex exec`), by
+  the word its own harness has for that (`t:FermixCore.Coding.Harness.source/0`), as SQL
+  over `h`.
+  """
+  @spec by_program() :: String.t()
+  def by_program do
+    words =
+      for harness <- Harnesses.all(),
+          %{origins: origins} <- [Harnesses.source(harness.name())],
+          {word, :program} <- origins,
+          do: "(h.vendor='#{harness.name()}' AND h.source='#{word}')"
+
+    "(" <> Enum.join(words, " OR ") <> ")"
+  end
 
   @doc """
   One page of the list. `next_cursor` names the last row's place in the
@@ -297,7 +320,7 @@ defmodule FermixCore.Coding.Store.Pages do
     ids = for [_, id, _, 0] <- events, do: id
 
     sql = """
-    #{@select}
+    #{select()}
     WHERE t.home=? AND t.owner=? AND t.task_id IN (SELECT value FROM json_each(?))
     """
 
@@ -357,7 +380,7 @@ defmodule FermixCore.Coding.Store.Pages do
   def others(conn, s, own, %{limit: limit} = ask, now)
       when is_map(s) and is_binary(own) and limit in 1..50 and is_integer(now) do
     sql = """
-    #{String.replace_prefix(@select, "  SELECT ", "  SELECT COUNT(*) OVER (),")}
+    #{String.replace_prefix(select(), "  SELECT ", "  SELECT COUNT(*) OVER (),")}
     WHERE t.home=?2 AND t.owner=?3 AND t.task_id!=?4 AND t.archived=0
       AND r.approved=1 AND s.coverage!='missing'
       AND NOT EXISTS (SELECT 1 FROM json_each(?5) w WHERE instr(lower(t.title||' '||
@@ -415,12 +438,12 @@ defmodule FermixCore.Coding.Store.Pages do
     attention = if part == :waiting, do: 0, else: 1
 
     sql = """
-    SELECT #{attention},#{@columns} FROM coding_tasks t #{by(part)} #{@joined}
+    SELECT #{attention},#{columns()} FROM coding_tasks t #{by(part)} #{@joined}
     WHERE #{among(part)} AND (?4 IS NULL OR t.project_id=?4)
       AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
       AND (?7 IS NULL OR ?7='attention' OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR
         (?7='active' AND (v.status IN ('reserved','dispatching','running','needs_input','stopping') OR #{working()})))
-      AND (?12 IS NULL OR #{@automated}=?12)
+      AND (?12 IS NULL OR #{automated()}=?12)
       AND (?9 IS NULL OR (-t.pinned,-t.updated_at,t.task_id)>(-?9,-?10,?11))
     ORDER BY t.pinned DESC,t.updated_at DESC,t.task_id LIMIT ?8
     """
@@ -942,7 +965,7 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
       h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
-      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes}
+      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes},#{automated()}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """

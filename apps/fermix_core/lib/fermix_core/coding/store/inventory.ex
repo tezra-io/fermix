@@ -91,34 +91,49 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   def mark(_conn, _s, _row), do: :ok
 
-  defp observe(conn, s, %{source: "subAgent" <> _, parent_id: nil, native_id: id}, _now)
-       when is_binary(id),
-       do: withdraw(conn, s, id)
-
   defp observe(conn, s, %{native_id: id, updated_at: at, source: source} = row, now)
        when is_binary(id) and byte_size(id) in 1..256 and is_integer(at) and is_binary(source) do
+    if is_nil(row[:parent_id]) and Harnesses.origin(s.vendor, source) == :helper,
+      do: withdraw(conn, s, id),
+      else: record(conn, s, row, now)
+  end
+
+  defp observe(_conn, _s, _row, _now), do: {:error, :invalid_session}
+
+  defp record(conn, s, %{native_id: id, updated_at: at} = row, now) do
     case status(conn, s, id) do
       {:ok, :suppressed} ->
         {:ok, 0}
 
+      # A time that is only a hint still places a session in the list as it is found,
+      # for want of a better one, though never after now.
       {:ok, :new} ->
-        create(conn, s, row)
+        row = dated(s, row, nil)
+        create(conn, s, row, row.updated_at || min(at, now))
 
-      {:ok, {:known, task, thread, fingerprint, role}} ->
-        refresh(conn, s, row, task, thread, fingerprint, role, now)
+      {:ok, {:known, task, thread, fingerprint, role, last}} ->
+        refresh(conn, s, dated(s, row, last), task, thread, fingerprint, role, now)
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp observe(_conn, _s, _row, _now), do: {:error, :invalid_session}
+  # Where the time a harness lists is only a hint (`t:FermixCore.Coding.Harness.source/0`),
+  # a look is as old as the `last` one, nil for a session first seen. So it moves no row,
+  # opens no minute of another app's writes and ends no work a recap is owed for.
+  defp dated(s, row, last) do
+    case Harnesses.source(s.vendor) do
+      %{time_trusted: false} -> row |> Map.delete(:written_at) |> Map.put(:updated_at, last)
+      _trusted -> row
+    end
+  end
 
   defp status(conn, s, id) do
     sql = """
-    SELECT NULL,NULL,NULL,NULL FROM coding_suppressed
+    SELECT NULL,NULL,NULL,NULL,NULL FROM coding_suppressed
       WHERE home=?1 AND owner=?2 AND vendor=?3 AND native_id=?4
-    UNION ALL SELECT t.task_id,h.thread_id,h.fingerprint,h.role
+    UNION ALL SELECT t.task_id,h.thread_id,h.fingerprint,h.role,h.observed_at
       FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
       WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3 AND h.native_id=?4 LIMIT 1
     """
@@ -126,7 +141,7 @@ defmodule FermixCore.Coding.Store.Inventory do
     case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, id]) do
       {:ok, []} -> {:ok, :new}
       {:ok, [[nil | _]]} -> {:ok, :suppressed}
-      {:ok, [[task, thread, stamp, role]]} -> {:ok, {:known, task, thread, stamp, role}}
+      {:ok, [[task | known]]} -> {:ok, List.to_tuple([:known, task | known])}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -153,25 +168,25 @@ defmodule FermixCore.Coding.Store.Inventory do
     end
   end
 
-  defp create(conn, s, %{parent_id: parent} = row) when is_binary(parent) do
+  defp create(conn, s, %{parent_id: parent} = row, placed) when is_binary(parent) do
     case status(conn, s, parent) do
       {:ok, :suppressed} -> {:ok, 0}
-      {:ok, :new} -> pending_helper(conn, s, row)
-      {:ok, {:known, task, _, _, _}} -> add_helper(conn, s, row, task)
+      {:ok, :new} -> pending_helper(conn, s, row, placed)
+      {:ok, {:known, task, _, _, _, _}} -> add_helper(conn, s, row, task)
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp create(conn, s, row) do
+  defp create(conn, s, row, placed) do
     task = Protocol.id()
     thread = Protocol.id()
 
     with {:ok, handle, moved} <- folder(conn, s, row),
-         :ok <- insert_task(conn, s, %{row | folder_id: handle}, task, thread),
+         :ok <- insert_task(conn, s, %{row | folder_id: handle}, {task, thread, placed}),
          :ok <- insert_thread(conn, s, row, task, thread, "primary"),
          :ok <- Segments.observe(conn, task, thread, row),
          :ok <- attach_helpers(conn, s, row.native_id, task),
-         :ok <- Recaps.ended(conn, task, row.updated_at, nil) do
+         :ok <- worked(conn, row, task, "primary", nil) do
       {:ok, 1 + moved}
     end
   end
@@ -235,7 +250,7 @@ defmodule FermixCore.Coding.Store.Inventory do
          do: {:ok, row.folder_id, moved}
   end
 
-  defp insert_task(conn, s, row, task, thread) do
+  defp insert_task(conn, s, row, {task, thread, placed}) do
     sql = """
     INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,primary_thread,
       project_id,membership,revision,archived,updated_at) VALUES(?,?,?,?,?,?,?,?,'discovered',1,?,?)
@@ -251,7 +266,7 @@ defmodule FermixCore.Coding.Store.Inventory do
       thread,
       row[:project_id],
       bool(row[:archived]),
-      row.updated_at
+      placed
     ])
   end
 
@@ -627,13 +642,15 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp update_task(_conn, _row, _task, _role, {false, _at}), do: {:ok, 0}
 
   # Another app's new work is owed a recap. A look that found the session no
-  # later than the last one, such as after a terminal only opened it, saw none.
-  defp worked(conn, %{updated_at: at}, task, "primary", last) when is_nil(last) or at > last,
-    do: Recaps.ended(conn, task, at, nil)
+  # later than the last one, such as after a terminal only opened it, saw none, and
+  # neither did one with no time to tell.
+  defp worked(conn, %{updated_at: at}, task, "primary", last)
+       when is_integer(at) and (is_nil(last) or at > last),
+       do: Recaps.ended(conn, task, at, nil)
 
   defp worked(_conn, _row, _task, _role, _last), do: :ok
 
-  defp pending_helper(conn, s, row) do
+  defp pending_helper(conn, s, row, at) do
     sql = """
     INSERT OR IGNORE INTO coding_helpers(home,owner,vendor,native_id,parent_id,source,observed_at)
       VALUES(?,?,?,?,?,?,?)
@@ -647,7 +664,7 @@ defmodule FermixCore.Coding.Store.Inventory do
              row.native_id,
              row.parent_id,
              row.source,
-             row.updated_at
+             at
            ]),
          do: {:ok, 0}
   end

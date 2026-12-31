@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.HarnessesTest do
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
   alias FermixTestSupport.PaperHarness
+  alias FermixTestSupport.PencilHarness
 
   describe "names/1" do
     test "is what Fermix ships, in the order the harnesses are offered" do
@@ -46,6 +47,18 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert can.(:terminal_login) == ["claude"]
     end
 
+    # Paper lists no sessions of its own, and Pencil's are not files.
+    test "is told of its sessions too" do
+      can = fn question ->
+        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+      end
+
+      for question <- [:source, :scan], do: assert(can.(question) == ~w(codex claude pencil))
+      for question <- [:folders, :files, :refresh], do: assert(can.(question) == ~w(codex claude))
+      assert Harnesses.source("paper") == nil
+      assert_raise ArgumentError, fn -> Harnesses.source("cursor") end
+    end
+
     test "is asked of a known name, and only where a harness may answer no" do
       assert_raise ArgumentError, fn -> Harnesses.can?("cursor", :login) end
       assert_raise KeyError, fn -> Harnesses.can?("codex", :account) end
@@ -53,7 +66,39 @@ defmodule FermixCore.Coding.HarnessesTest do
     end
   end
 
+  describe "where a session came from" do
+    test "is what its own harness means by the word" do
+      assert Harnesses.origin("codex", "exec") == :program
+      assert Harnesses.origin("claude", "automation") == :program
+      assert Harnesses.origin("pencil", "margin") == :helper
+
+      for {vendor, word} <- [{"claude", "exec"}, {"codex", "appServer"}, {"codex", nil}],
+          do: assert(Harnesses.origin(vendor, word) == nil)
+
+      assert Harnesses.origin("paper", "cli") == nil
+    end
+  end
+
   describe "every known harness" do
+    # A harness that lists sessions says what holds for them, and one whose sessions are
+    # files says which they are. Its words stand in the store's SQL as they are.
+    test "answers all that is asked of the sessions it lists, or nothing" do
+      for name <- Enum.map(Harnesses.all(), & &1.name()) do
+        [source, scan, folders, files, refresh] =
+          for question <- [:source, :scan, :folders, :files, :refresh],
+              do: Harnesses.can?(name, question)
+
+        assert source == scan, name
+        assert Enum.uniq([folders, files, refresh]) in [[true], [false]], name
+        assert scan or not refresh, name
+        %{origins: origins} = Harnesses.source(name) || %{origins: %{}}
+        assert Enum.all?(Map.keys(origins), &(&1 =~ ~r/\A[A-Za-z]+\z/)), name
+
+        assert Enum.uniq(Map.values(origins)) -- [:terminal, :editor, :program, :helper] == [],
+               name
+      end
+    end
+
     # What a run reads to sign in is what no task may read.
     test "keeps its sign-in file in a place that is protected" do
       for harness <- Harnesses.all() do
@@ -66,7 +111,7 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     test "answers each question under a name of its own" do
       known = Harnesses.all()
-      assert [Harness.Codex, Harness.Claude, PaperHarness] == known
+      assert [Harness.Codex, Harness.Claude, PaperHarness, PencilHarness] == known
       names = Enum.map(known, & &1.name())
       assert names == Enum.uniq(names)
 

@@ -252,13 +252,13 @@ defmodule FermixCore.Coding.Store.Catalog do
   end
 
   # The rollouts of the sessions among these threads, each with when another
-  # app's work there was last seen to end (`Inventory.holders/5`). A run of
-  # `codex exec` is one command, over as its process is, and holds no session:
+  # app's work there was last seen to end (`Inventory.holders/5`). A run a program
+  # started (`codex exec`) is one command, over as its process is, and holds no session:
   # Fermix's own runs are such, and the folder of one must be free as it ends.
   def execute(conn, {:rollouts, s, ids}) when is_list(ids) do
     sql = """
     SELECT h.native_id,h.source_path,h.rested_at FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
-    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.role='primary' AND h.source!='exec'
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.role='primary' AND NOT #{Pages.by_program()}
       AND h.source_path IS NOT NULL AND h.native_id IN (SELECT value FROM json_each(?))
     """
 

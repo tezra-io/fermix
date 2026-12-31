@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Harness.Claude do
   @behaviour FermixCore.Coding.Harness
 
   alias FermixCore.Coding.Executor.ClaudeAccount
+  alias FermixCore.Coding.Executor.ClaudeSource
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -52,6 +53,7 @@ defmodule FermixCore.Coding.Harness.Claude do
       folder_option: :claude_config_dir,
       folder_set: Config.claude_config_dir(),
       sessions: "projects",
+      live: "sessions",
       sign_in_file: @sign_in_file,
       sign_in_also: "settings.json",
       settings:
@@ -84,4 +86,27 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @impl true
   def terminal_login, do: ["auth", "login"]
+
+  # A session's time is that of the last record a turn wrote (`Transcript`). `claude -p`
+  # and the SDK are a program's.
+  @impl true
+  def source do
+    %{
+      time_trusted: true,
+      starts_program: false,
+      origins: %{"cli" => :terminal, "ide" => :editor, "automation" => :program}
+    }
+  end
+
+  @impl true
+  def scan(source, keep, opts), do: ClaudeSource.scan(source, keep, opts)
+
+  @impl true
+  def folders(dir) when is_binary(dir), do: [dir]
+
+  @impl true
+  def files(dir, file), do: ClaudeSource.files(dir, file)
+
+  @impl true
+  def refresh(source, files, opts), do: ClaudeSource.refresh(source, files, opts)
 end

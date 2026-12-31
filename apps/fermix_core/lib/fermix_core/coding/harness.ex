@@ -33,7 +33,12 @@ defmodule FermixCore.Coding.Harness do
       it takes them, come last and are the ones its caller was given, so a test
       can stand in for the program.
     * A store asks from inside its own writer, for a name, so a harness module
-      never calls a store.
+      never calls a store. What it finds that is to be kept, it answers, or gives to
+      a function it was handed (`t:keep/0`).
+    * A harness need not list sessions. One that does has `c:source/0` and `c:scan/3`,
+      and one whose sessions are files has `c:folders/1`, `c:files/2` and
+      `c:refresh/3` too. Without them its part of the list is the sessions Fermix
+      started in it: nothing is watched, looked for or asked.
     * A name on no list fails loudly (`Harnesses.fetch!/1`), except where a
       name comes from outside this engine: a request, a file or another
       computer is checked with `Harnesses.member?/1` and refused.
@@ -51,6 +56,9 @@ defmodule FermixCore.Coding.Harness do
     * `folder_set`: the folder the owner's settings name, nil for none.
     * `sessions`: the one folder in it that holds its sessions, nil where they are
       in the config folder itself.
+    * `live`: the folder in it where it keeps a small file for each of its processes
+      while that runs, nil where it keeps none. A change there is a sign that who has
+      which session open may have changed.
     * `sign_in_file`: the file in it that holds the sign-in.
     * `sign_in_also`: the file in it that can change whose sign-in is used, nil
       where the sign-in file alone decides it, so that what was found of an account
@@ -66,6 +74,7 @@ defmodule FermixCore.Coding.Harness do
           folder_option: atom(),
           folder_set: Path.t() | nil,
           sessions: String.t() | nil,
+          live: String.t() | nil,
           sign_in_file: String.t(),
           sign_in_also: String.t() | nil,
           settings: [settings_file()]
@@ -108,6 +117,47 @@ defmodule FermixCore.Coding.Harness do
           given: map(),
           stream: reference(),
           takes: (String.t() -> {:ok, (-> :ok | {:error, String.t()})} | {:error, atom()}) | nil
+        }
+
+  @typedoc """
+  What holds for every session it lists:
+
+    * `time_trusted`: whether the time it lists a session by is when that session was
+      last worked in. Where it is not, that time is a hint: it places a session where
+      the list first has it, and after that it moves no session, makes none open
+      elsewhere and is the end of no work a recap is owed for.
+    * `starts_program`: whether each look at a changed file starts its program, so
+      that changes are gathered until its files are quiet.
+    * `origins`: its own words for where a session came from (a row's `source`), each
+      with what it means. `:terminal` and `:editor` are a person at work there. A
+      `:program` started the session by itself, for one run that is over as its
+      process is. A `:helper` is one the harness started for another session, and is
+      none of the owner's without that one. A word that is not here says nothing.
+  """
+  @type source :: %{
+          time_trusted: boolean(),
+          starts_program: boolean(),
+          origins: %{String.t() => :terminal | :editor | :program | :helper}
+        }
+
+  @typedoc """
+  What becomes of what a scan finds, as functions it is handed:
+
+    * `pages`: takes the sessions in, page by page. `fetch` answers the page at a place
+      it gave before (nil is the first), its rows, fifty at most, and the place of the
+      next, nil after the last. The reason beside it is why the harness could not tell
+      all it knows of them, in the words of coding.schema.json, nil where it could.
+    * `settled`: which of these files need no new look, each with the mark it had then.
+    * `holds`: takes in who had its sessions open as read at that time, and answers the
+      sessions that moved, or that a later reading came first.
+  """
+  @type keep :: %{
+          pages: ((place :: term() -> {:ok, [map()], place :: term()} | {:error, term()}),
+                  reason :: String.t() | nil ->
+                    {:ok, map()} | {:error, term()}),
+          settled: ([Path.t()] -> {:ok, %{Path.t() => String.t()}} | {:error, term()}),
+          holds: (map(), read_at :: integer() ->
+                    {:ok, [String.t()]} | {:error, :older_list | term()})
         }
 
   @doc """
@@ -166,5 +216,40 @@ defmodule FermixCore.Coding.Harness do
   """
   @callback terminal_login() :: [String.t(), ...]
 
-  @optional_callbacks login: 2, terminal_login: 0
+  @doc "What holds for every session it lists?"
+  @callback source() :: source()
+
+  @doc """
+  Which sessions does it have? `source` is whose they are listed for, with `dir`, the
+  folder its profile says they are in. What it finds goes to `keep`, and so does the
+  answer.
+  """
+  @callback scan(source :: map(), keep(), opts :: keyword()) :: {:ok, map()} | {:error, term()}
+
+  @doc """
+  Which folders hold the files of its sessions, `dir` being the one its profile names?
+  They are watched, and no file outside them is ever read as a session's.
+  """
+  @callback folders(dir :: Path.t()) :: [Path.t(), ...]
+
+  @doc """
+  Which files of its sessions come after `file` in their order, nil for the first of
+  them? One more than a page of fifty, so that the answer says whether there are more.
+  """
+  @callback files(dir :: Path.t(), file :: Path.t() | nil) :: {:ok, [Path.t()]} | {:error, term()}
+
+  @doc """
+  What do these files, fifty at most and each with its mark, say of their sessions now?
+  One that cannot be read yet is left out, and is asked for again.
+  """
+  @callback refresh(source :: map(), [{Path.t(), mark :: String.t()}], opts :: keyword()) ::
+              {:ok, [map()]} | {:error, term()}
+
+  @optional_callbacks login: 2,
+                      terminal_login: 0,
+                      source: 0,
+                      scan: 3,
+                      folders: 1,
+                      files: 2,
+                      refresh: 3
 end

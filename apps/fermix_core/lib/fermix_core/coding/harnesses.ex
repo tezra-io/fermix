@@ -64,6 +64,25 @@ defmodule FermixCore.Coding.Harnesses do
     function_exported?(harness, question, arity)
   end
 
+  @doc """
+  What holds for the sessions the harness of that name lists, nil where it lists none
+  of its own. Any other name raises.
+  """
+  @spec source(term()) :: Harness.source() | nil
+  def source(name), do: if(can?(name, :source), do: fetch!(name).source())
+
+  @doc """
+  What the harness of that name means by `word`, its own word for where a session came
+  from (`t:FermixCore.Coding.Harness.source/0`), nil where that says nothing.
+  """
+  @spec origin(term(), String.t() | nil) :: atom()
+  def origin(name, word) do
+    case source(name) do
+      %{origins: %{^word => meaning}} -> meaning
+      _says_nothing -> nil
+    end
+  end
+
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()
   def label(name), do: fetch!(name).label()

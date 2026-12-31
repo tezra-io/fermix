@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Store.Segments do
   """
   require Logger
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
@@ -50,7 +51,7 @@ defmodule FermixCore.Coding.Store.Segments do
 
   defp locate(conn, seg) do
     sql = """
-    SELECT h.source,h.cursor,v.turn_id,v.intent,v.native_turn FROM coding_threads h
+    SELECT h.vendor,h.source,h.cursor,v.turn_id,v.intent,v.native_turn FROM coding_threads h
     LEFT JOIN coding_turns v ON v.task_id=h.task_id AND v.seq=(
       SELECT max(seq) FROM coding_turns WHERE task_id=h.task_id)
     WHERE h.task_id=?1 AND h.thread_id=?2 AND h.role='primary' AND h.holder!='managed'
@@ -61,7 +62,7 @@ defmodule FermixCore.Coding.Store.Segments do
 
     case DB.query_all(conn, sql, [seg.task, seg.thread, seg.native, seg.cursor]) do
       {:ok, []} -> named(conn, seg)
-      {:ok, [last]} -> record(conn, seg, last)
+      {:ok, [[vendor | last]]} -> record(conn, Map.put(seg, :vendor, vendor), last)
       {:error, why} -> {:error, why}
     end
   end
@@ -110,7 +111,7 @@ defmodule FermixCore.Coding.Store.Segments do
       Protocol.id(),
       seg.task,
       seg.thread,
-      source(origin, seg.source),
+      actor(origin, seg),
       seg.native,
       prior,
       seg.cursor,
@@ -121,12 +122,17 @@ defmodule FermixCore.Coding.Store.Segments do
     with :ok <- DB.execute(conn, sql, args), do: advance(conn, seg.thread, seg.cursor)
   end
 
-  defp source("one_shot", _), do: "one_shot"
-  defp source(origin, nil), do: source(nil, origin || "unknown")
-  defp source(_, kind) when kind in ~w(ide vscode jetbrains), do: "ide"
-  defp source(_, kind) when kind in ~w(automation exec), do: "automation"
-  defp source(_, "cli"), do: "cli"
-  defp source(_, _), do: "unknown"
+  # Who ran it, by what its harness says of where the session came from.
+  defp actor("one_shot", _seg), do: "one_shot"
+
+  defp actor(origin, %{vendor: vendor, source: word}) do
+    case Harnesses.origin(vendor, word || origin) do
+      :editor -> "ide"
+      :program -> "automation"
+      :terminal -> "cli"
+      _no_one_known -> "unknown"
+    end
+  end
 
   @doc """
   Keep the native turn that `turn_id` ran until now, as native turn `next`

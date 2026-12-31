@@ -1639,7 +1639,11 @@ is one module, `Coding.Harness.*`, and one line in that list; shared code asks
 it and never compares a name, and `Coding.HarnessNamesTest` counts the lines
 that still do, a count that only goes down. What only some harnesses can do is
 an optional callback: what offers it and what does it both ask
-`Harnesses.can?/2`.
+`Harnesses.can?/2`. Listing its own sessions is one: the harness finds them and
+`Executor.Sources` and `Executor.Repair` keep what it finds, and one that lists
+none has only the sessions Fermix started in it. A harness also says whether the
+time it lists a session by can be trusted, and `Store.Inventory` keeps none that
+cannot, so no rule that reads a session's time has to ask again.
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no

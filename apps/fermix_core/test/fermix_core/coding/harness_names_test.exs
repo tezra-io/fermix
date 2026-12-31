@@ -29,7 +29,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
 
   # The most specific first: a file counts in the first area it is under.
   @budgets [
-    {@core <> "coding/", 257},
+    {@core <> "coding/", 195},
     {@core <> "harness/", 21},
     {"apps/fermix_core/lib/", 34},
     {"apps/fermix_coding/lib/", 104},
@@ -48,6 +48,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @executor <> "claude_flags.ex",
       @executor <> "claude_host.ex",
       @executor <> "claude_record.ex",
+      @executor <> "claude_source.ex",
       @executor <> "claude_terminal_plugin.ex",
       @executor <> "claude_terminal_request.ex",
       @executor <> "claude_terminal_steps.ex",
@@ -63,6 +64,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @executor <> "codex_login.ex",
       @executor <> "codex_reader.ex",
       @executor <> "codex_rpc.ex",
+      @executor <> "codex_source.ex",
       @executor <> "codex_watch.ex",
       @worker <> "codex.ex",
       @worker <> "codex/"

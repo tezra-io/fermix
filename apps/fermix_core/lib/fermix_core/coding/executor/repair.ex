@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.Executor.Repair do
   @moduledoc """
-  Refresh at most one page of metadata. A quiet tick never starts a provider.
-  Claude headers are local. For Codex a new or changed rollout is verified
-  against the account-scoped native index before it can acquire an identity.
+  Refresh at most one page of metadata. A quiet tick never starts a provider:
+  the harness is asked only of files that are new or changed
+  (`c:FermixCore.Coding.Harness.refresh/3`), and one whose sessions are not files has none.
   `deleted` says that a listed session's transcript is gone: whether its agent
   deleted it only a complete scan can tell (`Discovery`), which is the caller's
   to start.
@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor.Repair do
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
 
   @spec run(map(), GenServer.server(), keyword(), :repair | MapSet.t(), String.t() | nil) ::
@@ -38,21 +39,12 @@ defmodule FermixCore.Coding.Executor.Repair do
     end
   end
 
-  defp paths(%{vendor: "claude", dir: dir}, :repair, cursor) do
-    with {:ok, files} <- Sources.files(dir, cursor), do: slice(files)
-  end
-
-  defp paths(%{vendor: "codex", dir: dir}, :repair, cursor) do
-    folders = [Path.join(dir, "sessions"), Path.join(dir, "archived_sessions")]
-
-    files =
-      folders
-      |> Enum.sort()
-      |> Stream.flat_map(&rollouts(&1, 4))
-      |> Stream.filter(&(is_nil(cursor) or &1 > cursor))
-      |> Enum.take(51)
-
-    slice(files)
+  defp paths(%{vendor: vendor, dir: dir}, :repair, cursor) do
+    if Harnesses.can?(vendor, :files) do
+      with {:ok, files} <- Harnesses.fetch!(vendor).files(dir, cursor), do: slice(files)
+    else
+      {:ok, [], nil}
+    end
   end
 
   defp paths(source, %MapSet{} = set, cursor) do
@@ -63,22 +55,6 @@ defmodule FermixCore.Coding.Executor.Repair do
   defp slice(files) do
     after_file = if length(files) > 50, do: Enum.at(files, 49)
     {:ok, Enum.take(files, 50), after_file}
-  end
-
-  defp rollouts(dir, depth) do
-    with {:ok, %{type: :directory}} <- File.lstat(dir), {:ok, names} <- File.ls(dir) do
-      names |> Enum.sort() |> Stream.flat_map(&children(dir, &1, depth))
-    else
-      _ -> []
-    end
-  end
-
-  defp children(dir, name, depth) do
-    cond do
-      String.ends_with?(name, ".jsonl") -> [Path.join(dir, name)]
-      depth > 0 and Regex.match?(~r/^\d{2,4}$/, name) -> rollouts(Path.join(dir, name), depth - 1)
-      true -> []
-    end
   end
 
   defp changed_files(files, marks) do
@@ -92,14 +68,8 @@ defmodule FermixCore.Coding.Executor.Repair do
   defp refresh(_source, _store, _opts, [], cursor),
     do: {:ok, %{changed: 0, reads: 0, after_file: cursor}}
 
-  defp refresh(%{vendor: "claude"} = source, store, opts, files, cursor) do
-    results = for {file, _} <- files, do: Sources.claude_entry(file, source, :passive, opts)
-    rows = for {:ok, row} <- results, do: row
-    save(source, store, opts, rows, length(files), cursor)
-  end
-
-  defp refresh(%{vendor: "codex"} = source, store, opts, files, cursor) do
-    with {:ok, rows} <- Sources.codex_changes(source, files, opts),
+  defp refresh(source, store, opts, files, cursor) do
+    with {:ok, rows} <- Harnesses.fetch!(source.vendor).refresh(source, files, opts),
          do: save(source, store, opts, rows, length(files), cursor)
   end
 

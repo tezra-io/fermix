@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.SessionLimitTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.CodexRPC
+  alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Provider
@@ -186,7 +187,7 @@ defmodule FermixCore.Coding.SessionLimitTest do
     files = [{live, {1, 1, 1, 1}}, {archived, {2, 2, 2, 2}}]
 
     assert {:error, :agent_unavailable} =
-             Sources.codex_changes(%{vendor: "codex", dir: dir}, files, ctx.opts)
+             CodexSource.changes(%{vendor: "codex", dir: dir}, files, ctx.opts)
 
     assert_covers(launched("codex"), 35_000, 3)
   end

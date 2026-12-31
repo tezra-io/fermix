@@ -734,7 +734,7 @@ defmodule FermixCore.Coding.CatalogTest do
     child = {MachineStore, name: nil, path: path, open?: true}
     ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :automated))}
     s = ctx.source
-    from = fn n -> Enum.at(~w(exec cli automation exec automation vscode exec), rem(n, 7)) end
+    from = fn n -> Enum.at(~w(exec cli exec exec exec vscode exec), rem(n, 7)) end
     rows = for n <- 1..21, do: %{entry(n, ctx) | title: "Row #{n}", source: from.(n)}
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, 21} = catalog(ctx, {:page, s, rows, nil, :complete})

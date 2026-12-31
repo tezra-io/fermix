@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   alias FermixCore.Coding.Executor.CodexAccount
   alias FermixCore.Coding.Executor.CodexLogin
+  alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -42,6 +43,7 @@ defmodule FermixCore.Coding.Harness.Codex do
       folder_option: :codex_home,
       folder_set: Config.codex_home(),
       sessions: nil,
+      live: nil,
       sign_in_file: @sign_in_file,
       sign_in_also: nil,
       settings:
@@ -68,4 +70,36 @@ defmodule FermixCore.Coding.Harness.Codex do
   @impl true
   def login(show, opts) when is_function(show, 1) and is_list(opts),
     do: CodexLogin.run(show, opts)
+
+  # A session of the app server's own (`appServer`) and one Codex does not know the
+  # start of say nothing of who began it. `codex exec` is a program's. A helper is a
+  # thread Codex ran for a session, such as its reviewer of approvals.
+  @impl true
+  def source do
+    %{
+      time_trusted: true,
+      starts_program: true,
+      origins: %{
+        "cli" => :terminal,
+        "vscode" => :editor,
+        "exec" => :program,
+        "subAgentReview" => :helper,
+        "subAgentCompact" => :helper,
+        "subAgentThreadSpawn" => :helper,
+        "subAgentOther" => :helper
+      }
+    }
+  end
+
+  @impl true
+  def scan(source, keep, opts), do: CodexSource.scan(source, keep, opts)
+
+  @impl true
+  def folders(dir), do: CodexSource.folders(dir)
+
+  @impl true
+  def files(dir, file), do: CodexSource.files(dir, file)
+
+  @impl true
+  def refresh(source, files, opts), do: CodexSource.changes(source, files, opts)
 end
