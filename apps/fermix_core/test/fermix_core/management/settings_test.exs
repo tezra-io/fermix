@@ -1748,18 +1748,43 @@ defmodule FermixCore.Management.SettingsTest do
   # turns the channel on: only its own switch does (M53 APP-5, from this
   # channel's first release).
   describe "the iMessage section" do
-    test "exists on a Mac and nowhere else" do
-      assert %{id: "channels.imessage", pane: "channels", title: "iMessage"} in Settings.sections(
-               macos?: true
-             )
+    @imessage %{id: "channels.imessage", pane: "channels", title: "iMessage"}
+    @studio %FermixCore.Computers.Computer{
+      device_id: "d-1",
+      name: "studio Mac",
+      platform: :macos
+    }
 
-      refute Enum.any?(Settings.sections(macos?: false), &(&1.id == "channels.imessage"))
+    test "exists on a Mac, and not in a home with no Mac" do
+      Application.delete_env(:fermix_channels, :imessage)
+      no_mac = [macos?: false, computers: [%{@studio | name: "shed", platform: :linux}]]
 
-      assert Settings.get("channels.imessage", macos?: false) ==
+      assert @imessage in Settings.sections(macos?: true)
+      refute @imessage in Settings.sections(no_mac)
+
+      assert Settings.get("channels.imessage", no_mac) ==
                {:error, {:unknown_section, "channels.imessage"}}
 
       assert {:error, {:unknown_section, "channels.imessage"}} =
-               Settings.apply("channels.imessage", %{"imessage_enabled" => true}, macos?: false)
+               Settings.apply("channels.imessage", %{"imessage_enabled" => true}, no_mac)
+    end
+
+    # From the join on, not from the moment that Mac is let carry Messages: an
+    # app reads the list once, and the row is where the owner sets it up.
+    test "exists on a server once a Mac belongs to its home, whatever that Mac offers" do
+      Application.delete_env(:fermix_channels, :imessage)
+      server = [macos?: false, computers: [@studio]]
+
+      assert @imessage in Settings.sections(server)
+
+      assert {:ok, %{"rows" => [_owner, _guests, _switch]}} =
+               Settings.get("channels.imessage", server)
+    end
+
+    test "stays while it is switched on, so it can be switched off" do
+      Application.put_env(:fermix_channels, :imessage, enabled: true)
+
+      assert @imessage in Settings.sections(macos?: false, computers: [])
     end
 
     test "publishes the owner, the guests and the switch, and no account choice" do

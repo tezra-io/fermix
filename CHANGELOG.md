@@ -53,6 +53,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keys until its first task on that screen.
 - **The screen permissions of a computer on your server read right.** They showed
   as not granted, though macOS had granted them, unless a second switch was on.
+- **iMessage can be set up once Fermix is on a server.** Channels showed a row
+  named "imessage" whose **Set up…** and switch did nothing until a Mac was
+  letting the server use Messages, and the row was there with no Mac in the home
+  too. It is now there from the moment a Mac belongs to the home, and works.
 - **An upgrade over a slow line no longer goes back to the old version.** With
   computer use or computer history on, a version with a newer screen helper
   downloaded it before it answered at all, and `fermix upgrade` waits ten seconds

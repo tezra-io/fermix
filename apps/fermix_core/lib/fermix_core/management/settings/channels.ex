@@ -22,16 +22,13 @@ defmodule FermixCore.Management.Settings.Channels do
   @doc """
   Every channel section that exists on this host, plus editors.
 
-  iMessage exists on a Mac (M54 §12), and off one only where a Mac of the
-  home carries Messages (M97 §6.4, `FermixCore.IMessage.carrier/1`): its
-  owner and guests are the home's, so a server holds them. Elsewhere its
-  section is neither published nor readable. `macos?:` and
-  `:imessage_carrier` name the host and the home for a test.
+  `opts` as `available/1`'s: a channel it leaves out has a section neither
+  published nor readable.
   """
   @spec sections(keyword()) :: [%{id: String.t(), pane: String.t(), title: String.t()}]
   def sections(opts \\ []) when is_list(opts) do
     channel_sections =
-      Enum.map(available_channels(opts), fn channel ->
+      Enum.map(available(opts), fn channel ->
         %{id: section_id(channel), pane: @pane, title: Inventory.title(channel)}
       end)
 
@@ -49,19 +46,28 @@ defmodule FermixCore.Management.Settings.Channels do
   def owns?(@editors_id, _opts), do: true
 
   def owns?(@prefix <> name, opts) when is_list(opts),
-    do: Enum.any?(available_channels(opts), &(Atom.to_string(&1) == name))
+    do: Enum.any?(available(opts), &(Atom.to_string(&1) == name))
 
   def owns?(_section, _opts), do: false
 
-  defp available_channels(opts) do
-    macos? = Keyword.get_lazy(opts, :macos?, &IMessage.macos?/0)
-    Inventory.available_channels(macos? or carried?(opts))
-  end
+  @doc """
+  The channels this home has, in publication order: the one answer the section
+  index and `setup.state.get`'s channel rows both list, so no row is without
+  its section.
 
-  defp carried?(opts),
-    do:
-      Keyword.get_lazy(opts, :imessage_carrier, fn -> IMessage.carrier(macos?: false) end) !=
-        :none
+  iMessage is among them where a Mac runs the home or belongs to it (M54 §12,
+  M97 §6.4: its owner and guests are the home's, so a server holds them), and
+  while it is switched on, so it can be switched off once the last Mac is
+  gone. `macos?:` and `:computers` name the host and the home for a test.
+  """
+  @spec available(keyword()) :: [atom()]
+  def available(opts \\ []) when is_list(opts) do
+    home = Keyword.take(opts, [:macos?, :computers])
+
+    Inventory.available_channels(
+      Readiness.channel_enabled?(:imessage) or IMessage.for_home?(home)
+    )
+  end
 
   # The one line under a row that needs more than its label. Rows whose label
   # says everything carry none.

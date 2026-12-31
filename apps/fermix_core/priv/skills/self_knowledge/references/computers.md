@@ -590,15 +590,17 @@ Information only: no button, no notification.
 ## iMessage through a Mac
 
 - Once the home runs on a server, iMessage goes on through the Mac that
-  offers Messages (`imessage`, **Messages** under its **This computer**
-  switches): the server runs the listener and the replies, the Mac runs
+  offers Messages (`imessage`, the **Messages** switch in Settings,
+  Computer, on that Mac): the server runs the listener and the replies, the Mac runs
   Fermix Messages and nothing that makes a turn. The owner texts the same
   Apple ID as before. The helper, its two macOS permissions and the
   confirmed list of who Fermix may message stay on that Mac; the server can
   never change the list (`policy.set` is refused there), only someone at
   the Mac can, on its screen (*Confirm…*). Owner and guests are the home's
   settings (`[fermix_channels.imessage]` in the server's `config.toml`); a
-  linked Mac's iMessage settings ask the server for them.
+  linked Mac's iMessage settings ask the server for them. iMessage is in
+  Channels from the moment a Mac joins, so its settings can come before or
+  after that switch.
 - One home has one Messages bridge: a second Mac that offers Messages is
   refused by name ("loft Mac offers Messages too … refuses loft Mac"), and
   with two offering from the start neither is used until one is switched

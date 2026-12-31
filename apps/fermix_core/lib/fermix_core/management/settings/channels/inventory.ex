@@ -144,20 +144,20 @@ defmodule FermixCore.Management.Settings.Channels.Inventory do
   def known?(channel) when is_atom(channel), do: Keyword.has_key?(@channels, channel)
 
   @doc """
-  Whether a channel exists on this host. iMessage exists only on the Mac whose
-  Messages it reads, so off a Mac no surface offers it; every other channel
-  exists everywhere.
+  Whether a home has a channel. iMessage needs a Mac to read Messages on, so a
+  home without one (`mac?`) has it on no surface; every other channel exists
+  everywhere.
   """
   @spec available?(atom(), boolean()) :: boolean()
-  def available?(channel, macos?) when is_atom(channel) and is_boolean(macos?) do
+  def available?(channel, mac?) when is_atom(channel) and is_boolean(mac?) do
     case Keyword.fetch!(@channels, channel) do
-      %{platform: :macos} -> macos?
+      %{platform: :macos} -> mac?
       %{} -> true
     end
   end
 
-  @doc "The channels that exist on this host, in publication order."
+  @doc "The channels a home has, in publication order (`available?/2`)."
   @spec available_channels(boolean()) :: [atom()]
-  def available_channels(macos?) when is_boolean(macos?),
-    do: Enum.filter(channels(), &available?(&1, macos?))
+  def available_channels(mac?) when is_boolean(mac?),
+    do: Enum.filter(channels(), &available?(&1, mac?))
 end

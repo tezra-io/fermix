@@ -42,7 +42,7 @@ defmodule FermixCore.Management.Settings.Providers do
   # The one non-secret provider setup field, whose CLI prompt text ("Ollama base
   # URL (blank = ...)") is a terminal instruction rather than a wire label.
   @plain_field_copy %{
-    ollama_base_url: {"Address", "Where Ollama is listening on this Mac."}
+    ollama_base_url: {"Address", "Where Ollama is listening."}
   }
 
   @doc "Every provider section, plus routing, in descriptor order."

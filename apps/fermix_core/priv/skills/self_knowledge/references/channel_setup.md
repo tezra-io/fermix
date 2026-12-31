@@ -140,7 +140,7 @@ No public URL: Fermix runs `signal-cli` on the same machine.
 
 ## iMessage
 
-Mac only, and no public URL: Fermix reads and sends through Messages on a Mac. On a Mac primary that is the Mac it runs on. Once the home runs on an Always On server, it is the Mac that offers Messages to the server (its **Messages** switch under **This computer**): the server listens and replies, and that Mac's helper reads and sends (skill_view(name: "self-knowledge", file: "computers"), *iMessage through a Mac*). On Linux with no such Mac the setup surfaces never show iMessage, and the channel does not start.
+Mac only, and no public URL: Fermix reads and sends through Messages on a Mac. On a Mac primary that is the Mac it runs on. Once the home runs on an Always On server, it is the Mac that offers Messages to the server (its **Messages** switch: Settings > Computer in the app on that Mac): the server listens and replies, and that Mac's helper reads and sends (skill_view(name: "self-knowledge", file: "computers"), *iMessage through a Mac*). A server shows iMessage in the app's Channels as soon as a Mac belongs to the home, before that switch is on; a home with no Mac shows it nowhere, and there the channel does not start.
 
 Fermix never opens the Messages database itself. A signed helper app, **Fermix Messages**, does the reading and sending, and the two macOS permissions belong to it, never to Fermix, Terminal or Homebrew, so they survive Fermix updates. The helper also keeps the list of people Fermix may message, which changes only through a dialog it shows on your screen.
 

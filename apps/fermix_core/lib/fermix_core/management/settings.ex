@@ -95,7 +95,7 @@ defmodule FermixCore.Management.Settings do
   @doc """
   Every section this daemon can serve, ordered, with the pane it renders under.
 
-  A section that exists only on a Mac (`channels.imessage`) is absent off one,
+  A section a home needs a Mac for (`channels.imessage`) is absent without one,
   and Backup settings (`snapshots`) off an Always On server's primary.
   `macos?:` names the host and `server_primary?:` the server, for a test.
   """

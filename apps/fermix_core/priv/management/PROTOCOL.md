@@ -1611,11 +1611,15 @@ Notes that the shapes alone do not carry:
   method's minimum moves: a client that finds no `platform` renders the two
   booleans as the screen capture and input control rows it always has.
 - **iMessage runs on a Mac, or through one.** The three `imessage.*` methods
-  answer `unavailable` {`capability`: `imessage`} anywhere but a Mac. Off a
-  Mac, `settings.sections` publishes `channels.imessage` only where a Mac of
-  the home offers Messages (a server whose iMessage that Mac carries), and
-  `settings.get` refuses the section elsewhere. `channels.imessage` carries
-  three boot-bound rows:
+  answer `unavailable` {`capability`: `imessage`} anywhere but a Mac. A home
+  has iMessage where its engine runs on a Mac, where a Mac belongs to it
+  (whether or not that Mac offers Messages yet), and while the channel is
+  switched on. Elsewhere `settings.sections` publishes no
+  `channels.imessage`, `settings.get` refuses the section, and
+  `setup.state.get` lists no `imessage` channel; an engine before this one
+  listed the channel in every home, so a client that finds an `imessage` row
+  and no section for it draws no row. `channels.imessage` carries three
+  boot-bound rows:
   `imessage_owner_user_id` (`text`); `imessage_allowed_sender_ids`, the guests
   (`list`); and the `imessage_enabled` switch. There is no account row: the
   helper derives the account when it confirms the recipients. Saving the owner

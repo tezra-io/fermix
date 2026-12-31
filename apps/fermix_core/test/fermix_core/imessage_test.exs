@@ -42,6 +42,25 @@ defmodule FermixCore.IMessageTest do
     end
   end
 
+  # A home has iMessage before a Mac of its is let carry Messages: which Mac
+  # does is the next step, so the channel is there to be set up from the join on.
+  describe "for_home?/1" do
+    test "on a Mac, and off one where a Mac belongs to the home" do
+      studio = %FermixCore.Computers.Computer{
+        device_id: "d-1",
+        name: "studio Mac",
+        platform: :macos
+      }
+
+      shed = %{studio | device_id: "d-2", name: "shed", platform: :linux}
+
+      assert IMessage.for_home?(macos?: true, computers: [])
+      assert IMessage.for_home?(macos?: false, computers: [shed, studio])
+      refute IMessage.for_home?(macos?: false, computers: [shed])
+      refute IMessage.for_home?(macos?: false, computers: [])
+    end
+  end
+
   describe "normalize_handle/1" do
     test "a phone number loses its separators and keeps its plus" do
       assert IMessage.normalize_handle(" +1 (555) 123-4567 ") == {:ok, "+15551234567"}

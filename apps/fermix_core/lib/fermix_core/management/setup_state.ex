@@ -24,6 +24,7 @@ defmodule FermixCore.Management.SetupState do
   alias FermixCore.ComputerUse
   alias FermixCore.ComputerUse.SidecarInstaller
   alias FermixCore.Config
+  alias FermixCore.Management.Settings.Channels, as: ChannelSettings
   alias FermixCore.Meetings
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ModelCatalog
@@ -58,7 +59,7 @@ defmodule FermixCore.Management.SetupState do
       "readiness" => project_readiness(readiness),
       "restart" => project_restart(restart),
       "providers" => project_providers(opts),
-      "channels" => project_channels(),
+      "channels" => project_channels(opts),
       "personalization" => project_personalization(),
       "features" => project_features(opts),
       "profile" => profile(),
@@ -207,8 +208,9 @@ defmodule FermixCore.Management.SetupState do
   defp expiry_word(:gt), do: "valid"
   defp expiry_word(_past_or_now), do: "expired"
 
-  defp project_channels do
-    Enum.map(Readiness.channels(), fn channel ->
+  # `macos?:` and `:computers` name the host and the home for a test.
+  defp project_channels(opts) do
+    Enum.map(ChannelSettings.available(opts), fn channel ->
       enabled? = Readiness.channel_enabled?(channel)
       configured? = Readiness.channel_configured?(channel)
 

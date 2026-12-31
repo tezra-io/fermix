@@ -10,6 +10,7 @@ defmodule FermixCore.Management.SetupStateTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Auth.Store, as: AuthStore
+  alias FermixCore.Management.Settings
   alias FermixCore.Management.SetupState
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ModelCatalog
@@ -250,6 +251,31 @@ defmodule FermixCore.Management.SetupStateTest do
     assert telegram["enabled"] == false
     assert telegram["status"] == nil
     assert telegram["mode"] == nil
+  end
+
+  # A channel listed here with no section behind it is a row that does nothing.
+  test "lists iMessage exactly where the settings publish its section" do
+    studio = %FermixCore.Computers.Computer{
+      device_id: "d-1",
+      name: "studio Mac",
+      platform: :macos
+    }
+
+    homes = [
+      {[macos?: false, computers: []], [enabled: false], false},
+      {[macos?: false, computers: [studio]], [enabled: false], true},
+      {[macos?: false, computers: []], [enabled: true], true},
+      {[macos?: true], [enabled: false], true}
+    ]
+
+    for {host, section, listed?} <- homes do
+      Application.put_env(:fermix_channels, :imessage, section)
+      row = imessage_row(SetupState.report(Keyword.merge(sources(), host)))
+      sections = Enum.map(Settings.sections(host), & &1.id)
+
+      assert is_map(row) == listed?, inspect({host, section})
+      assert "channels.imessage" in sections == listed?, inspect({host, section})
+    end
   end
 
   test "an enabled channel with no credentials reports setup_required" do

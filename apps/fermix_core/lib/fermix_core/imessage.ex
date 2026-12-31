@@ -68,6 +68,17 @@ defmodule FermixCore.IMessage do
     end
   end
 
+  @doc """
+  Whether this home can have iMessage: it runs on a Mac, or a Mac belongs to
+  it, whether or not that Mac is let carry Messages yet, so the owner can set
+  the channel up before or after. `opts` as `carrier/1`'s.
+  """
+  @spec for_home?(keyword()) :: boolean()
+  def for_home?(opts \\ []) when is_list(opts) do
+    Keyword.get_lazy(opts, :macos?, &macos?/0) or
+      Enum.any?(Keyword.get_lazy(opts, :computers, &Computers.list/0), &(&1.platform == :macos))
+  end
+
   @doc "Whether `computer` offers `imessage` as it last said."
   @spec offers?(Computer.t()) :: boolean()
   def offers?(%Computer{offers: offers}),
