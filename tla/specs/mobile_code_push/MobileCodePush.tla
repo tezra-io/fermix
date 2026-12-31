@@ -30,7 +30,7 @@
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 509861f778ed
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 48bbe9a04b97
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 064edf1a0a98
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ a1df7b211a7c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns,inbox @ 5bbdf44c0bbe
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 2c48f2ce7384
@@ -68,7 +68,7 @@ Init ==
   /\ deferrals = 0 /\ attempts = 0 /\ sends = 0 /\ crashes = 0
   /\ replaced = FALSE /\ wrongKey = FALSE /\ staleRead = FALSE /\ lostAfterPost = FALSE
 
-\* CodingNotices.accept/4, advance/4 and insert/5 (coding_notices.ex:19-141)
+\* CodingNotices.accept/4, advance/4 and insert/5 (coding_notices.ex:18-151)
 \* write one result and CodingDelivery.enqueue/3 in one Repo operation.
 Commit ==
   /\ head < MaxTurns
