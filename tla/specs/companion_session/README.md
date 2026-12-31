@@ -1465,3 +1465,11 @@ connection answered so sees no `server_hello` and no row, as one the daemon
 cannot place does. `PROTOCOL.md` says the same, and its rules for keeping a
 timeline are as they were. The line references into `connection.ex` moved with
 the code. No step, variable or check changed.
+
+`PROTOCOL.md` was read again for two rows of `dictation_ended` when speech came
+to run on the engine's own computer (M129): `not_configured` also ends a
+dictation whose speech there is still being installed or has no build for that
+computer, and `not_live` names the provider that voice notes use, which
+dictation follows. Both ends are decided by the dictation's process before any
+sound moves, and the Connection writes them as it wrote every end, so nothing in
+the spec changed.
