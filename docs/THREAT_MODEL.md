@@ -76,7 +76,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
   - open the setup page;
   - change a computer's own settings, its sandbox among them;
   - change what cues watch and what they may do, and answer what they ask.
-- Fermix checks which program is asking. It refuses a program it can trace back to itself, and one it cannot place. This check is not proof that a person is asking.
+- When a program asks the running Fermix for one of these, Fermix checks which program it is. It refuses a program it can trace back to itself, and one it cannot place. This check is not proof that a person is asking, and it does not cover a program that changes Fermix's files itself.
 - An Always On step runs only while the summary the owner confirmed still offers that step.
 
 ### Network
@@ -97,7 +97,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 
 - A key saved through Fermix goes to the system's own key store (the Keychain on a Mac, the login keyring on Linux), or to a private file when the owner chooses that. Account sign-ins are kept in a private file. Private means that only the owner's account can read it.
 - Fermix never asks for a key or a password in a chat.
-- Logs hide keys of well-known shapes. Traces hide the keys that Fermix itself passed to a command.
+- Logs and traces hide keys of well-known shapes. Traces also hide a value written next to a name such as `api_key` or `password`, and the keys that Fermix itself passed to a command. A secret that has no such shape or name can still be in them.
 - A website password that the Mac app keeps never reaches the engine or the model. The owner is asked before it is typed, except in a scheduled job that names the browser.
 - The recovery passphrase is never stored, logged or accepted as a command-line argument. A wrong one is refused, and a move never makes a second recovery key.
 
@@ -118,27 +118,26 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 4. **Files on disk count as the owner's,** whoever wrote them: a file, an image, the result of a file search, git history, an attachment saved by an earlier turn, or what a command prints. A repository someone else wrote is trusted as far as the owner trusts running it.
 5. **Another account on the same computer** that can already read or change the owner's files, or see what their programs are doing.
 6. **The agent's browser can open the owner's own network,** such as a page on the home router, and other programs' pages on this computer.
-7. **A trace can hold a key** that a chat or a tool's answer showed.
 
 ### After Fermix has read outside content
 
-8. **Only the turn that read it is held.** A later turn is not, even though the model still sees the earlier chat. Nor is a turn that uses a memory or a skill the first turn wrote. Four things do carry it further:
+7. **Only the turn that read it is held.** A later turn is not, even though the model still sees the earlier chat. Nor is a turn that uses a memory or a skill the first turn wrote. Four things do carry it further:
    - an open loop (something Fermix noted to come back to) written in that turn: a later turn that raises, lists, settles or rewrites it counts as having read outside content;
    - a list row added in that turn: a later turn that reads or edits a list and is shown that row counts;
    - the report of a phone call that comes back into the chat that asked for it: the owner's next message counts, and only that one;
    - a live voice call: once one task has read outside content, every later task in that call counts.
-9. **A scheduled job runs without that hold later.** A turn that read outside content cannot set up, change or start a job that names a held command, starts skills or manages jobs. It can create a job with fewer tools, and that job then uses them freely.
-10. **A job that names no tools may use most tools, shell commands included.** It still cannot use a coding run, a sensitive plugin command, a phone call or a website sign-in. When such a job could run a command that this turn may not, the owner is asked each time, and sees the job's name, schedule, skill and task. Any turn that is not the owner's own is refused. One case is not asked: a new job tied to a skill that lists its own tools takes that list, if the list does not include the browser, a sensitive plugin command or a coding run. On a Mac that list can include `shell`. If the same Fermix also uses a Linux computer, the job may run `shell` there too.
-11. **A finished coding run may start the next one without asking.** It must be the same coding tool in the same starting folder, with nothing but its task, folder, model, effort and limits. It may do so once for each finished run, while that run's report is the only outside content the turn has read, and at most three times in a row. The starting folder does not limit what the run can read.
-12. **In a shared Buzz channel, messages from other members do not hold commands or coding runs.** Fermix answers there through shell commands, so holding them would stop every answer.
-13. **Forwarded messages are recognized only on Telegram and WhatsApp.** On other channels a forwarded message counts as the owner's own words.
-14. **A voice note counts as the owner's own words** on Telegram, on WhatsApp and in Fermix's own apps, when it is marked as a voice recording and not as forwarded. On other channels a recording counts as outside content.
-15. **On a voice call, a spoken yes is enough for a sensitive plugin command.** The model asks the question in its own words, so the owner does not see the exact command.
+8. **A scheduled job runs without that hold later.** A turn that read outside content cannot set up, change or start a job that names a held command, starts skills or manages jobs. It can create a job with fewer tools, and that job then uses them freely.
+9. **A job that names no tools may use most tools, shell commands included.** It still cannot use a coding run, a sensitive plugin command, a phone call or a website sign-in. When such a job could run a command that this turn may not, the owner is asked each time, and sees the job's name, schedule, skill and task. Any turn that is not the owner's own is refused. One case is not asked: a new job tied to a skill that lists its own tools takes that list, if the list does not include the browser, a sensitive plugin command or a coding run. On a Mac that list can include `shell`. If the same Fermix also uses a Linux computer, the job may run `shell` there too.
+10. **A finished coding run may start the next one without asking.** It must be the same coding tool in the same starting folder, with nothing but its task, folder, model, effort and limits. It may do so once for each finished run, while that run's report is the only outside content the turn has read, and at most three times in a row. The starting folder does not limit what the run can read.
+11. **In a shared Buzz channel, messages from other members do not hold commands or coding runs.** Fermix answers there through shell commands, so holding them would stop every answer.
+12. **Forwarded messages are recognized only on Telegram and WhatsApp.** On other channels a forwarded message counts as the owner's own words.
+13. **A voice note counts as the owner's own words** on Telegram, on WhatsApp and in Fermix's own apps, when it is marked as a voice recording and not as forwarded. On other channels a recording counts as outside content.
+14. **On a voice call, a spoken yes is enough for a sensitive plugin command.** The model asks the question in its own words, so the owner does not see the exact command.
 
 ### Companies and servers the owner relies on
 
-16. **The model provider** sees what Fermix sends it.
-17. **The company that hosts an Always On server** can read that server's disk. Fermix keeps less there, and encrypts the backups that leave it with a key the server does not hold.
-18. **Restoring without the server.** When a server has not answered for ten minutes, the owner can bring their Fermix back from a backup copy. They must first say that the server is gone, because Fermix cannot check that. If the server still runs, two Fermixes answer the same chats.
-19. **GitHub** publishes our releases. The signature check catches a changed file, not a takeover of GitHub itself.
-20. **fermix.ai, for a first install.** The first install of an Always On server and the Linux installer the owner runs by hand trust the website alone. So does the first update of a server that was set up with release 0.20.0.
+15. **The model provider** sees what Fermix sends it.
+16. **The company that hosts an Always On server** can read that server's disk. Fermix keeps less there, and encrypts the backups that leave it with a key the server does not hold.
+17. **Restoring without the server.** When a server has not answered for ten minutes, the owner can bring their Fermix back from a backup copy. They must first say that the server is gone, because Fermix cannot check that. If the server still runs, two Fermixes answer the same chats.
+18. **GitHub** publishes our releases. The signature check catches a changed file, not a takeover of GitHub itself.
+19. **fermix.ai, for a first install.** The first install of an Always On server and the Linux installer the owner runs by hand trust the website alone. So does the first update of a server that was set up with release 0.20.0.
