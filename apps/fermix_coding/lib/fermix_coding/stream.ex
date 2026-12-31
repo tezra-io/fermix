@@ -2,9 +2,11 @@ defmodule FermixCoding.Stream do
   @moduledoc """
   Bounded, line-oriented native codecs. Keep the unprojected frame and
   request handles in this VM. Only typed events can cross the private pipe.
+
+  A launch names the module that speaks with its program (`driver`), so no list of
+  them is kept here. Any module of this application that is a driver
+  (`FermixCoding.Driver`) is taken, and no other name is.
   """
-  alias FermixCoding.Claude
-  alias FermixCoding.Codex
   alias FermixCoding.Driver
 
   # One control from the engine, and one native line as the history reader
@@ -20,14 +22,30 @@ defmodule FermixCoding.Stream do
           skipping: boolean()
         }
 
-  @spec new(map()) :: t() | nil
-  def new(%{"driver" => "claude", "vendor" => "claude", "mode" => "interactive"} = spec),
-    do: %{codec: Claude, state: Claude.new(spec), tail: [], size: 0, skipping: false}
+  @doc "The codec of a launch that names a driver, nil for one whose lines go through as they are."
+  @spec new(map()) :: {:ok, t() | nil} | {:error, String.t()}
+  def new(%{"driver" => name, "mode" => "interactive"} = spec) do
+    case driver(name) do
+      nil -> {:error, "invalid_launch"}
+      codec -> {:ok, %{codec: codec, state: codec.new(spec), tail: [], size: 0, skipping: false}}
+    end
+  end
 
-  def new(%{"driver" => "codex", "vendor" => "codex", "mode" => "interactive"} = spec),
-    do: %{codec: Codex, state: Codex.new(spec), tail: [], size: 0, skipping: false}
+  def new(spec) when is_map(spec) and is_map_key(spec, "driver"), do: {:error, "invalid_launch"}
+  def new(spec) when is_map(spec), do: {:ok, nil}
 
-  def new(spec) when is_map(spec) and not is_map_key(spec, "driver"), do: nil
+  # Looked for among the modules there are, so a name from the pipe makes no atom and
+  # nothing that is no driver is called.
+  defp driver(name) do
+    :fermix_coding
+    |> Application.spec(:modules)
+    |> Enum.find(&(Atom.to_string(&1) == name and driver?(&1)))
+  end
+
+  defp driver?(module) do
+    behaviours = module.module_info(:attributes) |> Keyword.get_values(:behaviour)
+    Driver in List.flatten(behaviours)
+  end
 
   @spec control(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
   def control(%{codec: codec} = s, data) when is_binary(data) and byte_size(data) <= @frame do

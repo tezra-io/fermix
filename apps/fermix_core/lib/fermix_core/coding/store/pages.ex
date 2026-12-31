@@ -658,7 +658,9 @@ defmodule FermixCore.Coding.Store.Pages do
     Map.merge(merged, %{
       last_result: Protocol.outcome(merged.last_result),
       restriction: reason,
-      allowed_actions: actions,
+      # The states above say what a session can take now, and its harness what it can
+      # take at all.
+      allowed_actions: Enum.filter(actions, &Harnesses.offers?(merged.agent, &1)),
       needs_input: merged.status == "needs_input",
       activity: activity(Map.put(merged, :written, written == 1))
     })

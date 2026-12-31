@@ -3,8 +3,10 @@ defmodule FermixCore.Coding.HarnessesTest do
 
   alias FermixCoding.Driver
   alias FermixCoding.FileName
+  alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.PencilHarness
 
@@ -72,6 +74,24 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert can.(:live_session) == ~w(claude)
     end
 
+    # Codex opens a session or says it cannot, and refuses a second process of one itself.
+    test "is told of how a turn runs too" do
+      can = fn question ->
+        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+      end
+
+      assert can.(:fork) == ~w(codex claude pencil)
+      for question <- [:resumable, :claim, :readable], do: assert(can.(question) == ~w(claude))
+      assert can.(:title_from) == ~w(claude)
+
+      assert Enum.map(~w(codex claude paper pencil), &Harnesses.tools/1) == [
+               :address,
+               :driver,
+               nil,
+               nil
+             ]
+    end
+
     test "is asked of a known name, and only where a harness may answer no" do
       assert_raise ArgumentError, fn -> Harnesses.can?("cursor", :login) end
       assert_raise KeyError, fn -> Harnesses.can?("codex", :account) end
@@ -89,6 +109,56 @@ defmodule FermixCore.Coding.HarnessesTest do
           do: assert(Harnesses.origin(vendor, word) == nil)
 
       assert Harnesses.origin("paper", "cli") == nil
+    end
+  end
+
+  describe "an action an app is offered" do
+    test "is left out only for a harness that has no way to take it" do
+      asked = fn action ->
+        Enum.filter(~w(codex claude paper pencil), &Harnesses.offers?(&1, action))
+      end
+
+      assert asked.("fork") == ~w(codex claude pencil)
+      # What any harness's session can do is no question of its harness's.
+      for action <- ~w(open turn update forget),
+          do: assert(asked.(action) == ~w(codex claude paper pencil))
+
+      assert_raise ArgumentError, fn -> Harnesses.offers?("cursor", "fork") end
+    end
+  end
+
+  describe "a planned launch" do
+    @home [home: "/invented/home", path: "/usr/bin:/bin", user: "someone"]
+
+    defp planned(name, more, opts \\ []) do
+      session = Map.merge(%{agent: name, native_id: nil, cwd: "/work"}, more)
+      chosen = %{model: nil, effort: nil, permissions: %{}}
+      Provider.plan(session, %{binary: "/bin/sh", models: []}, chosen, opts ++ @home)
+    end
+
+    # The two Fermix ships are spoken with and end with a result, or have failed.
+    test "says what holds for it, whichever session its turn is in" do
+      spoken = CodingDriver.stays_up()
+      once = %{runs: :once, message: :argument, no_result: :unknown}
+      facts = %{"codex" => spoken, "claude" => spoken, "paper" => once, "pencil" => spoken}
+      assert Enum.sort(Map.keys(facts)) == Enum.sort(Enum.map(Harnesses.all(), & &1.name()))
+
+      for {name, launch} <- facts, session <- [%{}, %{native_id: "n-1"}, %{fork_of: "n-0"}] do
+        if session[:fork_of] == nil or Harnesses.can?(name, :fork) do
+          assert {:ok, %{launch: ^launch, driver: ^name, program: _}} = planned(name, session)
+        end
+      end
+    end
+
+    # A program that runs once is never sent anything, so its message would reach nobody.
+    test "that leaves a fact out, or that no message could reach, is refused loudly" do
+      for {runs, message} <- [{:on, :nowhere}, {:on, nil}, {:once, :sent}, {:twice, :sent}] do
+        opts = [pencil_runs: runs, pencil_message: message]
+
+        assert_raise ArgumentError, ~r/pencil planned a launch/, fn ->
+          planned("pencil", %{}, opts)
+        end
+      end
     end
   end
 

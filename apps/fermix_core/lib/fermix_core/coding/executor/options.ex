@@ -8,7 +8,6 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.AgentFacts
-  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
@@ -17,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Harness.MachineStore
@@ -105,7 +105,7 @@ defmodule FermixCore.Coding.Executor.Options do
   def prepare(t, req, s) when is_map(t) and is_map(req) and is_map(s) do
     t = inherit(t, s)
 
-    with :ok <- resumable(s, t),
+    with {:ok, _found} <- resumable(s, t),
          {:ok, info} <- look(s, t, &account/2),
          :ok <- fresh(info.view, req),
          do: plan(t, info, req, s)
@@ -120,7 +120,7 @@ defmodule FermixCore.Coding.Executor.Options do
   """
   @spec keep(map(), map()) :: {:ok, map(), map(), String.t() | nil} | {:error, term()}
   def keep(%{task_id: _} = t, s) when is_map(s) do
-    with :ok <- resumable(s, t),
+    with {:ok, _found} <- resumable(s, t),
          {:ok, info} <- look(s, t, &account/2),
          do: plan(t, info, %{}, s)
   end
@@ -148,20 +148,32 @@ defmodule FermixCore.Coding.Executor.Options do
 
   # Whether the session is told of the tools that reach the owner's other ones,
   # and opened with them (`Live`): decided once, so neither is without the other.
-  # Codex calls them at a listener of the engine's, which may be down.
-  defp session_tools?(%{agent: "claude"}, _s), do: true
-  defp session_tools?(%{agent: "codex"}, s), do: SessionDoor.open(s.opts)
-
-  # Claude Code resumes a session from its transcript: with none this computer
-  # can confirm, nothing starts. Codex confirms a thread as it resumes it.
-  defp resumable(s, %{agent: "claude", native_id: id} = t) when is_binary(id) do
-    case ClaudeTranscript.resolve(t, vendor_opts(s)) do
-      {:ok, _path} -> :ok
-      {:error, _reason} -> {:error, :resume_unconfirmed}
+  # A harness that calls them at an address does so at a listener of the engine's,
+  # which may be down.
+  defp session_tools?(t, s) do
+    case Harnesses.tools(t.agent) do
+      :driver -> true
+      :address -> SessionDoor.open(s.opts)
+      nil -> false
     end
   end
 
-  defp resumable(_s, _t), do: :ok
+  @doc """
+  The session `t` with the file it is resumed from, where its harness needs one
+  (`c:FermixCore.Coding.Harness.resumable/2`): with none this computer can confirm,
+  nothing starts. Any other session is as it was.
+  """
+  @spec resumable(map(), map()) :: {:ok, map()} | {:error, :resume_unconfirmed}
+  def resumable(s, %{native_id: id, agent: agent} = t) when is_map(s) and is_binary(id) do
+    if Harnesses.can?(agent, :resumable), do: confirmed(s, t), else: {:ok, t}
+  end
+
+  def resumable(s, t) when is_map(s) and is_map(t), do: {:ok, t}
+
+  defp confirmed(s, t) do
+    with {:error, _reason} <- Harnesses.fetch!(t.agent).resumable(t, vendor_opts(s)),
+         do: {:error, :resume_unconfirmed}
+  end
 
   @doc "The options a vendor CLI of scope `s` runs with: its vendor settings and the scope's worker."
   @spec vendor_opts(map()) :: keyword()

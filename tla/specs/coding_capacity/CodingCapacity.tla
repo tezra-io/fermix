@@ -295,9 +295,11 @@ EndIdle(s) ==
   /\ UNCHANGED <<lease, rowgen, asking, alive, pgen, plea, send, seen, victim, unloadReq,
                  acks, wgen, wup, reused>>
 
-(* Any other end of a turn (failed, stopped, or completed with work still *)
-(* running): the CLI exits, the worker confirms it, and the settle        *)
-(* releases the row. The owner's Stop of a waiting turn is one.            *)
+(* Any other end of a turn (failed, stopped, completed with work still    *)
+(* running, or unknown where the CLI ended without a result and its       *)
+(* launch says that is not a failure): the CLI exits, the worker          *)
+(* confirms it, and the settle releases the row. The owner's Stop of a    *)
+(* waiting turn is one.                                                   *)
 EndTurn(s) ==
   /\ \/ owner[s] = "running"
      \/ OwnersCanStop /\ owner[s] = "waiting"

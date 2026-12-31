@@ -5,7 +5,7 @@ defmodule FermixCoding.StreamTest do
 
   defp bound do
     spec = %{
-      "driver" => "claude",
+      "driver" => "Elixir.FermixCoding.Claude",
       "vendor" => "claude",
       "mode" => "interactive",
       "session_id" => Driver.uuid(),
@@ -14,7 +14,8 @@ defmodule FermixCoding.StreamTest do
     }
 
     open = Jason.encode!(%{"type" => "open", "native_id" => nil})
-    assert {:ok, s, [{:write, init}]} = Stream.control(Stream.new(spec), open)
+    assert {:ok, s} = Stream.new(spec)
+    assert {:ok, s, [{:write, init}]} = Stream.control(s, open)
 
     response = %{
       "type" => "control_response",
@@ -33,6 +34,41 @@ defmodule FermixCoding.StreamTest do
              Stream.output(s, Jason.encode!(response) <> "\n")
 
     s
+  end
+
+  # The engine names the module itself, and what comes over the pipe is only a word.
+  describe "the driver a launch names" do
+    test "is any module here that is one, and nothing else" do
+      spec = %{"mode" => "interactive", "cwd" => "/project", "session_id" => Driver.uuid()}
+      new = &Stream.new(Map.put(spec, "driver", &1))
+
+      for driver <- [FermixCoding.Claude, FermixCoding.Codex, FermixTestSupport.PaperDriver],
+          do: assert({:ok, %{codec: ^driver}} = new.(Atom.to_string(driver)))
+
+      unknown = "Elixir.FermixCoding.Nobody#{System.unique_integer([:positive])}"
+
+      for refused <- [
+            "Elixir.FermixCoding.Wire",
+            "Elixir.File",
+            "claude",
+            "codex",
+            "",
+            nil,
+            unknown
+          ],
+          do: assert(new.(refused) == {:error, "invalid_launch"}, inspect(refused))
+
+      assert_raise ArgumentError, fn -> String.to_existing_atom(unknown) end
+    end
+
+    test "is named only by a launch that is spoken with, and may be left out" do
+      spec = %{"driver" => "Elixir.FermixCoding.Codex", "cwd" => "/project"}
+
+      for mode <- ["one_shot", "probe", "account"],
+          do: assert({:error, _} = Stream.new(Map.put(spec, "mode", mode)))
+
+      assert Stream.new(%{"mode" => "one_shot"}) == {:ok, nil}
+    end
   end
 
   defp send_message(s, images),

@@ -1,8 +1,12 @@
 defmodule FermixTestSupport.PaperDriver do
   @moduledoc """
-  The driver of `FermixTestSupport.PaperHarness`. It runs no turn: it says what one record
-  of a sheet shows. A record has the names Codex gives its own, on purpose, so that a
-  sheet read by another harness's driver shows that harness's items, and a test sees it.
+  The driver of `FermixTestSupport.PaperHarness`, whose program runs one turn, with its
+  message on its command line, and ends. It is told nothing meanwhile, so this driver takes
+  no control: it reads the sheet's records as the program prints them, after the one that
+  names the sheet.
+
+  A record has the names Codex gives its own, on purpose, so that a sheet read by another
+  harness's driver shows that harness's items, and a test sees it.
   """
 
   @behaviour FermixCoding.Driver
@@ -12,13 +16,38 @@ defmodule FermixTestSupport.PaperDriver do
   alias FermixCoding.Items
 
   @impl true
-  def new(spec), do: Map.put(spec, :stage, :done)
+  def new(spec), do: %{stage: :opening, sheet: spec["sheet"]}
 
+  # The first record names the sheet, which is the one it was asked to go on with.
   @impl true
-  def native(_state, _message), do: Driver.refused(:unexpected_turn, "paper runs no turn")
+  def native(%{stage: :opening} = s, %{"type" => "sheet", "id" => id, "by" => model})
+      when is_binary(id) do
+    if s.sheet in [nil, id],
+      do: {:ok, %{s | stage: :bound}, [event("bound", %{"native_id" => id, "model" => model})]},
+      else: Driver.refused(:binding_mismatch, "opened another sheet")
+  end
 
+  def native(%{stage: :bound} = s, %{"type" => "folding", "turn" => id}),
+    do: {:ok, %{s | stage: :folding}, [event("started", %{"native_turn" => id})]}
+
+  def native(%{stage: :folding} = s, %{"type" => "folded"}),
+    do: {:ok, %{s | stage: :done}, [event("result", %{"outcome" => "completed"})]}
+
+  def native(%{stage: :folding} = s, record),
+    do: {:ok, s, Enum.map(items(record, :desktop, %{}), &Driver.projected/1)}
+
+  def native(s, %{"type" => type}),
+    do: Driver.refused(:unexpected_turn, "#{Driver.named(type)} while #{s.stage}")
+
+  defp event(type, fields), do: {:event, Map.put(fields, "type", type)}
+
+  # A program that runs once is stopped by its end. One that was asked to stop here instead
+  # would seem to have ended well, and a test sees that.
   @impl true
-  def control(state, %{"type" => type}), do: Driver.rejected(state, type)
+  def control(s, %{"type" => "interrupt"}),
+    do: {:ok, s, [event("result", %{"outcome" => "completed"})]}
+
+  def control(_state, _control), do: {:error, :invalid_control}
 
   @impl true
   def inline_picture_bytes, do: nil

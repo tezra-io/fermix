@@ -2155,7 +2155,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     """
 
     launch = %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}}
-    {:ok, Map.merge(launch, %{interrupt: true, steer: true})}
+    {:ok, Map.merge(launch, %{interrupt: true, steer: true, launch: CodingDriver.stays_up()})}
   end
 
   test "a message to a running turn holds to its schema and golden", ctx do

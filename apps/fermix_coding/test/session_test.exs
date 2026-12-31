@@ -102,9 +102,10 @@ defmodule FermixCoding.SessionTest do
   # first refuses the second, and the port goes with what it said unread.
   test "the frames of one step reach the CLI in one write" do
     %{port: port} = state = grouped("echo ready; exec cat >/dev/null")
-    spec = %{"driver" => "codex", "vendor" => "codex", "mode" => "interactive", "cwd" => "/"}
+    spec = %{"driver" => "Elixir.FermixCoding.Codex", "mode" => "interactive", "cwd" => "/"}
     opening = Jason.encode!(%{"type" => "open", "native_id" => nil})
-    {:ok, driver, [_initialize]} = NativeStream.control(NativeStream.new(spec), opening)
+    {:ok, codec} = NativeStream.new(spec)
+    {:ok, driver, [_initialize]} = NativeStream.control(codec, opening)
     agent = Jason.encode!(%{"id" => 1, "result" => %{"userAgent" => "fermix/0.177.4"}})
 
     1 = :erlang.trace(port, true, [:receive])
@@ -160,8 +161,8 @@ defmodule FermixCoding.SessionTest do
       {s, line}
     end
 
-    spec = %{"driver" => "claude", "vendor" => "claude", "mode" => "interactive"}
-    s = NativeStream.new(Map.merge(spec, %{"session_id" => id, "cwd" => "/project"}))
+    spec = %{"driver" => "Elixir.FermixCoding.Claude", "mode" => "interactive"}
+    {:ok, s} = NativeStream.new(Map.merge(spec, %{"session_id" => id, "cwd" => "/project"}))
     {s, opening} = asked.(s, %{"type" => "open", "native_id" => nil})
     info = %{"current_permission_mode" => "default", "claude_code_version" => "2.1.400"}
     answer = %{"subtype" => "success", "request_id" => opening["request_id"], "response" => info}
@@ -267,6 +268,55 @@ defmodule FermixCoding.SessionTest do
     refute File.exists?(path)
   end
 
+  # A name that is no driver's is refused before its program starts.
+  @tag :tmp_dir
+  test "a launch whose driver is no driver ends before its program starts", %{tmp_dir: dir} do
+    spec = once(dir, "echo ran > ran", []) |> Map.put("driver", "Elixir.FermixCoding.Wire")
+    {:ok, pid} = GenServer.start_link(Session, {self(), "turn", spec})
+    ref = Process.monitor(pid)
+    assert_receive {:out, "turn", %{"type" => "exit", "error" => "invalid_launch"}}
+    assert_receive {:DOWN, ^ref, :process, ^pid, _over}
+    refute File.exists?(Path.join(dir, "ran"))
+  end
+
+  # Its message is its last argument, exactly as it was written, and it finds an empty
+  # input where a program that stays up is spoken with.
+  @tag :tmp_dir
+  test "a program that runs once has its message as it is, an empty input and its errors apart",
+       %{tmp_dir: dir} do
+    script = ~S"""
+    printf '%s' "$1" > message
+    cat > input
+    echo '{"type":"sheet","id":"noise","by":"nobody"}' >&2
+    echo '{"type":"sheet","id":"s-1","by":"paper-9"}'
+    exit 4
+    """
+
+    message = "--help \"quoted\" $(touch taken) `touch taken`; é\n-x 'last'"
+    {:ok, pid} = GenServer.start_link(Session, {self(), "turn", once(dir, script, [message])})
+    assert_receive {:out, "turn", %{"type" => "prepared"}}
+    send(pid, {:control, %{"type" => "dispatch"}})
+    assert %{"type" => "bound", "native_id" => "s-1"} = event(pid)
+    assert_receive {:out, "turn", %{"type" => "exit", "exit" => 4, "stderr" => said}}, 10_000
+    assert said =~ "noise"
+    assert File.read!(Path.join(dir, "message")) == message
+    assert File.read!(Path.join(dir, "input")) == ""
+    refute File.exists?(Path.join(dir, "taken"))
+  end
+
+  defp once(dir, script, args) do
+    %{
+      "program" => "/bin/sh",
+      "argv" => ["-c", script, "paper" | args],
+      "cwd" => dir,
+      "env" => %{"PATH" => "/usr/bin:/bin"},
+      "mode" => "interactive",
+      "driver" => "Elixir.FermixTestSupport.PaperDriver",
+      "vendor" => "paper",
+      "launch" => %{"runs" => "once", "message" => "argument", "no_result" => "unknown"}
+    }
+  end
+
   # A real session around a script that answers as Claude Code does.
   defp scripted(dir, script) do
     id = Driver.uuid()
@@ -277,7 +327,7 @@ defmodule FermixCoding.SessionTest do
       "cwd" => dir,
       "env" => %{},
       "mode" => "interactive",
-      "driver" => "claude",
+      "driver" => "Elixir.FermixCoding.Claude",
       "vendor" => "claude",
       "session_id" => id
     }

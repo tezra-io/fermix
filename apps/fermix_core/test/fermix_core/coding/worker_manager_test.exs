@@ -299,7 +299,7 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     spec =
       Map.merge(command("interactive"), %{
         cwd: "/",
-        driver: "codex",
+        driver: "Elixir.FermixCoding.Codex",
         program: "/bin/sh",
         argv: ["-c", script]
       })

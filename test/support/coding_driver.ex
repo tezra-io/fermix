@@ -5,6 +5,7 @@ defmodule FermixTestSupport.CodingDriver do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Protocol
 
   @doc """
@@ -98,8 +99,13 @@ defmodule FermixTestSupport.CodingDriver do
           ),
         else: script
 
-    {:ok, %{program: "/bin/sh", argv: ["-c", script], env: %{"LANG" => "C"}, cwd: task.cwd}}
+    program = %{program: "/bin/sh", argv: ["-c", script], env: %{"LANG" => "C"}, cwd: task.cwd}
+    {:ok, Map.put(program, :launch, stays_up())}
   end
+
+  @doc "What a launch says of itself whose program is spoken with, as both shipped harnesses' is."
+  @spec stays_up() :: Harness.launch()
+  def stays_up, do: %{runs: :on, message: :sent, no_result: :failed}
 
   @session "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
   @fill "@@FILL@@"
@@ -186,6 +192,7 @@ defmodule FermixTestSupport.CodingDriver do
         do: raise(ArgumentError, "Linux cannot start this script; print long text with :long")
 
       base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
+      base = Map.put(base, :launch, stays_up())
       {:ok, base |> Map.merge(native(vendor)) |> Map.merge(extra)}
     end
   end

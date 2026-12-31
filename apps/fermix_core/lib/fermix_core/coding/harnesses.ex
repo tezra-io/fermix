@@ -17,6 +17,10 @@ defmodule FermixCore.Coding.Harnesses do
 
   alias FermixCore.Coding.Harness
 
+  # The actions of a session's row that only some harnesses can take, each with the callback
+  # that takes it. Every other is Fermix's own to do, whatever the harness.
+  @some_can %{"fork" => :fork}
+
   @shipped [Harness.Codex, Harness.Claude]
   @known @shipped ++ Application.compile_env(:fermix_core, :test_harnesses, [])
 
@@ -63,6 +67,24 @@ defmodule FermixCore.Coding.Harnesses do
     {:module, ^harness} = Code.ensure_loaded(harness)
     function_exported?(harness, question, arity)
   end
+
+  @doc """
+  Whether an app may ask for `action`, a word of `allowed_actions` in coding.schema.json, on a
+  session of the harness of that name. What offers an action and what takes the request both
+  ask here, so none is offered that would be refused.
+  """
+  @spec offers?(term(), String.t()) :: boolean()
+  def offers?(name, action) when is_binary(action) do
+    question = @some_can[action]
+    is_nil(question) or can?(name, question)
+  end
+
+  @doc """
+  How a session of the harness of that name calls the tools Fermix gives it
+  (`c:FermixCore.Coding.Harness.tools/0`), nil where it has no way to. Any other name raises.
+  """
+  @spec tools(term()) :: :driver | :address | nil
+  def tools(name), do: if(can?(name, :tools), do: fetch!(name).tools())
 
   @doc """
   What holds for the sessions the harness of that name lists, nil where it lists none

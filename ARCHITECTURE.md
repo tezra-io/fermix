@@ -1655,6 +1655,13 @@ turn's live view, its history and a tail are made in one place
 `Executor.Supervisor` starts those, and one `Executor.Shown` for each harness that can
 be asked, and nothing for one that needs neither. Whether a look that finds a session
 free may end a hold is the harness's to say too, and `Store.Inventory` reads it.
+A harness plans each launch too (`c:Harness.plan/4`, `c:Harness.fork/4`) and says
+three things of it: whether its program stays up or runs one turn, whether the
+message is part of the launch, and what an end without a result means.
+`Executor.Live` does what they say and never asks whose launch it is, and the
+coding worker is told the driver's module and takes any that is one. An action
+that only some harnesses can take has one line in `Harnesses.offers?/2`, which the
+list of a session's actions and the request for one both ask.
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no
@@ -1683,8 +1690,9 @@ The lines of a file Code never lists (`FermixCoding.FileName`, the one rule for
 that) are dropped as the record is read. Fermix stores none of them.
 
 The agents of two sessions on one computer write to each other through the
-engine. Each session's CLI gets the two tools of `Executor.SessionTools`:
-Claude Code calls them through its driver, Codex at a listener on `127.0.0.1`
+engine. Each session's CLI gets the two tools of `Executor.SessionTools`, in
+the way its harness says it can call them (`c:Harness.tools/0`), and none where it
+has no way: Claude Code calls them through its driver, Codex at a listener on `127.0.0.1`
 (`Executor.SessionDoor`, bound for the first Codex session, at a port of its
 own that a restart of the listener keeps) with a key made for that one CLI
 process, of which only a digest is held. A message waits in `device/coding.db`

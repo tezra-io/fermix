@@ -18,12 +18,12 @@ defmodule FermixCore.Coding.Executor.Native do
           {:ok, Env.built()} | {:error, term()}
   def plan(vendor, executable, args, opts)
       when is_binary(executable) and is_list(args) and is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
+    name = Harnesses.fetch!(vendor).name()
     home = Keyword.get_lazy(opts, :home, &System.user_home!/0)
     path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH") end)
     user = Keyword.get_lazy(opts, :user, &Identity.username/0)
 
-    env = vendor |> Identity.vendor_config_env(opts) |> Map.merge(telemetry(opts))
+    env = name |> Identity.vendor_config_env(opts) |> Map.merge(telemetry(opts))
     Env.build(executable, args, env, home: home, path: path, user: user)
   end
 

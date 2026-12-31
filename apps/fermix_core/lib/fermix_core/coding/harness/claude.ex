@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Harness.Claude do
   alias FermixCore.Coding.Executor.ClaudeHistory
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.ClaudeSource
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Vendors
@@ -138,6 +139,32 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @impl true
   def driver, do: FermixCoding.Claude
+
+  @impl true
+  def plan(session, host, selected, opts), do: ClaudeHost.plan(session, host, selected, opts)
+
+  # A flag beside the source's ID makes the copy.
+  @impl true
+  def fork(session, host, selected, opts), do: ClaudeHost.plan(session, host, selected, opts)
+
+  @impl true
+  def resumable(session, opts) do
+    with {:ok, path} <- ClaudeTranscript.resolve(session, opts),
+         do: {:ok, Map.put(session, :source_path, path)}
+  end
+
+  @impl true
+  def claim(program, session, pid, opts), do: ClaudeHost.claim(program, session, pid, opts)
+
+  @impl true
+  def tools, do: :driver
+
+  @impl true
+  def readable(paths), do: ClaudeHost.readable(paths)
+
+  # A title needs only how a message opens.
+  @impl true
+  def title_from, do: 1_000
 
   @impl true
   def page(session, from, limit, opts), do: ClaudeHistory.page(session, from, limit, opts)

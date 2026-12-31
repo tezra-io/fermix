@@ -461,7 +461,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     with {:ok, cli} <- Native.plan("claude", host.binary, args, kept(task, opts)) do
       attrs =
         Map.merge(selected, %{
-          driver: "claude",
+          launch: %{runs: :on, message: :sent, no_result: :failed},
           steer: true,
           resume_claim: true,
           session_id: id,

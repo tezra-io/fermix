@@ -1,20 +1,21 @@
 defmodule FermixCore.Coding.Executor.SessionDoor do
   @moduledoc """
-  Where Codex calls the tools Fermix gives a session (`SessionTools`). Codex
-  takes a tool server only as an address it calls itself, so this listens on
-  `127.0.0.1` alone, at whatever port is free, and serves
-  `SessionDoorRouter` and nothing else. It listens from the first Codex session
-  on (`open/1`), so a computer that runs none has nothing listening for it.
+  Where a harness calls the tools Fermix gives a session (`SessionTools`) when it
+  takes a tool server only as an address it calls itself, as Codex does
+  (`c:FermixCore.Coding.Harness.tools/0`). This listens on `127.0.0.1` alone, at
+  whatever port is free, and serves `SessionDoorRouter` and nothing else. It listens
+  from the first such session on (`open/1`), so a computer that runs none has
+  nothing listening for it.
 
   A session's live owner takes a key of its own as its CLI starts (`admit/1`)
   and passes it to the CLI over its private pipe. Only the key's digest stays
   here, registered to that owner: a key opens its one session, and none once
   the owner is gone.
 
-  Codex keeps the address a session was opened with, so the port is kept
-  beside the sessions (`Coding.Registry`): a listener that dies, and this
+  Such a harness keeps the address a session was opened with, so the port is
+  kept beside the sessions (`Coding.Registry`): a listener that dies, and this
   process itself, start again on the same one. A port it cannot listen on
-  leaves Codex sessions without the tools and never stops the engine: it is
+  leaves those sessions without the tools and never stops the engine: it is
   tried again from one second doubling to a minute, for a day.
   """
   use GenServer
@@ -40,7 +41,7 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
   # A day of tries at one a minute.
   @tries 1_440
 
-  @typedoc "What a Codex session is opened with to reach the tools."
+  @typedoc "What a session is opened with to reach the tools."
   @type door :: %{server: String.t(), url: String.t(), token: String.t()}
 
   @doc """
@@ -56,8 +57,8 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
   end
 
   @doc """
-  Whether a Codex session opened now reaches the tools. The first to ask has the
-  listener started.
+  Whether a session opened now reaches the tools at this address. The first to ask
+  has the listener started.
   """
   @spec open(keyword()) :: boolean()
   def open(opts) when is_list(opts) do
@@ -75,7 +76,7 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
     GenServer.call(door, :open)
   catch
     :exit, reason ->
-      Logger.error("A Codex session starts without Fermix's tools: #{inspect(reason)}")
+      Logger.error("A coding session starts without Fermix's tools: #{inspect(reason)}")
       false
   end
 
@@ -220,7 +221,7 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
   defp retry(state, reason) do
     if state.left == @tries do
       Logger.error(
-        "Codex sessions are without Fermix's tools: nothing listens on #{address(state)} " <>
+        "Coding sessions are without Fermix's tools: nothing listens on #{address(state)} " <>
           "(#{inspect(reason)}); trying again"
       )
     end

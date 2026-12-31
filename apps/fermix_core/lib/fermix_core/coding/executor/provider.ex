@@ -9,8 +9,6 @@ defmodule FermixCore.Coding.Executor.Provider do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Host
-  alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Vendors
 
@@ -69,8 +67,6 @@ defmodule FermixCore.Coding.Executor.Provider do
   @spec release(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def release(agent, exe, opts)
       when is_binary(exe) and is_list(opts) do
-    _harness = Harnesses.fetch!(agent)
-
     with {:ok, line} <- Vendors.probe_version(agent, exe, opts),
          true <- String.valid?(line),
          [version] <- Regex.run(~r/\b\d{1,5}\.\d{1,5}\.\d{1,5}\b/, line) do
@@ -258,25 +254,42 @@ defmodule FermixCore.Coding.Executor.Provider do
     |> Enum.reverse()
   end
 
+  @doc """
+  The launch of a turn of `task`, as its harness plans it (`t:FermixCore.Coding.Harness.plan/0`):
+  in a new session, in the one it has, or in a copy of the one it is a fork of. Its `driver`
+  says whose driver speaks with the program: the harness's name, which `Live` turns into the
+  module the worker is told.
+  """
   @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def plan(%{agent: "claude"} = task, host, selected, opts)
-      when is_map(host) and is_map(selected) and is_list(opts),
-      do: ClaudeHost.plan(task, host, selected, opts)
-
-  def plan(%{agent: "codex"} = task, host, selected, opts)
+  def plan(%{agent: agent} = task, host, selected, opts)
       when is_map(host) and is_map(selected) and is_list(opts) do
-    with {:ok, cli} <-
-           Native.plan("codex", host.binary, ["app-server", "--listen", "stdio://"], opts) do
-      attrs =
-        Map.merge(selected, %{
-          driver: "codex",
-          steer: true,
-          note: SessionNote.codex(opts),
-          cwd: task.cwd,
-          model_provider: task[:model_provider]
-        })
+    with {:ok, plan} <- planned(Harnesses.fetch!(agent), task, host, selected, opts) do
+      :ok = stated(agent, plan[:launch])
+      {:ok, Map.put(plan, :driver, agent)}
+    end
+  end
 
-      {:ok, Native.spec(cli, attrs)}
+  defp planned(harness, %{native_id: nil, fork_of: source} = task, host, selected, opts)
+       when is_binary(source),
+       do: harness.fork(task, host, selected, opts)
+
+  defp planned(harness, task, host, selected, opts),
+    do: harness.plan(task, host, selected, opts)
+
+  # A launch that leaves out what holds for it, or that waits for a message nothing can
+  # bring it, is a fault of its harness's. It ends here and not as a turn that hangs or
+  # ends on the wrong word.
+  defp stated(agent, launch) do
+    case launch do
+      %{runs: :on, message: message, no_result: end_of}
+      when message in [:sent, :argument] and end_of in [:failed, :unknown] ->
+        :ok
+
+      %{runs: :once, message: :argument, no_result: end_of} when end_of in [:failed, :unknown] ->
+        :ok
+
+      _another ->
+        raise ArgumentError, "#{agent} planned a launch that cannot be: #{inspect(launch)}"
     end
   end
 end

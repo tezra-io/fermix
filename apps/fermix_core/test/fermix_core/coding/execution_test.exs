@@ -453,7 +453,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     esac
     """
 
-    {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+    {:ok,
+     %{
+       program: "/bin/sh",
+       launch: CodingDriver.stays_up(),
+       driver: "codex",
+       argv: ["-c", script],
+       cwd: task.cwd,
+       env: %{}
+     }}
   end
 
   # The file's first turn starts the worker, and each turn its CLI, which takes
@@ -505,6 +513,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          driver: "claude",
          resume_claim: true,
          session_id: launch.native_id,
+         launch: CodingDriver.stays_up(),
          program: cli,
          argv: ["--resume", launch.native_id],
          cwd: launch.cwd,
@@ -1708,7 +1717,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     """
 
     prepare = fn task, _, _ ->
-      {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+      {:ok,
+       %{
+         program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
+         driver: "codex",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{}
+       }}
     end
 
     s = %{s | opts: Keyword.put(s.opts, :prepare, prepare)}
@@ -1792,7 +1809,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s-%s","status":"completed"}}}\n' "$thread" "$thread" "$$"
     """
 
-    {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+    {:ok,
+     %{
+       program: "/bin/sh",
+       launch: CodingDriver.stays_up(),
+       driver: "codex",
+       argv: ["-c", script],
+       cwd: task.cwd,
+       env: %{}
+     }}
   end
 
   test "a fork starts a new session from the original's history and leaves the original as it was",
@@ -1964,7 +1989,15 @@ defmodule FermixCore.Coding.ExecutionTest do
       |> String.replace("THEN", then)
 
     prepare = fn task, _, _ ->
-      {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+      {:ok,
+       %{
+         program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
+         driver: "codex",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{}
+       }}
     end
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
@@ -2451,7 +2484,14 @@ defmodule FermixCore.Coding.ExecutionTest do
       echo '{"type":"result","outcome":"completed"}'
       """
 
-      {:ok, %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}}
+      {:ok,
+       %{
+         program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
+         argv: ["-c", script],
+         env: %{},
+         cwd: task.cwd
+       }}
     end
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
@@ -3403,6 +3443,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       {:ok,
        %{
          program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
          argv: ["-c", script],
          cwd: task.cwd,
          env: %{},
@@ -3457,6 +3498,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       {:ok,
        %{
          program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
          argv: ["-c", script],
          cwd: task.cwd,
          env: %{},
@@ -3538,6 +3580,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       {:ok,
        %{
          program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
          argv: ["-c", script],
          cwd: task.cwd,
          env: %{},
@@ -3602,7 +3645,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     """
 
     make = fn task, _, _ ->
-      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+      {:ok,
+       %{
+         program: "/bin/sh",
+         launch: CodingDriver.stays_up(),
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         interrupt: true
+       }}
     end
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}

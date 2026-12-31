@@ -29,6 +29,13 @@ defmodule FermixCore.Coding.Harness do
       that are started once too. They take a harness's name and read the rest from
       its `c:profile/0`, so a harness says where its things are and never looks for
       them itself.
+    * A turn is planned by its harness (`c:plan/4`, `c:fork/4`) and run by shared code, which
+      does what the plan says of itself (`t:launch/0`) and never asks whose it is. Its driver
+      runs in the coding worker, a program of its own, which is told the driver's module and
+      takes any that is one.
+    * An action an app is offered that only some harnesses can take has a callback, and
+      `Harnesses.offers?/2` names it. The list leaves the action out for a harness without
+      that callback, and a request for it is refused (`:unsupported_operation`).
     * A callback answers from what it is given and keeps nothing. Options, where
       it takes them, come last and are the ones its caller was given, so a test
       can stand in for the program.
@@ -220,6 +227,41 @@ defmodule FermixCore.Coding.Harness do
   """
   @type evidence :: %{native_turn: String.t(), outcome: :running | String.t()}
 
+  @typedoc """
+  What a launch says of itself, so that whoever runs it knows what to do with it and what to
+  make of its end. Every plan has all three:
+
+    * `runs`: `:on` is a program that stays up and is spoken with through its driver. It is
+      told which session to open, and can be told more while its turn runs. `:once` is one
+      that runs its one turn and ends. It finds an empty input, nothing more is said to it, and
+      a Stop ends it.
+    * `message`: `:sent` is given to the program once its session is open. `:argument` is part
+      of the launch: the last argument of the command, after the plan's own, as it was written
+      and through no shell. It can begin with a dash, so the plan's own arguments end with
+      what makes the next one words. Such a message has no files with it, and this computer's
+      list of processes shows it while the program runs. A program that runs once is given its
+      message so.
+    * `no_result`: what it means that the program ended and gave no result. `:failed` is that
+      the turn is over. `:unknown` is that it may go on, or have ended, where nobody here sees
+      it, and that holds only once the agent had the message: before that nothing ran.
+  """
+  @type launch :: %{
+          runs: :on | :once,
+          message: :sent | :argument,
+          no_result: :failed | :unknown
+        }
+
+  @typedoc """
+  A launch as the worker is given it: the program, its arguments and all of its environment
+  (`FermixCore.Coding.Executor.Native.spec/2`), its folder (`cwd`), what the owner chose, its
+  `launch`, and whatever else its driver has to know. Two more say what its agent takes:
+
+    * `steer`: true where it takes more of the owner's words while its turn runs.
+    * `resume_claim`: true where `c:claim/4` is asked before a message goes into a session it
+      had already.
+  """
+  @type plan :: %{required(:launch) => launch(), optional(atom()) => term()}
+
   @doc """
   What is it called in the store and in every message? It is kept with each
   session, so it never changes.
@@ -333,6 +375,62 @@ defmodule FermixCore.Coding.Harness do
   @callback driver() :: module()
 
   @doc """
+  How is a turn launched in this session, the one it has by its `native_id` or, where that is
+  nil, a new one? `host` is what its program said of itself in the session's folder, and
+  `selected` is what the owner chose of that.
+  """
+  @callback plan(session(), host :: map(), selected :: map(), opts :: keyword()) ::
+              {:ok, plan()} | {:error, term()}
+
+  @doc """
+  How is a turn launched in a new session that begins as a copy of another, by that one's ID
+  (`fork_of`)? The other stays as it was, and another app may have it open meanwhile.
+  """
+  @callback fork(session(), host :: map(), selected :: map(), opts :: keyword()) ::
+              {:ok, plan()} | {:error, term()}
+
+  @doc """
+  Can it resume this session from what is on this computer? The answer is the session with
+  the file it is resumed from (`source_path`). It is for a harness that needs that file: one
+  without it tells as it opens a session whether it has it.
+  """
+  @callback resumable(session(), opts :: keyword()) :: {:ok, session()} | {:error, term()}
+
+  @doc """
+  Does the process `pid`, which Fermix started, have this session, and no other app? It is for
+  a harness that lets two processes have one session, so it is asked before a message goes in,
+  and what Fermix keeps loaded of a session is used again only where the session's history
+  ends in Fermix's own turn. A harness without it refuses the second process itself.
+  """
+  @callback claim(
+              program :: Path.t(),
+              session :: String.t(),
+              pid :: pos_integer(),
+              opts :: keyword()
+            ) :: :ok | {:error, atom()}
+
+  @doc """
+  How does it call the tools Fermix gives a session
+  (`FermixCore.Coding.Executor.SessionTools`)? `:driver` is through its driver, and `:address`
+  at a listener of the engine's, by an address and a key
+  (`FermixCore.Coding.Executor.SessionDoor`). A session of a harness that has no way to is
+  given none and told of none.
+  """
+  @callback tools() :: :driver | :address
+
+  @doc """
+  Which arguments let a turn read exactly these files without asking? It is for a harness that
+  asks before it reads one outside the session's folder.
+  """
+  @callback readable([Path.t()]) :: [String.t()]
+
+  @doc """
+  From how many characters of its first message does it title a session of its own accord? One
+  that titles none takes Code's title for it.
+  """
+  @callback title_from() :: pos_integer()
+
+  @doc """
   What stands on the page of a session's history that ends at `from`, nil for the newest?
   The page has as many items as it holds, `limit` at most (`FermixCore.Coding.Executor.HistoryPage`),
   and beside it is where the next one ends, nil once the history starts. `opts[:read]` is
@@ -378,5 +476,11 @@ defmodule FermixCore.Coding.Harness do
                       files: 2,
                       refresh: 3,
                       holds: 1,
-                      live_session: 1
+                      live_session: 1,
+                      fork: 4,
+                      resumable: 2,
+                      claim: 4,
+                      tools: 0,
+                      readable: 1,
+                      title_from: 0
 end

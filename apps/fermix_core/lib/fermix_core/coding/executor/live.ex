@@ -4,6 +4,9 @@ defmodule FermixCore.Coding.Executor.Live do
   close, move between clients or lose its connection. None owns this process.
   No silence timer is armed for a running turn or a live question.
 
+  What its program is told, and what the program's end means, is what the launch
+  says of itself (`t:FermixCore.Coding.Harness.launch/0`), never whose launch it is.
+
   A session whose turn completed with nothing left running stays loaded,
   idle, for the next Send. It holds its slot until a
   follow-up takes it, its idle time runs out, another session displaces it,
@@ -18,7 +21,6 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Changes
-  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
@@ -29,6 +31,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Segments
@@ -44,9 +47,8 @@ defmodule FermixCore.Coding.Executor.Live do
   @handshake_ms 90_000
   # How long a session stays loaded after its turn, with nothing running.
   @retain_ms 600_000
-  # The most of a prompt, in characters, Claude Code is asked to title a
-  # session from.
-  @title_from 1_000
+  # Linux starts no program with an argument longer than this.
+  @argument_bytes 131_071
   @outcomes Protocol.outcome_statuses()
   # Failures that prove wrong what the CLI was last known to offer: it no
   # longer has the model, or runs with other permissions than were asked.
@@ -113,29 +115,37 @@ defmodule FermixCore.Coding.Executor.Live do
 
   @doc """
   What claim `c`'s CLI is opened with for the name of a session it opens
-  new, on `prompt`, as fields of the worker's `open`. A session Claude Code
-  starts is titled by Claude Code itself, as one of its terminal's is, from
-  the opening of the prompt (`title_from`). Any other takes Code's title as
-  its name (`title`): the one a build's specification or a fork's source
-  gave it, and a Codex thread's first prompt, since Codex titles none. No
+  new, on `prompt`, as fields of the worker's `open`. A session that starts in
+  a harness that titles its own (`c:FermixCore.Coding.Harness.title_from/0`) is
+  titled by it, as one of its terminal's is, from the opening of the prompt
+  (`title_from`). Any other takes Code's title as its name (`title`): the one a
+  build's specification or a fork's source gave it, or its first prompt. No
   field for a session the CLI already holds, a prompt with nothing to show,
   or a title that only stands in for a name (`Execution.untitled/0`,
   `Inventory.untitled/1`).
   """
   @spec cli_name(map(), String.t()) :: %{optional(:title | :title_from) => String.t()}
-  def cli_name(%{native_id: nil, action: "start", agent: "claude"}, prompt)
+  def cli_name(%{native_id: nil, action: "start", agent: agent} = c, prompt)
       when is_binary(prompt) do
-    if Title.from_prompt(prompt),
-      do: %{title_from: String.slice(prompt, 0, @title_from)},
-      else: %{}
+    if Harnesses.can?(agent, :title_from),
+      do: opening(prompt, Harnesses.fetch!(agent).title_from()),
+      else: titled(c)
   end
 
-  def cli_name(%{native_id: nil, action: action, title: title, agent: agent}, _prompt)
-      when action in ~w(start build fork) and is_binary(title) do
+  def cli_name(%{native_id: nil, action: action} = c, _prompt) when action in ~w(build fork),
+    do: titled(c)
+
+  def cli_name(c, _prompt) when is_map(c), do: %{}
+
+  defp opening(prompt, most) do
+    if Title.from_prompt(prompt), do: %{title_from: String.slice(prompt, 0, most)}, else: %{}
+  end
+
+  defp titled(%{title: title, agent: agent}) when is_binary(title) do
     if title in [Execution.untitled(), Inventory.untitled(agent)], do: %{}, else: %{title: title}
   end
 
-  def cli_name(c, _prompt) when is_map(c), do: %{}
+  defp titled(_c), do: %{}
 
   @doc "What a session kept loaded for task `t` was loaded with, if it is this thread's."
   @spec loaded(map(), map()) :: map() | nil
@@ -291,6 +301,8 @@ defmodule FermixCore.Coding.Executor.Live do
       r: r,
       c: c,
       prompt: req["text"],
+      # What the launch said of itself, which holds for the process it started.
+      launched_as: program.launch,
       resume_cli:
         if(program[:resume_claim] == true and is_binary(c.native_id), do: program.program),
       asked: nil,
@@ -313,7 +325,9 @@ defmodule FermixCore.Coding.Executor.Live do
       # the owner's words, and one message of another session's at most.
       steers: [],
       stopping: false,
-      interrupt: program[:interrupt] == true or is_binary(program[:driver]),
+      interrupt:
+        program.launch.runs == :on and
+          (program[:interrupt] == true or is_binary(program[:driver])),
       outcome: nil,
       reason: nil,
       said: nil,
@@ -359,15 +373,14 @@ defmodule FermixCore.Coding.Executor.Live do
   def handle_continue({:launch, program}, s) do
     worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
 
-    case authorized(s) do
-      {:ok, s} ->
-        launch = WorkerManager.request(spec(s, program), worker)
-        token = make_ref()
-        Process.send_after(self(), {:handshake, token}, @handshake_ms)
-        {:noreply, %{s | launch: launch, handshake: token}}
-
-      {:error, reason} ->
-        settle(s, "failed", refused(s, reason))
+    with {:ok, s} <- authorized(s),
+         {:ok, s, program} <- worded(s, program) do
+      launch = WorkerManager.request(spec(s, program), worker)
+      token = make_ref()
+      Process.send_after(self(), {:handshake, token}, @handshake_ms)
+      {:noreply, %{s | launch: launch, handshake: token}}
+    else
+      {:error, reason} -> settle(s, "failed", refused(s, reason))
     end
   end
 
@@ -392,13 +405,28 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # A message that is part of the launch goes last on the command, as it was
+  # written: the program is started with it and no shell reads it. A build's
+  # carries its specification, so it can be more than a program starts with.
+  defp worded(%{launched_as: %{message: :argument}} = s, program) do
+    with {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
+         :ok <- fits(byte_size(text)),
+         do: {:ok, %{s | prompt: text}, Map.update!(program, :argv, &(&1 ++ [text]))}
+  end
+
+  defp worded(s, program), do: {:ok, s, program}
+
+  defp fits(size) when size <= @argument_bytes, do: :ok
+  defp fits(size), do: {:error, {:message_too_long, size}}
+
   # A turn refused before its prompt: changed access, a folder the computer
-  # may not read, a store that could not answer, or a launch that failed for
-  # any other reason, which the log names. A store fault is named as its
-  # error replies name it (`Protocol.error/2`).
+  # may not read, a specification that is not as it was, a store that could
+  # not answer, or a launch that failed for any other reason, which the log
+  # names. A store fault is named as its error replies name it
+  # (`Protocol.error/2`).
   defp refused(_s, :vendor_config_changed), do: "access_changed"
 
-  defp refused(_s, reason) when reason in [:access_changed, :folder_unreadable],
+  defp refused(_s, reason) when reason in [:access_changed, :folder_unreadable, :stale_spec],
     do: Atom.to_string(reason)
 
   defp refused(_s, {:store_unavailable, _}), do: "store_unavailable"
@@ -413,7 +441,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp launched(s, {:ok, stream}) do
-    next = %{s | stream: stream, watch: Process.monitor(stream.host)}
+    next = begun(%{s | stream: stream, watch: Process.monitor(stream.host)})
 
     cond do
       s.outcome -> halt(next, s.outcome, s.reason)
@@ -422,13 +450,18 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  defp launched(s, {:error, _reason}) do
+  defp launched(s, {:error, reason}) do
     cond do
       s.outcome -> settle(s, s.outcome, s.reason)
       s.stopping -> settle(s, "interrupted", s.reason)
-      true -> settle(s, "failed", "launch_failed")
+      true -> settle(s, "failed", folded(s, reason, "launch_failed"))
     end
   end
+
+  # The agent has a message that was part of its launch from here on, so one of
+  # another session's is never sent again, whatever becomes of the turn.
+  defp begun(%{launched_as: %{message: :argument}} = s), do: read(s, s.c[:message_id])
+  defp begun(s), do: s
 
   # Of what reaches a turn still starting, only a revocation, the engine's
   # stop or the handshake's bound concerns it. A stop is applied once the
@@ -440,11 +473,14 @@ defmodule FermixCore.Coding.Executor.Live do
     do: {:noreply, stopping(s, "engine_stopped")}
 
   defp launching(%{outcome: nil, stopping: false, handshake: token} = s, {:handshake, token}),
-    do: {:noreply, %{s | outcome: "failed", reason: "handshake_timeout"}}
+    do: {:noreply, %{s | outcome: without_result(s), reason: "handshake_timeout"}}
 
   defp launching(s, _message), do: {:noreply, s}
 
-  # A session the CLI opens new also gets its name there (`cli_name/2`).
+  # A session the CLI opens new also gets its name there (`cli_name/2`). A program
+  # that runs once knew all it is told as it started.
+  defp open(%{launched_as: %{runs: :once}} = s), do: {:noreply, s}
+
   defp open(s) do
     open = %{
       type: "open",
@@ -460,15 +496,18 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # How the session's CLI reaches the tools Fermix gives it (`SessionTools`):
-  # Claude Code calls them through its driver, Codex at the engine's own
-  # listener, with a key that is good while this process owns the session.
+  # How the session's CLI reaches the tools Fermix gives it (`SessionTools`), as its
+  # harness says: through its driver, or at the engine's own listener, with a key
+  # that is good while this process owns the session.
   defp tools(%{tools: false}), do: %{}
+  defp tools(s), do: tools(s, Harnesses.tools(s.c.agent))
 
-  defp tools(%{c: %{agent: "claude"}}),
+  defp tools(_s, nil), do: %{}
+
+  defp tools(_s, :driver),
     do: %{tools: %{server: SessionTools.server(), tools: SessionTools.specs()}}
 
-  defp tools(s) do
+  defp tools(s, :address) do
     case SessionDoor.admit(s.scope.opts) do
       {:ok, door} ->
         %{door: door}
@@ -479,10 +518,14 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # The worker is told the driver's own module, so it keeps no list of harnesses and
+  # knows none by its name.
   defp spec(s, program) do
     lease = %{holder: s.r.thread_id, generation: s.r.generation, store: s.scope.store}
 
-    Map.merge(program, %{
+    program
+    |> Map.replace_lazy(:driver, &Atom.to_string(Harnesses.fetch!(&1).driver()))
+    |> Map.merge(%{
       id: s.r.turn_id,
       vendor: s.c.agent,
       mode: "interactive",
@@ -688,7 +731,7 @@ defmodule FermixCore.Coding.Executor.Live do
       WorkerManager.unconfirmed?(result) -> unconfirmed(s, Wire.reason(result))
       s.outcome -> settle(s, s.outcome, s.reason)
       s.stopping -> settle(s, "interrupted", s.reason)
-      true -> settle(s, "failed", ended(s, result))
+      true -> settle(s, without_result(s), ended(s, result))
     end
   end
 
@@ -710,7 +753,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
       when is_nil(s.outcome) and not s.stopping,
-      do: halt(s, "failed", "handshake_timeout")
+      do: halt(s, without_result(s), "handshake_timeout")
 
   def handle_info(:answer_failed, %{outcome: nil} = s),
     do: halt(s, "failed", "answer_unconfirmed")
@@ -843,7 +886,8 @@ defmodule FermixCore.Coding.Executor.Live do
        when is_binary(exe) and id == s.c.native_id do
     opts = Keyword.get(s.scope.opts, :vendor_opts, []) |> Keyword.put(:worker, s.stream.host)
     pid = s.stream.pgid
-    job = Task.Supervisor.async_nolink(tasks(s), fn -> ClaudeHost.claim(exe, id, pid, opts) end)
+    harness = Harnesses.fetch!(s.c.agent)
+    job = Task.Supervisor.async_nolink(tasks(s), fn -> harness.claim(exe, id, pid, opts) end)
     {:ok, %{s | claim: {job, ev}}}
   end
 
@@ -851,10 +895,9 @@ defmodule FermixCore.Coding.Executor.Live do
     with {:ok, s} <- authorized(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
-         {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
-         :ok <- input(s, Attachments.send(text, s.c[:attached])) do
+         {:ok, text} <- told(s) do
       Activity.publish(s.scope, s.r, :running)
-      s = read(s, s.c[:message_id])
+      s = if had?(s), do: s, else: read(s, s.c[:message_id])
       asked = said(text, s.c[:attached])
       {:ok, %{s | bound: true, prompt: nil, asked: asked, binding: ev}}
     else
@@ -1260,6 +1303,19 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # Hands the agent its message, which it has already where it was part of the launch.
+  defp told(s) do
+    if had?(s), do: {:ok, s.prompt}, else: sent(s)
+  end
+
+  defp sent(s) do
+    with {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
+         :ok <- input(s, Attachments.send(text, s.c[:attached])),
+         do: {:ok, text}
+  end
+
+  defp had?(s), do: match?(%{launched_as: %{message: :argument}}, s)
+
   defp input(s, record) do
     with {:ok, json} <- Jason.encode(record), do: WorkerManager.input(s.stream, json <> "\n")
   end
@@ -1331,6 +1387,14 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp ended(_s, result), do: Wire.reason(result)
+
+  # What it means that the CLI ended, or never named its session, and gave no
+  # result, by its launch's own word. Before the agent had the message nothing
+  # ran, whatever the launch says.
+  defp without_result(%{launched_as: %{no_result: :unknown}} = s),
+    do: if(had?(s) or s.bound, do: "unknown", else: "failed")
+
+  defp without_result(_s), do: "failed"
 
   # The CLI's own words stay in this computer's log, scrubbed of secrets;
   # the app sees only the reason.
@@ -1501,6 +1565,8 @@ defmodule FermixCore.Coding.Executor.Live do
     :ok = Registry.unregister(streams(scope), :retained)
     {_, _} = Registry.update_value(registry(scope), key(scope, r.task_id), fn _ -> nil end)
     state = turn_state(scope, r, c, req, program)
+    # Its process is there already, so the message is sent to it, however it was launched.
+    state = put_in(state.launched_as.message, :sent)
 
     {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded])),
      {:continue, :resume}}

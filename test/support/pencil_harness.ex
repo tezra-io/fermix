@@ -11,10 +11,13 @@ defmodule FermixTestSupport.PencilHarness do
   hold (`:pencil_sessions`), so nothing is kept between two tests, and so is the turn that
   runs in one (`:pencil_turn`) and who has them open (`:pencil_holds`, a function, which
   tells the test that it was asked). It gives no history: that is what a harness does whose
-  records Fermix cannot read.
+  records Fermix cannot read. Its program stays up and is spoken with, and it can copy a
+  session, where Paper's runs one turn and ends, and Paper can copy none.
   """
 
   @behaviour FermixCore.Coding.Harness
+
+  alias FermixCore.Coding.Executor.Native
 
   @impl true
   def name, do: "pencil"
@@ -82,7 +85,25 @@ defmodule FermixTestSupport.PencilHarness do
   def watches, do: []
 
   @impl true
-  def driver, do: FermixTestSupport.PaperDriver
+  def driver, do: FermixTestSupport.PencilDriver
+
+  # A caller's options can have the message of a launch on its command line instead
+  # (`:pencil_message`), which `pencil sit` takes too, or say of the launch what cannot be.
+  @impl true
+  def plan(session, host, selected, opts) do
+    message = Keyword.get(opts, :pencil_message, :sent)
+    runs = Keyword.get(opts, :pencil_runs, :on)
+
+    with {:ok, cli} <- Native.plan(name(), host.binary, ["sit"], opts) do
+      facts = %{runs: runs, message: message, no_result: :failed}
+      attrs = %{launch: facts, cwd: session.cwd, steer: true}
+      {:ok, Native.spec(cli, Map.merge(selected, attrs))}
+    end
+  end
+
+  # What it copies is in what it is opened with.
+  @impl true
+  def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
 
   @impl true
   def page(_session, _from, _limit, _opts), do: {:error, :history_unavailable}

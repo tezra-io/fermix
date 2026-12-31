@@ -117,11 +117,9 @@ defmodule FermixCore.Coding.Telemetry do
   @spec metadata(map()) :: map()
   def metadata(%{turn_id: id, agent: vendor})
       when is_binary(id) do
-    _harness = Harnesses.fetch!(vendor)
-
     %{
       id: "code_" <> id,
-      vendor: vendor,
+      vendor: Harnesses.fetch!(vendor).name(),
       rail: "code",
       started_at: DateTime.utc_now(),
       origin_kind: "interactive"

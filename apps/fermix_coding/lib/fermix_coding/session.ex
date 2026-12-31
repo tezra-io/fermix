@@ -45,7 +45,7 @@ defmodule FermixCoding.Session do
       id: id,
       port: nil,
       pgid: nil,
-      driver: NativeStream.new(spec),
+      driver: nil,
       pending: :queue.new(),
       bytes: 0,
       outstanding: 0,
@@ -70,28 +70,29 @@ defmodule FermixCoding.Session do
 
   @impl true
   def handle_continue({:prepare, spec}, state) do
-    case launch(spec) do
-      {:ok, port, pgid, stderr} ->
-        if stderr, do: Process.send_after(self(), :trim_stderr, @stderr_check_ms)
-        emit(state, %{"type" => "prepared", "pgid" => pgid})
-        {:noreply, %{state | port: port, pgid: pgid, stderr: stderr}}
-
-      {:error, reason} ->
-        finish(state, %{"error" => reason})
+    with {:ok, driver} <- NativeStream.new(spec),
+         {:ok, port, pgid, stderr} <- launch(spec) do
+      if stderr, do: Process.send_after(self(), :trim_stderr, @stderr_check_ms)
+      emit(state, %{"type" => "prepared", "pgid" => pgid})
+      {:noreply, %{state | driver: driver, port: port, pgid: pgid, stderr: stderr}}
+    else
+      {:error, reason} -> finish(state, %{"error" => reason})
     end
   end
 
-  defp launch(%{
-         "program" => "/" <> _ = executable,
-         "argv" => args,
-         "cwd" => dir,
-         "env" => env,
-         "mode" => mode
-       })
+  defp launch(
+         %{
+           "program" => "/" <> _ = executable,
+           "argv" => args,
+           "cwd" => dir,
+           "env" => env,
+           "mode" => mode
+         } = spec
+       )
        when is_list(args) and is_binary(dir) and is_map(env) and
               mode in @modes do
     if File.regular?(executable) and File.dir?(dir),
-      do: spawn_group(executable, args, dir, env, mode),
+      do: spawn_group(executable, args, dir, env, mode, spec["launch"]["runs"]),
       else: {:error, "cli_unavailable"}
   end
 
@@ -102,16 +103,16 @@ defmodule FermixCoding.Session do
   # Providers can print account names and machine paths to stderr, so an
   # interactive CLI's stderr reaches only the engine's local log, and native
   # protocols consume only structured errors on stdout.
-  defp spawn_group(program, args, dir, env, "interactive") do
+  defp spawn_group(program, args, dir, env, "interactive" = mode, runs) do
     with {:ok, path} <- stderr_file() do
-      case open_shell(["-c", @kept_gate, "coding", path, program | args], dir, env, "interactive") do
+      case open_shell(["-c", kept(runs), "coding", path, program | args], dir, env, mode) do
         {:ok, port, pgid} -> {:ok, port, pgid, path}
         {:error, reason} -> discard(path, reason)
       end
     end
   end
 
-  defp spawn_group(program, args, dir, env, mode) do
+  defp spawn_group(program, args, dir, env, mode, _runs) do
     gate =
       case mode do
         "one_shot" -> @gate <> " </dev/null"
@@ -122,6 +123,11 @@ defmodule FermixCoding.Session do
     with {:ok, port, pgid} <- open_shell(["-c", gate, "coding", program | args], dir, env, mode),
          do: {:ok, port, pgid, nil}
   end
+
+  # A program that runs its one turn and ends is told nothing more, and one that finds
+  # its input open can wait for the rest of its message there.
+  defp kept("once"), do: @kept_gate <> " </dev/null"
+  defp kept(_on), do: @kept_gate
 
   defp open_shell(argv, dir, env, mode) do
     case Wire.command("/bin/sh", argv) do

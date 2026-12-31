@@ -105,6 +105,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
         env = %{"LANG" => "C", "PATH" => "/usr/bin:/bin"}
         program = %{program: "/bin/sh", argv: ["-c", script], env: env, cwd: task.cwd}
         tools = task.agent == "claude" or SessionDoor.open(opts)
+        program = Map.put(program, :launch, CodingDriver.stays_up())
         {:ok, Map.merge(program, %{steer: true, interrupt: true, session_tools: tools})}
     end
   end

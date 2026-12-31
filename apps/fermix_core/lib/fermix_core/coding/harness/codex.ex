@@ -9,6 +9,8 @@ defmodule FermixCore.Coding.Harness.Codex do
   alias FermixCore.Coding.Executor.CodexLogin
   alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.CodexWatch
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -115,6 +117,32 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   @impl true
   def driver, do: FermixCoding.Codex
+
+  # Its app server is told which session to open, or to copy, once it runs.
+  @impl true
+  def plan(session, host, selected, opts) do
+    server = ["app-server", "--listen", "stdio://"]
+
+    with {:ok, cli} <- Native.plan(name(), host.binary, server, opts) do
+      attrs =
+        Map.merge(selected, %{
+          launch: %{runs: :on, message: :sent, no_result: :failed},
+          steer: true,
+          note: SessionNote.codex(opts),
+          cwd: session.cwd,
+          model_provider: session[:model_provider]
+        })
+
+      {:ok, Native.spec(cli, attrs)}
+    end
+  end
+
+  @impl true
+  def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
+
+  # It takes a tool server only as an address it calls itself.
+  @impl true
+  def tools, do: :address
 
   @impl true
   def page(session, from, limit, opts), do: CodexHistory.page(session, from, limit, opts)

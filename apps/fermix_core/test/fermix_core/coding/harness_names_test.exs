@@ -29,10 +29,10 @@ defmodule FermixCore.Coding.HarnessNamesTest do
 
   # The most specific first: a file counts in the first area it is under.
   @budgets [
-    {@core <> "coding/", 107},
+    {@core <> "coding/", 84},
     {@core <> "harness/", 21},
     {"apps/fermix_core/lib/", 34},
-    {"apps/fermix_coding/lib/", 6},
+    {"apps/fermix_coding/lib/", 0},
     {"apps/fermix_channels/lib/", 0},
     {"apps/fermix_web/lib/", 20}
   ]

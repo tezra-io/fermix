@@ -7,7 +7,8 @@ defmodule FermixTestSupport.PaperHarness do
 
   A session of it is a sheet: one file of records, a line each, in a folder of its own.
   A place in one is a line, which no other harness's place is, and its words for how a
-  turn stands are `folding`, `folded`, `unfolded` and `torn`.
+  turn stands are `folding`, `folded`, `unfolded` and `torn`. It has no way to copy a sheet, and
+  none to call the tools Fermix gives a session.
 
   `config/test.exs` puts it on the list of known harnesses
   (`FermixCore.Coding.Harnesses`), so every check and label meets it. A listing
@@ -88,6 +89,19 @@ defmodule FermixTestSupport.PaperHarness do
       email: email,
       expires: nil
     }
+  end
+
+  # `paper fold` runs one turn, with its message on the command line, and ends. The sheet
+  # may go on being folded elsewhere, so one that ends without saying how it stands is unknown.
+  @impl true
+  def plan(session, host, selected, opts) do
+    onto = if session.native_id, do: ["--onto", session.native_id], else: []
+
+    with {:ok, cli} <- Native.plan(name(), host.binary, ["fold"] ++ onto ++ ["--"], opts) do
+      facts = %{runs: :once, message: :argument, no_result: :unknown}
+      attrs = %{launch: facts, cwd: session.cwd, sheet: session.native_id}
+      {:ok, Native.spec(cli, Map.merge(selected, attrs))}
+    end
   end
 
   # Nobody but Fermix opens a sheet, so there is no one to ask and nothing to watch.

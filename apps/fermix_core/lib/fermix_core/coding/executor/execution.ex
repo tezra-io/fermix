@@ -8,8 +8,6 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
-  alias FermixCore.Coding.Executor.ClaudeHost
-  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
@@ -18,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
@@ -93,6 +92,7 @@ defmodule FermixCore.Coding.Executor.Execution do
          :ok <- ConfigReview.before_launch(s, task.root),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program, host, login} <- prepare(s, task, req),
+         :ok <- carried(program, req),
          true <- s.authorized?.(),
          {:ok, attached} <- Attachments.take(s, req, task.agent) do
       extra = %{attached: attached, host: host, login: login, displace: round == 1}
@@ -162,10 +162,12 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   # A fork is the first turn of a new session that starts from a copy of
-  # the source's native history, which another app may still hold.
+  # the source's native history, which another app may still hold. Only some
+  # harnesses can make one, and no other is offered it (`Store.Pages`).
   defp target(s, %{"intent" => "fork", "task_id" => id, "expected_rev" => rev}) do
     with {:ok, source} <- catalog(s, {:open, s, id}) do
       cond do
+        not Harnesses.offers?(source.agent, "fork") -> {:error, :unsupported_operation}
         source.revision != rev -> {:error, {:stale_revision, source.revision}}
         source.holder == "managed" -> {:error, :turn_active}
         is_nil(source.native_id) -> {:error, :missing_native_session}
@@ -283,6 +285,12 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
+  # A message that is part of its launch is words alone.
+  defp carried(%{launch: %{message: :argument}}, %{"attach_ids" => _}),
+    do: {:error, :attachments_unsupported}
+
+  defp carried(_program, _req), do: :ok
+
   defp chosen(task, %{"type" => "session_message"}, s), do: Options.keep(task, s)
   defp chosen(task, req, s), do: Options.prepare(task, req, s)
 
@@ -322,13 +330,14 @@ defmodule FermixCore.Coding.Executor.Execution do
       else: launch(s, req, c, program)
   end
 
-  # A Claude turn reads each file its message names by that file's own
-  # path, without asking: Claude Code asks before it reads outside the
-  # session's folders. Codex reads the copy in its sandbox as any file.
-  defp rules(%{agent: "claude", attached: attached}),
-    do: ClaudeHost.readable(Attachments.named(attached))
-
-  defp rules(_c), do: []
+  # A turn reads each file its message names by that file's own path, without
+  # asking. Only a harness that asks before it reads outside the session's
+  # folder has arguments for that; any other reads the copy as any file.
+  defp rules(%{agent: agent, attached: attached}) do
+    if Harnesses.can?(agent, :readable),
+      do: Harnesses.fetch!(agent).readable(Attachments.named(attached)),
+      else: []
+  end
 
   defp readable(program, c) do
     case rules(c) do
@@ -337,15 +346,19 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
-  # A kept Claude session answers from what its process holds in memory, and
-  # Claude Code lets another app run turns in it meanwhile. Only a history
-  # whose newest turn is still the session's own proves it has them all; any
-  # other loads it afresh. Codex refuses a second writer.
-  defp current(s, %{agent: "claude"} = task, %{turn_ref: ref} = loaded) do
-    opts = Options.vendor_opts(s)
+  # A kept session answers from what its process holds in memory. Where the
+  # harness lets another app run turns in it meanwhile, only a history whose
+  # newest turn is still the session's own proves it has them all; any other
+  # loads it afresh.
+  defp current(_s, _task, nil), do: nil
 
-    with {:ok, path} <- ClaudeTranscript.resolve(task, opts),
-         {:ok, %{native_turn: id}} <- NativeEvidence.read(%{task | source_path: path}, nil, opts),
+  defp current(s, task, loaded) do
+    if Harnesses.can?(task.agent, :claim), do: own(s, task, loaded), else: loaded
+  end
+
+  defp own(s, task, %{turn_ref: ref} = loaded) do
+    with {:ok, task} <- Options.resumable(s, task),
+         {:ok, %{native_turn: id}} <- NativeEvidence.read(task, nil, Options.vendor_opts(s)),
          ^ref <- Segments.reference(task.task_id, id) do
       loaded
     else
@@ -354,8 +367,6 @@ defmodule FermixCore.Coding.Executor.Execution do
         nil
     end
   end
-
-  defp current(_s, _task, loaded), do: loaded
 
   # A follow-up runs in a kept session only with what that session was
   # loaded with, under the account the CLI was signed in to then; any other
