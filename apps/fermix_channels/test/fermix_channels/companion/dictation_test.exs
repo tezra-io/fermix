@@ -229,7 +229,7 @@ defmodule FermixChannels.Companion.DictationTest do
 
     test "of several with a key, the first as Voice settings lists them is offered" do
       choose(:local, xai_api_key: "k", openai_api_key: "k", deepgram_api_key: "k")
-      dictation = start([])
+      dictation = start(stream: machine(:unpinned))
       assert ended(dictation)["message"] =~ "Choose Deepgram, which has a key, under Dictation"
     end
   end

@@ -564,7 +564,7 @@ defmodule FermixCore.Management.SettingsTest do
       keys = [openai_api_key: "a-key", xai_api_key: "a-key", deepgram_api_key: "a-key"]
       put_transcription([backend: "openai"] ++ keys)
       ready = for {name, _module} <- Transcription.live_ready_backends(), do: to_string(name)
-      assert option_values("dictation", "dictation_backend") == ["" | ready]
+      assert option_values("dictation", "dictation_backend", no_build()) == ["" | ready]
     end
 
     test "the write refuses a disabled option in the reason's own words" do
@@ -695,7 +695,7 @@ defmodule FermixCore.Management.SettingsTest do
       put_transcription(backend: "openai")
 
       assert [%{"key" => "dictation_backend", "value" => "", "footer" => nil} = row] =
-               rows("dictation")
+               rows("dictation", no_build())
 
       assert row["label"] == "Dictate with"
       refute row["restart"]
@@ -706,14 +706,14 @@ defmodule FermixCore.Management.SettingsTest do
 
     test "asks for a key only of a provider voice notes does not use" do
       put_transcription(backend: "openai", dictation_backend: "openai")
-      assert Enum.map(rows("dictation"), & &1["key"]) == ["dictation_backend"]
+      assert Enum.map(rows("dictation", no_build()), & &1["key"]) == ["dictation_backend"]
 
       for {chosen, key} <- [
             {"deepgram", "deepgram_api_key"},
             {"xai", "transcription_xai_api_key"}
           ] do
         put_transcription(backend: "openai", dictation_backend: chosen)
-        assert Enum.map(rows("dictation"), & &1["key"]) == ["dictation_backend", key]
+        assert Enum.map(rows("dictation", no_build()), & &1["key"]) == ["dictation_backend", key]
         refute key in Enum.map(rows("transcription"), & &1["key"])
       end
     end
@@ -3001,8 +3001,8 @@ defmodule FermixCore.Management.SettingsTest do
     :ok
   end
 
-  defp rows(id) do
-    {:ok, %{"rows" => rows}} = Settings.get(id, macos?: true)
+  defp rows(id, opts \\ []) do
+    {:ok, %{"rows" => rows}} = Settings.get(id, [macos?: true] ++ opts)
     rows
   end
 
@@ -3021,6 +3021,9 @@ defmodule FermixCore.Management.SettingsTest do
 
   # A machine this build pins a sidecar for, whichever one the suite runs on.
   defp pinned, do: [releases: FermixTestSupport.SttPins.for_this_host()]
+
+  # A machine this build pins no sidecar for, whichever one the suite runs on.
+  defp no_build, do: [releases: %{}]
 
   # The stand-in sidecar where an install puts it, and the English pack: on-device
   # speech installed, as far as anything reading the home can tell.
@@ -3073,10 +3076,11 @@ defmodule FermixCore.Management.SettingsTest do
 
   defp env_key?(row), do: String.starts_with?(row["key"], "env:")
 
-  defp row(id, key), do: Enum.find(rows(id), &(&1["key"] == key)) || flunk("no #{id}/#{key} row")
+  defp row(id, key, opts \\ []),
+    do: Enum.find(rows(id, opts), &(&1["key"] == key)) || flunk("no #{id}/#{key} row")
 
-  defp option_values(id, key),
-    do: id |> row(key) |> Map.fetch!("options") |> Enum.map(& &1["value"])
+  defp option_values(id, key, opts \\ []),
+    do: id |> row(key, opts) |> Map.fetch!("options") |> Enum.map(& &1["value"])
 
   defp restore(app, key, nil), do: Application.delete_env(app, key)
   defp restore(app, key, value), do: Application.put_env(app, key, value)

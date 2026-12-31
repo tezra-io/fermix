@@ -43,11 +43,21 @@ defmodule FermixCore.Transcription.Local.SidecarInstallerTest do
     assert target in ~w(macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64)
   end
 
-  # Protocol 2's sidecar is tagged only once the owner has tried it on dev:
-  # until then no target is pinned, and a dev_local build is the only one.
-  test "the shipped build pins no release of protocol 2's sidecar yet" do
-    refute SidecarInstaller.release_pinned?()
+  # The pins are the v0.2.0 release's own bare binaries, one per target it
+  # builds; it builds no macos-x86_64.
+  test "the shipped build pins protocol 2's sidecar for each target its release builds" do
     assert SidecarInstaller.version() == "0.2.0"
+    releases = SidecarInstaller.releases()
+    assert releases |> Map.keys() |> Enum.sort() == ~w(linux-aarch64 linux-x86_64 macos-aarch64)
+
+    for {target, %{url: url, sha256: sha256, bytes: bytes}} <- releases do
+      assert url ==
+               "https://github.com/tezra-io/fermix-stt/releases/download/v0.2.0/fermix-stt-" <>
+                 target
+
+      assert sha256 =~ ~r/\A[0-9a-f]{64}\z/
+      assert is_integer(bytes) and bytes > 0
+    end
   end
 
   describe "install/1 with no pinned release" do

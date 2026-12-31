@@ -38,11 +38,29 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
 
   # target => %{url:, sha256:, bytes:}, each taken from the release's own
   # SHA256SUMS and checked against the downloaded binary; `bytes` lets the
-  # install job's progress know its whole before the first byte. Empty until
-  # v0.2.0 (protocol 2) is tagged: it is tagged once the owner has tried the
-  # sidecar on dev through `dev_local`, and its pins land here with that. A
+  # install job's progress know its whole before the first byte. The release
+  # builds no macos-x86_64 (GitHub retired its Intel macOS runners), and a
   # target with no pin refuses via `@no_release_pinned_message`.
-  @releases %{}
+  @releases %{
+    "macos-aarch64" => %{
+      url:
+        "https://github.com/tezra-io/fermix-stt/releases/download/v0.2.0/fermix-stt-macos-aarch64",
+      sha256: "d82c7c92ef0023fead90799795cb6d1b4b0a9cc59bbcb730006460aef501259c",
+      bytes: 2_043_504
+    },
+    "linux-x86_64" => %{
+      url:
+        "https://github.com/tezra-io/fermix-stt/releases/download/v0.2.0/fermix-stt-linux-x86_64",
+      sha256: "ee1863472e367b371a8af2d534889b86bcfb9807be9849509364d3312fa730f3",
+      bytes: 2_762_664
+    },
+    "linux-aarch64" => %{
+      url:
+        "https://github.com/tezra-io/fermix-stt/releases/download/v0.2.0/fermix-stt-linux-aarch64",
+      sha256: "af957c088380634716914651e3e20a0908aad8d1ff11bfdfb90ee55a76d113ad",
+      bytes: 2_236_488
+    }
+  }
 
   # What an operator on a machine with no pinned build can act on: nothing to
   # install, one other choice to make.
@@ -59,6 +77,10 @@ defmodule FermixCore.Transcription.Local.SidecarInstaller do
   @doc "The sidecar version this build installs and speaks to."
   @spec version() :: String.t()
   def version, do: @version
+
+  @doc "The pin table, target => url, sha256 and bytes (a release fact, never edited by hand)."
+  @spec releases() :: %{String.t() => release()}
+  def releases, do: @releases
 
   @doc """
   Operator-facing copy for a machine this build has no sidecar for, rendered
