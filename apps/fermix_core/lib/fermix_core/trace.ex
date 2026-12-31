@@ -28,6 +28,12 @@ defmodule FermixCore.Trace do
   with one line naming how many were dropped. A day's file that cannot be
   closed is logged.
 
+  **Keys are hidden before a record is written.** Every text a record holds goes
+  through `FermixCore.Management.Text.scrub_secrets/1`, the scrubber the logs a
+  person reads go through: a key of a well-known shape, and a value written
+  beside a name such as `api_key` or `password`, become a `[REDACTED:<kind>]`
+  marker. A secret with neither is written as it is.
+
   **Retention.** A pass of `FermixCore.Trace.Retention` (which states the
   bounds: days of age and total size, oldest days first) runs when Trace
   starts and every hour, after the files of earlier days are closed, so the
@@ -48,6 +54,7 @@ defmodule FermixCore.Trace do
 
   use GenServer
 
+  alias FermixCore.Management.Text
   alias FermixCore.RawFile
   alias FermixCore.Trace.Retention
   alias FermixCore.Trace.RetentionConfig
@@ -69,11 +76,17 @@ defmodule FermixCore.Trace do
   @body_keys ~w(input output task_summary query content context command)
 
   # The exception classes `Jason.encode!/1` raises on un-encodable input: bad
-  # UTF-8 (EncodeError) and a value with no `Jason.Encoder` — a PID/ref/fun or a
+  # UTF-8 (EncodeError), a value with no `Jason.Encoder` — a PID/ref/fun or a
   # struct without one (Protocol.UndefinedError when protocols are consolidated,
-  # UndefinedFunctionError otherwise). Trace must never crash (it is a
-  # rest_for_one cascade root), so the encode boundary rescues exactly these.
-  @encode_errors [Jason.EncodeError, Protocol.UndefinedError, UndefinedFunctionError]
+  # UndefinedFunctionError otherwise) — and an improper list, such as output
+  # gathered piece by piece (FunctionClauseError). Trace must never crash (it is
+  # a rest_for_one cascade root), so the encode boundary rescues exactly these.
+  @encode_errors [
+    Jason.EncodeError,
+    Protocol.UndefinedError,
+    UndefinedFunctionError,
+    FunctionClauseError
+  ]
 
   @type trace_type ::
           :llm_call | :tool_exec | :agent_event | :channel_msg | :error | :sandbox_event
@@ -198,7 +211,7 @@ defmodule FermixCore.Trace do
   end
 
   defp build_entry(type, agent, data) do
-    normalized = Map.new(data, fn {k, v} -> {to_string(k), v} end)
+    normalized = Map.new(data, fn {k, v} -> {to_string(k), hide_secrets(v)} end)
 
     system_fields = %{
       "ts" => DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -208,6 +221,14 @@ defmodule FermixCore.Trace do
 
     Map.merge(normalized, system_fields)
   end
+
+  # Runs on every record before the encode boundary below can rescue anything,
+  # so it matches every term, an improper list's tail included, and never raises.
+  defp hide_secrets(value) when is_binary(value), do: Text.scrub_secrets(value)
+  defp hide_secrets([head | tail]), do: [hide_secrets(head) | hide_secrets(tail)]
+  defp hide_secrets(%_struct{} = value), do: value
+  defp hide_secrets(%{} = value), do: Map.new(value, fn {k, v} -> {k, hide_secrets(v)} end)
+  defp hide_secrets(value), do: value
 
   # Trace is a `rest_for_one` ancestor of the agent and job supervisors, so a
   # crash here cascade-restarts them. An entry must therefore never raise.

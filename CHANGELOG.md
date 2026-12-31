@@ -37,6 +37,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The key your voice robot knows Fermix by is out of a command's reach.** A command
   or a file tool that Fermix ran could read it. The sandbox now keeps it closed, as
   it does the keys of your phones and linked computers.
+- **Traces no longer keep the keys a chat or a tool's answer showed.** The files
+  under `traces` in Fermix's folder held them as they were. A key of a well-known
+  shape, and a value beside a name such as `api_key` or `password`, are now hidden
+  before a trace is written. Traces written earlier stay as they are until Fermix
+  removes them, after 14 days unless you keep every trace.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
 

@@ -2429,7 +2429,9 @@ console/JS-exception buffer to its error details.
 `FERMIX_TRACE_CONTENT=0`. Bodies never leave the machine: the JSONL lives under
 a `0700` `FERMIX_HOME` and the Opik instance is local, so the privacy argument
 for a lean default does not apply, and a trace missing the request and the
-response cannot answer the questions traces exist for. The cost is disk — a
+response cannot answer the questions traces exist for. `Trace` hides keys and
+passwords in every field before it writes a row
+(`FermixCore.Management.Text.scrub_secrets/1`). The cost is disk — a
 busy day's `tool_exec.jsonl` runs to tens of MB with content on, and
 `FermixCore.Trace.Retention` keeps 14 days and at most 1 GiB, unless the owner
 turns on Keep every trace (`[fermix_core.trace_retention] keep_all`), which

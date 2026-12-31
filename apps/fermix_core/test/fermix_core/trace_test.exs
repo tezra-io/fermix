@@ -123,6 +123,51 @@ defmodule FermixCore.TraceTest do
     assert entry["output"] =~ "after"
   end
 
+  test "hides keys and passwords wherever a record holds them", %{dir: dir, server: server} do
+    # Built from pieces, so no scanner reads a real key in this file.
+    vendor_key = "sk-" <> String.duplicate("a1B2", 8)
+    unshaped = "zq81-marigold-77"
+
+    Trace.record(
+      :tool_exec,
+      "main",
+      %{
+        input: ~s({"api_key":"#{unshaped}","city":"Ardenmoor"}),
+        output: "the file says password: #{unshaped} and nothing else",
+        details: %{lines: ["first", "key #{vendor_key}"]}
+      },
+      server: server
+    )
+
+    sync(server)
+
+    file = Path.join(today_dir(dir), "tool_exec.jsonl")
+    refute File.read!(file) =~ unshaped
+    refute File.read!(file) =~ vendor_key
+
+    [entry] = read_entries(dir, :tool_exec)
+    assert entry["input"] =~ "Ardenmoor"
+    assert entry["output"] =~ "and nothing else"
+    assert ["first", "key [REDACTED:openai]"] = entry["details"]["lines"]
+  end
+
+  test "keeps a list that ends in text from stopping Trace", %{dir: dir, server: server} do
+    # Output gathered piece by piece can end in text instead of an empty list.
+    # Such a record is not JSON, so it is dropped as any other of its kind.
+    pid = Process.whereis(server)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        Trace.record(:tool_exec, "main", %{output: ["one" | "two"]}, server: server)
+        Trace.record(:tool_exec, "main", %{ok: true}, server: server)
+        sync(server)
+      end)
+
+    assert Process.whereis(server) == pid
+    assert log =~ "Trace dropped"
+    assert [%{"ok" => true}] = read_entries(dir, :tool_exec)
+  end
+
   test "drops a non-encodable value without crashing Trace", %{dir: dir, server: server} do
     # A PID has no Jason.Encoder, so encoding raises Protocol.UndefinedError /
     # UndefinedFunctionError — NOT Jason.EncodeError. Scrubbing can't fix it, so
