@@ -34,6 +34,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reached, a computer said "Fermix keeps your message until it is back." of
   everything: settings, setup, Always On's steps, a file or a picture too. Those
   now say only that the server is unreachable.
+- **The key your voice robot knows Fermix by is out of a command's reach.** A command
+  or a file tool that Fermix ran could read it. The sandbox now keeps it closed, as
+  it does the keys of your phones and linked computers.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
 

@@ -137,7 +137,7 @@ defmodule FermixCore.Sandbox.OsSandboxTest do
       for os <- [@darwin, @linux] do
         assert {:ok, rules} = OsSandbox.rules(config(ctx, :open), nil, scratch: [], os: os)
 
-        for entry <- ["secrets", "logs", "traces", "browser/profiles"],
+        for entry <- ["secrets", "accessories", "logs", "traces", "browser/profiles"],
             do: assert(resolved(Path.join(ctx.fermix_home, entry)) in rules.secret, inspect(os))
 
         assert ("^" <> escaped(Path.join(rules.fermix_home, "auth.json"))) in rules.secret_patterns,

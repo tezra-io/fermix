@@ -389,6 +389,7 @@ defmodule FermixCore.Sandbox.PathPolicyTest do
       "acp_identities/relay.json",
       "mobile/devices.toml",
       "mobile/gateway_key",
+      "accessories/host_key",
       "plugins/run/github.json",
       "browser/profiles/owner/fermix/Cookies",
       "bootstrap/main/SOUL.md",

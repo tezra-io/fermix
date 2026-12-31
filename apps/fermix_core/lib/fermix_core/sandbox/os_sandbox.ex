@@ -50,7 +50,8 @@ defmodule FermixCore.Sandbox.OsSandbox do
 
   # Fermix-home entries a command may never read: credentials (the file secret
   # store, the phone gateway's identity bundle under `mobile/`: `gateway_key`,
-  # `tls.key`, `iroh_key`, and a desktop's key under `device/`),
+  # `tls.key`, `iroh_key`, a desktop's key under `device/`, and the key a voice
+  # robot knows this host by under `accessories/`),
   # the agent's browser cookies, and the logs and traces a token can survive
   # redaction in. `auth.json`, `memory.db` and this computer's own
   # `machine.toml` (M97 §4: neither read nor written in any mode) are matched
@@ -58,7 +59,8 @@ defmodule FermixCore.Sandbox.OsSandbox do
   # patterns instead.
   @secret_entries ~w(
     secrets secret_key_base setup-token setup-launch-token.json acp_identities
-    mobile device plugins/run chatgpt_host.json browser/profiles logs traces
+    mobile device accessories plugins/run chatgpt_host.json browser/profiles logs
+    traces
   )
   @secret_prefixed ~w(auth.json memory.db machine.toml)
 
