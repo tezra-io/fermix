@@ -104,6 +104,10 @@ defmodule FermixTestSupport.PaperHarness do
     end
   end
 
+  # It folds on a sheet of its own, whatever folder its session is of.
+  @impl true
+  def works_in_folder?, do: false
+
   # It reads no file of a project's when it starts.
   @impl true
   def startup_files, do: []

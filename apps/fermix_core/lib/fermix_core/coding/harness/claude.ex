@@ -201,6 +201,9 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def terminal_children, do: [ClaudeTerminalSupervisor]
 
+  @impl true
+  def works_in_folder?, do: true
+
   # Its project and local settings hold hooks and permission rules, and the local ones are
   # those of the main checkout in every linked worktree (seen with 2.1.358).
   @impl true

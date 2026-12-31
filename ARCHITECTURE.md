@@ -1670,7 +1670,12 @@ empty menus and the same path. Its rename, the pictures it takes, a question to 
 a session and the requests of its terminals are each one optional callback, and without
 one Code refuses the rename or the file, tells a project how the session stands and asks
 for no recap, and starts nothing. Every harness says which files of a project it reads as
-it starts, and `Harness.VendorConfig` watches them all, whichever harness runs.
+it starts, and `Harness.VendorConfig` watches them all, whichever harness runs. Every
+harness says as well whether it works in its session's folder
+(`c:Harness.works_in_folder?/0`): for one that does not, `Executor.Changes` keeps nothing of
+how the folder stands and `Executor.Files` opens no file of it. The GitHub project a folder
+belongs to is a fact of the folder, read beside its Git state (`Executor.Origin`, which lets
+nothing of a remote's address out but its host and path), so the rows of every harness have it.
 Which settings of `[fermix_core.harness]` are its own it says too
 (`c:Harness.settings/0`), and `Harness.Config`, `Setup.MachineFile` and a save read them
 from there.

@@ -1469,7 +1469,7 @@ defmodule FermixCore.Coding.Executor.Live do
   # folder's Git state as the turn left it, while this process answers; a
   # changed one is a row change.
   defp read_git(s) do
-    task = s.c |> Map.take([:folder_id, :root, :cwd]) |> Map.put(:task_id, s.r.task_id)
+    task = s.c |> Map.take([:folder_id, :root, :cwd, :agent]) |> Map.put(:task_id, s.r.task_id)
     Changes.refresh(s.scope, task)
   end
 

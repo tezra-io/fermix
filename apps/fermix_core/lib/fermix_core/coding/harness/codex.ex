@@ -182,6 +182,9 @@ defmodule FermixCore.Coding.Harness.Codex do
   def aside(%{model: nil}, _opts), do: {:error, :unknown_model}
   def aside(session, opts), do: {:ok, &CodexHost.aside(session, &1, &2, opts)}
 
+  @impl true
+  def works_in_folder?, do: true
+
   # Its project config has the sandbox mode and tool servers, and it reads skills from
   # `.agents`.
   @impl true

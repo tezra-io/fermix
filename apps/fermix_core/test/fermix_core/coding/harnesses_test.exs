@@ -227,6 +227,13 @@ defmodule FermixCore.Coding.HarnessesTest do
       end
     end
 
+    # Of the two that nothing else in the tree names, one does and one does not.
+    test "says whether it works in its session's folder" do
+      works = Enum.filter(~w(codex claude paper pencil), &Harnesses.works_in_folder?/1)
+      assert works == ~w(codex claude pencil)
+      assert_raise ArgumentError, fn -> Harnesses.works_in_folder?("cursor") end
+    end
+
     # What a folder's review watches is one list, whichever harness runs, by paths in it.
     test "says which files of a project it reads as it starts, or that it reads none" do
       for harness <- Harnesses.all(), name = harness.name() do

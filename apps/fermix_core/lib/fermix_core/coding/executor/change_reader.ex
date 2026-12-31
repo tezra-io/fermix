@@ -28,8 +28,8 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   # A reader leaving after its idle time can take one request with it.
   @tries 2
   # What a folder is, not a fault: outside Git or with no commit, past the
-  # list's limits, or not approved.
-  @expected [:no_commit, :directory_too_large, :access_required]
+  # list's limits, not approved, or not where its session's harness works.
+  @expected [:no_commit, :directory_too_large, :access_required, :unsupported_operation]
 
   @doc "Ask for a read of the task's folder, which keeps its Git state; answered at once."
   @spec refresh(map(), map()) :: :ok | {:error, term()}
@@ -214,7 +214,7 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   defp bound(opts), do: Keyword.get(opts, :change_bound_ms, @bound_ms)
 
   defp scope(s), do: Map.take(s, [:store, :opts, :home, :owner, :executor_id])
-  defp fields(task), do: Map.take(task, [:task_id, :folder_id, :root, :cwd])
+  defp fields(task), do: Map.take(task, [:task_id, :folder_id, :root, :cwd, :agent])
 
   defp via(s, task), do: {:via, Registry, {active(s), key(s, task)}}
   defp active(s), do: Keyword.get(s.opts, :active, FermixCore.Coding.Active)

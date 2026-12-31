@@ -2165,6 +2165,21 @@ session's folder once at a time, also while Fermix runs a turn there, and
 every request made while a read runs shares the next one. A changed value
 reaches `coding_rows` and `coding_changes` as a row change. Show it as
 `fix/x · 2 changed`.
+`git` also has `repository` where the folder's repository belongs to a
+GitHub project: that project's host and path, such as
+`github.com/harbor-lab/ledger-api`. It is a fact about the folder, read with
+the rest from what Git's settings there say of the remote named `origin`.
+Nobody sets it, and no session is filed or joined by it. A remote's address
+can hold a password, so the computer sends its host and path and nothing else
+of it. The field is left out, never null, where there is no such project,
+where the computer cannot read the address, and by a computer from before the
+field.
+A harness may work somewhere other than its session's folder. How the folder
+stands then says nothing of the session: `branch`, `commit`, `changed` and
+`worktree` are all null and `git` has only its `repository`, or is null where
+the folder has none. `coding_files`, `coding_changed_files` and a
+`coding_preview` of a file of the folder answer `unsupported_operation` for
+such a session. See `fixtures/coding_repository.jsonl`.
 A row change keeps the session's `revision` when only what the row shows
 changed: its `git`, a model's label (`model_label` and the others), its
 `activity`, `restriction` or `allowed_actions` a minute after another app's

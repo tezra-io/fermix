@@ -103,6 +103,9 @@ defmodule FermixTestSupport.PencilHarness do
     end
   end
 
+  @impl true
+  def works_in_folder?, do: true
+
   # It reads one file of a project's when it starts, which can make it run a program.
   @impl true
   def startup_files, do: [{:file, ".pencil/desk.json"}]

@@ -5,17 +5,31 @@ defmodule FermixCore.Coding.Executor.Files do
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Reference
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Setup.ConfigStore
 
   @limit 4_194_304
+
+  @doc """
+  Whether the folder's files say anything of the session `task`: not where its harness does not
+  work in its folder (`Harnesses.works_in_folder?/1`), and then a request for one is refused.
+  A folder that is asked about by itself, for a specification, is no session's.
+  """
+  @spec worked_in(map()) :: :ok | {:error, :unsupported_operation}
+  def worked_in(%{agent: agent}),
+    do: if(Harnesses.works_in_folder?(agent), do: :ok, else: {:error, :unsupported_operation})
+
+  def worked_in(task) when is_map(task), do: :ok
+
   @spec page(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def page(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
     # Fifty of the longest handles and escaped names fit a Code line.
     limit = Map.get(req, "limit", 50)
 
-    with {:ok, ctx} <- Reference.context(s, task),
+    with :ok <- worked_in(task),
+         {:ok, ctx} <- Reference.context(s, task),
          {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
          {:ok, entries} <- Folders.names(path),
          names = entries |> Enum.filter(&FileName.visible?/1) |> order(),
@@ -130,7 +144,8 @@ defmodule FermixCore.Coding.Executor.Files do
 
   @spec get(map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
   def get(s, t, id) when is_map(s) and is_map(t) and is_binary(id) do
-    with {:ok, ctx} <- Reference.context(s, t),
+    with :ok <- worked_in(t),
+         {:ok, ctx} <- Reference.context(s, t),
          {:ok, %{"relative" => rel, "stamp" => stamp}} <- Reference.open(ctx, id),
          {:ok, path, stat} <- locate(t, rel, s.opts),
          true <- stat.type == :regular and stamp(stat) == stamp,

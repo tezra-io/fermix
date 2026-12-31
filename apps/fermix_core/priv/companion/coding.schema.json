@@ -647,6 +647,11 @@
                   ]
                 }
               ]
+            },
+            "repository": {
+              "type": "string",
+              "maxLength": 255,
+              "pattern": "^[a-z0-9.-]+(/[A-Za-z0-9._-]+)+$"
             }
           }
         },

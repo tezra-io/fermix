@@ -20,6 +20,10 @@ defmodule FermixCore.Coding.Executor.Changes do
   read while its stamp is unchanged and settled, and keeps the Git state in
   the store (`{:git, ...}`), whose rows only read it; a changed one tells
   the owner's apps their list changed.
+
+  A session whose harness does not work in its folder (`Files.worked_in/1`) has
+  none of the folder's changes, and of its Git state only the hosted
+  repository the folder is of.
   """
   require Logger
   alias FermixCoding.FileName
@@ -28,6 +32,7 @@ defmodule FermixCore.Coding.Executor.Changes do
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Origin
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Harness.MachineStore
   alias FermixCore.RawFile
@@ -110,14 +115,16 @@ defmodule FermixCore.Coding.Executor.Changes do
   The changed files under the task's folder, each named from it, in
   Finder's order (`Files.order/1`), and the blob IDs to keep for the next
   read. A folder outside Git, or a repository with no commit, is
-  `no_commit`; past `opts[:deadline]`, `executor_timeout`.
+  `no_commit`; past `opts[:deadline]`, `executor_timeout`; and a session whose
+  harness does not work in its folder, `unsupported_operation`.
   """
   @spec list(map(), keyword(), map()) :: {{:ok, [entry()]} | {:error, term()}, map()}
   def list(t, opts, hashes \\ %{}) when is_map(t) and is_list(opts) and is_map(hashes) do
     prefix = if t.cwd == t.root, do: "", else: Path.relative_to(t.cwd, t.root)
     caps = caps(opts)
 
-    with {:ok, base} <- Checkout.head(t.root, opts),
+    with :ok <- Files.worked_in(t),
+         {:ok, base} <- Checkout.head(t.root, opts),
          {:ok, tree} <- listing(t.root, ["ls-tree", "-r", "-z", base], prefix, opts),
          {:ok, index} <- listing(t.root, ~w(ls-files --cached -t -z), prefix, opts),
          {:ok, others} <- listing(t.root, others(), prefix, opts),
@@ -141,8 +148,9 @@ defmodule FermixCore.Coding.Executor.Changes do
   The task folder's Git state as a row shows it: its `branch` (nil when
   HEAD is detached), HEAD's short `commit` (nil before the first), how many
   files `list/3` names as `changed` (nil before the first commit or past
-  its limits) and the linked `worktree`'s name (nil in the main one); nil
-  for a folder outside Git.
+  its limits), the linked `worktree`'s name (nil in the main one) and, where
+  it is of one, the hosted `repository` (`Origin.project/2`); nil for a folder
+  outside Git.
   """
   @spec state(map(), keyword()) :: {:ok, map() | nil} | {:error, term()}
   def state(t, opts) when is_map(t) and is_list(opts) do
@@ -170,16 +178,32 @@ defmodule FermixCore.Coding.Executor.Changes do
 
   defp known(t, listed, opts) do
     with :git <- repository(t.root),
-         {:ok, changed} <- changed(listed),
-         {:ok, branch} <- branch(t.root, opts),
-         {:ok, commit} <- commit(t.root, opts),
-         {:ok, worktree} <- worktree(t.root, opts) do
-      {:ok, %{branch: branch, commit: commit, changed: changed, worktree: worktree}}
+         {:ok, stands} <- stands(t, listed, opts),
+         {:ok, project} <- Origin.project(t.root, opts) do
+      {:ok, of_project(stands, project)}
     else
       :outside -> {:ok, nil}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # How the folder stands is another's work to a session whose harness does not work there.
+  defp stands(_t, {:error, :unsupported_operation}, _opts), do: {:ok, nil}
+
+  defp stands(t, listed, opts) do
+    with {:ok, changed} <- changed(listed),
+         {:ok, branch} <- branch(t, opts),
+         {:ok, commit} <- commit(t.root, opts),
+         {:ok, worktree} <- worktree(t.root, opts),
+         do: {:ok, %{branch: branch, commit: commit, changed: changed, worktree: worktree}}
+  end
+
+  defp of_project(stands, nil), do: stands
+
+  defp of_project(nil, project),
+    do: of_project(%{branch: nil, commit: nil, changed: nil, worktree: nil}, project)
+
+  defp of_project(stands, project), do: Map.put(stands, :repository, project)
 
   defp repository(root) do
     case RawFile.lstat(Path.join(root, ".git")) do
@@ -195,13 +219,16 @@ defmodule FermixCore.Coding.Executor.Changes do
   defp changed({:error, _why}), do: {:ok, nil}
 
   @doc """
-  The branch checked out in `root`, nil on none. `symbolic-ref` names the
-  branch HEAD is on, born or not; a detached HEAD is its exit 1.
+  The branch checked out in the folder of the session `t`, nil on none, and
+  `unsupported_operation` where its harness does not work there. `symbolic-ref`
+  names the branch HEAD is on, born or not; a detached HEAD is its exit 1.
   """
-  @spec branch(String.t(), keyword()) :: {:ok, String.t() | nil} | {:error, term()}
-  def branch(root, opts) when is_binary(root) and is_list(opts) do
-    case Checkout.run_git(root, ~w(symbolic-ref --quiet --short HEAD), opts) do
-      {:ok, out} -> {:ok, shown(String.trim_trailing(out, "\n"))}
+  @spec branch(map(), keyword()) :: {:ok, String.t() | nil} | {:error, term()}
+  def branch(%{root: root} = t, opts) when is_binary(root) and is_list(opts) do
+    with :ok <- Files.worked_in(t),
+         {:ok, out} <- Checkout.run_git(root, ~w(symbolic-ref --quiet --short HEAD), opts) do
+      {:ok, shown(String.trim_trailing(out, "\n"))}
+    else
       {:error, {:exit, 1}} -> {:ok, nil}
       {:error, {:exit, _}} -> {:error, :invalid_git_directory}
       {:error, reason} -> {:error, reason}
@@ -277,10 +304,12 @@ defmodule FermixCore.Coding.Executor.Changes do
   def still_deleted(s, t, rel) when is_map(s) and is_map(t) and is_binary(rel) do
     pass = pass(t, Files.resolved(s.opts), %{}, :sha, 0)
 
-    case working(pass, rel) do
-      {:gone, _pass} -> :current
-      {{:error, reason}, _pass} -> {:error, reason}
-      {_present, _pass} -> :changed
+    with :ok <- Files.worked_in(t) do
+      case working(pass, rel) do
+        {:gone, _pass} -> :current
+        {{:error, reason}, _pass} -> {:error, reason}
+        {_present, _pass} -> :changed
+      end
     end
   end
 

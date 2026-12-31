@@ -138,8 +138,8 @@ defmodule FermixCore.Coding.Executor.Recap do
     end
   end
 
-  defp branch(%{root: root}, opts) when is_binary(root) do
-    case Changes.branch(root, opts) do
+  defp branch(%{root: root} = job, opts) when is_binary(root) do
+    case Changes.branch(job, opts) do
       {:ok, name} -> name
       {:error, _no_repository} -> nil
     end

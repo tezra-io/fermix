@@ -574,6 +574,15 @@ defmodule FermixCore.Coding.Harness do
   @callback settings() :: [{atom(), :folder | :switch}, ...]
 
   @doc """
+  Does it work on the files of its session's folder? Where it does not, how that folder stands
+  and what is in it say nothing of the session: its row has no branch, commit, count of changed
+  files or worktree, only the hosted repository the folder is of, and an app is given none of
+  the folder's files for it. It says nothing of where its program starts, so a turn of either
+  kind waits for a review of the folder's changed startup files.
+  """
+  @callback works_in_folder?() :: boolean()
+
+  @doc """
   Which files of a project does its program run or obey as it starts, without asking? They are
   reviewed when they change (`FermixCore.Harness.VendorConfig`). None where it reads none.
   """

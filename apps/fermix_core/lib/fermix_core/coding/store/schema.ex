@@ -226,8 +226,8 @@ defmodule FermixCore.Coding.Store.Schema do
   @doc """
   The Git state of a session's folder as the computer that runs it last read
   it (`Coding.Store.GitState`): JSON of its branch, short commit, count of
-  changed files and linked worktree, NULL before the first read and for a
-  folder outside Git.
+  changed files and linked worktree, and of the hosted repository it is of
+  where there is one, NULL before the first read and for a folder outside Git.
   """
   @spec git_state() :: String.t()
   def git_state, do: "ALTER TABLE coding_tasks ADD COLUMN git TEXT;"

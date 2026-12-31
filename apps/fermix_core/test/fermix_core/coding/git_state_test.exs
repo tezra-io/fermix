@@ -83,6 +83,39 @@ defmodule FermixCore.Coding.GitStateTest do
     assert plain.git == nil and plain.revision == task.revision
   end
 
+  # A folder may belong to a project after a row of it was kept, or no longer.
+  test "the project a folder belongs to is kept beside its state, and a change of it is a row change",
+       ctx do
+    %{store: store, s: s, task: task} = ctx
+    git = %{branch: "main", commit: "4e0deb1", changed: 0, worktree: nil}
+    assert {:ok, :changed} = catalog(store, {:git, s, task.task_id, git})
+    assert {:ok, %{change_cursor: before}} = catalog(store, {:list, s, %{}})
+
+    ours = Map.put(git, :repository, "github.com/harbor-lab/ledger-api")
+    assert {:ok, :changed} = catalog(store, {:git, s, task.task_id, ours})
+    assert {:ok, :same} = catalog(store, {:git, s, task.task_id, ours})
+    assert {:ok, %{rows: [row]}} = catalog(store, {:changes, s, before, 50})
+    assert {row.git, row.revision} == {ours, task.revision}
+
+    # A row of a folder that has none is kept as it was before there was such a field.
+    assert {:ok, :changed} = catalog(store, {:git, s, task.task_id, git})
+    assert {:ok, %{git: ^git}} = catalog(store, {:open, s, task.task_id})
+    assert kept(ctx.path) == ~s({"branch":"main","commit":"4e0deb1","changed":0,"worktree":null})
+  end
+
+  defp kept(path) do
+    {:ok, db} = Sqlite3.open(path, mode: :readonly)
+
+    try do
+      {:ok, read} = Sqlite3.prepare(db, "SELECT git FROM coding_tasks")
+      {:row, [text]} = Sqlite3.step(db, read)
+      :ok = Sqlite3.release(db, read)
+      text
+    after
+      :ok = Sqlite3.close(db)
+    end
+  end
+
   # The count follows the agent's work while Fermix runs a turn there, and
   # Stop, an answer and a steer still carry the revision the app read.
   test "a session with a Fermix turn running keeps each new state at its revision", ctx do
@@ -125,5 +158,10 @@ defmodule FermixCore.Coding.GitStateTest do
 
     assert {:error, :invalid_catalog_operation} =
              catalog(store, {:git, s, task.task_id, Map.put(git, :path, "/Users/a")})
+
+    for project <- [nil, 7, %{path: "a/b"}] do
+      assert {:error, :invalid_catalog_operation} =
+               catalog(store, {:git, s, task.task_id, Map.put(git, :repository, project)})
+    end
   end
 end

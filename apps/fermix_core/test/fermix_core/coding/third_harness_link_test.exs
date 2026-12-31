@@ -249,6 +249,27 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       end
     end
 
+    # A computer from before a folder's project was known sends the four fields alone.
+    test "passes on what a row says of its folder, with the folder's project and without", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+      target = List.last(hello.targets)
+      listed!(ctx, s, target)
+      bound = target |> Map.take([:executor_id, :binding_revision]) |> json()
+      shown = fn -> Service.call(s, request(s, "list", bound)) end
+      assert {:ok, %{"rows" => [%{"git" => nil, "task_id" => id} | _]}} = shown.()
+
+      machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
+      assert {:ok, [source | _]} = machine.(:sources)
+      git = %{branch: "main", commit: "41d0b7e", changed: 1, worktree: nil}
+
+      for git <- [git, Map.put(git, :repository, "github.com/harbor-lab/ledger-api")] do
+        assert {:ok, :changed} = machine.({:git, source, id, git})
+        assert {:ok, %{"rows" => rows}} = shown.()
+        assert Enum.find(rows, &(&1["task_id"] == id))["git"] == json(git)
+      end
+    end
+
     # An older computer refuses a request with a field it does not know.
     test "says which harnesses it knows only to a computer that offers more than the two", ctx do
       ctx = put_in(ctx.coding[:harnesses], [Harness.Codex, Harness.Claude])

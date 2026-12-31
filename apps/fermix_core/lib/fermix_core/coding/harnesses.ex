@@ -107,6 +107,13 @@ defmodule FermixCore.Coding.Harnesses do
   end
 
   @doc """
+  Whether the harness of that name works on the files of its session's folder
+  (`c:FermixCore.Coding.Harness.works_in_folder?/0`). Any other name raises.
+  """
+  @spec works_in_folder?(term()) :: boolean()
+  def works_in_folder?(name), do: fetch!(name).works_in_folder?()
+
+  @doc """
   How a session of the harness of that name calls the tools Fermix gives it
   (`c:FermixCore.Coding.Harness.tools/0`), nil where it has no way to. Any other name raises.
   """
