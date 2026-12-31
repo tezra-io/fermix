@@ -358,28 +358,6 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
       assert recv(client) == text("d1", "Tell Anna.")
       assert %{"type" => "dictation_ended", "reason" => "done"} = recv(client)
     end
-
-    # The home is elsewhere, and so are its key and its settings.
-    test "an engine in the device role ends it with the sentence that refuses a write", ctx do
-      role = %{role: :device, primary: "aws i-0f3b1c"}
-      restart_endpoint(ctx, request_opts: [engine_role: role])
-      client = hello(ctx, 10)
-      # Never answered, so not refused either.
-      for event <- [prepare(), release()], do: send_line(client, event)
-      for event <- [start("d1") | strays("d1")], do: send_line(client, event)
-
-      assert recv(client) == %{
-               "type" => "dictation_ended",
-               "dictation_id" => "d1",
-               "reason" => "failed",
-               "message" => "This engine runs in the device role; the primary is aws i-0f3b1c."
-             }
-
-      send_line(client, start("d2"))
-      assert %{"type" => "dictation_ended", "dictation_id" => "d2"} = recv(client)
-      assert %{awaiting_dictation: nil} = :sys.get_state(connection(ctx))
-      refute_received {:vendor_dial, _session, _ref, _url, _headers}
-    end
   end
 
   describe "the chat beside it" do

@@ -345,27 +345,6 @@ defmodule FermixChannels.Companion.ConnectionAttachmentsTest do
       assert_open(client)
     end
 
-    test "an engine in the device role refuses it by name and writes nothing", ctx do
-      restart_endpoint(ctx,
-        engine_role: %{role: :device, primary: "aws i-0f3b1c"},
-        move_in_progress: fn -> :none end
-      )
-
-      client = hello(ctx.socket_path, 7)
-      path = write_inbox!(ctx, "mac-att-1", @picture)
-
-      send_line(client, attach_file("mac-att-1"))
-
-      assert recv(client) ==
-               refusal(
-                 "mac-att-1",
-                 "This engine runs in the device role; the primary is aws i-0f3b1c."
-               )
-
-      refute File.exists?(path)
-      assert {:error, :unknown_attachment} = MediaStore.attachment(ctx.store, "mac-att-1")
-    end
-
     test "a version 8 connection takes a file as version 7 does", ctx do
       client = hello(ctx.socket_path, 8)
       _path = write_inbox!(ctx, "mac-att-1", @picture)

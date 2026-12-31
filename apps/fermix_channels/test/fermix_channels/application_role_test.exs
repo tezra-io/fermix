@@ -105,8 +105,21 @@ defmodule FermixChannels.ApplicationRoleTest do
       refute module in modules(device), "a device tree opens the database: #{inspect(module)}"
     end
 
-    assert Enum.reject(device, &(module(&1) in Role.device_only())) ==
-             Enum.reject(primary, &(module(&1) in Role.primary_only()))
+    assert kept(device, Role.device_only()) == kept(primary, Role.primary_only())
+  end
+
+  # The children both roles start: the same, but for whose home the companion
+  # socket serves (`Desktop.UnlinkedTest`).
+  defp kept(children, own) do
+    for child <- children, module(child) not in own do
+      case child do
+        {FermixChannels.Companion.Supervisor = module, opts} ->
+          {module, Keyword.delete(opts, :serves)}
+
+        child ->
+          child
+      end
+    end
   end
 
   # M75 §2: the desktop's link to its primary is the device's alone.

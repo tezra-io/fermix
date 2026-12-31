@@ -451,23 +451,16 @@ primary and goes up by one each time the home moves to another host or is
 restored from a snapshot; it never goes down. It is also the generation id of
 the home's store: rows a client cached under one epoch belong to another store
 than rows served under a different one. The field is absent only from a home
-that has never booted as the primary, which an engine in the device role can
-be, and from a daemon older than the epoch. Both hellos' fields are additive
-and optional, so neither needs a version bump.
+that has never booted as the primary, and from a daemon older than the epoch.
+Both hellos' fields are additive and optional, so neither needs a version bump.
 
-`server_hello` also carries `role`, the engine's role: `primary` or `device`.
-This daemon sends it on every hello; a `server_hello` without it comes from an
-older daemon and is treated as `primary`. An engine in the device role runs on
-a home that is a retired copy of the primary, or never was one, so its epoch
-can be lower than the primary's without anything being wrong. Since that copy
-is retired, it refuses every event that would write it (`msg`, `command`,
-`cancel`, `read_state`, `proposal_answer`, `checklist_edit`, `attach_file`)
-with `error: request_failed` and the `message` `This engine runs in the device
-role; the primary is <host>.`, writing nothing, and serves the reads
-(`history_pull`, `history_search`, `media_fetch`, `checklists_pull`,
-`checklist_pull`) as before. A `dictation_start` is answered there too, by
-`dictation_ended` (`failed`) with that sentence: the key it would use is the
-primary's.
+`server_hello` also carries `role`, the role of the engine that serves the
+connection. This daemon sends it on every hello, always `primary`: an engine in
+the device role has no home of its own to serve, so it carries each connection
+to its server (see *After a move: the desktop's tunnel*) or, with no link to
+one, sends no hello at all (see *An engine with no home to serve*). Only an
+older daemon on a retired copy says `device`, and a `server_hello` without the
+field, from an older daemon still, is treated as `primary`.
 
 A client keeps the highest `primary_epoch` it has seen from a `primary` only,
 and sends it as `client_hello.primary_epoch`. A `device` engine's epoch is
@@ -481,11 +474,8 @@ own with `error: stale_primary`, `message` `This engine is at epoch <mine>; you
 have seen epoch <theirs>: the primary moved, reconnect to the current one`, and
 closes the connection; it joins nothing and sends no `server_hello`. A lower or
 absent `primary_epoch` is served, and a home with no epoch compares none. An
-engine in the device role announces its home's epoch and refuses no client for
-having seen a higher one: its home is a retired copy of the primary, and
-refusing a lower primary is the client's rule. An epoch file the daemon cannot
-read refuses the hello with `error: primary_epoch_unavailable`, its `message`
-naming why, and closes.
+epoch file the daemon cannot read refuses the hello with
+`error: primary_epoch_unavailable`, its `message` naming why, and closes.
 
 ## Rollout / rollback order
 
@@ -849,7 +839,9 @@ again at the next event (on the server, every backup run).
 the server's (see *After a move: the desktop's tunnel*). While the server is
 unreachable the tunnel refuses every connection with `primary_unreachable`,
 so the app reads `home.status` when it is refused and when its connection
-ends that way: that is when the summary moves to `cannot_reach` and back.
+ends that way: that is when the summary moves to `cannot_reach` and back. So it
+does while a computer joins or its home moves away (*An engine with no home to
+serve*).
 
 ## Blocks under a reply
 
@@ -1084,6 +1076,28 @@ refuses a client that has seen a later primary.
   server's devices, or the server was restored from a snapshot taken before
   this computer joined it. Fermix stopped reaching it.` Nothing waiting in the
   outbox can be sent: the app says so rather than keeping it for later.
+
+## An engine with no home to serve
+
+An engine in the device role that has no link to a server opens no database and
+has nothing to carry a connection to. It answers whatever the client says
+first, its hello included, with `error: primary_unreachable` and closes: no
+`server_hello`, nothing of its home read, no `home_status_changed`. The
+`message` says why:
+
+- while this computer joins a home (`home.status`'s `join`): where the join
+  stands, `Connecting to your Fermix on <name>.`, `Waiting for you to add this
+  computer in Always On on a computer already in your Fermix.`, or why it was
+  not added;
+- while its own home moves away, until the restart the move ends with: `Fermix
+  is moving this home to <name>; your message is kept until it is done.`;
+- on a retired copy that nothing links: `This engine runs in the device role;
+  the primary is <host>.`
+
+The app does what it does while a server is unreachable: it keeps its outbox,
+says the sentence, reads `home.status` on the management socket, which answers
+throughout, and connects again after its own wait. Each of these states ends
+with a restart of the engine, which then serves the app or carries it.
 
 ## One timeline with the phone
 
@@ -1563,8 +1577,7 @@ whoever made it.
   as the owner's (see *Transport*). A pull, an edit or a share from any other
   connection is refused with `error: request_failed`, `message` "Only the
   owner's own Fermix app can read or change the owner's trips.", and reads or
-  changes nothing. An engine in the device role refuses each with its
-  sentence, an edit's and a share's with its `client_msg_id`.
+  changes nothing.
 - **The index** (`trips_pull`, answered `trips`). Every live trip in picker
   order, each `{trip_id, title, days, stops, rev, starts_on?, ends_on?,
   past?}`: `days` and `stops` count its rows, `rev` moves with every change
@@ -1867,12 +1880,10 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
 
 `unknown_event` also refuses an event newer than the version the connection's
 `client_hello` declared. `unattended_client`, `primary_unreachable` and
-`desktop_revoked` come only from a desktop whose home moved (see *After a
-move: the desktop's tunnel*), and `primary_unreachable` also from an engine whose home is moving
-away: while the move runs, a `msg`, `command`, `cancel` or `read_state` there
-is answered `primary_unreachable` with `Fermix is moving this home to <name>;
-your message is kept until it is done.` and the connection is closed; the app
-keeps its outbox and sends again once the engine is back. `ref` is set only on the `request_failed` that answers
+`desktop_revoked` come only from a desktop whose home is on a server (see
+*After a move: the desktop's tunnel*), and `primary_unreachable` also from an
+engine that has no home to serve and no server yet (see *An engine with no home
+to serve*). `ref` is set only on the `request_failed` that answers
 a `media_fetch`, and `attach_id` only on an error that answers an
 `attach_file`, whose `message` is the daemon's sentence (see *Attachments*); a
 `msg` naming a file the daemon no longer holds fails with its sentence and the

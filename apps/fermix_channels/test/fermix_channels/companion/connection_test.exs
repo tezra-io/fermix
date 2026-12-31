@@ -1267,95 +1267,6 @@ defmodule FermixChannels.Companion.ConnectionTest do
     assert {:ok, %{messages: []}} = Timeline.history_page("main", ctx.store_opts)
   end
 
-  # M75: a device-role engine runs a retired copy of a moved home, and opens no
-  # database. A read receipt or a cancel from the app would write that copy, and
-  # a page of history, a search or the lists would read it, so each is refused
-  # by name, and nothing is read or written.
-  test "a device-role engine refuses the store's reads and writes by name", ctx do
-    store_opts = [transport: "companion"] ++ ctx.store_opts
-    claim_held(store_opts, "mac-retired-1", "boot-earlier")
-    assert {:ok, _row} = Timeline.append("main", %{role: "user", content: "kept"}, ctx.store_opts)
-    assert {:ok, frontier} = Timeline.read_frontier("main", ctx.store_opts)
-    restart_in_role(ctx, %{role: :device, primary: "vm.example.test"})
-    client = hello(ctx.socket_path)
-
-    refusal = %{
-      "type" => "error",
-      "reason" => "request_failed",
-      "message" => "This engine runs in the device role; the primary is vm.example.test."
-    }
-
-    send_line(client, %{"type" => "read_state", "profile_id" => "main", "read_up_to_seq" => 1})
-    assert recv(client) == refusal
-
-    cancel = %{"type" => "cancel", "profile_id" => "main", "client_msg_id" => "mac-retired-1"}
-    send_line(client, cancel)
-    assert recv(client) == refusal
-
-    pull = %{"type" => "history_pull", "profile_id" => "main", "after_seq" => 0, "limit" => 10}
-    send_line(client, pull)
-    assert recv(client) == refusal
-
-    search = %{
-      "type" => "history_search",
-      "profile_id" => "main",
-      "query" => "kept",
-      "limit" => 5
-    }
-
-    send_line(client, search)
-    assert recv(client) == refusal
-
-    lists = hello(ctx.socket_path, 7)
-    send_line(lists, %{"type" => "checklists_pull", "profile_id" => "main"})
-    assert recv(lists) == refusal
-    list_id = "ck_0a1b2c3d4e"
-    send_line(lists, %{"type" => "checklist_pull", "profile_id" => "main", "list_id" => list_id})
-    assert recv(lists) == refusal
-
-    refute_received {:turns_cancel, _profile, _id}
-    assert {:ok, ^frontier} = Timeline.read_frontier("main", ctx.store_opts)
-
-    assert {:ok, %{status: "accepted", cancelled_at: nil}} =
-             Timeline.get_client_request("main", "mac-retired-1", ctx.store_opts)
-  end
-
-  # M75: while this home moves, a device-role engine holds the message the way
-  # a desktop does while its server is unreachable: the app keeps it and sends
-  # it again once the move ends and the engine is back.
-  test "while the home moves, a message is refused as primary_unreachable, kept", ctx do
-    restart_in_role(ctx, %{role: :device, primary: nil},
-      move_in_progress: fn -> {:ok, "north-box"} end
-    )
-
-    client = hello(ctx.socket_path)
-    send_line(client, message("mac-moving-1", "did the move work?"))
-
-    assert recv(client) == %{
-             "type" => "error",
-             "reason" => "primary_unreachable",
-             "message" =>
-               "Fermix is moving this home to north-box; your message is kept until it is done.",
-             "client_msg_id" => "mac-moving-1"
-           }
-
-    # Closed, as for an unreachable server: the app reconnects and sends again.
-    assert closed?(client)
-    refute_received {:gateway_ingest, _message, _opts}
-    assert "primary_unreachable" in Connection.error_reasons()
-  end
-
-  test "a device with no move under way still refuses a message as request_failed", ctx do
-    restart_in_role(ctx, %{role: :device, primary: "vm.example.test"},
-      move_in_progress: fn -> :none end
-    )
-
-    client = hello(ctx.socket_path)
-    send_line(client, message("mac-retired-2", "hello?"))
-
-    assert %{"type" => "error", "reason" => "request_failed"} = recv(client)
-  end
-
   # The same boot, its coordinator restarted after a runner died: the request
   # is still this boot's, and runs again as it always did.
   test "boot recovery runs again a request this boot holds", ctx do
@@ -1638,9 +1549,6 @@ defmodule FermixChannels.Companion.ConnectionTest do
   # M75 D14: the hello carries the home's primary epoch, read when the hello
   # arrives; a client that has seen a higher one met the engine this copy of
   # the home moved to, and is served nothing.
-  @primary_role %{role: :primary, primary: nil}
-  @device_role %{role: :device, primary: "aws i-0f3b1c"}
-
   describe "the primary epoch" do
     test "server_hello carries the home's epoch; a lower or absent one is served", ctx do
       for seen <- [nil, 1, 2] do
@@ -1662,7 +1570,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
     end
 
     test "the primary refuses a client that has seen a higher epoch, and closes", ctx do
-      restart_with_epoch(ctx, fn -> {:ok, 2} end, @primary_role)
+      restart_with_epoch(ctx, fn -> {:ok, 2} end)
       client = connect(ctx.socket_path)
 
       send_line(client, %{"type" => "client_hello", "protocol_version" => 7, "primary_epoch" => 3})
@@ -1676,30 +1584,6 @@ defmodule FermixChannels.Companion.ConnectionTest do
              }
 
       assert closed?(client)
-    end
-
-    # A device-role engine's home is a retired copy of the primary, or was never
-    # one: refusing a lower primary is the client's rule, so the device
-    # announces its epoch and refuses no client for having met a later one.
-    test "a device-role engine announces its epoch and refuses no client", ctx do
-      restart_with_epoch(ctx, fn -> {:ok, 2} end, @device_role)
-
-      for seen <- [3, 2, nil] do
-        client = connect(ctx.socket_path)
-        epoch = if seen, do: %{"primary_epoch" => seen}, else: %{}
-        send_line(client, Map.merge(%{"type" => "client_hello", "protocol_version" => 7}, epoch))
-
-        assert recv(client) == %{
-                 "type" => "server_hello",
-                 "min_version" => 7,
-                 "max_version" => 10,
-                 "primary_epoch" => 2,
-                 "role" => "device",
-                 "commands" => CommandRegistry.catalog()
-               }
-
-        leave(ctx, client)
-      end
     end
 
     test "a home with no epoch announces none and refuses none", ctx do
@@ -1920,16 +1804,14 @@ defmodule FermixChannels.Companion.ConnectionTest do
     |> then(&start_supervised!({Endpoint, &1}))
   end
 
-  # The endpoint again, its connections reading the primary epoch from `read`
-  # in an engine of `role` (`Home.Role`'s record, as `:engine_role` stands in).
-  defp restart_with_epoch(ctx, read, role \\ @primary_role) do
+  # The endpoint again, its connections reading the primary epoch from `read`.
+  defp restart_with_epoch(ctx, read) do
     stop_supervised!(Endpoint)
 
     connection_opts =
       ctx.endpoint_opts
       |> Keyword.fetch!(:connection_opts)
       |> Keyword.put(:primary_epoch, read)
-      |> Keyword.update!(:request_opts, &Keyword.put(&1, :engine_role, role))
 
     ctx.endpoint_opts
     |> Keyword.put(:connection_opts, connection_opts)
@@ -1958,22 +1840,6 @@ defmodule FermixChannels.Companion.ConnectionTest do
                payload,
                store_opts ++ [runner_epoch: epoch]
              )
-  end
-
-  # The endpoint again, its connections in an engine of `role` (`Home.Role`'s
-  # record, as `:engine_role` stands in).
-  defp restart_in_role(ctx, role, extra \\ []) do
-    stop_supervised!(Endpoint)
-
-    connection_opts =
-      ctx.endpoint_opts
-      |> Keyword.fetch!(:connection_opts)
-      |> Keyword.update!(:request_opts, &Keyword.put(&1, :engine_role, role))
-      |> Keyword.merge(extra)
-
-    ctx.endpoint_opts
-    |> Keyword.put(:connection_opts, connection_opts)
-    |> then(&start_supervised!({Endpoint, &1}))
   end
 
   # A coordinator for `epoch` whose boot recovery runs at once through this

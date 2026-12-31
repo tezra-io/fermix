@@ -26,9 +26,8 @@ reminders, coding runs, meetings and calls as they were.
   the highest epoch they have seen and refuse a lower one as a stale primary.
   Fermix refuses a client that has seen a higher epoch than its own with
   `stale_primary`, because that client has already met the engine this home
-  moved to. The desktop handshake also names the engine's role; an engine in
-  the device role announces its home's epoch but refuses no client for having
-  seen a higher one, and an app never compares a device engine's epoch.
+  moved to. The desktop handshake also names the role of the engine that
+  serves it; an engine in the device role serves none of its own.
 
 ## Roles
 
@@ -39,14 +38,14 @@ reminders, coding runs, meetings and calls as they were.
   schedulers for jobs, reminders, open loops, cues, coding-run delivery, skill
   curation or meetings, and refuses every turn, and every slash command
   (`fermix ask "/history"` included), with "This engine runs in the device
-  role; the primary is <where it went>." From the desktop app it also refuses,
-  with the same sentence, everything that would read or write the retired
-  copy itself: a cancel, a read receipt, an answer to a cue card, a page of
-  history, a search and the lists (a linked desktop gets those from the
-  server). A desktop with no link to its server any more refuses every cue
-  method as "Fermix moved to your server, and this <Mac or computer> is no
-  longer connected to it.", the error a linked one gets while its server is
-  out of reach.
+  role; the primary is <where it went>." The desktop app is never served the
+  retired copy: a linked desktop's chat is the server's, and with no link
+  (while the home moves away, while this computer joins one, on a retired copy
+  nothing links) the app is told why, keeps what the owner wrote and connects
+  again by itself (see the `companion` reference). A desktop with no link to
+  its server any more refuses every cue method as "Fermix moved to your
+  server, and this <Mac or computer> is no longer connected to it.", the error
+  a linked one gets while its server is out of reach.
 - A device-role engine makes no provider call and refreshes no token: it
   starts no token manager and no realtime voice (the voice socket is absent,
   so the app sees no connection rather than a refusal), it opens no database

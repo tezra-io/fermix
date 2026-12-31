@@ -38,15 +38,25 @@ defmodule FermixChannels.Companion.Supervisor do
   5. a `DynamicSupervisor` for the connections, one `temporary` child each,
   6. the `Endpoint`, which binds `companion.sock` and accepts.
 
-  A desktop's device-role engine after a move (`:tunnel`, M75 §6) serves the
-  same socket for its app, but hands each connection to a `Desktop.Tunnel`
-  that carries it to the primary through the desktop relay, and its media
-  grants are made from the blobs the relay fetched (`Desktop.Relay.Media`)
-  rather than from a phone store. Its connections are the primary's, whose
-  inbox is on another computer, so in place of `Companion.Inbox` it starts
-  `Desktop.Uploads` (M97 §9.3, D22): an inbox of its own at the same path,
-  whose files it uploads to the server.
-  `:tunnel` is `[relay: server, staging: dir]`, or `nil` (every other engine).
+  ## Whose home the socket serves (`:serves`)
+
+  One answer a boot, given by `FermixChannels.Application`:
+
+  - `:home`: this engine's own, which only the primary has. Each connection
+    is a `Companion.Connection`, as above.
+  - `{:server, [relay: server, staging: dir]}`: a desktop's device-role engine
+    linked to its server (M75 §6). It hands each connection to a
+    `Desktop.Tunnel` that carries it to the primary through the desktop
+    relay, and its media grants are made from the blobs the relay fetched
+    (`Desktop.Relay.Media`) rather than from a phone store. Its connections
+    are the primary's, whose inbox is on another computer, so in place of
+    `Companion.Inbox` it starts `Desktop.Uploads` (M97 §9.3, D22): an inbox
+    of its own at the same path, whose files it uploads to the server.
+  - `:none`: a device-role engine with no link (this computer joins a home,
+    its home moves away, or it is a retired copy). It has no database to
+    serve from and nothing to carry a connection to, so each is a
+    `Desktop.Unlinked`, which answers `primary_unreachable` and closes; it
+    starts no inbox.
 
   `:rest_for_one`: a registry restart would leave every connection unregistered
   and deaf, so it takes the later children down with it and clients reconnect.
@@ -66,6 +76,7 @@ defmodule FermixChannels.Companion.Supervisor do
   alias FermixChannels.Companion.Turns
   alias FermixChannels.Desktop.Relay.Media, as: RelayMedia
   alias FermixChannels.Desktop.Tunnel
+  alias FermixChannels.Desktop.Unlinked
   alias FermixChannels.Desktop.Uploads
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixCore.Home.StatusWatch
@@ -136,13 +147,13 @@ defmodule FermixChannels.Companion.Supervisor do
     connection_supervisor = Keyword.get(opts, :connection_supervisor, @connection_supervisor)
     store_opts = Keyword.get(opts, :store_opts, [])
 
-    tunnel = Keyword.get(opts, :tunnel)
+    serves = Keyword.get(opts, :serves, :home)
 
     media_grants_opts =
       opts
       |> Keyword.get(:media_grants_opts, [])
       |> Keyword.put_new(:name, MediaGrants)
-      |> tunnel_blobs(tunnel)
+      |> tunnel_blobs(serves)
 
     media_grants = Keyword.fetch!(media_grants_opts, :name)
 
@@ -173,14 +184,14 @@ defmodule FermixChannels.Companion.Supervisor do
       Supervisor.child_spec({MediaGrants, media_grants_opts}, id: media_grants),
       Supervisor.child_spec({StatusWatch, status_watch_opts}, id: status_watch)
     ] ++
-      inbox_child(tunnel, inbox_opts) ++
+      inbox_child(serves, inbox_opts) ++
       [
         {DynamicSupervisor, name: connection_supervisor, strategy: :one_for_one},
         {Endpoint,
          Keyword.take(opts, [:socket_path, :max_clients]) ++
            [connection_supervisor: connection_supervisor] ++
            connections(
-             tunnel,
+             serves,
              [media_grants: media_grants, status_watch: status_watch],
              registry: registry,
              request_opts: request_opts,
@@ -193,10 +204,13 @@ defmodule FermixChannels.Companion.Supervisor do
   # An engine that runs its connections itself takes files into its own
   # store; a desktop's tunnel takes them into an inbox of its own and uploads
   # them to the server (`:uploads_opts`, `Desktop.Uploads.start_link/1`'s).
-  defp inbox_child(nil, inbox_opts),
+  # Where no home is served no file is taken.
+  defp inbox_child(:none, _inbox_opts), do: []
+
+  defp inbox_child(:home, inbox_opts),
     do: [Supervisor.child_spec({Inbox, inbox_opts}, id: Keyword.fetch!(inbox_opts, :name))]
 
-  defp inbox_child(tunnel, _inbox_opts),
+  defp inbox_child({:server, tunnel}, _inbox_opts),
     do: [
       Supervisor.child_spec({Uploads, uploads_opts(tunnel)},
         id: Keyword.fetch!(uploads_opts(tunnel), :name)
@@ -212,10 +226,12 @@ defmodule FermixChannels.Companion.Supervisor do
 
   # `shared` (the media grants and the Always On watch) go to every
   # connection of either kind, `ordinary` (the registry, the request path,
-  # the approvals and the inbox) to a `Companion.Connection` alone.
-  defp connections(nil, shared, ordinary), do: [connection_opts: ordinary ++ shared]
+  # the approvals and the inbox) to a `Companion.Connection` alone; one that
+  # is only told why nothing is served needs neither.
+  defp connections(:home, shared, ordinary), do: [connection_opts: ordinary ++ shared]
+  defp connections(:none, _shared, _ordinary), do: [connection_module: Unlinked]
 
-  defp connections(tunnel, shared, _ordinary) do
+  defp connections({:server, tunnel}, shared, _ordinary) do
     [
       connection_module: Tunnel,
       connection_opts:
@@ -228,9 +244,9 @@ defmodule FermixChannels.Companion.Supervisor do
   end
 
   # A desktop's grants are made from what its relay staged.
-  defp tunnel_blobs(grants_opts, nil), do: grants_opts
+  defp tunnel_blobs(grants_opts, serves) when serves in [:home, :none], do: grants_opts
 
-  defp tunnel_blobs(grants_opts, tunnel) do
+  defp tunnel_blobs(grants_opts, {:server, tunnel}) do
     staging = Keyword.fetch!(tunnel, :staging)
     Keyword.put_new(grants_opts, :blob, &RelayMedia.staged_blob(staging, &1))
   end

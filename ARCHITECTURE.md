@@ -2947,7 +2947,9 @@ Current channels:
   answers to `Desktop.Uploads` (M97 §9.3). In tunnel mode (the application
   decides at boot, `DesktopLink.linked?/2`) `Companion.Endpoint` hands each accepted
   `companion.sock` connection to a `Desktop.Tunnel` instead of a
-  `Connection`: it places the client with `SocketPeer` and carries only the
+  `Connection` (a device with no link, to a `Desktop.Unlinked`, which answers
+  `primary_unreachable` with why and closes: a device never serves its own
+  home): it places the client with `SocketPeer` and carries only the
   owner's app (`unattended_client` otherwise), sends each line as one
   `companion_line` of its channel (at most 4; Code's long ones packed),
   answers `media_fetch` locally

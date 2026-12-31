@@ -137,7 +137,9 @@ defmodule FermixChannels.Companion.SupervisorTest do
         boot_epoch: "boot-tunnel",
         registry: :"companion_tunnel_registry_#{unique}",
         approvals: :"companion_tunnel_approvals_#{unique}",
-        tunnel: [relay: :a_relay, staging: "/nonexistent/staging", uploads_opts: [name: uploads]]
+        serves:
+          {:server,
+           relay: :a_relay, staging: "/nonexistent/staging", uploads_opts: [name: uploads]}
       )
 
     modules = for %{start: {module, _fun, _args}} <- children, do: module

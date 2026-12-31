@@ -7,7 +7,9 @@ defmodule FermixChannels.Companion.Connection do
   exits. It reads newline-delimited JSON through `FermixCore.Companion.Protocol`,
   enforces the mandatory hello handshake exactly as the Realtime socket does,
   and serves the chat vocabulary through the request path the phone shares
-  (`Companion.Requests`).
+  (`Companion.Requests`). It serves this engine's own home, so only the
+  primary runs one: a device's socket is its server's
+  (`Companion.Supervisor`'s `:serves`).
 
   A `msg` or `command` runs in one supervised worker at a time, so this process
   stays free for `cancel`, history and search while a request is claimed and
@@ -167,13 +169,11 @@ defmodule FermixChannels.Companion.Connection do
   and removes it, and the answer is `attach_status` (`present`) or
   `error: request_failed` with the inbox's sentence and the `attach_id`. From
   any other connection it is refused the same way and its file removed
-  unread, and with no inbox or no intake it is refused too (an engine in
-  the device role refuses it as every write, naming the `attach_id`). A
-  `msg` that names an
-  attachment is taken only from a
-  version 7 owner's connection, and refused `attachments_unsupported` (and the
-  connection closed) from any other; one whose attachment the store no longer
-  holds fails after `accepted` with its sentence, the connection kept.
+  unread, and with no inbox or no intake it is refused too. A `msg` that
+  names an attachment is taken only from a version 7 owner's connection, and
+  refused `attachments_unsupported` (and the connection closed) from any other;
+  one whose attachment the store no longer holds fails after `accepted` with
+  its sentence, the connection kept.
 
   ## Dictation (version 9)
 
@@ -195,33 +195,23 @@ defmodule FermixChannels.Companion.Connection do
   most one a connection, and the next `dictation_start` is given to that one;
   what it does meanwhile is its own (`Companion.Dictation`, before the
   dictation), and it tells this process nothing. Neither is ever answered, and
-  both are nothing while a dictation runs, or on an engine in the device role.
+  both are nothing while a dictation runs.
 
   Nothing of it needs the chat but the hello, so a client may keep a
-  connection for dictation alone. An engine in the device role has no provider
-  to ask and ends a start `failed` with the sentence that refuses a write.
+  connection for dictation alone.
 
   ## The primary epoch (M75 D14)
 
   The hello carries the home's primary epoch, read through
   `Mobile.Identity.primary_epoch/1` when the hello arrives (`:primary_epoch`, a
   test's stand-in), since no process holds the identity for this socket. Only
-  a home that never booted as the primary has none, which a device-role
-  desktop can be, and announces none. The primary refuses a client that has
-  seen a higher one (`stale_primary`) and joins nothing. A device-role engine
-  (`FermixCore.Home.Role`, `:engine_role` in `:request_opts` its stand-in, as
-  for `Companion.Requests`) refuses no client for it: its home is a retired
-  copy, and refusing a lower primary is the client's rule. Every hello names
-  the engine's role (`server_hello.role`), so a client compares a primary's
-  epoch only.
-
-  While this home moves away (`FermixCore.Home.Move.moving_to/1`,
-  `:move_in_progress` a test's stand-in), a device-role refusal is
-  `primary_unreachable` with the sentence that the message is kept until the
-  move is done, and the connection is closed, as a desktop's is while its
-  server is unreachable: the app keeps the message and sends it again once
-  the engine is back. A device with no move under way keeps `request_failed`. An epoch that cannot be read refuses the hello
-  (`primary_epoch_unavailable`).
+  a home that never booted as the primary has none, and announces none. A
+  client that has seen a higher one is refused (`stale_primary`) and joins
+  nothing. Every hello names the role of the engine that serves it
+  (`server_hello.role`, `primary`). An epoch that cannot be read refuses the
+  hello (`primary_epoch_unavailable`). Code is served to no connection while
+  this home moves away (`FermixCore.Home.Move.moving_to/1`,
+  `:move_in_progress` a test's stand-in).
 
   ## Who is on the other end (SIDE-V1)
 
@@ -261,7 +251,6 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixCore.Companion.Protocol
   alias FermixCore.Companion.Timeline
   alias FermixCore.Home.Move
-  alias FermixCore.Home.Role
   alias FermixCore.Home.StatusWatch
   alias FermixCore.ReplyBlocks
   alias FermixCore.Setup.ConfigStore
@@ -291,7 +280,7 @@ defmodule FermixChannels.Companion.Connection do
     invalid_json invalid_event missing_type attachments_unsupported missing_protocol_version
     invalid_protocol_version line_too_large handshake_required unexpected_client_hello
     client_message_conflict unsupported_profile request_backlog_full stale_primary
-    primary_epoch_unavailable primary_unreachable
+    primary_epoch_unavailable
   )a
 
   @type state :: map()
@@ -468,7 +457,7 @@ defmodule FermixChannels.Companion.Connection do
       do: {:noreply, %{state | awaiting_dictation: nil}}
 
   def handle_info({:companion_request_failed, client_msg_id, reason}, state),
-    do: write_request_error(while_moving(reason, state), client_msg_id, state)
+    do: write_request_error(reason, client_msg_id, state)
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{worker: {ref, client_msg_id}} = state) do
     state = %{state | worker: nil}
@@ -558,7 +547,7 @@ defmodule FermixChannels.Companion.Connection do
       not in_scope?(type, state) -> refuse({:unknown_event, type}, state)
       not dictation_admitted?(type, state) -> refuse({:unknown_event, type}, state)
       not attachments_admitted?(event, state) -> refuse(:attachments_unsupported, state)
-      true -> serve_admitted(event, state)
+      true -> serve(event, state)
     end
   end
 
@@ -592,77 +581,6 @@ defmodule FermixChannels.Companion.Connection do
 
   defp scope!(scope) when scope in [:all, :lists, :code], do: scope
   defp made_via!(via) when via in ["mac", "phone"], do: via
-
-  # The events that read or write the home's store, or start what asks a
-  # provider, besides a `msg` or `command`, which `Requests.request/3` refuses
-  # itself before it claims anything.
-  @store_events ~w(cancel read_state proposal_answer checklist_edit attach_file history_pull
-                   history_search checklists_pull checklist_pull trips_pull trip_pull trip_edit
-                   trip_share dictation_start dictation_prepare)
-
-  # A device-role engine runs a retired copy of a moved home (M75) and opens
-  # no database and asks no provider: every event that would is refused by
-  # name, before anything is read, with the sentence `Requests.request/3`
-  # gives a `msg`.
-  defp serve_admitted(%{type: type} = event, state) when type in @store_events do
-    role = Keyword.get_lazy(state.request_opts, :engine_role, &Role.recorded/0)
-
-    case Role.admit(role) do
-      :ok -> serve(event, state)
-      {:error, refusal} -> refuse_write(event, refusal, state)
-    end
-  end
-
-  defp serve_admitted(event, state), do: serve(event, state)
-
-  # A proposal answer, a list's or a trip's edit and a share name themselves,
-  # so the refusal carries the id; a cancel's id names the request it would
-  # stop, which has not failed.
-  defp refuse_write(%{type: type, payload: payload}, refusal, state)
-       when type in ["proposal_answer", "checklist_edit", "trip_edit", "trip_share"] do
-    refusal = while_moving(refusal, state)
-
-    case send_event("error", error_payload(refusal, payload["client_msg_id"]), state) do
-      :ok -> {:cont, state}
-      {:error, _reason} -> {:stop, state}
-    end
-  end
-
-  # A file's refusal names it, and the file goes unread.
-  defp refuse_write(%{type: "attach_file", payload: %{"attach_id" => id}}, refusal, state) do
-    :ok = discard_attachment(id, state)
-    error = refusal |> while_moving(state) |> error_payload(nil) |> Map.put("attach_id", id)
-    written(send_event("error", error, state), state)
-  end
-
-  # A dictation always has an end, and this is it.
-  defp refuse_write(%{type: "dictation_start", payload: %{"dictation_id" => id}}, refusal, state),
-    do: end_dictation(id, refusal, state)
-
-  # Never answered, and there is nothing to connect to from here.
-  defp refuse_write(%{type: "dictation_prepare"}, _refusal, state), do: {:cont, state}
-
-  defp refuse_write(_event, refusal, state) do
-    case while_moving(refusal, state) do
-      {:primary_unreachable, _sentence} = moving -> refuse(moving, state)
-      refusal -> answer({:error, refusal}, state)
-    end
-  end
-
-  # A device-role refusal while this home moves away: the message waits, as
-  # for an unreachable server.
-  defp while_moving({:device_role, _sentence} = refusal, state) do
-    case state.move_in_progress.() do
-      {:ok, name} ->
-        {:primary_unreachable,
-         "Fermix is moving this home to #{name}; your message is kept until it is done."}
-
-      :none ->
-        refusal
-    end
-  end
-
-  defp while_moving(reason, _state), do: reason
 
   defp serve(%{type: type} = event, state) when type in ["msg", "command"],
     do: queue_request(event, state)
@@ -722,7 +640,6 @@ defmodule FermixChannels.Companion.Connection do
        when state.scope in [:all, :code] do
     with {:ok, served} when served >= 8 <-
            Protocol.negotiate(version, payload["min_protocol_version"]),
-         :primary <- engine_role(state),
          :none <- state.move_in_progress.(),
          {:ok, epoch} <- state.primary_epoch.(),
          true <- is_nil(payload["primary_epoch"]) or payload["primary_epoch"] <= epoch,
@@ -764,15 +681,14 @@ defmodule FermixChannels.Companion.Connection do
     do: ReplyBlocks.named_types(ReplyBlocks.hello_draws(payload["draws"]))
 
   # The client's highest-seen epoch against the home's (moduledoc). The hello
-  # names the engine's role, so a client compares a primary's epoch only.
+  # names the role of the engine that serves it, the primary's.
   defp primary_hello(version, payload, served, state) do
-    role = engine_role(state)
-    named = Map.put(served, "role", Atom.to_string(role))
+    named = Map.put(served, "role", "primary")
 
     case state.primary_epoch.() do
       {:ok, mine} ->
         view = CodeChannel.advertise(named, state, version, payload["caps"])
-        epoch_hello(version, {role, mine}, {payload["primary_epoch"], view}, state)
+        epoch_hello(version, mine, {payload["primary_epoch"], view}, state)
 
       :absent ->
         join(version, named, state)
@@ -782,16 +698,11 @@ defmodule FermixChannels.Companion.Connection do
     end
   end
 
-  # Only the primary refuses a client that has met a later primary.
-  defp epoch_hello(version, {role, mine}, {theirs, named}, state) do
-    if role == :primary and is_integer(theirs) and theirs > mine,
+  # A client that has met a later primary is refused.
+  defp epoch_hello(version, mine, {theirs, named}, state) do
+    if is_integer(theirs) and theirs > mine,
       do: refuse_stale_primary(mine, theirs, state),
       else: join(version, Map.put(named, "primary_epoch", mine), state)
-  end
-
-  defp engine_role(state) do
-    %{role: role} = Keyword.get_lazy(state.request_opts, :engine_role, &Role.recorded/0)
-    role
   end
 
   defp join(version, epoch, state) do
@@ -1438,10 +1349,9 @@ defmodule FermixChannels.Companion.Connection do
     do: write_request_error({:request_failed, reason}, client_msg_id, state)
 
   defp write_request_error(reason, client_msg_id, state) do
-    case {send_event("error", error_payload(reason, client_msg_id), state), reason} do
-      {:ok, {:primary_unreachable, _sentence}} -> {:stop, :normal, state}
-      {:ok, _reason} -> {:noreply, state}
-      {{:error, _reason}, _refusal} -> {:stop, :normal, state}
+    case send_event("error", error_payload(reason, client_msg_id), state) do
+      :ok -> {:noreply, state}
+      {:error, _reason} -> {:stop, :normal, state}
     end
   end
 
@@ -1567,9 +1477,6 @@ defmodule FermixChannels.Companion.Connection do
   # the person, written as it is.
   defp error_fields({:device_role, sentence}) when is_binary(sentence),
     do: %{"reason" => "request_failed", "message" => sentence}
-
-  defp error_fields({:primary_unreachable, sentence}) when is_binary(sentence),
-    do: %{"reason" => "primary_unreachable", "message" => sentence}
 
   # A `msg` naming a file the store no longer holds (version 7): its id expired
   # or was never taken.

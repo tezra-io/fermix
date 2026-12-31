@@ -666,33 +666,6 @@ defmodule FermixChannels.Companion.ConnectionTripsTest do
     assert {:ok, [%{removed_at: nil}]} = TripRegistry.device_index(:independent, ctx.trip_opts)
   end
 
-  # M75: a device-role engine runs a retired copy of a moved home and opens no
-  # database: an edit and a share are refused by their ids, the pulls by name.
-  test "a device-role engine refuses an edit and a share by their ids, and the pulls by name",
-       ctx do
-    trip_id = varonne!(ctx)
-    request_opts = ctx.endpoint_opts[:connection_opts][:request_opts]
-    role = %{role: :device, primary: "vm.example.test"}
-    restart_endpoint(ctx, request_opts: Keyword.put(request_opts, :engine_role, role))
-    mac = hello(ctx.socket_path, 8)
-
-    refusal = %{
-      "type" => "error",
-      "reason" => "request_failed",
-      "message" => "This engine runs in the device role; the primary is vm.example.test."
-    }
-
-    edit(mac, "device-1", trip_id, %{"op" => "remove_trip"})
-    assert recv(mac) == Map.put(refusal, "client_msg_id", "device-1")
-    share(mac, "device-2", trip_id)
-    assert recv(mac) == Map.put(refusal, "client_msg_id", "device-2")
-
-    send_line(mac, %{"type" => "trips_pull", "profile_id" => "main"})
-    assert recv(mac) == refusal
-    send_line(mac, %{"type" => "trip_pull", "profile_id" => "main", "trip_id" => trip_id})
-    assert recv(mac) == refusal
-  end
-
   # --- the card line --------------------------------------------------------------
 
   # One answer decides what a connection draws (`ReplyBlocks.drawn_types/4`):

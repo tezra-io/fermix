@@ -202,9 +202,11 @@ defmodule FermixChannels.Application do
   one request epoch: its children, and the transports it holds for setup
   (`held_by/2`). A device leaves out every primary-only child
   (`FermixCore.Home.Role.children/2`), so it starts no transport and holds
-  none: no restart would start one. A device whose home holds its desktop
-  link (`FermixCore.Home.DesktopLink.linked?/2`) carries its companion socket
-  to the primary (M75 §6).
+  none: no restart would start one. Its companion socket never serves its own
+  home, whose database it does not open: it is carried to the primary where
+  the home holds its desktop link (`FermixCore.Home.DesktopLink.linked?/2`,
+  M75 §6), and says why it is not where there is none
+  (`Companion.Supervisor`'s `:serves`).
 
   Only the home's daemon (`daemon?`, `FermixCore.Application.daemon_boot?/0`,
   the question core's tree asks) serves a socket, starts a transport or a
@@ -220,28 +222,31 @@ defmodule FermixChannels.Application do
   def boot_plan(readiness, request_boot_epoch, role, daemon?)
       when is_map(readiness) and is_binary(request_boot_epoch) and
              role in [:primary, :device, :candidate] and is_boolean(daemon?) do
-    tunnel = tunnel(role, ConfigStore.fermix_home())
+    serves = serves(role, ConfigStore.fermix_home())
 
     %{
       held: Role.children(held(daemon?, readiness, request_boot_epoch), role),
-      children: Role.children(children(readiness, request_boot_epoch, tunnel, daemon?), role)
+      children: Role.children(children(readiness, request_boot_epoch, serves, daemon?), role)
     }
   end
 
   defp held(true, readiness, request_boot_epoch), do: held_by(readiness, request_boot_epoch)
   defp held(false, _readiness, _request_boot_epoch), do: []
 
-  # Decided once per boot, as the daemon decides its management forwarding.
-  defp tunnel(role, home) do
+  # Whose home the companion socket serves, decided once per boot, as the
+  # daemon decides its management forwarding. A candidate starts no socket.
+  defp serves(:primary, _home), do: :home
+
+  defp serves(role, home) do
     if DesktopLink.linked?(%{role: role, primary: nil}, home),
-      do: [relay: Relay, staging: RelayMedia.staging_dir(home)],
-      else: nil
+      do: {:server, relay: Relay, staging: RelayMedia.staging_dir(home)},
+      else: :none
   end
 
   defp code_dispatch(true), do: [Companion.CodeDispatcher]
   defp code_dispatch(false), do: []
 
-  defp children(readiness, request_boot_epoch, tunnel, daemon?) do
+  defp children(readiness, request_boot_epoch, serves, daemon?) do
     [
       # The Queue and the Task.Supervisor its turns run under, :one_for_all.
       FermixChannels.Gateway.QueueSupervisor,
@@ -266,7 +271,7 @@ defmodule FermixChannels.Application do
          serve?: daemon?,
          settle?: settles?(),
          boot_epoch: request_boot_epoch,
-         tunnel: tunnel,
+         serves: serves,
          approvals_durable: approvals_durable(settles?())},
         # The Fermix app's browser host socket; it runs whenever the daemon does.
         {BrowserHost.Supervisor, serve?: daemon?},

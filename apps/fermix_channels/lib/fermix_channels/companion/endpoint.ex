@@ -17,7 +17,8 @@ defmodule FermixChannels.Companion.Endpoint do
 
   After a move (M75 §6), a desktop's device-role engine hands each accepted
   socket to a `Desktop.Tunnel` (`:connection_module`) instead, which carries
-  it to the primary; the cap is the same. A primary's own desktop tunnels run
+  it to the primary, or, with no link to one, to a `Desktop.Unlinked`, which
+  says why; the cap is the same. A primary's own desktop tunnels run
   ordinary connections with the options this endpoint gives its own
   (`connection_opts/1`).
 

@@ -25,6 +25,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Always On showed only that: **Add a computer**, **Move back** and the server's
   details were gone, and a computer waiting to be added could not be. They now
   stay beside the problem. `fermix always-on add-computer` works then too.
+- **The app no longer reconnects every second while a computer joins.** While a
+  computer waited to be added to a Fermix, or its home was moving to a server,
+  every connection of the app's chat ended in an error and was tried again a
+  second later. The app is now told where the join or the move stands, keeps
+  what you wrote, and tries again every few seconds.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
 
