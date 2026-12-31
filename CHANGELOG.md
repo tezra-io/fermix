@@ -20,6 +20,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A restart refused for a coding session says so.** `fermix restart` while one
   worked answered that another operation of this kind was running. It now says how
   many coding sessions work, and to let them finish or stop them first.
+- **A failed backup no longer hides the rest of Always On.** While a backup had
+  failed or was over three days old, or the server's disk was nearly full,
+  Always On showed only that: **Add a computer**, **Move back** and the server's
+  details were gone, and a computer waiting to be added could not be. They now
+  stay beside the problem. `fermix always-on add-computer` works then too.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
 

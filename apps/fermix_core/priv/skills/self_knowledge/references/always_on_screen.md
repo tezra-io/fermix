@@ -70,6 +70,9 @@ and `fermix home status` draw, and the steps every surface takes through
     (**Back up now**; a failure's own words under it), a move back that
     stopped, and on the server, one that waited past its 24 hours or whose
     enrollment failed (open a new code and run the command there again).
+    A full disk or a backup problem hides nothing: **Add a computer**, the
+    server's facts and every other step stay beside it, and a computer that
+    asks to join is asked about first.
 - Details holds facts: the server, its system and version, each place's
   last backup and the S3 bucket, the space this computer's copies take and
   the server's disk, in the owner's time zone as dates and times, never as
@@ -161,7 +164,8 @@ and `fermix home status` draw, and the steps every surface takes through
   flag, and a confirm without `--yes` refuses `confirm_required`. A
   passphrase typed as an argument is refused. The wait asks `home.status` with the screen's key while the
   screen's outcome says Always On is at it, and stops after 45 minutes; a
-  waited step that ends on a problem exits 1 (`step_failed`), and so does
+  waited step that ends on a problem of its own (a failed backup is only
+  `back-up-now`'s) exits 1 (`step_failed`), and so does
   one still at it when the wait runs out (`step_unfinished`), each with the
   screen where it stands, while the screen read alone exits 0 whatever it
   shows. Ctrl-C stops the wait and the step goes on. During Move now the engine restarts, so the wait reconnects for up to

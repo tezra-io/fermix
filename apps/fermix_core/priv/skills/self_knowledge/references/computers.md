@@ -435,7 +435,8 @@ computer whose helper carries the recorder). The computer that
 sets Always On up shows it on every screen before a move but the first,
 from its own settings; the server's own screen shows the home's; a linked
 computer shows its server's (but WhatsApp's while its Funnel commands are
-shown) and then its own. Information only: no button, no notification.
+shown) and then its own, beside a full disk or a backup problem too.
+Information only: no button, no notification.
 
 ## Files and commands on a computer
 

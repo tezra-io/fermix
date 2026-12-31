@@ -51,7 +51,10 @@ defmodule FermixCore.Management.HomeSummary do
     * the server: `candidate` while it waits for its move, `primary` after;
     * `problem`, with its `kind` (`problems/0`) in `detail` and the one action
       that fixes it, or none where no step of the owner's does (its note says
-      what to check or do).
+      what to check or do). A server that works and needs care (`disk_full`,
+      `backup_old`, `backup_failed`) is a problem over its screen, which keeps
+      every step and fact it has without it: the step it led with (a review's)
+      and its others are in `detail.alternatives`, beside the problem's own.
 
   Times count the way the design asks: a server that stopped answering is a
   problem after 10 minutes of no session while this computer is awake (the
@@ -174,7 +177,9 @@ defmodule FermixCore.Management.HomeSummary do
   asks for the six digits it shows, its action is `approve_computer` (needs
   `sas`, the digits as the owner reads them on the new computer; its key
   binds the computer that asks) and `deny_computer` stands first beside it,
-  then the step the screen led with before. The digits prove the computer
+  then the step the screen led with before. It is asked about ahead of a
+  server that needs care, whose problem is back once it is answered: the
+  code runs out in half an hour. The digits prove the computer
   the owner looks at is the one asking, so no screen of the home shows them:
   they are read on the new computer and typed. On the computer that joins
   (`device/join.json`, `Home.Join`), the screen is `creating`, with Cancel
@@ -203,8 +208,9 @@ defmodule FermixCore.Management.HomeSummary do
   settings and its own turn on (`@server_not_yet`); on a linked computer's
   `on`, its server's entries as the server's screen says them (but
   WhatsApp's where the Funnel mounts already say it), then its own
-  (`@computer_not_yet`). Absent where nothing applies, on a problem and on
-  every other screen: a detail, never a notice.
+  (`@computer_not_yet`). Absent where nothing applies, on a problem (but
+  one of a server that needs care, which keeps its screen's) and on every
+  other screen: a detail, never a notice.
 
   `notice` is the occurrence the apps raise as a system notification, or
   nil: the server ready (`ready:<candidate>`), the move done
@@ -242,7 +248,9 @@ defmodule FermixCore.Management.HomeSummary do
   owner's. A backup that failed is the problem `backup_failed` (on a linked
   desktop, and on a server with desktops), in the newest failed try's own
   words, where it went and when, with Back up now, until a backup there is
-  stored; so the end of a backup says whether it was.
+  stored; so the end of a backup says whether it was. It says nothing of
+  another step taken beside it: `failed?/2` reads the outcome for the step a
+  surface followed.
 
   `key/1` is the one digest of the summary (`summary.key`, and what
   `FermixCore.Home.StatusWatch` tells by, `watch/1`): every change a surface
@@ -280,6 +288,8 @@ defmodule FermixCore.Management.HomeSummary do
   @outcomes ~w(running waiting done failed)
   @problems ~w(cannot_reach not_set_up waited_too_long update server_older server_ahead
                disk_full backup_old backup_failed not_ready return_failed)
+  # The problems of a server that works and needs care, told over its screen.
+  @care ~w(disk_full backup_old backup_failed)
   @actions ~w(cancel move_now try_again update back_up_now check_again own_server move_back
               restore_here review_offers add_computer approve_computer deny_computer join
               change_passphrase restart_server)
@@ -491,6 +501,18 @@ defmodule FermixCore.Management.HomeSummary do
       found -> {:ok, found}
     end
   end
+
+  @doc """
+  Whether the step `id` a surface followed to `summary` did not get there:
+  the screen's `outcome` is `failed`, but where its problem is a server that
+  needs care (its disk, a backup), which stands beside every step and is only
+  Back up now's own end.
+  """
+  @spec failed?(summary(), String.t()) :: boolean()
+  def failed?(%{"outcome" => "failed", "detail" => %{"kind" => kind}}, id) when kind in @care,
+    do: id == "back_up_now"
+
+  def failed?(%{"outcome" => outcome}, id) when is_binary(id), do: outcome == "failed"
 
   @doc """
   The server a move goes to, by the engine's one rule: on the computer that
@@ -984,13 +1006,10 @@ defmodule FermixCore.Management.HomeSummary do
       &too_old/1,
       &settings_only/1,
       &server_older/1,
-      &server_ahead/1,
-      &server_disk/1,
-      &backup_failed/1,
-      &desktop_backup/1
+      &server_ahead/1
     ]
 
-    (Enum.find_value(checks, & &1.(facts)) || on(facts)) |> restartable(facts)
+    (Enum.find_value(checks, & &1.(facts)) || cared_for(on(facts), facts)) |> restartable(facts)
   end
 
   # The server's restart a change from this computer waits for (M97 D28c):
@@ -1462,16 +1481,10 @@ defmodule FermixCore.Management.HomeSummary do
   # protocol's depth bound: no webhooks and no backup settings, which its
   # desktops draw (a Change's needs would sit one level past it).
   defp server(facts) do
-    disk = disk_problem(facts.disk, :server_disk_full)
-
-    disk || backup_failed(facts) || server_backup(facts) ||
-      asking(
-        view("primary", sentence(:primary, facts), nil, %{
-          "alternatives" => [action(:add_computer)]
-        })
-        |> not_yet_listed(not_yet_entries(facts, @server_not_yet, nil)),
-        facts
-      )
+    view("primary", sentence(:primary, facts), nil, %{"alternatives" => [action(:add_computer)]})
+    |> not_yet_listed(not_yet_entries(facts, @server_not_yet, nil))
+    |> cared_for(facts)
+    |> asking(facts)
   end
 
   defp server_backup(facts) do
@@ -1576,6 +1589,47 @@ defmodule FermixCore.Management.HomeSummary do
     do: view("candidate", sentence(:candidate_receiving, facts), nil, %{})
 
   defp candidate(facts), do: view("candidate", sentence(:candidate_waiting, facts), nil, %{})
+
+  # -- a server that needs care ----------------------------------------------------
+
+  # A disk nearly full, or a backup that failed or grew old, is told while the
+  # server works, so it takes nothing from the screen it is told over (`view`:
+  # a linked computer's `on`, the server's own `primary`). A computer that
+  # asks to join is asked about first (`asking/2`).
+  defp cared_for(view, facts) do
+    with nil <- joiner(facts), %{} = problem <- care(facts) do
+      over(problem, view)
+    else
+      _asked_or_well -> view
+    end
+  end
+
+  defp care(%{role: :device} = facts),
+    do: server_disk(facts) || backup_failed(facts) || desktop_backup(facts)
+
+  defp care(facts),
+    do:
+      disk_problem(facts.disk, :server_disk_full) || backup_failed(facts) || server_backup(facts)
+
+  # `problem` over `view`, whose facts and steps it keeps: its own step once,
+  # as the action, and the step the screen led with first beside it.
+  defp over(problem, %{"action" => led, "detail" => detail}) do
+    %{"action" => step, "detail" => said} = problem
+    others = List.wrap(led) ++ detail["alternatives"]
+    beside = if step, do: Enum.reject(others, &(&1["id"] == step["id"])), else: others
+    note = said["note"] || detail["note"]
+
+    %{
+      problem
+      | "detail" =>
+          detail |> Map.merge(said) |> Map.merge(%{"alternatives" => beside, "note" => note})
+    }
+  end
+
+  # Whether `view` is a linked computer's screen of a server that works.
+  defp on_server?(%{"state" => "on"}, _facts), do: true
+  defp on_server?(%{"detail" => %{"kind" => kind}}, %{role: :device}), do: kind in @care
+  defp on_server?(_view, _facts), do: false
 
   # -- problems shared by more than one place ------------------------------------
 
@@ -1846,11 +1900,9 @@ defmodule FermixCore.Management.HomeSummary do
   defp lines(view, facts) do
     ctx = %{zone: facts.zone, machine: machine(facts.host_os)}
 
-    Enum.concat([
-      state_lines(view, facts, ctx),
-      move_back_lines(view, facts, ctx),
-      link_lines(view, facts, ctx)
-    ])
+    if on_server?(view, facts),
+      do: state_lines(view, facts, ctx) ++ move_back_lines(facts, ctx) ++ link_lines(facts, ctx),
+      else: state_lines(view, facts, ctx)
   end
 
   # Facts only (the pane's R8): until when a held server waits is the
@@ -1860,7 +1912,7 @@ defmodule FermixCore.Management.HomeSummary do
     Enum.concat([
       server_lines(detail["server"], ctx),
       backup_lines(detail["backups"], ctx),
-      bucket_lines(view, facts, ctx),
+      if(on_server?(view, facts), do: bucket_lines(facts, ctx), else: []),
       value_line(:copies, detail["copies_bytes"], ctx),
       value_line(:disk, detail["disk_used"], ctx)
     ])
@@ -1868,33 +1920,33 @@ defmodule FermixCore.Management.HomeSummary do
 
   defp state_lines(_view, _facts, _ctx), do: []
 
-  # On: the bucket the server keeps its S3 copy in, where it keeps one.
-  defp bucket_lines(%{"state" => "on"}, facts, ctx) do
-    case s3_bucket(get_in(facts, [:primary_home, "snapshots"])) do
+  # The bucket the server keeps its S3 copy in, where it keeps one.
+  defp bucket_lines(%{primary_home: %{"snapshots" => snapshots}}, ctx) do
+    case s3_bucket(snapshots) do
       nil -> []
       bucket -> [Copy.summary_line(:s3_bucket, bucket, ctx)]
     end
   end
 
-  defp bucket_lines(_view, _facts, _ctx), do: []
+  defp bucket_lines(_facts, _ctx), do: []
 
-  # On, where Move back is not offered to an engine run from a terminal: the
-  # move back's own refusal, so the owner reads it before any press.
-  defp move_back_lines(%{"state" => "on"}, %{restarts_itself: false}, ctx),
+  # Where Move back is not offered to an engine run from a terminal: the move
+  # back's own refusal, so the owner reads it before any press.
+  defp move_back_lines(%{restarts_itself: false}, ctx),
     do: [Copy.summary_line(:move_back, Candidate.error_sentence(:not_supervised), ctx)]
 
-  defp move_back_lines(_view, _facts, _ctx), do: []
+  defp move_back_lines(_facts, _ctx), do: []
 
-  # On: whether the link runs direct or through Fermix's relay, while its
+  # Whether the link runs direct or through Fermix's relay, while its
   # session is up and the helper has named its path (step 7).
-  defp link_lines(%{"state" => "on"}, %{link: %{primary: %{connected: true} = primary}}, ctx) do
+  defp link_lines(%{link: %{primary: %{connected: true} = primary}}, ctx) do
     case Map.get(primary, :path) do
       path when path in [:direct, :relay] -> [Copy.summary_line(:connection, path, ctx)]
       nil -> []
     end
   end
 
-  defp link_lines(_view, _facts, _ctx), do: []
+  defp link_lines(_facts, _ctx), do: []
 
   @server_lines [server: "name", system: "system", version: "version"]
 
@@ -2106,11 +2158,11 @@ defmodule FermixCore.Management.HomeSummary do
       do: {"backup_week:" <> iso(backup_since(facts)), sentence(key, facts)}
   end
 
-  # The move is told until the first backup after it.
-  defp moved_occurrence(%{"state" => "on"}, %{moved: %{epoch: epoch, moved_at: moved_at}} = facts) do
+  # The move is told until the first backup after it, while the server works.
+  defp moved_occurrence(view, %{moved: %{epoch: epoch, moved_at: moved_at}} = facts) do
     newest = newest_backup(get_in(facts, [:primary_home, "snapshots"]))
 
-    if newest == nil or DateTime.compare(newest, moved_at) != :gt,
+    if on_server?(view, facts) and (newest == nil or DateTime.compare(newest, moved_at) != :gt),
       do: {"moved:#{epoch}", sentence(:notice_moved, facts)}
   end
 

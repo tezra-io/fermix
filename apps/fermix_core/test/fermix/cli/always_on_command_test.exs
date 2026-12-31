@@ -181,6 +181,32 @@ defmodule Fermix.CLI.AlwaysOnCommandTest do
       end
     end
 
+    # A backup that failed stands beside every other step: a code opened, or a
+    # computer added, while it does was opened and added.
+    test "add-computer and approve-computer --wait beside a failed backup exit 0 with their result",
+         ctx do
+      failed = golden_summary("home_status_backup_failed")
+      asking = golden_summary("home_status_server_asking")
+      code = %{"code" => "fxenroll2.INVENTED", "expires_at" => "2031-05-04T12:30:00Z"}
+      added = %{"device_id" => "7e1f0c2a-3b4d-4e5f-8a6b-7c8d9e0f1a2b", "name" => "loft-linux"}
+
+      for {argv, before, result} <- [
+            {["add-computer"], failed, code},
+            {["approve-computer", "--sas", "482913"], asking, added}
+          ] do
+        client =
+          script([
+            hello(),
+            {"home.status", {:ok, status(before)}},
+            {"home.act", {:ok, %{"summary" => failed, "result" => result}}}
+          ])
+
+        {exit_status, out, _err} = run(argv ++ ["--wait", "--json"], ctx, client)
+        assert exit_status == 0, "#{hd(argv)} exited #{exit_status}: #{out}"
+        assert %{"ok" => true, "result" => %{"result" => ^result}} = Jason.decode!(out)
+      end
+    end
+
     test "reading a problem screen with no step is a success", ctx do
       problem = golden_summary("home_status_problem")
       client = script([hello(), {"home.status", {:ok, status(problem)}}])

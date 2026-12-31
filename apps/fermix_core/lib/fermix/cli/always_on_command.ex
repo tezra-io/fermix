@@ -38,7 +38,8 @@ defmodule Fermix.CLI.AlwaysOnCommand do
   pane. With Fermix stopped it refuses `engine_stopped` and writes nothing.
 
   **A step that waits reports how it ended**, from the screen's `outcome`,
-  the engine's word: `failed` (the step ended on a problem) is
+  the engine's word: `failed` (the step ended on a problem of its own,
+  `HomeSummary.failed?/2`: a backup that failed is only Back up now's) is
   `step_failed`, and a wait that ran out with Always On still at it is
   `step_unfinished`, each exit 1 with the screen it stands at; a step that
   does not wait answers that it was taken, and reading the screen alone
@@ -259,7 +260,7 @@ defmodule Fermix.CLI.AlwaysOnCommand do
 
     case follow(answer["summary"], record, ctx, ctx.flags.wait or ctx.interactive?) do
       {:taken, summary} -> done(step_result(summary, answer["result"]), ctx)
-      {:ok, summary} -> ended(step_result(summary, answer["result"]), ctx)
+      {:ok, summary} -> ended(step_result(summary, answer["result"]), record, ctx)
       {:bounded, summary} -> unfinished(summary, ctx)
       {:refused, code, details} -> refuse(code, details, ctx)
     end
@@ -339,15 +340,17 @@ defmodule Fermix.CLI.AlwaysOnCommand do
     0
   end
 
-  # A waited step that ended on a problem did not get there: the screen, and
-  # exit 1.
-  defp ended(%{"summary" => %{"outcome" => "failed"} = summary}, ctx) do
+  # A waited step that ended on a problem of its own did not get there: the
+  # screen, and exit 1.
+  defp ended(%{"summary" => summary} = answer, %{"id" => id}, ctx) do
+    if HomeSummary.failed?(summary, id), do: not_there(summary, ctx), else: done(answer, ctx)
+  end
+
+  defp not_there(summary, ctx) do
     status = refuse(:step_failed, [reason: summary["sentence"]], ctx, %{"summary" => summary})
     unless ctx.flags.json, do: print(ctx.stdout, Render.screen(summary))
     status
   end
-
-  defp ended(answer, ctx), do: done(answer, ctx)
 
   defp unfinished(summary, ctx) do
     status = refuse(:step_unfinished, [], ctx, %{"summary" => summary})

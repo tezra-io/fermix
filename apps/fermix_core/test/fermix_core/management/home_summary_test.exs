@@ -570,11 +570,10 @@ defmodule FermixCore.Management.HomeSummaryTest do
           desktop(primary_home: server_home(backups: [{"desktop", ~U[2031-04-29 11:00:00Z]}]))
         )
 
-      assert Map.delete(detail, "lines") == %{
+      assert Map.take(detail, ~w(kind note seen_at)) == %{
                "kind" => "backup_old",
                "note" => nil,
-               "seen_at" => "2031-04-29T11:00:00Z",
-               "alternatives" => []
+               "seen_at" => "2031-04-29T11:00:00Z"
              }
     end
 
@@ -699,11 +698,10 @@ defmodule FermixCore.Management.HomeSummaryTest do
     # The server's summary rides inside each desktop's `home.status`
     # (`primary_home`), where the mounts would pass the protocol's nesting
     # bound, so only the desktop's own screen draws them.
-    test "only a desktop's screen of a server it reaches shows them, never a problem's, a move's or the server's own" do
+    test "only a desktop's screen of a server it reaches shows them, never a move's or the server's own" do
       served = server_home(webhooks: [whatsapp(4130)])
 
       for facts <- [
-            desktop(primary_home: %{served | "disk" => %{"used" => 0.9, "nearly_full" => true}}),
             desktop(primary_home: served, link_primary: primary(:unreachable, 11 * @minute)),
             device(move: move("streaming"), primary_home: served),
             server([])
@@ -1190,6 +1188,175 @@ defmodule FermixCore.Management.HomeSummaryTest do
 
       assert %{"state" => "primary", "outcome" => "done"} =
                HomeSummary.summary(server(snapshots: running_here))
+    end
+  end
+
+  # A backup that failed or grew old, or a disk nearly full, is told while the
+  # server works: Add a computer went missing from a home whose one backup had
+  # failed (2026-12-30), and so did the server's facts.
+  describe "a server that needs care" do
+    test "a linked computer's screen keeps every step and fact it has without the problem" do
+      connected = Map.put(primary(:connected), :path, :direct)
+      said = [%{"id" => "slack", "sentence" => Copy.not_yet(:slack, %{})}]
+
+      for {kind, home} <- cared_homes(webhooks: [cue("gh-hooks", 4032)]) do
+        own = [link_primary: connected, copies_bytes: 3_221_225_472]
+        saying = &Map.put(&1, "summary", %{"detail" => %{"not_yet" => said}})
+        well = saying.(server_home(webhooks: [cue("gh-hooks", 4032)]))
+        on = HomeSummary.summary(desktop([primary_home: well] ++ own))
+        cared = HomeSummary.summary(desktop([primary_home: saying.(home)] ++ own))
+
+        assert {on["state"], cared["state"], kind(cared)} == {"on", "problem", kind}
+
+        assert Enum.sort(all_actions(cared)) == Enum.sort(all_actions(on)), kind
+        assert Map.keys(on["detail"]) -- Map.keys(cared["detail"]) == [], kind
+
+        for fact <- ~w(server copies_bytes backup webhooks not_yet),
+            do: assert(cared["detail"][fact] == on["detail"][fact], "#{kind}: #{fact}")
+
+        labels = &Enum.map(&1["detail"]["lines"], fn line -> line["label"] end)
+        assert "Server" in labels.(cared) and "Version" in labels.(cared), kind
+        assert List.last(labels.(cared)) == "Connection", kind
+      end
+    end
+
+    # A step pressed on either screen is the same step: its key is one.
+    test "Add a computer beside a failed backup is the step the healthy screen offers" do
+      add = &Enum.find(HomeSummary.offered(&1), fn step -> step["id"] == "add_computer" end)
+      failed = cared_homes([])["backup_failed"]
+
+      for {well, cared} <- [
+            {desktop([]), desktop(primary_home: failed)},
+            {server([]), server(snapshots: failed["snapshots"])},
+            {server([]), server(disk: %{"used" => 0.9, "nearly_full" => true})}
+          ] do
+        assert %{"id" => "add_computer", "key" => key} = step = add.(HomeSummary.summary(well))
+        problem = HomeSummary.summary(cared)
+        assert problem["state"] == "problem"
+        assert {:ok, ^step} = HomeSummary.find_action(problem, "add_computer", key)
+      end
+    end
+
+    test "Back up now leads, the step the screen led with first beside it" do
+      homes = cared_homes([])
+
+      failed = HomeSummary.summary(desktop(primary_home: homes["backup_failed"]))
+      assert action_id(failed) == "back_up_now"
+      assert ids(failed["detail"]["alternatives"]) == ["add_computer", "move_back"]
+
+      full = HomeSummary.summary(desktop(primary_home: homes["disk_full"]))
+      assert action_id(full) == nil
+      assert ids(full["detail"]["alternatives"]) == ["back_up_now", "add_computer", "move_back"]
+
+      review = &HomeSummary.summary(desktop(primary_home: homes[&1], offers_review: true))
+      assert action_id(review.("backup_failed")) == "back_up_now"
+
+      assert ids(review.("backup_failed")["detail"]["alternatives"]) ==
+               ["review_offers", "add_computer", "move_back"]
+
+      # One secondary sentence: the problem's own, or the review's where the
+      # problem has none.
+      assert review.("backup_failed")["detail"]["note"] =~ "S3 refused the snapshot."
+      assert review.("backup_old")["detail"]["note"] =~ "until you review the switches"
+    end
+
+    # A computer that asks to join waits half an hour for its digits, so it is
+    # asked about first; the problem is back once it is answered.
+    test "a computer that asks to join leads, and the problem is back once it is answered" do
+      for {kind, home} <- cared_homes([]) do
+        asking = Map.put(home, "enrollment", asking_home()["enrollment"])
+        linked = HomeSummary.summary(desktop(primary_home: asking))
+        assert {linked["state"], action_id(linked)} == {"on", "approve_computer"}, kind
+
+        assert ids(linked["detail"]["alternatives"]) ==
+                 ["deny_computer", "back_up_now", "add_computer", "move_back"]
+
+        assert linked["sentence"] =~ "loft-linux (Linux) asks to join your Fermix."
+
+        window = %{
+          state: :awaiting_approval,
+          expires_at: ~U[2031-05-04 12:30:00Z],
+          candidate_id: nil,
+          purpose: :computer,
+          joiner: %{name: "loft-linux", platform: "linux"},
+          joined: nil
+        }
+
+        cared = [snapshots: home["snapshots"], disk: home["disk"]]
+        own = server([link: link(desktops: [desktop_row()], enrollment: window)] ++ cared)
+        on_server = HomeSummary.summary(own)
+        assert {on_server["state"], action_id(on_server)} == {"primary", "approve_computer"}, kind
+        assert ids(on_server["detail"]["alternatives"]) == ["deny_computer", "add_computer"]
+
+        assert kind(HomeSummary.summary(desktop(primary_home: home))) == kind
+        assert kind(HomeSummary.summary(server(cared))) == kind
+      end
+    end
+
+    test "an engine run from a terminal still says why Move back is not offered" do
+      home = cared_homes([])["backup_failed"]
+      summary = HomeSummary.summary(desktop(primary_home: home, restarts_itself: false))
+
+      refute "move_back" in all_actions(summary)
+      assert Enum.any?(summary["detail"]["lines"], &(&1["label"] == "Move back"))
+    end
+
+    # Move back, the link and the move done are a linked computer's to tell.
+    test "the server's own screen says nothing of a linked computer's" do
+      for {kind, home} <- cared_homes([]) do
+        own = [snapshots: home["snapshots"], disk: home["disk"], restarts_itself: false]
+        summary = HomeSummary.summary(server([moved: moved(~U[2031-05-04 09:00:00Z])] ++ own))
+
+        assert kind(summary) == kind
+        labels = for line <- Map.get(summary["detail"], "lines", []), do: line["label"]
+        assert labels -- ["Server disk"] == [], kind
+        refute match?(%{"id" => "moved:" <> _epoch}, summary["notice"]), kind
+      end
+    end
+
+    # The first backup after the move failing takes nothing from the word that
+    # the move is done.
+    test "the move done is still told while no backup after it is stored" do
+      moved = [moved: moved(~U[2031-05-04 09:00:00Z])]
+      tried = tried(Status.empty(), ~U[2031-05-04 10:00:00Z], "S3 refused the snapshot.")
+      failed = HomeSummary.summary(desktop([primary_home: status_home(tried)] ++ moved))
+
+      assert kind(failed) == "backup_failed"
+      assert %{"id" => "moved:5"} = failed["notice"]
+    end
+
+    test "a server that cannot be used offers none of its steps" do
+      newer = {:error, {:newer_home_format, 2, 1}}
+      ahead = Map.put(server_home([]), "update", %{"ahead_of_apps" => true})
+
+      for facts <- [
+            desktop(link_primary: primary(:unreachable, 11 * @minute)),
+            desktop(primary_too_old: true, primary_home: nil),
+            desktop(primary_behind: true, primary_home: nil),
+            desktop(standing: :settings_only),
+            desktop(primary_home: ahead, readable: newer)
+          ] do
+        summary = HomeSummary.summary(facts)
+        assert summary["state"] == "problem"
+        refute "add_computer" in all_actions(summary)
+      end
+    end
+
+    # What a surface that followed a step reads: a backup that failed is how
+    # Back up now ended, never how another step taken beside it did.
+    test "a followed step failed only on a problem of its own" do
+      for {kind, home} <- cared_homes([]) do
+        summary = HomeSummary.summary(desktop(primary_home: home))
+        assert summary["outcome"] == "failed"
+        assert HomeSummary.failed?(summary, "back_up_now"), kind
+
+        for step <- ~w(add_computer approve_computer deny_computer change_passphrase),
+            do: refute(HomeSummary.failed?(summary, step), "#{kind}: #{step}")
+      end
+
+      refute HomeSummary.failed?(HomeSummary.summary(desktop([])), "back_up_now")
+      ended = HomeSummary.summary(returning(back("failed")))
+      assert HomeSummary.failed?(ended, "move_back")
     end
   end
 
@@ -1726,8 +1893,10 @@ defmodule FermixCore.Management.HomeSummaryTest do
       assert HomeSummary.watch(desktop(primary_home: an_hour_ago)).key ==
                HomeSummary.watch(later(desktop(primary_home: an_hour_ago), 60 * @minute)).key
 
-      assert HomeSummary.watch(desktop(primary_home: server_home(disk: 0.9))).key ==
-               HomeSummary.watch(desktop(primary_home: server_home(disk: 0.96))).key
+      old = desktop(primary_home: cared_homes([])["backup_old"])
+      a_day_later = later(old, @day)
+      refute HomeSummary.summary(a_day_later)["sentence"] == HomeSummary.summary(old)["sentence"]
+      assert HomeSummary.watch(a_day_later).key == HomeSummary.watch(old).key
     end
 
     # A desktop's screen runs while its server backs up, and says a try that
@@ -2836,6 +3005,24 @@ defmodule FermixCore.Management.HomeSummaryTest do
       "snapshots" => snapshots(backups),
       "disk" => %{"used" => used, "nearly_full" => used >= 0.85},
       "webhooks" => Keyword.get(overrides, :webhooks, [])
+    }
+  end
+
+  # The home of a server that works and needs care, by the problem's kind.
+  defp cared_homes(overrides) do
+    tried = tried(Status.empty(), ~U[2031-05-04 11:00:00Z], "S3 refused the snapshot.")
+    failed = overrides |> server_home() |> Map.put("snapshots", snapshots_view(tried))
+
+    old =
+      server_home(
+        [backups: [{"desktop", ~U[2031-04-29 11:00:00Z]}, {"s3", ~U[2031-04-29 10:00:00Z]}]] ++
+          overrides
+      )
+
+    %{
+      "backup_failed" => failed,
+      "backup_old" => old,
+      "disk_full" => server_home([disk: 0.9] ++ overrides)
     }
   end
 

@@ -816,7 +816,8 @@ held: "Dev plugins stay on this Mac: north-box runs none of them.") and
   settings and recorder turn on (`stackchan`, `dev_plugins`,
   `computer_history`).
 
-None where nothing applies, on a problem, and on every other screen. It is
+None where nothing applies, on a problem (but one of a server that needs
+care, which keeps its screen's), and on every other screen. It is
 information only: no action, no confirm, no notice; a change of it moves
 `summary.key` like any detail, and a settings write tells nothing (as for
 every settings change). A client draws it as a short list under its own
@@ -836,7 +837,9 @@ on the owner's server to use its code, `failed` on a `problem`, and `done`
 when the next step is the owner's. A surface that waits for a step it sent
 follows the screen while the outcome is `running` (or `waiting`, right after
 the step that opened the code), and reports a `failed` one as the step's
-failure.
+failure, but for the problem of a server that needs care (`disk_full`,
+`backup_old`, `backup_failed`), which stands beside every step: it is only
+`back_up_now`'s own end.
 
 **`notice`** is the occurrence the apps raise as a system notification, or
 null: the server ready (`ready:<candidate>`), the move done
@@ -930,6 +933,19 @@ that fails in other words moves the key, since the note is in `detail`),
 this server, in `detail.alternatives`) and `return_failed` (a move back to this computer that
 ended or stopped part-way: `move_back` again, `cancel` where it stopped with
 no record of it, or `restore_here` again for a restore).
+
+**A server that needs care.** `disk_full`, `backup_old` and `backup_failed`
+are told while the server works, so each takes nothing from the screen it is
+told over, a linked computer's `on` or the server's own `primary`: `detail`
+holds everything that screen's does (the server, its backups and `lines`,
+`backup`, `webhooks`, `not_yet`) beside the problem's `kind`, `note` and
+`seen_at`, and `detail.alternatives` every other step that screen offers
+(`add_computer` among them), the one it led with (`review_offers`) first.
+The note is the problem's own, or that screen's where the problem has none.
+While a computer asks to join, that screen is drawn asking about it
+(*Adding a computer*) and the problem is back once it is answered. Every
+other problem is one the server cannot be used in, and offers only what its
+row says.
 
 **Moving back** (Always On's move back: the home comes back to the computer
 it left). On a linked desktop, `on` offers `move_back` ("Move back to this
