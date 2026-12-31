@@ -1342,5 +1342,22 @@ def test_the_paired_phone_manifest_is_the_one_the_drive_reads(tmp_path, monkeypa
     assert phone_drive.load_manifest(str(home)) == _phone_manifest(home)
 
 
+def test_every_script_that_opens_the_memory_store_first_records_its_build():
+    """They run under `mix run --no-start`, which skips the boot that records
+    the build, and the store's start reads it: without the line the script dies
+    and `capability-daemon.sh up` never starts the daemon."""
+    openers = {}
+    for name in sorted(os.listdir(HERE)):
+        if name.endswith(".exs"):
+            with open(os.path.join(HERE, name), encoding="utf-8") as script:
+                text = script.read()
+            if (opens := re.search(r"\bRepo\.start_link\(", text)) is not None:
+                openers[name] = text[: opens.start()]
+
+    assert {"seed_cues.exs", "seed_history.exs"} <= openers.keys()
+    unrecorded = [name for name, before in openers.items() if "BootProfile.remember(:source)" not in before]
+    assert unrecorded == []
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

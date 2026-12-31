@@ -76,6 +76,9 @@ defmodule SeedCues do
     manifest = home |> Path.join(@manifest) |> File.read!() |> Jason.decode!()
     cues = read_config!()
     {:ok, _apps} = Application.ensure_all_started(:exqlite)
+    # `--no-start` skips the boot that records the build, which the Repo's start
+    # reads through the Always On check; this is a source build, run from the checkout.
+    :ok = FermixCore.BootProfile.remember(:source)
     {:ok, _repo} = Repo.start_link([])
     now = DateTime.utc_now()
 

@@ -36,6 +36,9 @@ defmodule SeedHistory do
     same_database!(home)
     linked!(home)
     {:ok, _apps} = Application.ensure_all_started(:exqlite)
+    # `--no-start` skips the boot that records the build, which the Repo's start
+    # reads through the Always On check; this is a source build, run from the checkout.
+    :ok = FermixCore.BootProfile.remember(:source)
     {:ok, _repo} = Repo.start_link([])
     today = DateTime.now!(@zone) |> DateTime.to_date()
     yesterday = Date.add(today, -1)
