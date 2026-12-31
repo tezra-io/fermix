@@ -397,21 +397,21 @@ the checks that show a rule needs it):
   (`request_coordinator.ex:166-173`).
 - `SeqCursor`: the client's cursor rules (`PROTOCOL.md`).
 - `SubscribeBeforePull`: the Connection joins the registry before
-  `server_hello` (`join`, `connection.ex:659-677`).
+  `server_hello` (`join`, `connection.ex:708-726`).
 - `PageWrittenInReadStep`: the Connection writes `history_page` to the socket
-  in the step that read it (`read_opts`, `connection.ex:1407-1411`). `FALSE`
+  in the step that read it (`read_opts`, `connection.ex:1542-1546`). `FALSE`
   sends it through its own mailbox, where a live row sent after the read can
   overtake it.
 - `AnnouncesEveryRow`: every row written outside a turn's completion is
   announced as a `row` as it is written: the user's row (`announce_user_row`,
-  `connection.ex:1395-1396`) and a delivery (`announce_written`,
+  `connection.ex:1530-1531`) and a delivery (`announce_written`,
   `channels/companion.ex:501-504`), both built by `Companion.Output.row` and
   sent through `Companion.Fanout.announce`. `FALSE` announces no user row.
 - `SingleAnswer`: `Confirmations.take` is an `:ets.take`, the sole consumer of
   a token (`confirmations.ex:21-31`).
 - `ResendsPendingApprovals`: the Connection writes every card still waiting
   right after `server_hello`, in the step that joined the registry
-  (`send_pending_approvals`, `connection.ex:739-748`, from
+  (`send_pending_approvals`, `connection.ex:787-798`, from
   `Approvals.pending`). `FALSE`: a card goes out once, live.
 - `DropsCardsAtHello`: when `server_hello` arrives the client drops every card
   it shows and keeps only those sent after it (`PROTOCOL.md` "Approvals").
@@ -443,7 +443,7 @@ the checks that show a rule needs it):
   that sent the request (`settle_inline`, `run_settle`, `turns.ex:435-470`;
   `fail_attempt`, `report_failure`, `requests.ex:525-545`), through the
   transport's `report_failure`, which the connection writes as a failed
-  worker's error (`connection.ex:1383-1390`, `:392-393`). `FALSE` only logs the
+  worker's error (`connection.ex:1518-1525`, `:459-460`). `FALSE` only logs the
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
@@ -691,7 +691,7 @@ of an entity its rules are about. All still hold:
   card's `outside.args` and `outside.reason` are additive and ride every
   version. They are proposal events, left out as above.
 - The peer check at the hand-over (`handle_info(:socket_handover)`,
-  `connection.ex:345-352`). A client the daemon cannot place is sent
+  `connection.ex:390-397`). A client the daemon cannot place is sent
   `error: unidentified_client` and closed before a line is read, which the
   client sees as a drop before `server_hello`. The caller it places rides on
   each turn (`metadata.caller`) and decides only what the turn's tools may do.
@@ -741,7 +741,7 @@ off; open `tla/out/companion_session/<check>.txt` after a run to see the path.
 
 ### COMPANION-2: a connection must join the fan-out before its history is read
 - **Status:** holds in the code (b9248004): `join` registers the Connection
-  before it writes `server_hello` (`connection.ex:659-677`).
+  before it writes `server_hello` (`connection.ex:708-726`).
 - **Checks:** 01 holds; 03 breaks `TimelineConverges` with the join after the
   first page.
 
@@ -1451,3 +1451,17 @@ out, and a read or a write that fails is logged and changes nothing the request
 does. The spec's account of what it leaves out says so, and its line citations of
 `requests.ex`, `approvals.ex`, `sandbox.ex` and `mobile_sql.ex` name the
 functions' lines as they are now. No step, variable or check changed.
+
+Re-read on 2026-12-30 for an engine with no home to serve (`2aeaf14ac`), which
+staled `PROTOCOL.md` and the `connection.ex` pin. A device-role engine opens no
+database, and now its companion socket runs no `Companion.Connection` at all: it
+is carried to the server, as before, or each connection is answered
+`primary_unreachable` and closed (`Desktop.Unlinked`). So `dispatch` hands
+every admitted event to `serve`, where it asked the engine's role first; `hello`
+always names the role `primary`; and a request's failure is written and the
+connection kept, where a refusal while the home moved closed it. On the primary,
+the only engine the spec models, each of those took this same way before. A
+connection answered so sees no `server_hello` and no row, as one the daemon
+cannot place does. `PROTOCOL.md` says the same, and its rules for keeping a
+timeline are as they were. The line references into `connection.ex` moved with
+the code. No step, variable or check changed.

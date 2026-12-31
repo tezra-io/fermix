@@ -918,3 +918,14 @@ hands every other turn to `commit_turn/4`, as before the window task came.
 `commit_window_control` left the pin, and the note on the window task left
 *Not modelled*. No claim, start, stop, result or answer the spec models
 changed.
+
+## Re-read for an engine with no home to serve (2026-12-30)
+
+`2aeaf14ac` staled the `application.ex` pin: `boot_plan/4` hands the companion
+socket's supervisor whose home it serves (`serves/2`: the engine's own, its
+server's, or none) where it handed it a tunnel or nothing. The socket is started
+at the same place, in a daemon's boot alone, and an engine in the device role, the
+only one whose answer changed, takes no message from it either way.
+`QueueSupervisor`'s place among the children (`:252`) and everything started
+before it are as they were. No claim, start, stop, result or answer the spec
+models changed.

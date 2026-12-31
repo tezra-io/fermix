@@ -319,6 +319,15 @@ connected by then that the row changed: it settles nothing an
 ended engine left, claims no row and changes no rail's, and a pass cut short is
 finished at a later start. No step this spec models changed.
 
+Re-read on 2026-12-30 for an engine with no home to serve (`2aeaf14ac`), which
+staled the channels application's pin: `boot_plan/4` hands the companion
+socket's supervisor whose home it serves (`serves/2`), where it handed it a
+tunnel or nothing. The supervisor is started at the same place, and serves a
+socket in a daemon's boot alone, so behind the home's lock; with no home to
+serve it starts no file inbox, and answers each connection and closes it. It
+settles nothing an ended engine left and claims no row. No step this spec models
+changed.
+
 ## Not modelled
 
 - What each rail's sweep writes: the rails' own specs.
