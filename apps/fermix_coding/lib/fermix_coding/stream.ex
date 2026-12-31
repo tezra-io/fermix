@@ -14,6 +14,8 @@ defmodule FermixCoding.Stream do
   # in its place.
   @frame 4_194_304
   @line_cap 16_777_216
+  @typedoc "Why a turn ends on what its program wrote: the driver's word, or a line that is no JSON object."
+  @type error :: Driver.error() | {:unreadable, binary()}
   @type t :: %{
           codec: module(),
           state: map(),
@@ -111,7 +113,7 @@ defmodule FermixCoding.Stream do
 
   defp picture(_, _limit), do: {:error, :invalid_control}
 
-  @spec output(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
+  @spec output(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, error()}
   def output(%{skipping: true} = s, data) when is_binary(data) do
     case :binary.split(data, "\n") do
       [_inside] ->
@@ -165,17 +167,24 @@ defmodule FermixCoding.Stream do
 
   defp read(codec, line, state) when byte_size(line) > @line_cap, do: codec.oversized(state)
 
+  # Every program here speaks JSON objects, so a line that is none is no driver's to read.
   defp read(codec, line, state) do
-    with {:ok, msg} <- native_message(line), do: codec.native(state, msg)
+    case object(line) do
+      {:ok, msg} -> codec.native(state, msg)
+      :error -> {:error, {:unreadable, line}}
+    end
   end
 
-  defp message(bytes) when byte_size(bytes) <= @frame, do: native_message(bytes)
+  defp message(bytes) when byte_size(bytes) <= @frame do
+    with :error <- object(bytes), do: {:error, :invalid_native_frame}
+  end
+
   defp message(_), do: {:error, :frame_limit}
 
-  defp native_message(bytes) do
+  defp object(bytes) do
     case Jason.decode(bytes, strings: :copy) do
       {:ok, map} when is_map(map) -> {:ok, map}
-      _ -> {:error, :invalid_native_frame}
+      _ -> :error
     end
   end
 end

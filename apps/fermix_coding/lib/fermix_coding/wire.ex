@@ -31,6 +31,11 @@ defmodule FermixCoding.Wire do
   # Which check a driver failed travels as one line of at most this many
   # bytes, in Fermix's own words, for the engine's log alone.
   @detail_bytes 200
+  # The end of what a program itself wrote, as read, each invalid byte replaced by
+  # three. It is more than an app is sent, since the engine hides the keys in it
+  # before it cuts, and a key cut in two is none it would know (`last_words/2`).
+  @tail_bytes 4_096
+  @tail_max 3 * @tail_bytes
   @dropped ~r/\p{Cf}/u
   @breaks ~r/[\s\p{Cc}\x{2028}\x{2029}]+/u
 
@@ -113,6 +118,26 @@ defmodule FermixCoding.Wire do
   def failure_detail(_event), do: nil
 
   @doc """
+  The event that ends a turn for a `line` of its program's output that is no
+  JSON object, with the end of that line. The program wrote it for a person to
+  read, so the engine shows it to one (`last_words/2`).
+  """
+  @spec unreadable(binary()) :: map()
+  def unreadable(line) when is_binary(line) do
+    size = min(byte_size(line), @tail_bytes)
+    tail = binary_part(line, byte_size(line) - size, size)
+    Map.put(failure(:invalid_event), "line", String.replace_invalid(tail))
+  end
+
+  @doc "The line of an event that ends a turn for it (`unreadable/1`), as the engine reads it, or nil."
+  @spec failure_line(map()) :: String.t() | nil
+  def failure_line(%{"type" => "error", "line" => line})
+      when is_binary(line) and byte_size(line) <= @tail_max,
+      do: line
+
+  def failure_line(_event), do: nil
+
+  @doc """
   A provider's own words for a failure as one line: format characters
   dropped, each run of whitespace or control characters one space, at most
   #{@vendor_bytes} bytes cut on a character boundary. Nil for no words.
@@ -120,19 +145,34 @@ defmodule FermixCoding.Wire do
   @spec vendor_message(term()) :: String.t() | nil
   def vendor_message(text), do: line(text, @vendor_bytes)
 
-  defp line(text, bytes) when is_binary(text) do
-    line = if String.valid?(text), do: one_line(text, bytes), else: ""
+  @doc """
+  What a program wrote last before it ended without a result, as the line
+  `vendor_message/1` makes of a provider's words, but for the end it keeps of
+  more than fits: a program says last why it stops. `hide` takes the secrets out
+  of the line while it is whole, so no cut leaves a part of one. Nil for no words.
+  """
+  @spec last_words(term(), (String.t() -> String.t())) :: String.t() | nil
+  def last_words(text, hide) when is_function(hide, 1) do
+    with line when is_binary(line) <- one_line(text),
+         do: line |> hide.() |> keep_end(@vendor_bytes)
+  end
+
+  defp line(text, bytes) do
+    with line when is_binary(line) <- one_line(text), do: cut(line, bytes)
+  end
+
+  defp one_line(text) when is_binary(text) do
+    line = if String.valid?(text), do: folded(text), else: ""
     if line == "", do: nil, else: line
   end
 
-  defp line(_text, _bytes), do: nil
+  defp one_line(_text), do: nil
 
-  defp one_line(text, bytes) do
+  defp folded(text) do
     text
     |> String.replace(@dropped, "")
     |> String.replace(@breaks, " ")
     |> String.trim()
-    |> cut(bytes)
   end
 
   defp cut(text, bytes) when byte_size(text) <= bytes, do: text
@@ -142,6 +182,16 @@ defmodule FermixCoding.Wire do
     Enum.find_value(0..3, fn drop ->
       head = binary_part(text, 0, bytes - drop)
       if String.valid?(head), do: String.trim_trailing(head)
+    end)
+  end
+
+  defp keep_end(text, bytes) when byte_size(text) <= bytes, do: text
+
+  # Here it drops that character's last bytes.
+  defp keep_end(text, bytes) do
+    Enum.find_value(0..3, fn drop ->
+      tail = binary_part(text, byte_size(text), drop - bytes)
+      if String.valid?(tail), do: String.trim_leading(tail)
     end)
   end
 
@@ -249,7 +299,7 @@ defmodule FermixCoding.Wire do
   @spec exit_result(map()) :: {:ok, map()} | {:error, term()}
   def exit_result(%{"exit" => code} = frame)
       when is_integer(code) and not is_map_key(frame, "error"),
-      do: {:ok, Map.merge(%{exit: code, truncated?: false}, last_words(frame))}
+      do: {:ok, Map.merge(%{exit: code, truncated?: false}, stderr_tail(frame))}
 
   def exit_result(%{"error" => reason}) when is_map_key(@exits, reason),
     do: {:error, Map.fetch!(@exits, reason)}
@@ -270,15 +320,15 @@ defmodule FermixCoding.Wire do
 
   def exit_result(_frame), do: {:error, {:cleanup_unconfirmed, :invalid_exit}}
 
-  # The tail of an interactive CLI's stderr, for the engine's local log only:
-  # at most 4 KiB as read, each invalid byte replaced by three.
-  defp last_words(%{"stderr" => text}) when is_binary(text) and byte_size(text) <= 12_288,
+  # The end of an interactive CLI's stderr, for the engine's log and, with its keys
+  # hidden, for an app (`last_words/2`).
+  defp stderr_tail(%{"stderr" => text}) when is_binary(text) and byte_size(text) <= @tail_max,
     do: %{stderr: text}
 
-  defp last_words(%{"stderr_error" => posix}) when is_binary(posix) and byte_size(posix) <= 64,
+  defp stderr_tail(%{"stderr_error" => posix}) when is_binary(posix) and byte_size(posix) <= 64,
     do: %{stderr_error: posix}
 
-  defp last_words(_frame), do: %{}
+  defp stderr_tail(_frame), do: %{}
 
   @doc """
   The word a turn or a run records when its operation ended without the

@@ -218,6 +218,51 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       end
     end
 
+    # Its error output says why, in no words that Fermix knows, and what it wrote last says
+    # most: of more than an app is sent, the end is kept.
+    test "is shown with what it said last, and with nothing where it said nothing", ctx do
+      shown = fn ctx, vendor, outcome ->
+        id = start!(ctx, vendor, "Fold a crane")
+        assert_receive {:coding_activity, _, ^id, ^outcome}, @turn_ms
+        assert %{"failure" => "incomplete_result"} = view = view!(ctx, id)
+        view["vendor_message"]
+      end
+
+      hidden = "The fold key is [REDACTED:openai]. Buy new paper, then fold again."
+      said = "The fold key is sk-Zq8xVb2LmT4wRy7uNc5Pk1.\nBuy new paper,\n\tthen fold again."
+      ctx = program(ctx, "printf '%s\\n' '#{said}' >&2\nexit 1")
+      assert shown.(ctx, "paper", :unknown) == hidden
+
+      ctx = program(ctx, "#{hear("opened")}\nprintf '%s\\n' '#{said}' >&2\nexit 1")
+      assert shown.(ctx, "pencil", :failed) == hidden
+
+      long = "First. " <> String.duplicate("é", 400) <> " Last"
+      ctx = program(ctx, "printf '%s\\n' '#{long}' >&2\nexit 1")
+      kept = shown.(ctx, "paper", :unknown)
+      assert kept == String.duplicate("é", 247) <> " Last"
+      assert byte_size(kept) == 499
+
+      ctx = program(ctx, "exit 1")
+      assert shown.(ctx, "paper", :unknown) == nil
+    end
+
+    # The desk's language is JSON: anything else is the program talking to a person.
+    test "ends its turn with a line no driver can read, as it was said", ctx do
+      line = "The fold key is sk-Zq8xVb2LmT4wRy7uNc5Pk1. Buy new paper, then fold again."
+      rest = "#{hear("never")}"
+
+      for {vendor, first} <- [{"paper", ":"}, {"pencil", hear("opened")}] do
+        ctx = program(ctx, "#{first}\nprintf '%s\\n' '#{line}' 'More paper'\n#{rest}")
+        id = start!(ctx, vendor, "Fold a crane")
+        assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+        view = view!(ctx, id)
+        assert %{"last_result" => "failed", "failure" => "invalid_event"} = view
+
+        assert view["vendor_message"] ==
+                 "The fold key is [REDACTED:openai]. Buy new paper, then fold again."
+      end
+    end
+
     # One that says nothing for so long is ended, with its message as good as read.
     test "leaves its turn unknown where it named no session in time", ctx do
       [ready, _] = for name <- ~w(ready gate), do: gate(ctx, name)

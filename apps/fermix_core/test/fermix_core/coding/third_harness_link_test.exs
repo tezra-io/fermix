@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Executor.Shown
@@ -270,6 +271,24 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       end
     end
 
+    # The words are the harness's own, so no other computer knows them.
+    test "shows why a harness there stopped, in the words its computer kept", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
+      %{"task_id" => id} = Enum.find(rows, &(&1["title"] == "paper"))
+      words = "This fold is too old. Buy new paper, then fold again."
+      failed!(ctx, id, "incomplete_result", words)
+
+      ask = &Route.call(there, request(there, &1, %{"task_id" => id}))
+      assert {:ok, %{"turns" => [turn]}} = ask.("details")
+      assert {:ok, view} = ask.("open")
+
+      for said <- [turn, view],
+          do: assert(%{"failure" => "incomplete_result", "vendor_message" => ^words} = said)
+    end
+
     # An older computer refuses a request with a field it does not know.
     test "says which harnesses it knows only to a computer that offers more than the two", ctx do
       ctx = put_in(ctx.coding[:harnesses], [Harness.Codex, Harness.Claude])
@@ -332,13 +351,14 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     assert {:ok, there} = Route.select(s, target.executor_id)
     machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
     assert {:ok, sources} = machine.(:sources)
+    assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
+    folder = %{folder | project_id: "project"}
 
     for %{vendor: vendor} = source <- sources, vendor != "codex" do
-      folder = %{folder_id: "folder", project_id: "project", cwd: ctx.root}
       assert {:ok, [_]} = machine.({:folders, source, [folder]})
 
       found =
-        Map.merge(folder, %{native_id: vendor, title: vendor, agent: vendor, root: ctx.root})
+        Map.merge(folder, %{native_id: vendor, title: vendor, agent: vendor})
 
       found = Map.merge(found, %{source: "desk", holder: "idle", updated_at: 1, archived: false})
       assert {:ok, 1} = machine.({:delta, source, [found]})
@@ -346,7 +366,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert :ok = Shown.take(source, held, ctx.store, nil)
     end
 
-    assert {:ok, _} = machine.({:grant, hd(sources), "folder", 1})
+    assert {:ok, _} = machine.({:grant, hd(sources), folder.folder_id, 1})
     there
   end
 
@@ -396,15 +416,39 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     Map.put(change, :recap, said)
   end
 
-  defp say(%{store: store}, home, changes) do
-    %{path: path} = :sys.get_state(store)
-    {:ok, conn} = Exqlite.Sqlite3.open(path, mode: :readwrite)
-
-    try do
+  defp say(ctx, home, changes) do
+    written(ctx, fn conn ->
       for change <- changes do
         change = Map.merge(change, %{home: home, owner: "main"})
         assert {:ok, _} = Journal.append(conn, change)
       end
+    end)
+  end
+
+  # The newest turn of the session, as a CLI that stopped left it.
+  defp failed!(ctx, task, failure, words) do
+    written(ctx, fn conn ->
+      sql = """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,outcome,failure,
+        vendor_message,started_at,ended_at)
+      SELECT 'turn-stopped',task_id,1,thread_id,'a','continue','failed','failed',?2,?3,1,2
+      FROM coding_threads WHERE task_id=?1
+      """
+
+      {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, sql)
+      :ok = Exqlite.Sqlite3.bind(stmt, [task, failure, words])
+      :done = Exqlite.Sqlite3.step(conn, stmt)
+      :ok = Exqlite.Sqlite3.release(conn, stmt)
+      assert {:ok, 1} = Exqlite.Sqlite3.changes(conn)
+    end)
+  end
+
+  defp written(%{store: store}, write) do
+    %{path: path} = :sys.get_state(store)
+    {:ok, conn} = Exqlite.Sqlite3.open(path, mode: :readwrite)
+
+    try do
+      write.(conn)
     after
       :ok = Exqlite.Sqlite3.close(conn)
     end

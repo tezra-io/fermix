@@ -4,6 +4,7 @@ defmodule FermixCoding.SessionTest do
   alias FermixCoding.Driver
   alias FermixCoding.Session
   alias FermixCoding.Stream, as: NativeStream
+  alias FermixCoding.Wire
 
   defp stopped do
     {:ok, initial, _} = Session.init({self(), "stream", %{}})
@@ -464,6 +465,55 @@ defmodule FermixCoding.SessionTest do
     refute Map.has_key?(event, "vendor_message")
     refute Map.has_key?(FermixCoding.Wire.failure(:incompatible), "detail")
     assert FermixCoding.Wire.failure_detail(%{"type" => "result", "detail" => "x"}) == nil
+  end
+
+  # The engine hides the keys in it, so it is sent more of it than an app is.
+  @tag :tmp_dir
+  test "a line that is no JSON object ends the turn with the end of that line, for the engine to cut",
+       %{tmp_dir: dir} do
+    script = ~S"""
+    IFS= read -r init
+    printf 'Start \303'; head -c 5000 /dev/zero | tr '\000' a; printf ' \377 end\n'
+    IFS= read -r never
+    """
+
+    {pid, _id} = scripted(dir, script)
+    control(pid, %{"type" => "open", "native_id" => nil})
+    said = event(pid)
+    assert %{"type" => "error", "code" => "invalid_event", "line" => line} = said
+    assert line == String.duplicate("a", 4_090) <> " \uFFFD end"
+    assert Wire.failure_line(said) == line
+    assert Wire.failure_words(said) == nil
+    GenServer.stop(pid)
+  end
+
+  test "of a program's last words the engine keeps the end, its keys hidden before the cut" do
+    hide = &String.replace(&1, ~r/key-[a-z]{8,}/, "[hidden]")
+    assert Wire.last_words("One.\n\n  Two\u200B:\tthree\r\n", hide) == "One. Two: three"
+    # A key that a cut would leave the end of, and one whose parts a dropped character joins.
+    key = "key-" <> String.duplicate("a", 40)
+    assert Wire.last_words(key <> " " <> String.duplicate("b", 480), hide) =~ ~r/\A\S*\] b+\z/
+    assert Wire.last_words("key-aaaa\u200Baaaa", hide) == "[hidden]"
+
+    for {words, kept} <- [
+          {String.duplicate("a", 501), String.duplicate("a", 500)},
+          {"a" <> String.duplicate("🪁", 125), String.duplicate("🪁", 125)},
+          {String.duplicate("🪁", 126) <> "z", String.duplicate("🪁", 124) <> "z"},
+          {"first " <> String.duplicate("b", 499), String.duplicate("b", 499)}
+        ],
+        do: assert(Wire.last_words(words, hide) == kept)
+
+    for none <- [nil, "", " \n\t\u200B", <<255>>, 7],
+        do: assert(Wire.last_words(none, hide) == nil)
+  end
+
+  test "the line of an event is read only where it can be one, and only of an end" do
+    ended = %{"type" => "error", "code" => "invalid_event"}
+    assert Wire.failure_line(Map.put(ended, "line", "Update me")) == "Update me"
+    assert Wire.failure_line(ended) == nil
+    assert Wire.failure_line(Map.put(ended, "line", %{})) == nil
+    assert Wire.failure_line(Map.put(ended, "line", String.duplicate("a", 12_289))) == nil
+    assert Wire.failure_line(%{"type" => "item", "line" => "Update me"}) == nil
   end
 
   @tag :tmp_dir

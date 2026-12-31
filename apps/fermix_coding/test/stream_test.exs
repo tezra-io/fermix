@@ -100,6 +100,26 @@ defmodule FermixCoding.StreamTest do
     Jason.encode!(%{"type" => "assistant", "message" => %{"content" => content}}) <> "\n"
   end
 
+  # A program that writes to a person where its messages belong says why it stops, so the
+  # line goes with the turn's end. No driver sees it, and none may say another word for it.
+  test "a line that is no JSON object ends the turn of every driver, with the line" do
+    drivers = [
+      FermixCoding.Acp,
+      FermixCoding.Claude,
+      FermixCoding.Codex,
+      FermixTestSupport.PaperDriver,
+      FermixTestSupport.PencilDriver
+    ]
+
+    for driver <- drivers, line <- ["Update me first", ~s(["a", 1]), "null", ~s({"half":)] do
+      spec = %{"driver" => Atom.to_string(driver), "mode" => "interactive", "cwd" => "/project"}
+      {:ok, s} = Stream.new(Map.put(spec, "session_id", Driver.uuid()))
+      assert Stream.output(s, line <> "\nnever read\n") == {:error, {:unreadable, line}}
+      # The engine's own is no word of the program's.
+      assert Stream.control(s, line) == {:error, :invalid_native_frame}
+    end
+  end
+
   test "a native line past the engine's frame is read whole, as the history reader reads it" do
     assert {:ok, _s, [{:event, %{"type" => "item", "kind" => "reply"}}]} =
              feed(bound(), long_reply(5_000_000))

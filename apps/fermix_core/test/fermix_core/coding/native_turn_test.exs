@@ -1913,20 +1913,52 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert log =~ "backpressure"
   end
 
-  test "a CLI that exits without a result leaves its last words, redacted, in the log", ctx do
+  test "a CLI that exits without a result leaves its last words, redacted, in the app and the log",
+       ctx do
     words = "error: unknown option '--permission-mode' (key sk-ant-api03-Zq8xVb2LmT4wRy7uNc5Pk1)"
+    hidden = "error: unknown option '--permission-mode' (key [REDACTED:openai])"
 
-    log =
-      ExUnit.CaptureLog.capture_log(fn ->
+    {view, log} =
+      ExUnit.CaptureLog.with_log(fn ->
         receipt = start(ctx, "claude", [:handshake, :started, {:stderr, words}, {:exit, 3}])
         id = receipt["task_id"]
         assert_receive {:coding_activity, _, ^id, :failed}, 15_000
         assert %{"last_result" => "failed", "failure" => "incomplete_result"} = detail(ctx, id)
+        assert detail(ctx, id)["vendor_message"] == hidden
+
+        assert {:ok, %{"turns" => [turn]} = view} =
+                 Service.call(ctx.s, request(ctx.s, "details", %{"task_id" => id}))
+
+        assert %{"failure" => "incomplete_result", "vendor_message" => ^hidden} = turn
+        inspect({detail(ctx, id), view})
       end)
 
     assert log =~ "the CLI exited 3 without a result"
     assert log =~ "error: unknown option '--permission-mode'"
-    refute log =~ "Zq8xVb2LmT4wRy7uNc5Pk1"
+    for text <- [view, log], do: refute(text =~ "Zq8xVb2LmT4wRy7uNc5Pk1")
+  end
+
+  # What Claude Code says as it stops a version it no longer supports, before it reads
+  # anything. No wording is looked for, so another CLI's stop reaches the app alike.
+  test "a CLI that must be updated before it runs says so in the app, in its own words", ctx do
+    stop = """
+    It looks like your version of Claude Code (2.1.40) needs an update.
+    A newer version (2.1.90 or higher) is required to continue.
+
+    To update, please run:
+        claude update
+    """
+
+    receipt = start(ctx, "claude", [{:read, "unanswered"}, {:stderr, stop}, {:exit, 1}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "incomplete_result"} = view = detail(ctx, id)
+
+    assert view["vendor_message"] ==
+             "It looks like your version of Claude Code (2.1.40) needs an update. A newer " <>
+               "version (2.1.90 or higher) is required to continue. To update, please run: " <>
+               "claude update"
   end
 
   # The real worker is suspended until the row is read: it would prove the

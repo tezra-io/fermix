@@ -3132,11 +3132,16 @@ missing deadline conveys no assurance of uninterrupted service.
 On `coding_open` and in each `coding_details` entry, `failure` is the
 stable reason, one of the words in *How a turn failed*, and
 `failure_message` is safe to show beside the computer
-name. `vendor_message`, null when the provider gave none, is the provider's
-own words for that failure, one line of at most 500 bytes: the type is
-Fermix's, the words are the vendor's. Choose the icon and the alert from
-`failure`, never from the words, and show the words as the provider's.
-No notice and no push carries them. A Claude Code turn whose login is
+name. `vendor_message`, null when nobody gave any, is one line of at most
+500 bytes that Fermix did not write: the provider's own words for that
+failure, or the CLI's own, which stand beside `incomplete_result` as the last
+it wrote on its error output before it closed, such as that it must be updated
+before it runs, and beside `invalid_event` as the line Fermix could not read.
+Fermix hides the keys it knows by their shape in the CLI's own words, and of
+more than fits it keeps the end. Any `failure` can have words, and any can have
+none. Choose the icon and the alert from
+`failure`, never from the words, and show the words as the harness's, never as
+Fermix's. No notice and no push carries them. A Claude Code turn whose login is
 missing or expired fails `signed_out` like a Codex one, and a missing
 cloud credential `authentication_required`.
 Treat `signed_out` and `authentication_required` as account issues.

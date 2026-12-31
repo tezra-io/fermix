@@ -731,7 +731,7 @@ defmodule FermixCore.Coding.Executor.Live do
       WorkerManager.unconfirmed?(result) -> unconfirmed(s, Wire.reason(result))
       s.outcome -> settle(s, s.outcome, s.reason)
       s.stopping -> settle(s, "interrupted", s.reason)
-      true -> settle(s, without_result(s), ended(s, result))
+      true -> closed(s, result)
     end
   end
 
@@ -989,13 +989,15 @@ defmodule FermixCore.Coding.Executor.Live do
       else: {:end_turn, reported, status, nil}
   end
 
-  # The failure word is Fermix's; the words beside it are the provider's own.
-  # Which check a driver failed goes to this computer's log alone.
+  # The failure word is Fermix's; the words beside it are the provider's own, or
+  # the line its program wrote that is no message. Which check a driver failed
+  # goes to this computer's log alone.
   defp event(s, %{"type" => "error"} = ev) do
     case Wire.failure_code(ev) do
       {:ok, code} ->
         :ok = logged(s, code, Wire.failure_detail(ev))
-        {:end_turn, %{s | said: Wire.failure_words(ev), reported: true}, "failed", code}
+        said = Wire.failure_words(ev) || shown(Wire.failure_line(ev))
+        {:end_turn, %{s | said: said, reported: true}, "failed", code}
 
       :error ->
         {:error, :unexpected_event}
@@ -1377,16 +1379,24 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # The exit code is not a word the apps know: it goes to the log.
+  # Nothing ended the turn before its CLI did.
+  defp closed(s, result) do
+    s = ended(s, result)
+    settle(s, without_result(s), s.reason)
+  end
+
+  # The exit code is not a word the apps know: it goes to the log. The CLI's last
+  # words go there and to the app, which else would show no reason that a person
+  # can act on, such as a CLI that must be updated before it runs.
   defp ended(s, {:ok, %{exit: code} = exit} = result) when is_integer(code) do
     Logger.warning(
       "Coding turn #{s.r.turn_id}: the CLI exited #{code} without a result#{last_words(exit)}"
     )
 
-    Wire.reason(result)
+    %{s | reason: Wire.reason(result), said: shown(exit[:stderr])}
   end
 
-  defp ended(_s, result), do: Wire.reason(result)
+  defp ended(s, result), do: %{s | reason: Wire.reason(result)}
 
   # What it means that the CLI ended, or never named its session, and gave no
   # result, by its launch's own word. Before the agent had the message nothing
@@ -1396,8 +1406,10 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp without_result(_s), do: "failed"
 
-  # The CLI's own words stay in this computer's log, scrubbed of secrets;
-  # the app sees only the reason.
+  # What a program wrote itself, for the app beside the failure (`Wire.last_words/2`),
+  # scrubbed of secrets as the log's is.
+  defp shown(text), do: Wire.last_words(text, &Text.scrub/1)
+
   defp last_words(%{stderr: text}),
     do: ". Its last words on stderr: " <> Text.truncate(Text.scrub(text), 2_000)
 

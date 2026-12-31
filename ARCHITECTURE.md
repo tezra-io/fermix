@@ -1987,7 +1987,10 @@ engine recorded, is served as `operation_failed` and logged. The
 provider's own words for that failure travel only as the turn's
 `vendor_message`, one line of at most 500 bytes
 (`FermixCoding.Wire.vendor_message/1`), never in an error reply, a notice
-or a push. A turn whose access the store could not check fails
+or a push. Where the program ended without a result, or wrote a line that is
+no JSON object, the program's own last words take that place: the worker
+sends the end of what it wrote (at most 4 KiB), and the engine takes the
+secrets out before it cuts, keeping the end (`Wire.last_words/2`). A turn whose access the store could not check fails
 `store_unavailable`, and one whose folder the computer may not read
 `folder_unreadable`, never `access_changed`, which `Live.authorized/1`
 keeps for a folder, grant or project settings that changed; any other

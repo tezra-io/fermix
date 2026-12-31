@@ -863,7 +863,8 @@ defmodule FermixCoding.AcpTest do
       launch = launch(%{"driver" => "Elixir.FermixCoding.Acp"})
       {:ok, stream} = Stream.new(launch)
       {:ok, stream, [_greeting]} = Stream.control(stream, Jason.encode!(@open))
-      assert Stream.output(stream, "Loading the garden\n") == {:error, :invalid_native_frame}
+      line = "Loading the garden"
+      assert Stream.output(stream, line <> "\n") == {:error, {:unreadable, line}}
 
       for message <- [%{"jsonrpc" => "2.0"}, %{"id" => 3}, %{"method" => 7}] do
         {_state, said} = hear(spoken(), {:say, message})

@@ -179,7 +179,8 @@ defmodule FermixCore.Coding.Store.Schema do
 
   @doc """
   The provider's own words for a turn's failure (`FermixCoding.Wire.vendor_message/1`),
-  beside the failure word, NULL where it gave none.
+  or the CLI's (`FermixCoding.Wire.last_words/2`), beside the failure word, NULL where
+  neither gave any.
   """
   @spec vendor_message() :: String.t()
   def vendor_message, do: "ALTER TABLE coding_turns ADD COLUMN vendor_message TEXT;"

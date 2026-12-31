@@ -18,7 +18,7 @@ defmodule FermixCoding.Session do
   @backlog 2_097_152
   @gate ~S(IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@")
   # An interactive CLI's stderr goes to a private file named by the first
-  # argument, so a CLI that fails says why in the engine's local log.
+  # argument, so a CLI that fails says why.
   @kept_gate ~S(f=$1; shift; IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@" 2>>"$f")
   @stderr_tail 4_096
   @stderr_cap 1_048_576
@@ -100,9 +100,9 @@ defmodule FermixCoding.Session do
 
   # The shell executes only a constant gate. No text, arg or path is
   # interpolated. The gate keeps even a fast command behind the group receipt.
-  # Providers can print account names and machine paths to stderr, so an
-  # interactive CLI's stderr reaches only the engine's local log, and native
-  # protocols consume only structured errors on stdout.
+  # Providers can print account names and machine paths to stderr. The end of an
+  # interactive CLI's goes to the engine with its exit, and the engine hides what must
+  # not be shown (`Wire.last_words/2`). A probe's and an account read's are dropped.
   defp spawn_group(program, args, dir, env, "interactive" = mode, runs) do
     with {:ok, path} <- stderr_file() do
       case open_shell(["-c", kept(runs), "coding", path, program | args], dir, env, mode) do
@@ -343,12 +343,14 @@ defmodule FermixCoding.Session do
 
   # Only a frame or control the driver cannot take reaches here, and it
   # ends the turn. A control the provider no longer takes is an event. A
-  # refused frame names the check it failed, for the engine's log.
-  defp forward(s, {:error, {code, detail}}) when is_atom(code) and is_binary(detail),
-    do: output(s, Jason.encode!(Wire.failure(code, nil, detail)) <> "\n")
+  # refused frame names the check it failed, for the engine's log, and a line
+  # of the program's that is no frame goes with the turn's end.
+  defp forward(s, {:error, {:unreadable, said}}), do: output(s, line(Wire.unreadable(said)))
 
-  defp forward(s, {:error, reason}),
-    do: output(s, Jason.encode!(Wire.failure(reason)) <> "\n")
+  defp forward(s, {:error, {code, detail}}) when is_atom(code) and is_binary(detail),
+    do: output(s, line(Wire.failure(code, nil, detail)))
+
+  defp forward(s, {:error, reason}), do: output(s, line(Wire.failure(reason)))
 
   defp one_write([{:write, _} | _] = writes),
     do: [{:write, Enum.map_join(writes, fn {:write, packet} -> line(packet) end)}]
