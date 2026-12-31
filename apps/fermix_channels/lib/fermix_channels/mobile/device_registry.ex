@@ -143,7 +143,12 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
     GenServer.call(server, {:revoke, device_id})
   end
 
-  @doc "Verify that a ready socket is still the current durable authorization."
+  @doc """
+  Verify that a ready socket is still the current durable authorization. A
+  device whose row is gone is `{:device_not_authorized, {:device_not_found,
+  id}}`, whether or not the socket is still on its entry; a socket off its
+  entry whose device is still trusted is `:not_connected`.
+  """
   @spec authorized?(GenServer.server(), device_id(), pid()) :: :ok | {:error, term()}
   def authorized?(server, device_id, pid)
       when is_binary(device_id) and device_id != "" and is_pid(pid) do
@@ -307,7 +312,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   def handle_call({:authorized, device_id, pid}, _from, state) do
     case Map.get(state.by_device, device_id) do
       %{pid: ^pid} -> reply_authorization(state, device_id)
-      _missing_or_replaced -> {:reply, {:error, :not_connected}, state}
+      _missing_or_replaced -> {:reply, {:error, off_entry(state, device_id)}, state}
     end
   end
 
@@ -370,6 +375,16 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
       {:ok, device} when is_map(device) -> {:ok, device}
       {:error, reason} -> {:error, {:device_not_authorized, reason}}
       other -> {:error, {:invalid_device_authorization_reply, other}}
+    end
+  end
+
+  # A revocation takes the socket off its entry before the socket reads that
+  # it happened, so a frame it read first asks here: a row that is gone says
+  # so, and any other socket without its entry is only not connected.
+  defp off_entry(state, device_id) do
+    case authorize_device(state, device_id) do
+      :ok -> :not_connected
+      {:error, reason} -> reason
     end
   end
 

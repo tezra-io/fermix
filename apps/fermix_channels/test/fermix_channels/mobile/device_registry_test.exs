@@ -394,6 +394,37 @@ defmodule FermixChannels.Mobile.DeviceRegistryTest do
     assert {:error, :not_connected} = DeviceRegistry.lookup(registry, "device")
   end
 
+  test "a socket off its entry is told apart: its device removed, or only not connected" do
+    rows = start_supervised!({Agent, fn -> ["removed", "kept"] end})
+
+    registry =
+      start_supervised!(
+        {DeviceRegistry,
+         name: :"told_apart_registry_#{System.unique_integer([:positive])}",
+         device_store: :store,
+         authorize_device: fn :store, id ->
+           if id in Agent.get(rows, & &1),
+             do: {:ok, %{device_id: id}},
+             else: {:error, {:device_not_found, id}}
+         end,
+         delete_device: fn :store, id -> Agent.update(rows, &List.delete(&1, id)) end,
+         revoke_requests: fn _id -> :ok end},
+        id: make_ref()
+      )
+
+    [removed, old, new] = for _ <- 1..3, do: socket_process()
+    :ok = DeviceRegistry.attach(registry, "removed", removed)
+    :ok = DeviceRegistry.revoke(registry, "removed")
+    :ok = DeviceRegistry.attach(registry, "kept", old)
+    :ok = DeviceRegistry.attach(registry, "kept", new)
+
+    assert {:error, {:device_not_authorized, {:device_not_found, "removed"}}} =
+             DeviceRegistry.authorized?(registry, "removed", removed)
+
+    assert {:error, :not_connected} = DeviceRegistry.authorized?(registry, "kept", old)
+    assert :ok = DeviceRegistry.authorized?(registry, "kept", new)
+  end
+
   test "a retry after durable deletion still closes stale presence and reports not found" do
     registry =
       start_supervised!(

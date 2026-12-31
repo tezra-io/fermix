@@ -1557,8 +1557,15 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
         end
       })
 
-    assert {:stop, {:socket_not_authorized, _reason}, {1002, "mobile protocol error"}, _state} =
+    assert {:stop, :revoked, {4003, "device revoked"}, _state} =
              SocketHandler.handle_in({"ping", opcode: :binary}, state)
+
+    # A socket the registry does not hold is no removal: `4003` would have the
+    # device give up for good over a registry that only restarted.
+    detached = %{state | authorize_socket: fn _, _, _ -> {:error, :not_connected} end}
+
+    assert {:stop, {:socket_not_authorized, :not_connected}, {1002, "mobile protocol error"},
+            _state} = SocketHandler.handle_in({"ping", opcode: :binary}, detached)
 
     refute_received :dispatched
   end

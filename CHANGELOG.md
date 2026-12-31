@@ -57,6 +57,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   named "imessage" whose **Set up…** and switch did nothing until a Mac was
   letting the server use Messages, and the row was there with no Mac in the home
   too. It is now there from the moment a Mac belongs to the home, and works.
+- **Disconnecting a computer asks once.** When something else on that computer
+  was asking the server at the same moment, the server did remove it but ended
+  the connection as an error, so Fermix said it could not tell your server and
+  asked whether to disconnect anyway.
 - **An upgrade over a slow line no longer goes back to the old version.** With
   computer use or computer history on, a version with a newer screen helper
   downloaded it before it answered at all, and `fermix upgrade` waits ten seconds

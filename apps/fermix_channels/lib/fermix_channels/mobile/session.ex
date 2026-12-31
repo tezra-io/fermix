@@ -538,9 +538,7 @@ defmodule FermixChannels.Mobile.Session do
     {:stop, :replaced, {4001, "connection replaced"}, state}
   end
 
-  def handle_info({:mobile_revoked, _device_id}, state) do
-    {:stop, :revoked, {4003, "device revoked"}, state}
-  end
+  def handle_info({:mobile_revoked, _device_id}, state), do: revoked(state)
 
   def handle_info({:mobile_event, event}, %{phase: :ready} = state) when is_map(event) do
     if session_expired?(state) do
@@ -1102,6 +1100,11 @@ defmodule FermixChannels.Mobile.Session do
 
       {:error, {:unknown_event, _type} = reason, failed_state} ->
         terminal_protocol_error(reason, failed_state)
+
+      # Read before the registry's own word for it (`{:mobile_revoked, id}`).
+      {:error, {:socket_not_authorized, {:device_not_authorized, {:device_not_found, _id}}},
+       state} ->
+        revoked(state)
 
       {:error, {:socket_not_authorized, _reason} = reason, failed_state} ->
         protocol_error(reason, failed_state)
@@ -2737,6 +2740,8 @@ defmodule FermixChannels.Mobile.Session do
   defp protocol_error(reason, state) do
     {:stop, reason, {1002, "mobile protocol error"}, state}
   end
+
+  defp revoked(state), do: {:stop, :revoked, {4003, "device revoked"}, state}
 
   defp identity_mismatch(state) do
     {:stop, :identity_mismatch, {4003, "authenticated device mismatch"}, state}

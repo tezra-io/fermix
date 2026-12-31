@@ -389,6 +389,37 @@ defmodule FermixChannels.Mobile.DesktopSessionTest do
              Driver.client_closed(driver, client)
   end
 
+  # A computer that disconnects itself asks to be removed over the session it
+  # is on, while what else it asked is still on its way (seen on a real one: a
+  # protocol error, read there as a server that was never told).
+  test "a frame read between a removal and its word closes as removed (4003)", ctx do
+    rows = start_supervised!({Agent, fn -> MapSet.new([@desktop_id]) end})
+
+    registry =
+      start_supervised!(
+        {DeviceRegistry,
+         name: Module.concat(__MODULE__, "Removal#{System.unique_integer([:positive])}"),
+         authorize_device: fn _store, id ->
+           if Agent.get(rows, &MapSet.member?(&1, id)),
+             do: {:ok, row(id)},
+             else: {:error, {:device_not_found, id}}
+         end,
+         delete_device: fn _store, id -> Agent.update(rows, &MapSet.delete(&1, id)) end,
+         revoke_requests: fn _id -> :ok end},
+        id: :removal_registry
+      )
+
+    {driver, client} = ready_desktop!(%{ctx | registry: registry}, %{})
+
+    held = Driver.hold(driver)
+    client = Driver.client_send(driver, client, "ping", %{}, 2)
+    assert :ok = DeviceRegistry.revoke(registry, @desktop_id)
+    Driver.release(driver, held)
+
+    assert {:revoked, {4003, "device revoked"}, [], _client} =
+             Driver.client_closed(driver, client)
+  end
+
   defp ik_client(ctx, keypair) do
     {:ok, client} =
       Noise.initialize(:initiator, :ik,
