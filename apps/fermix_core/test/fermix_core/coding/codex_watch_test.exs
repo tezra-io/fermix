@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
 
   alias FermixCore.Coding.Executor.CodexHolds
   alias FermixCore.Coding.Executor.CodexWatch
+  alias FermixCore.Coding.Executor.LockFiles
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -521,7 +522,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
       3: FLOCK  ADVISORY  READ  -1 00:2f:44 0 EOF
       """
 
-      assert CodexHolds.flocked(table) == MapSet.new([131_090, 44])
+      assert LockFiles.flocked(table) == MapSet.new([131_090, 44])
     end
   end
 end

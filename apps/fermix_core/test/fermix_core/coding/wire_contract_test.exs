@@ -1181,6 +1181,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
         [
           repo: repo,
           index: index,
+          # The computer of the examples has these two.
+          harnesses: [Harness.Codex, Harness.Claude],
           check: check,
           passive: passive,
           inspect_agent: &agent/2,
@@ -1392,7 +1394,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
     three = [Harness.Codex, Harness.Claude, PaperHarness]
     more = [harnesses: three, every_harness: true, default_agent: "paper"]
     who = Map.delete(ctx.who, :pairing)
-    assert {:ok, _scope, hello} = Service.open(%{who | device: "tablet"}, ctx.opts ++ more)
+    opts = Keyword.merge(ctx.opts, more)
+    assert {:ok, _scope, hello} = Service.open(%{who | device: "tablet"}, opts)
     frame = Protocol.wire(Map.merge(hello, %{type: "coding_hello", primary_epoch: 3}))
     path = Path.join(@priv, "fixtures/coding_harnesses.jsonl")
     golden = path |> File.stream!() |> Enum.map(&Jason.decode!/1) |> List.last()

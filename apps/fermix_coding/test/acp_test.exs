@@ -525,7 +525,8 @@ defmodule FermixCoding.AcpTest do
         "cwd" => "/garden",
         "env" => %{"HOME" => "/Users/someone"},
         "mode" => "interactive",
-        "reopen" => "resume"
+        "reopen" => "resume",
+        "denied" => "goes_on"
       },
       more
     )
@@ -559,14 +560,14 @@ defmodule FermixCoding.AcpTest do
     answered(state, 1, greeting)
   end
 
-  defp bound do
-    {state, [{:write, %{"id" => 2}}]} = greeted()
+  defp bound(more \\ %{}) do
+    {state, [{:write, %{"id" => 2}}]} = greeted(@open, more)
     {state, _said} = answered(state, 2, FakeAgy.opened(@session))
     state
   end
 
-  defp running do
-    assert {:ok, state, [{:write, %{"id" => 3}}]} = Acp.control(bound(), @go)
+  defp running(more \\ %{}) do
+    assert {:ok, state, [{:write, %{"id" => 3}}]} = Acp.control(bound(more), @go)
     state
   end
 
@@ -689,6 +690,14 @@ defmodule FermixCoding.AcpTest do
 
       both = %{@open | "native_id" => @session, "fork_of" => @other}
       assert Acp.control(Acp.new(launch()), both) == {:error, :invalid_control}
+    end
+
+    # A card would have to guess what a no in it does.
+    test "is refused where the launch does not say what a denied call does to the turn" do
+      for denied <- [nil, "either"], open <- [@open, %{@open | "native_id" => @session}] do
+        state = Acp.new(launch(%{"denied" => denied}))
+        assert Acp.control(state, open) == {:error, :invalid_control}
+      end
     end
   end
 
@@ -1036,6 +1045,22 @@ defmodule FermixCoding.AcpTest do
 
       assert %{"type" => "error", "code" => "unsupported_decision"} =
                said |> events() |> List.last()
+    end
+
+    # The protocol leaves it to the program what a no does to the turn, and the program's own
+    # word for it does not say.
+    test "says that a denial ends the turn where the launch says that it does" do
+      call = FakeAgy.command("call_a", "water")
+      ending = running(%{"denied" => "ends_turn"})
+
+      for {state, no} <- [{running(), "Deny"}, {ending, "Deny and stop"}] do
+        {state, said} = hear(state, FakeAgy.asks(@session, 5, call))
+        card = said |> events() |> List.last()
+        assert choices(card) == [{"allow_once", "Allow"}, {"deny", no}]
+        assert {:ok, _state, actions} = Acp.control(state, answer(card, "deny"))
+        assert [%{"id" => 5, "result" => %{"outcome" => outcome}}] = writes(actions)
+        assert outcome == %{"outcome" => "selected", "optionId" => "deny"}
+      end
     end
 
     test "that says nothing of its call can only be denied" do

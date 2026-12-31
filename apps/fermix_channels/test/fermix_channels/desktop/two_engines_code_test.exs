@@ -227,7 +227,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   test "a harness beside the first two crosses the link, and is asked for by its name", ctx do
     opts = Keyword.put(ctx.opts, :every_harness, true)
     assert {:ok, scope, %{targets: [vm, mac]}} = Service.open(ctx.identity, opts)
-    assert Enum.map(vm.agents, & &1.vendor) == ~w(codex claude)
+    assert Enum.map(vm.agents, & &1.vendor) == ~w(codex claude antigravity)
 
     assert Enum.map(mac.agents, &{&1.vendor, &1.label, &1.state}) == [
              {"codex", "Codex", :missing},

@@ -235,7 +235,7 @@ defmodule FermixCore.Harness.ConfigTest do
 
       refused.("claude_terminal_requests", "on", "boolean true or false")
       refused.("claude_config_dir", 7, "a string path")
-      refused.("default_vendor", "cursor", ~s("codex" or "claude"))
+      refused.("default_vendor", "cursor", ~s("codex" or "claude" or "antigravity"))
 
       message =
         "machine.toml [fermix_core.harness] has unknown key(s): lantern, wick. It takes this " <>

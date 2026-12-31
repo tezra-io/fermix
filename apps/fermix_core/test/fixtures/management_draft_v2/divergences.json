@@ -3676,7 +3676,7 @@
       "method": "computer.sign_in_command",
       "field": "params:vendor",
       "kind": "engine_only",
-      "why": "M61: computer.sign_in_command takes the coding CLI to sign in, claude alone. The draft predates the method."
+      "why": "M61: computer.sign_in_command takes the coding CLI to sign in, by its harness's name (M127). The draft predates the method."
     },
     {
       "method": "(schema)",

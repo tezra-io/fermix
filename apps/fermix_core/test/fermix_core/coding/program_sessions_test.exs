@@ -90,6 +90,58 @@ defmodule FermixCore.Coding.ProgramSessionsTest do
       assert is_binary(untitled) and untitled != ""
     end
 
+    # As one leaves whose file its harness deleted. One it lists again is back.
+    test "takes one off the list that the program has no more", ctx do
+      wall = row("wall", ctx.dir)
+      arch = row("arch", ctx.dir)
+      assert {:ok, %{changed: 2}} = look(ctx, lists([wall, arch]))
+      assert {:ok, %{changed: 1, coverage: :complete}} = look(ctx, lists([wall]))
+      assert titles(ctx) == ["The wall"]
+      assert {:ok, %{changed: 0}} = look(ctx, lists([wall]))
+      assert {:ok, %{changed: 1}} = look(ctx, lists([wall, arch]))
+      assert titles(ctx) == ["The arch", "The wall"]
+      assert {:ok, %{changed: 2}} = look(ctx, lists([]))
+      assert titles(ctx) == []
+    end
+
+    test "takes none off it that another harness has", ctx do
+      wall = %{
+        native_id: "wall",
+        cwd: ctx.dir,
+        root: ctx.dir,
+        source: "cli",
+        updated_at: System.os_time(:second),
+        folder_id: ctx.c.folder,
+        title: "The wall"
+      }
+
+      assert {:ok, 1} = catalog(ctx.c, {:page, ctx.c.source, [wall], nil, :complete})
+      assert {:ok, %{changed: 1}} = look(ctx, lists([row("arch", ctx.dir)]))
+      assert {:ok, %{changed: 1}} = look(ctx, lists([]))
+      assert titles(ctx) == ["The wall"]
+    end
+
+    test "takes none off it for a row it cannot read, or before it has them all", ctx do
+      # Newer than the many below, so they stand first.
+      wall = row("wall", ctx.dir, "2027-02-01T07:00:00Z")
+      arch = row("arch", ctx.dir, "2027-02-01T07:00:00Z")
+      assert {:ok, %{changed: 2}} = look(ctx, lists([wall, arch]))
+
+      capture_log(fn ->
+        assert {:ok, %{changed: 0}} = look(ctx, lists([wall, Map.delete(arch, "cwd")]))
+      end)
+
+      assert titles(ctx) == ["The arch", "The wall"]
+
+      many = for n <- 1..251, do: row("b-" <> String.pad_leading("#{n}", 3, "0"), ctx.dir)
+      assert {:ok, %{changed: 250, coverage: :indexing}} = look(ctx, lists([wall | many]))
+      assert row!(ctx, "arch")
+      # The last of them is new, the wall is as it was and the arch is gone.
+      assert {:ok, %{changed: 2, coverage: :complete}} = look(ctx, lists([wall | many]))
+      assert row!(ctx, "wall")
+      assert_raise ExUnit.AssertionError, fn -> row!(ctx, "arch") end
+    end
+
     test "keeps nothing where the program ends, refuses, is signed out or never stops", ctx do
       assert {:ok, %{changed: 1}} = look(ctx, lists([row("wall", ctx.dir)]))
       more = [row("arch", ctx.dir)]

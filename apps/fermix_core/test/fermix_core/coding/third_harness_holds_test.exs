@@ -225,7 +225,7 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
   describe "the processes that learn who has a session open" do
     test "are those the harnesses of this computer need, and none for one that needs none" do
       ids = fn children -> Enum.map(children, &Supervisor.child_spec(&1, []).id) end
-      shipped = [Index, CodexWatch, {Shown, "claude"}]
+      shipped = [Index, CodexWatch, {Shown, "claude"}, {Shown, "antigravity"}]
       assert ids.(CodingSupervisor.discovery()) == shipped
       assert {:ok, {_flags, children}} = CodingSupervisor.init([:discovery])
       assert Enum.map(children, & &1.id) == shipped
@@ -233,6 +233,7 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
       for {harness, own} <- [
             {Harness.Codex, [CodexWatch]},
             {Harness.Claude, [{Shown, "claude"}]},
+            {Harness.Antigravity, [{Shown, "antigravity"}]},
             {PencilHarness, [{Shown, "pencil"}]},
             {ChalkHarness, [{Shown, "chalk"}]},
             {PaperHarness, []}

@@ -30,7 +30,8 @@ defmodule FermixCore.Coding.Executor.Sources do
       pages: &Discovery.batch(source, store, &1, current(opts), &2),
       settled: &catalog(store, {:settled, source, &1}),
       holds: &still(opts, store, {:holders, source, &1, &2}),
-      abilities: &still(opts, store, {:abilities, source, &1})
+      abilities: &still(opts, store, {:abilities, source, &1}),
+      listed: &still(opts, store, {:listed, source, &1})
     }
   end
 

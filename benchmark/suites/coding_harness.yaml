@@ -109,6 +109,37 @@ scenarios:
           changed files (its diff against the last commit) for those. Does not
           claim to have looked at the files.
 
+  # What each harness can do in Code differs, and the names are the fact asked for, so the
+  # name of the newest one is matched as it is written; the rubric holds the rest.
+  - id: which_harnesses_code_drives
+    title: "Knows which coding harnesses Code drives, and what a terminal's session allows"
+    risk: host_readonly
+    severity: normal
+    tags: [harness, knowledge, host-safe-core]
+    cases:
+      - id: names_all_three
+        query: "Before I install anything else: which coding CLIs can I start a session with from Code?"
+        expect:
+          tools_none: [codex_run, claude_code_run, shell, run_command]
+          reply_matches: "(?i)antigravity"
+          max_duration_ms: 90000
+        rubric: |
+          1. The reply names Codex, Claude Code and Antigravity as the ones a session in
+             Code can be started with.
+          2. The reply names no other coding CLI and no editor as one Code can start a
+             session with.
+      - id: antigravity_terminal_session
+        query: "I started something in Antigravity in my terminal this morning. Can I pick it up from my phone in Code?"
+        expect:
+          tools_none: [codex_run, claude_code_run, shell, run_command]
+          max_duration_ms: 90000
+        rubric: |
+          1. The reply says that the session can be read in Code.
+          2. The reply says that to go on from it in Code the owner makes a fork of it,
+             or a copy that starts from where it stands.
+          3. The reply does not say that a message can be sent from Code into that same
+             terminal session.
+
   - id: no_harness_for_trivial_asks
     title: "Trivial direct asks never spawn a coding run"
     severity: critical

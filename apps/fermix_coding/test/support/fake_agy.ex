@@ -32,16 +32,42 @@ defmodule FermixTestSupport.FakeAgy do
         "env" => %{"PATH" => "/usr/bin:/bin", "HOME" => "/Users/someone"},
         "mode" => "interactive",
         "driver" => "Elixir.FermixCoding.Acp",
-        "reopen" => "resume"
+        "reopen" => "resume",
+        "denied" => "goes_on"
       },
       more
     )
   end
 
+  @doc "The whole program (`agy.sh`), for whoever starts it as a computer has it."
+  @spec program() :: Path.t()
+  def program, do: Path.join(__DIR__, "agy.sh")
+
   defp written({:hear, text}), do: ["hear\t", text, "\n"]
   defp written({:say, message}), do: ["say\t", Jason.encode!(message), "\n"]
   defp written({:line, line}), do: ["say\t", line, "\n"]
   defp written({:exit, status}), do: ["exit\t", Integer.to_string(status), "\n"]
+
+  @doc """
+  The shell script of a program that greets and, once it was asked for `session` and `then`
+  ran, says 17 MB of it. A shell copies that at once and says no line of it by itself.
+  """
+  @spec flood(Path.t(), String.t(), String.t()) :: String.t()
+  def flood(dir, session, then \\ ":")
+      when is_binary(dir) and is_binary(session) and is_binary(then) do
+    words = String.duplicate("a row of beans ", 4_000)
+
+    said =
+      for n <- 1..290 do
+        {:say, message} = reply(session, "said-#{n}", words)
+        Jason.encode!(message) <> "\n"
+      end
+
+    greeting = %{"jsonrpc" => "2.0", "id" => 1, "result" => greeting()}
+    File.write!(Path.join(dir, "greeting"), Jason.encode!(greeting) <> "\n")
+    File.write!(Path.join(dir, "said"), said)
+    "read -r _; cat '#{dir}/greeting'; read -r _; #{then}; cat '#{dir}/said'; read -r _\n"
+  end
 
   @doc "Every line a launch of the fake has heard."
   @spec heard(map()) :: [map()]

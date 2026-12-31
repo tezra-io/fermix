@@ -81,8 +81,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   # which needs no requirement: an older engine that knows it simply finds it
   # absent. 7: `speech_language` comes to `[fermix_core.transcription]`, guarded
   # by the languages it accepts, and `local_offered` leaves it; neither needs a
-  # requirement: an engine without the language hears English.
-  @generation 7
+  # requirement: an engine without the language hears English. 8: `default_vendor` in
+  # `[fermix_core.harness]` takes `antigravity`, which needs no requirement either: an
+  # engine that does not know the harness runs with no default.
+  @generation 8
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"

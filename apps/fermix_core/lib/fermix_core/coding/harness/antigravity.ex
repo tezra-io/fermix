@@ -1,0 +1,160 @@
+defmodule FermixCore.Coding.Harness.Antigravity do
+  @moduledoc """
+  Antigravity, Google's coding harness (`FermixCore.Coding.Harness`). Its program speaks the
+  Agent Client Protocol (`FermixCoding.Acp`) and is asked for its sessions and for what one
+  of them says. Fermix reads none of the files it keeps them in.
+  """
+
+  @behaviour FermixCore.Coding.Harness
+
+  alias FermixCore.Coding.Executor.AntigravityAccount
+  alias FermixCore.Coding.Executor.LockFiles
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.ProgramSessions
+  alias FermixCore.Coding.Executor.ReplayHistory
+  alias FermixCore.Harness.Identity
+
+  @folder ".gemini"
+  # Its own part of that folder, which Google's other programs have parts of too.
+  @part "antigravity-cli"
+  @acp ["acp"]
+
+  @impl true
+  def name, do: "antigravity"
+
+  @impl true
+  def label, do: "Antigravity"
+
+  @impl true
+  def short_label, do: "Antigravity"
+
+  @impl true
+  def login_command, do: "agy login"
+
+  # The whole folder: where in it a computer without a keychain has the sign-in is not known,
+  # and the sessions and settings beside it are nothing that a task is asked to edit.
+  @impl true
+  def sign_in_stores(home) when is_binary(home), do: [Path.join(home, @folder)]
+
+  # No variable moves its folder, and no file of it is known to be the sign-in: on a Mac that
+  # is in the Keychain.
+  @impl true
+  def profile do
+    %{
+      program: "agy",
+      folder: @folder,
+      folder_env: nil,
+      folder_option: :antigravity_home,
+      folder_set: nil,
+      sessions: nil,
+      live: nil,
+      sign_in_file: nil,
+      sign_in_also: nil,
+      settings: []
+    }
+  end
+
+  @impl true
+  def sign_in_state(folder) when is_binary(folder),
+    do: if(File.dir?(Path.join(folder, @part)), do: :unverified, else: :absent)
+
+  @impl true
+  def account(program, opts) when is_binary(program) and is_list(opts),
+    do: AntigravityAccount.ask(program, opts)
+
+  @impl true
+  def terminal_login, do: ["login"]
+
+  # The time it lists moves as another reader opens a session, and stays as one is renamed. No
+  # word of it says where a session came from, or that it is closed everywhere else.
+  @impl true
+  def source do
+    %{
+      time_trusted: false,
+      free_trusted: false,
+      free_known: false,
+      starts_program: true,
+      origins: %{},
+      followed: []
+    }
+  end
+
+  @impl true
+  def scan(source, keep, opts), do: ProgramSessions.scan(source, keep, @acp, opts)
+
+  # A terminal locks a file named after the session it has open, and lets go as it ends. So a
+  # held lock is a session that a terminal has, at work or at its prompt. A free one says
+  # nothing: with two terminals in one session the lock goes with the first, and no other app
+  # that has it open takes one.
+  @impl true
+  def holds(opts) when is_list(opts) do
+    folder = Path.join([Identity.profile_dir(name(), opts), @part, "presence"])
+
+    with {:ok, held, unread} <- LockFiles.held(folder) do
+      unsaid = Map.new(unread, fn {id, _why} -> {id, :unsaid} end)
+      quiet = Map.new(held, fn {id, _since} -> {id, :quiet} end)
+      {:ok, %{held: Map.merge(unsaid, quiet), processes: []}}
+    end
+  end
+
+  @impl true
+  def watches, do: []
+
+  @impl true
+  def driver, do: FermixCoding.Acp
+
+  # Its program is told which session to open, or to copy, once it runs, and opens one again
+  # without saying it again. Asked to end a turn, it first ends the command that runs in it.
+  # A command or an edit that the owner denies ends the turn too, with no word after it.
+  @impl true
+  def plan(_session, host, _selected, opts) do
+    with {:ok, cli} <- Native.plan(name(), host.binary, @acp, opts) do
+      launch = %{runs: :on, message: :sent, no_result: :failed, stop_ms: 10_000}
+      told = %{reopen: "resume", denied: "ends_turn"}
+      {:ok, Native.spec(cli, Map.merge(told, %{launch: launch, resume_claim: true}))}
+    end
+  end
+
+  @impl true
+  def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
+
+  # It lets two processes write in one session, and what the session keeps of them is not what
+  # either said. A terminal can have opened it since it was last looked at.
+  @impl true
+  def claim(_program, session, _pid, opts) when is_binary(session) do
+    with {:ok, %{held: held}} <- holds(opts) do
+      case held[session] do
+        nil -> :ok
+        :quiet -> {:error, :held_elsewhere}
+        :unsaid -> {:error, :resume_unconfirmed}
+      end
+    end
+  end
+
+  @impl true
+  def works_in_folder?, do: true
+
+  # Where a project keeps the rules, skills, plugins and hooks it has for Antigravity. The
+  # program's own help names these four folders for it, the first as the usual one.
+  @impl true
+  def startup_files,
+    do: [{:tree, ".agents"}, {:tree, ".agent"}, {:tree, "_agents"}, {:tree, "_agent"}]
+
+  @impl true
+  def page(session, from, limit, opts),
+    do: ReplayHistory.page(session, from, limit, @acp, opts)
+
+  # No file grows as a session of it does.
+  @impl true
+  def anchor(_session, _opts), do: {:error, :history_unavailable}
+
+  @impl true
+  def since(_session, _position, _opts), do: {:error, :history_unavailable}
+
+  @impl true
+  def record(session, place, opts), do: ReplayHistory.record(session, place, @acp, opts)
+
+  # What it says of a session has no word on how a turn ended.
+  @impl true
+  def evidence(_session, _turn, _opts), do: {:error, :unverified_turn}
+end

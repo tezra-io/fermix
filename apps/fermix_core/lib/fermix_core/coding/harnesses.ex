@@ -24,7 +24,7 @@ defmodule FermixCore.Coding.Harnesses do
   # All there were when the first app, the first home and the first linked computer shipped.
   @first ~w(codex claude)
 
-  @shipped [Harness.Codex, Harness.Claude]
+  @shipped [Harness.Codex, Harness.Claude, Harness.Antigravity]
   @known @shipped ++ Application.compile_env(:fermix_core, :test_harnesses, [])
 
   @doc "The names of the harnesses this computer offers, in their order."

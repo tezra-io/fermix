@@ -45,6 +45,10 @@ defmodule FermixCore.Coding.Executor.Live do
   # How long a CLI may take from launch to its native session identity. It
   # covers a cold worker boot, the launch and the CLI's own startup.
   @handshake_ms 90_000
+  # The longest a CLI has to end its turn as the engine stops. The bound of that
+  # stop is one for every session and call (`FermixCore.EngineStop`), and the end
+  # of a CLI's processes has to fit in it too.
+  @engine_stop_ms 2_000
   # How long a session stays loaded after its turn, with nothing running.
   @retain_ms 600_000
   # Linux starts no program with an argument longer than this.
@@ -325,6 +329,8 @@ defmodule FermixCore.Coding.Executor.Live do
       # the owner's words, and one message of another session's at most.
       steers: [],
       stopping: false,
+      # When the processes of a CLI that was asked to end its turn are ended.
+      stop_timer: nil,
       interrupt:
         program.launch.runs == :on and
           (program[:interrupt] == true or is_binary(program[:driver])),
@@ -351,13 +357,13 @@ defmodule FermixCore.Coding.Executor.Live do
 
   @impl true
   # A native interrupt gives the provider a chance to commit its own
-  # interrupted turn. The short cleanup grace only starts on explicit Stop
-  # and as the engine stops; `reason` says which of the two it is.
+  # interrupted turn, and to end what it started. The time it has for that
+  # only starts on explicit Stop and as the engine stops; `reason` says which
+  # of the two it is.
   def handle_continue(:stop, %{interrupt: true, bound: true} = s) do
     case input(s, %{type: "interrupt"}) do
       :ok ->
-        Process.send_after(self(), :stop_group, 2_000)
-        {:noreply, s}
+        {:noreply, %{s | stop_timer: Process.send_after(self(), :stop_group, stop_ms(s))}}
 
       {:error, _reason} ->
         halt(s, "interrupted", s.reason)
@@ -743,13 +749,26 @@ defmodule FermixCore.Coding.Executor.Live do
     {:noreply, %{s | activity_tick: nil, positions: %{}}}
   end
 
-  def handle_info(:stop_group, %{stopping: true, outcome: nil} = s),
-    do: halt(s, "interrupted", s.reason)
+  def handle_info(:stop_group, %{stopping: true, outcome: nil} = s) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: its CLI did not end the turn in the time it had, so its processes were ended; a command it started may still run"
+    )
+
+    halt(s, "interrupted", s.reason)
+  end
 
   def handle_info(:revoked, %{outcome: nil} = s), do: halt(s, "interrupted", "access_revoked")
 
   def handle_info(:engine_stopping, %{outcome: nil, stopping: false} = s),
     do: {:noreply, stopping(s, "engine_stopped"), {:continue, :stop}}
+
+  # A Stop under way has what is left of its own time, or of the engine's.
+  def handle_info(:engine_stopping, %{outcome: nil, stop_timer: timer} = s)
+      when is_reference(timer) do
+    left = Process.cancel_timer(timer) || 0
+    soon = Process.send_after(self(), :stop_group, min(left, @engine_stop_ms))
+    {:noreply, %{s | stop_timer: soon}}
+  end
 
   def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
       when is_nil(s.outcome) and not s.stopping,
@@ -1325,6 +1344,11 @@ defmodule FermixCore.Coding.Executor.Live do
   # The first to stop a turn is what ends it: a Stop already under way when
   # the engine stops stays the owner's.
   defp stopping(s, reason), do: %{s | stopping: true, reason: reason, cards: %{}}
+
+  defp stop_ms(%{reason: "engine_stopped", launched_as: %{stop_ms: ms}}),
+    do: min(ms, @engine_stop_ms)
+
+  defp stop_ms(%{launched_as: %{stop_ms: ms}}), do: ms
 
   defp transition(s, event), do: operation(s, {:transition, s.r, event})
   defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)

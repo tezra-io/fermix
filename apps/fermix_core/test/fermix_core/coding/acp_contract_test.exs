@@ -69,7 +69,8 @@ defmodule FermixCore.Coding.AcpContractTest do
     do: Map.merge(%{"toolCallId" => id, "kind" => kind, "title" => "#{kind} it"}, fields)
 
   defp connection(mode, control, id) do
-    launch = %{"cwd" => "/garden", "env" => %{}, "mode" => mode, "reopen" => "resume"}
+    told = %{"reopen" => "resume", "denied" => "goes_on"}
+    launch = Map.merge(told, %{"cwd" => "/garden", "env" => %{}, "mode" => mode})
     {:ok, state, _asked} = Acp.control(Acp.new(launch), control)
     greeting = %{"jsonrpc" => "2.0", "id" => id, "result" => FakeAgy.greeting()}
     {:ok, state, _asked} = Acp.native(state, greeting)

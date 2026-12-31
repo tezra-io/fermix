@@ -13,7 +13,7 @@ defmodule FermixCore.Coding.HarnessesTest do
 
   describe "names/1" do
     test "is what Fermix ships, in the order the harnesses are offered" do
-      assert Harnesses.names() == ["codex", "claude"]
+      assert Harnesses.names() == ["codex", "claude", "antigravity"]
     end
 
     test "is what the caller says this computer offers" do
@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.HarnessesTest do
     test "is the module that answers for it" do
       assert Harnesses.fetch("codex") == {:ok, Harness.Codex}
       assert Harnesses.fetch("claude") == {:ok, Harness.Claude}
+      assert Harnesses.fetch("antigravity") == {:ok, Harness.Antigravity}
       assert Harnesses.fetch!("paper") == PaperHarness
     end
 
@@ -44,8 +45,8 @@ defmodule FermixCore.Coding.HarnessesTest do
     end
 
     test "is told by its shown name" do
-      assert Enum.map(["codex", "claude", "paper"], &Harnesses.label/1) ==
-               ["Codex", "Claude Code", "Paper Harness"]
+      assert Enum.map(["codex", "claude", "antigravity", "paper"], &Harnesses.label/1) ==
+               ["Codex", "Claude Code", "Antigravity", "Paper Harness"]
 
       assert_raise ArgumentError, fn -> Harnesses.label("cursor") end
     end
@@ -54,7 +55,7 @@ defmodule FermixCore.Coding.HarnessesTest do
       codex = Harness.Codex
       claude = Harness.Claude
 
-      assert Harnesses.one_of() == "Codex or Claude Code"
+      assert Harnesses.one_of() == "Codex, Claude Code or Antigravity"
       assert Harnesses.one_of(harnesses: [claude]) == "Claude Code"
 
       assert Harnesses.one_of(harnesses: [codex, claude, PaperHarness]) ==
@@ -64,18 +65,23 @@ defmodule FermixCore.Coding.HarnessesTest do
 
   describe "what a harness can do" do
     test "is what its module answers of the questions that only some can" do
-      can = fn question -> Enum.filter(~w(codex claude paper), &Harnesses.can?(&1, question)) end
-      assert can.(:login) == ["codex"]
-      assert can.(:terminal_login) == ["claude"]
-    end
-
-    # Paper lists no sessions of its own, and Pencil's are not files.
-    test "is told of its sessions too" do
       can = fn question ->
-        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+        Enum.filter(~w(codex claude antigravity paper), &Harnesses.can?(&1, question))
       end
 
-      for question <- [:source, :scan], do: assert(can.(question) == ~w(codex claude pencil))
+      assert can.(:login) == ["codex"]
+      assert can.(:terminal_login) == ["claude", "antigravity"]
+    end
+
+    # Paper lists no sessions of its own, and Antigravity's and Pencil's are not files.
+    test "is told of its sessions too" do
+      can = fn question ->
+        Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
+      end
+
+      for question <- [:source, :scan],
+          do: assert(can.(question) == ~w(codex claude antigravity pencil))
+
       for question <- [:folders, :files, :refresh], do: assert(can.(question) == ~w(codex claude))
       assert Harnesses.source("paper") == nil
       assert_raise ArgumentError, fn -> Harnesses.source("cursor") end
@@ -85,35 +91,39 @@ defmodule FermixCore.Coding.HarnessesTest do
     # opens Paper's.
     test "is told of who has a session open too" do
       can = fn question ->
-        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+        Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
       end
 
-      assert can.(:holds) == ~w(claude pencil)
+      assert can.(:holds) == ~w(claude antigravity pencil)
       assert can.(:live_session) == ~w(claude)
     end
 
     # Codex opens a session or says it cannot, and refuses a second process of one itself.
+    # The other two let two processes have one.
     test "is told of how a turn runs too" do
       can = fn question ->
-        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+        Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
       end
 
-      assert can.(:fork) == ~w(codex claude pencil)
-      for question <- [:resumable, :claim, :readable], do: assert(can.(question) == ~w(claude))
+      assert can.(:fork) == ~w(codex claude antigravity pencil)
+      assert can.(:claim) == ~w(claude antigravity)
+      for question <- [:resumable, :readable], do: assert(can.(question) == ~w(claude))
       assert can.(:title_from) == ~w(claude)
 
-      assert Enum.map(~w(codex claude paper pencil), &Harnesses.tools/1) == [
+      assert Enum.map(~w(codex claude antigravity paper pencil), &Harnesses.tools/1) == [
                :address,
                :driver,
+               nil,
                nil,
                nil
              ]
     end
 
     # Pencil's menus have words of their own, and nothing but its driver tells what holds.
+    # Antigravity has none of these.
     test "is told of its menus, and of what else only some offer" do
       can = fn question ->
-        Enum.filter(~w(codex claude paper pencil), &Harnesses.can?(&1, question))
+        Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
       end
 
       menus = [:facts, :permission_fields, :permission_choices, :permission_label, :permits?]
@@ -196,12 +206,20 @@ defmodule FermixCore.Coding.HarnessesTest do
       Provider.plan(session, %{binary: "/bin/sh", models: []}, chosen, opts ++ @home)
     end
 
-    # The two Fermix ships are spoken with and end with a result, or have failed.
+    # Those Fermix ships are spoken with and end with a result, or have failed.
     test "says what holds for it, whichever session its turn is in" do
       spoken = CodingDriver.stays_up()
-      once = %{runs: :once, message: :argument, no_result: :unknown}
-      facts = Map.new(~w(codex claude pencil chalk), &{&1, spoken})
-      facts = Map.put(facts, "paper", once)
+      once = %{runs: :once, message: :argument, no_result: :unknown, stop_ms: 0}
+      facts = Map.new(~w(codex claude pencil), &{&1, spoken})
+
+      # Its program ends the command it runs before it says that the turn is over.
+      facts =
+        Map.merge(facts, %{
+          "antigravity" => %{spoken | stop_ms: 10_000},
+          "chalk" => %{spoken | stop_ms: 7_000},
+          "paper" => once
+        })
+
       assert Enum.sort(Map.keys(facts)) == Enum.sort(Enum.map(Harnesses.all(), & &1.name()))
 
       for {name, launch} <- facts, session <- [%{}, %{native_id: "n-1"}, %{fork_of: "n-0"}] do
@@ -226,8 +244,16 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     # A program that runs once is never sent anything, so its message would reach nobody.
     test "that leaves a fact out, or that no message could reach, is refused loudly" do
-      for {runs, message} <- [{:on, :nowhere}, {:on, nil}, {:once, :sent}, {:twice, :sent}] do
-        opts = [pencil_runs: runs, pencil_message: message]
+      for {runs, message, stop} <- [
+            {:on, :nowhere, 2_000},
+            {:on, nil, 2_000},
+            {:once, :sent, 0},
+            {:twice, :sent, 2_000},
+            {:on, :sent, nil},
+            {:on, :sent, 0},
+            {:once, :argument, 2_000}
+          ] do
+        opts = [pencil_runs: runs, pencil_message: message, pencil_stop_ms: stop]
 
         assert_raise ArgumentError, ~r/pencil planned a launch/, fn ->
           planned("pencil", %{}, opts)
@@ -276,8 +302,9 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     # Of those that nothing else in the tree names, one does not.
     test "says whether it works in its session's folder" do
-      works = Enum.filter(~w(codex claude paper pencil chalk), &Harnesses.works_in_folder?/1)
-      assert works == ~w(codex claude pencil chalk)
+      all = ~w(codex claude antigravity paper pencil chalk)
+      works = Enum.filter(all, &Harnesses.works_in_folder?/1)
+      assert works == ~w(codex claude antigravity pencil chalk)
       assert_raise ArgumentError, fn -> Harnesses.works_in_folder?("cursor") end
     end
 
@@ -322,11 +349,12 @@ defmodule FermixCore.Coding.HarnessesTest do
       end
     end
 
-    # What a run reads to sign in is what no task may read.
-    test "keeps its sign-in file in a place that is protected" do
+    # What a run reads to sign in is what no task may read, and one that names no file of it
+    # may keep it anywhere in its folder.
+    test "keeps its sign-in in a place that is protected" do
       for harness <- Harnesses.all() do
         %{folder: folder, sign_in_file: name} = harness.profile()
-        file = Path.join(["/home/someone", folder, name])
+        file = Path.join(["/home/someone", folder, name || "."])
         stores = harness.sign_in_stores("/home/someone")
         assert Enum.any?(stores, &(file == &1 or String.starts_with?(file, &1 <> "/"))), file
       end
@@ -335,7 +363,7 @@ defmodule FermixCore.Coding.HarnessesTest do
     test "answers each question under a name of its own" do
       known = Harnesses.all()
       ours = [PaperHarness, PencilHarness, ChalkHarness]
-      assert [Harness.Codex, Harness.Claude | ours] == known
+      assert [Harness.Codex, Harness.Claude, Harness.Antigravity | ours] == known
       names = Enum.map(known, & &1.name())
       assert names == Enum.uniq(names)
 

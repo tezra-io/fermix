@@ -310,7 +310,6 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
 
   defp changes(%{"directory" => dir, "source" => source} = row, current, root) do
     for {name, before, now} <- Checks.changed(row, current[dir]) do
-      name = if String.starts_with?(name, ".agents/"), do: ".agents", else: name
       %{name: VendorConfig.told(root, dir, name), change: difference(before, now), source: source}
     end
   end

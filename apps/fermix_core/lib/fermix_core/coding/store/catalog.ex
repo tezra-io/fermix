@@ -28,6 +28,11 @@ defmodule FermixCore.Coding.Store.Catalog do
   EXISTS (SELECT 1 FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
     WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3)
   """
+  # A session that only the agent wrote.
+  @agents_own """
+  (t.membership='discovered' AND NOT EXISTS(
+    SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external'))
+  """
   # The most transcripts one complete scan looks for.
   @transcripts 4096
 
@@ -349,9 +354,8 @@ defmodule FermixCore.Coding.Store.Catalog do
     sql = """
     SELECT t.task_id,t.revision,h.source_path FROM coding_tasks t
     JOIN coding_threads h ON h.thread_id=t.primary_thread
-    WHERE t.home=? AND t.owner=? AND h.vendor=? AND t.membership='discovered'
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND #{@agents_own}
       AND h.source_path IS NOT NULL
-      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external')
     ORDER BY h.observed_at LIMIT #{@transcripts}
     """
 
@@ -360,6 +364,23 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, {:vanished, s, gone}) when is_list(gone) and length(gone) <= @transcripts do
     DB.in_transaction(conn, fn -> Inventory.vanish(conn, s, gone) end)
+  end
+
+  # The same for a source whose sessions have no file: a complete look names them all. As
+  # many leave at one look as a look for files takes, and the rest at the next.
+  def execute(conn, {:listed, s, ids}) when is_list(ids) do
+    sql = """
+    SELECT t.task_id,t.revision FROM coding_tasks t
+    JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3 AND #{@agents_own}
+      AND h.source_path IS NULL AND h.native_id NOT IN (SELECT value FROM json_each(?4))
+    ORDER BY h.observed_at LIMIT #{@transcripts}
+    """
+
+    DB.in_transaction(conn, fn ->
+      with {:ok, gone} <- DB.query_all(conn, sql, key(s) ++ [Jason.encode!(ids)]),
+           do: Inventory.vanish(conn, s, gone)
+    end)
   end
 
   def execute(conn, {:preference, s, v}), do: known(v, fn -> preference(conn, s, v) end)

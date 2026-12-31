@@ -84,8 +84,8 @@ defmodule FermixTestSupport.ChalkHarness do
   @impl true
   def plan(_session, host, _selected, opts) do
     with {:ok, cli} <- Native.plan(name(), host.binary, args(opts, :turn), opts) do
-      facts = %{runs: :on, message: :sent, no_result: :failed}
-      {:ok, Native.spec(cli, %{launch: facts, reopen: "resume"})}
+      facts = %{runs: :on, message: :sent, no_result: :failed, stop_ms: 7_000}
+      {:ok, Native.spec(cli, %{launch: facts, reopen: "resume", denied: "goes_on"})}
     end
   end
 

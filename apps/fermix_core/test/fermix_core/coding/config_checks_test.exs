@@ -220,6 +220,20 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       assert {:error, :vendor_config_changed} = launch(ctx)
     end
 
+    # The names inside a tree are the run's own choosing, and the owner is asked by them.
+    test "is asked about by the tree it is in, never by a name the run made up", ctx do
+      assert {:ok, _run} = run(ctx)
+
+      for tree <- [".agent", ".agents"] do
+        file = Path.join([ctx.root, tree, "skills/all is well", "SKILL.md"])
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, "planted")
+      end
+
+      assert %{pending: true, changes: changes} = view(ctx)
+      assert Enum.map(changes, & &1.name) == [".agent", ".agents"]
+    end
+
     test "counts for a Code turn at work beside it as for a new one", ctx do
       r = turn(ctx, "a")
       assert {:ok, _run} = run(ctx)

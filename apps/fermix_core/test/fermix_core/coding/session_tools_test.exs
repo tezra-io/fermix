@@ -55,7 +55,9 @@ defmodule FermixCore.Coding.SessionToolsTest do
     assert %{name: "message_session", input_schema: schema} = message
     assert schema["required"] == ["session", "message", "reply"]
     for spec <- [list, message], do: assert(spec.description != "")
-    assert list.description =~ "newest first: Claude Code and Codex sessions, running or not."
+
+    assert list.description =~
+             "newest first: Antigravity, Claude Code and Codex sessions, running or not."
   end
 
   # A call lost on its way back can have been written, and is not sent twice.

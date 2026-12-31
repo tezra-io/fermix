@@ -1257,7 +1257,7 @@ defmodule FermixCore.Management.CopyTest do
     # machine's coding agents, and the sentence a run that failed to sign in
     # carries, for each agent and each machine word.
     test "the coding agents' sign-in sentences obey the rules" do
-      assert length(SignIn.sentences()) == 12
+      assert length(SignIn.sentences()) == 18
 
       for text <- Detect.sentences(),
           do: assert_owner_words(text, :prose, [], "coding harnesses sign-in")
@@ -1887,8 +1887,7 @@ defmodule FermixCore.Management.CopyTest do
   end
 
   defp section_copy do
-    for section <- Settings.sections(),
-        row <- rows(section.id),
+    for row <- Enum.flat_map(Settings.sections(), &rows(&1.id)) ++ rows("harness", coding_v: 1),
         text <- [row["label"], row["footer"], row["info"], row["unit"]] ++ option_copy(row),
         is_binary(text) do
       text
@@ -1907,8 +1906,10 @@ defmodule FermixCore.Management.CopyTest do
     end
   end
 
-  defp rows(section) do
-    {:ok, view} = Settings.get(section)
+  # An app with a Code page asks for the coding section with `coding_v`, and is told every
+  # harness there is.
+  defp rows(section, opts \\ []) do
+    {:ok, view} = Settings.get(section, opts)
     view["rows"]
   end
 

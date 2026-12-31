@@ -33,7 +33,7 @@ defmodule FermixCoding.Acp.Requests do
   @spec permission(map(), term(), map(), [term()]) :: Driver.reply()
   def permission(s, id, %{"type" => "call"} = call, options) when is_list(options) do
     card = Cards.call(call, s)
-    choices = options |> offered() |> informed(card.detail)
+    choices = options |> offered(s.denied) |> informed(card.detail)
     detail = if card.detail == "", do: "The harness did not say more of it.", else: card.detail
     info = %{title: card.title, detail: detail, item_id: call["id"], choices: choices}
 
@@ -42,12 +42,18 @@ defmodule FermixCoding.Acp.Requests do
       else: asked(s, Cards.kind(call), info, %{id: id, method: @permission, taken: %{}}, [])
   end
 
-  defp offered(options) do
+  defp offered(options, denied) do
     for %{"optionId" => id, "name" => name, "kind" => kind} <- options,
         is_binary(id) and is_binary(name) and is_map_key(@offered, kind) do
-      {@offered[kind], name, %{"outcome" => %{"outcome" => "selected", "optionId" => id}}}
+      answer = %{"outcome" => %{"outcome" => "selected", "optionId" => id}}
+      {@offered[kind], named(kind, name, denied), answer}
     end
   end
+
+  # The protocol has no word for a no that ends the turn, so the program's name for one does
+  # not say that it does. The owner has to know it before the answer.
+  defp named("reject_once", _name, "ends_turn"), do: "Deny and stop"
+  defp named(_kind, name, _denied), do: name
 
   # Nobody can say yes to what the card cannot show.
   defp informed(choices, ""), do: Enum.reject(choices, &(elem(&1, 0) == "allow_once"))

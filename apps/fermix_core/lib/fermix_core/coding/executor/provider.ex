@@ -123,14 +123,16 @@ defmodule FermixCore.Coding.Executor.Provider do
 
   # A launch that leaves out what holds for it, or that waits for a message nothing can
   # bring it, is a fault of its harness's. It ends here and not as a turn that hangs or
-  # ends on the wrong word.
+  # ends on the wrong word, or as a Stop with no end.
   defp stated(agent, launch) do
     case launch do
-      %{runs: :on, message: message, no_result: end_of}
-      when message in [:sent, :argument] and end_of in [:failed, :unknown] ->
+      %{runs: :on, message: message, no_result: end_of, stop_ms: ms}
+      when message in [:sent, :argument] and end_of in [:failed, :unknown] and
+             is_integer(ms) and ms > 0 ->
         :ok
 
-      %{runs: :once, message: :argument, no_result: end_of} when end_of in [:failed, :unknown] ->
+      %{runs: :once, message: :argument, no_result: end_of, stop_ms: 0}
+      when end_of in [:failed, :unknown] ->
         :ok
 
       _another ->

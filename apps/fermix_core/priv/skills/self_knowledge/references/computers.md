@@ -376,8 +376,8 @@ computer."
   jobs**, in older apps **Allow coding harnesses to run on this server**, under
   the server's name) and its browser included. A
   new server's sandbox starts `open`. Installing a coding harness there and
-  signing Claude Code in still take a terminal on the server; Codex can be
-  signed in from the app.
+  signing Claude Code or Antigravity in still take a terminal on the server;
+  Codex can be signed in from the app.
 - What belongs to one computer alone changes only at that computer: neither
   the server nor another computer writes it. Each setting stays on the page
   it had before the move, the computer's own part first:
@@ -435,7 +435,7 @@ to this home (`summary.detail.not_yet`, `{id, sentence}` each): Google
 Meet meetings while meetings are on (the notetaker needs a Google sign-in
 on a computer with a screen; the server joins only Zoom's where the home's
 Zoom app is set up, and no meeting until it is); installing
-and signing in Codex or Claude Code on the server, a terminal there, while
+and signing in Codex, Claude Code or Antigravity on the server, a terminal there, while
 coding harnesses are approved; WhatsApp while it is on (it needs a public
 address, the Tailscale Funnel command the linked computer's screen shows);
 Slack on without Socket Mode; StackChan while it is on, on a Mac (it works

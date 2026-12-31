@@ -1642,7 +1642,8 @@ and what does it both ask `Harnesses.can?/2`. Listing its own sessions is one:
 the harness finds them and `Executor.Sources` and `Executor.Repair` keep what it
 finds, and one that lists none has only the sessions Fermix started in it. Where
 the sessions are files, a look every 15 minutes finds what the watch of them
-missed; where they are not, that look reads the whole list again. A harness
+missed; where they are not, that look reads the whole list again, and a session that is no
+longer in it leaves the list as one whose file is gone does (`Store.Inventory.vanish/3`). A harness
 whose program alone knows its sessions has it asked, for its list and for all of
 one session, each time by a start of its own (`Executor.ProgramSessions`). A
 session said again that way is kept for a while and paged from there
@@ -1670,11 +1671,17 @@ Who else has a session open, a harness is asked
 be asked, and nothing for one that needs neither. Whether a look that finds a session
 free may end a hold is the harness's to say too, and `Store.Inventory` reads it.
 A harness plans each launch too (`c:Harness.plan/4`, `c:Harness.fork/4`) and says
-three things of it: whether its program stays up or runs one turn, whether the
-message is part of the launch, and what an end without a result means.
+four things of it: whether its program stays up or runs one turn, whether the
+message is part of the launch, what an end without a result means, and how long its
+program has to end a turn that the owner stops. Once that time is over its process group is
+ended, and the log says that a command it had started may still run: one that put its
+commands in groups of their own takes none of them with it. An engine that stops gives a
+session two seconds at most, since all of them share the time a shutdown has.
 `Executor.Provider` adds the session's folder and what was chosen.
 `Executor.Live` does what they say and never asks whose launch it is, and the
-coding worker is told the driver's module and takes any that is one. An action
+coding worker is told the driver's module and takes any that is one. What a driver's
+protocol leaves to the program, the plan says beside those facts: how a session is opened
+again, and whether a call the owner denies ends its turn, which the card then says. An action
 that only some harnesses can take has one line in `Harnesses.offers?/2`, which the
 list of a session's actions and the request for one both ask. Whether a turn that runs
 takes more words is a fact of its launch, so it is kept with the turn, and Steer is
@@ -1918,7 +1925,12 @@ writer by itself. It tells no other process
 which threads it has open, so `Executor.CodexWatch` looks at the locks it keeps
 on them every five seconds, and at the newest turn of each whose rollout changed
 (`Executor.CodexHolds`); a Mac reports no write to a rollout Codex keeps open, so
-this also tells `Executor.Index` when to read one again. The time that turn was
+this also tells `Executor.Index` when to read one again. A terminal of Antigravity
+locks a file of its session too, which its `Executor.Shown` asks for
+(`c:Harness.holds/1`) and a turn asks for once more right before its message goes in
+(`c:Harness.claim/4`). Only a held one says anything: a second terminal in the session,
+or another app, holds none. `Executor.LockFiles` reads the locks of both and takes none.
+The time that turn was
 seen to end is kept (`coding_threads.rested_at`), since its last write is read
 after it and is no sign of work. What another app runs a session with is read
 from the end of the session's own file (`Executor.ObservedPolicy`): an app shows

@@ -2720,7 +2720,9 @@ helper's step, since a helper's own steps never come on `coding_live`.
 Show that step as waiting, not running, while the card is open. A card
 names a path inside the session's folder from it (the folder itself as
 `.`) and any other path in full, the owner's home as `~`. Use only the
-displayed actions and field options. `coding_answer` must identify the
+displayed actions and field options, and show a choice by its `label`: a
+`deny` reads Deny where the turn goes on after it, and Deny and stop from a
+CLI whose turn ends with it. `coding_answer` must identify the
 exact turn, task revision, decision, digest, and selected choice. A taken
 answer replies `accepted: true` (`coding_answer_result`). Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
@@ -3219,7 +3221,7 @@ device cancels the sign-in it began, also on a linked computer if that is
 reached then.
 When recovery is `host`, direct the owner to the named computer and
 the vendor CLI. Never ask for credentials in a draft or chat. On the target
-that says `this_computer`, a desktop app can open a terminal with Claude Code's
+that says `this_computer`, a desktop app can open a terminal with the CLI's
 own sign-in: it asks its own computer's engine for the command
 (`computer.sign_in_command` in the management protocol) and then
 `coding_check` until the agent is signed in.

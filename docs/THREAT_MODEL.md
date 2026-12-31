@@ -15,7 +15,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 | Fermix's folder | `~/.fermix` unless the owner chose another. It holds the settings, chats, memory, sign-ins, keys, logs and traces. A trace is the record of what one run did. |
 | Turn | One message and all the work Fermix does to answer it. |
 | Command | A program Fermix runs on the computer to do a task: a shell command, a git command, or a command tool the owner added. |
-| Coding run | Claude Code or Codex, started by Fermix. |
+| Coding run | Claude Code, Codex or Antigravity, started by Fermix. A chat or a job can start only the first two. |
 | Sandbox mode | The owner's setting for which folders a command may change: `strict`, `standard` or `open`. |
 | Sensitive plugin command | A command that a plugin marks as access-sensitive, such as unlocking a car. |
 | MCP server | A program or online service the owner connects to give Fermix more tools. |
@@ -98,6 +98,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 - A key saved through Fermix goes to the system's own key store (the Keychain on a Mac, the login keyring on Linux), or to a private file when the owner chooses that. Account sign-ins are kept in a private file. Private means that only the owner's account can read it.
 - Fermix never asks for a key or a password in a chat.
 - Logs and traces hide keys of well-known shapes. Traces also hide a value written next to a name such as `api_key` or `password`, and the keys that Fermix itself passed to a command. A secret that has no such shape or name can still be in them.
+- When a coding run ends without a result, the last words of its program are shown in the owner's apps and kept with the turn. Keys of well-known shapes are hidden in them. The name of an account, or a secret of another shape, can still show there.
 - A website password that the Mac app keeps never reaches the engine or the model. The owner is asked before it is typed, except in a scheduled job that names the browser.
 - The recovery passphrase is never stored, logged or accepted as a command-line argument. A wrong one is refused, and a move never makes a second recovery key.
 
@@ -115,7 +116,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 
 1. **Programs the owner runs.** A program the owner starts under their own account can do what the owner can, including reading Fermix's folder. This does not cover a program that Fermix started. If one of those makes a decision that is the owner's alone, that is a security problem.
 2. **Keys in the system's key store.** Any program that runs under the owner's account can read them without a prompt, including a command Fermix runs. Fermix works in the background, where nobody could answer a prompt, and this is better than keeping keys in a plain file. A key that the owner types into the settings file by hand can stay there, and a command can read it.
-3. **Coding runs, plugins and MCP servers are not held by the sandbox.** They run with the owner's account. A coding run can read whatever the owner can, and Codex's read-only mode still reads the whole disk.
+3. **Coding runs, plugins and MCP servers are not held by the sandbox.** They run with the owner's account. A coding run can read whatever the owner can, and Codex's read-only mode still reads the whole disk. Antigravity runs with the permissions its own settings on that computer give it.
 4. **Files on disk count as the owner's,** whoever wrote them: a file, an image, the result of a file search, git history, an attachment saved by an earlier turn, or what a command prints. A repository someone else wrote is trusted as far as the owner trusts running it.
 5. **Another account on the same computer** that can already read or change the owner's files, or see what their programs are doing.
 6. **The agent's browser can open the owner's own network,** such as a page on the home router, and other programs' pages on this computer.

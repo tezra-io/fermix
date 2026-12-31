@@ -145,7 +145,9 @@ defmodule FermixCore.Harness.VendorConfig do
 
   defp checkout_files, do: for({:checkout, name} <- startup_files(), do: name)
 
-  defp startup_files, do: Enum.flat_map(Harnesses.all(), & &1.startup_files()) ++ @editor
+  # More than one harness can read the same.
+  defp startup_files,
+    do: Enum.uniq(Enum.flat_map(Harnesses.all(), & &1.startup_files()) ++ @editor)
 
   @doc """
   `files` of a directory as who has `seen` of it watches them: the personal settings
@@ -164,13 +166,13 @@ defmodule FermixCore.Harness.VendorConfig do
 
   @doc """
   How the owner is told of file `name` of `dir`, whose place is `root`: by its path
-  in it. The one file watched outside it is the main checkout's, whose own path is
-  not told. Pure.
+  in it, and by its tree's where it is in one. The one file watched outside it is the main
+  checkout's, whose own path is not told. Pure.
   """
   @spec told(String.t(), String.t(), String.t()) :: String.t()
   def told(root, dir, name) when is_binary(root) and is_binary(dir) and is_binary(name) do
     if inside?(dir, root),
-      do: Path.relative_to(Path.join(dir, name), root),
+      do: Path.relative_to(Path.join(dir, tree(name) || name), root),
       else: name <> " (main checkout)"
   end
 
@@ -479,11 +481,14 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   defp shown_as(dir, rel) do
-    case Enum.find(trees(), &(rel == &1 or String.starts_with?(rel, &1 <> "/"))) do
+    case tree(rel) do
       nil -> {Path.join(dir, rel), :file}
       tree -> {Path.join(dir, tree), :tree}
     end
   end
+
+  # The watched tree that a file is in.
+  defp tree(rel), do: Enum.find(trees(), &(rel == &1 or String.starts_with?(rel, &1 <> "/")))
 
   defp label({{path, :file}, _one}), do: printable(path)
   defp label({{path, :tree}, 1}), do: printable(path) <> "/ (1 file)"

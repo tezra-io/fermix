@@ -7198,10 +7198,10 @@
     },
     "computer_sign_in_command_params": {
       "type": "object",
-      "description": "The coding CLI to sign in on this computer. Codex signs in over the Code connection, never by a command.",
+      "description": "The harness whose CLI to sign in on this computer: one that only its own command signs in (claude, antigravity). Codex signs in over the Code connection, never by a command.",
       "required": ["vendor"],
       "additionalProperties": false,
-      "properties": { "vendor": { "const": "claude" } }
+      "properties": { "vendor": { "$ref": "#/$defs/harnessName" } }
     },
     "computer_sign_in_command_result": {
       "type": "object",

@@ -90,7 +90,7 @@ defmodule FermixCore.Harness.Identity do
   end
 
   defp moved_to(%{folder_option: option, folder_set: set, folder_env: name}, opts),
-    do: present(opts[option]) || present(set) || present(System.get_env(name))
+    do: present(opts[option]) || present(set) || present(name && System.get_env(name))
 
   @doc "Resolve a CLI's on-disk profile without exporting a default directory into its environment."
   @spec profile_dir(String.t(), keyword()) :: Path.t()
@@ -105,7 +105,7 @@ defmodule FermixCore.Harness.Identity do
   @spec vendor_config_env(String.t(), keyword()) :: %{optional(String.t()) => String.t()}
   def vendor_config_env(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
     with {:ok, harness} <- Harnesses.fetch(vendor),
-         %{folder_env: name} = profile = harness.profile(),
+         %{folder_env: name} = profile when is_binary(name) <- harness.profile(),
          dir when is_binary(dir) <- moved_to(profile, opts) do
       %{name => dir}
     else

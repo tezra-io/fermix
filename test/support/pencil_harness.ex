@@ -100,7 +100,8 @@ defmodule FermixTestSupport.PencilHarness do
     runs = Keyword.get(opts, :pencil_runs, :on)
 
     with {:ok, cli} <- Native.plan(name(), host.binary, ["sit"], opts) do
-      facts = %{runs: runs, message: message, no_result: :failed}
+      stop = Keyword.get(opts, :pencil_stop_ms, 2_000)
+      facts = %{runs: runs, message: message, no_result: :failed, stop_ms: stop}
       {:ok, Native.spec(cli, %{launch: facts, steer: true})}
     end
   end

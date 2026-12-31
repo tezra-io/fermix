@@ -98,7 +98,7 @@ defmodule FermixTestSupport.PaperHarness do
     onto = if session.native_id, do: ["--onto", session.native_id], else: []
 
     with {:ok, cli} <- Native.plan(name(), host.binary, ["fold"] ++ onto ++ ["--"], opts) do
-      facts = %{runs: :once, message: :argument, no_result: :unknown}
+      facts = %{runs: :once, message: :argument, no_result: :unknown, stop_ms: 0}
       {:ok, Native.spec(cli, %{launch: facts, sheet: session.native_id})}
     end
   end

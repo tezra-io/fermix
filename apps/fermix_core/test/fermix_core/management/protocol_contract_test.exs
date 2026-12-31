@@ -3751,6 +3751,12 @@ defmodule FermixCore.Management.ProtocolContractTest do
         ollama: fn -> {:error, :econnrefused} end,
         harness_vendors: fn ->
           %{
+            "antigravity" => %{
+              vendor: "antigravity",
+              available?: false,
+              version: nil,
+              auth: :absent
+            },
             "claude" => %{
               vendor: "claude",
               available?: true,

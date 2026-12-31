@@ -130,7 +130,7 @@ defmodule FermixCore.Coding.Harness.Codex do
 
     with {:ok, cli} <- Native.plan(name(), host.binary, server, opts) do
       attrs = %{
-        launch: %{runs: :on, message: :sent, no_result: :failed},
+        launch: %{runs: :on, message: :sent, no_result: :failed, stop_ms: 2_000},
         steer: true,
         note: CodexHost.note(opts),
         model_provider: session[:model_provider]

@@ -108,7 +108,9 @@ defmodule FermixCore.Management.Computer do
   end
 
   # A harness keeps a sign-in for each config folder, so one set for the shell
-  # alone would sign in where Fermix does not look.
+  # alone would sign in where Fermix does not look. Nothing moves the folder of one
+  # that names no variable.
+  defp place(nil, _dir), do: []
   defp place(env, nil), do: ["-u", env]
   defp place(env, dir), do: [env <> "=" <> dir]
 

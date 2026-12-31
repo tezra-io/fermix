@@ -218,7 +218,7 @@ defmodule FermixCore.Harness.VendorsTest do
   describe "detect_all/1" do
     test "keys every supported vendor" do
       all = Vendors.detect_all(find_executable: fn _ -> nil end)
-      assert Map.keys(all) |> Enum.sort() == ["claude", "codex"]
+      assert Map.keys(all) |> Enum.sort() == ["antigravity", "claude", "codex"]
     end
   end
 

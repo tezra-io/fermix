@@ -35,6 +35,9 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   # The modules that speak one program's protocol or read its files, by the harness
   # that owns them.
   @own %{
+    "antigravity" => [
+      @executor <> "antigravity_account.ex"
+    ],
     "claude" => [
       @executor <> "claude_account.ex",
       @executor <> "claude_evidence.ex",

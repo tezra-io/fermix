@@ -98,8 +98,8 @@ defmodule FermixCore.Coding.Harness do
 
     * `program`: the program's name on `PATH`.
     * `folder`: its config folder, as it is called in the owner's home folder.
-    * `folder_env`: the variable that moves that folder. It is given to the
-      program only where something moved it.
+    * `folder_env`: the variable that moves that folder, nil where none does. It is
+      given to the program only where something moved it.
     * `folder_option`: what a caller's options call a folder of their own, which
       goes before every other.
     * `folder_set`: the folder the owner's settings name, nil for none.
@@ -109,7 +109,8 @@ defmodule FermixCore.Coding.Harness do
       processes while that runs, nil where it keeps none. A change there is a sign that
       who has which session open may have changed: what a file says of that is
       `c:live_session/1`, and who has it, `c:holds/1`.
-    * `sign_in_file`: the file in it that holds the sign-in.
+    * `sign_in_file`: the file in it that holds the sign-in, nil where none is known
+      to, so that no file proves who is signed in and its program is asked.
     * `sign_in_also`: the file in it that can change whose sign-in is used, nil
       where the sign-in file alone decides it, so that what was found of an account
       holds while that file is as it was.
@@ -120,12 +121,12 @@ defmodule FermixCore.Coding.Harness do
   @type profile :: %{
           program: String.t(),
           folder: String.t(),
-          folder_env: String.t(),
+          folder_env: String.t() | nil,
           folder_option: atom(),
           folder_set: Path.t() | nil,
           sessions: String.t() | nil,
           live: String.t() | nil,
-          sign_in_file: String.t(),
+          sign_in_file: String.t() | nil,
           sign_in_also: String.t() | nil,
           settings: [settings_file()]
         }
@@ -216,6 +217,10 @@ defmodule FermixCore.Coding.Harness do
       it can do (`FermixCore.Coding.Harnesses.reported/1`), and answers how much of the list
       moved with it. Only where the program says so, and before the first page: the rows
       offer what it says. Where a scan never calls it, the harness's callbacks alone decide.
+    * `listed`: takes in which sessions there are in all, by their IDs, and answers how many
+      left the list for being none of these. For a harness without files, whose program names
+      every session at once: with files, one whose file is gone leaves it by itself. A session
+      Fermix ran a turn in stays.
   """
   @type keep :: %{
           pages: ((place :: term() -> {:ok, [map()], place :: term()} | {:error, term()}),
@@ -224,7 +229,8 @@ defmodule FermixCore.Coding.Harness do
           settled: ([Path.t()] -> {:ok, %{Path.t() => String.t()}} | {:error, term()}),
           holds: (map(), read_at :: integer() ->
                     {:ok, [String.t()]} | {:error, :older_list | term()}),
-          abilities: ([String.t()] -> {:ok, non_neg_integer()} | {:error, term()})
+          abilities: ([String.t()] -> {:ok, non_neg_integer()} | {:error, term()}),
+          listed: ([String.t()] -> {:ok, non_neg_integer()} | {:error, term()})
         }
 
   @typedoc """
@@ -271,7 +277,7 @@ defmodule FermixCore.Coding.Harness do
 
   @typedoc """
   What a launch says of itself, so that whoever runs it knows what to do with it and what to
-  make of its end. Every plan has all three:
+  make of its end. Every plan has all four:
 
     * `runs`: `:on` is a program that stays up and is spoken with through its driver. It is
       told which session to open, and can be told more while its turn runs. `:once` is one
@@ -286,11 +292,17 @@ defmodule FermixCore.Coding.Harness do
     * `no_result`: what it means that the program ended and gave no result. `:failed` is that
       the turn is over. `:unknown` is that it may go on, or have ended, where nobody here sees
       it, and that holds only once the agent had the message: before that nothing ran.
+    * `stop_ms`: how long a program that was asked to end its turn has for it, in milliseconds,
+      before its processes are ended. That end misses a command the program started in a group
+      of its own, so one that ends such a command itself, and takes a while, says as long as
+      that takes. An engine that stops gives none of them more than it has itself
+      (`FermixCore.EngineStop`). A program that runs once is asked nothing and says 0.
   """
   @type launch :: %{
           runs: :on | :once,
           message: :sent | :argument,
-          no_result: :failed | :unknown
+          no_result: :failed | :unknown,
+          stop_ms: non_neg_integer()
         }
 
   @typedoc """

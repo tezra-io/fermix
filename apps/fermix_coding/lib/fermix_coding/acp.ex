@@ -1,9 +1,10 @@
 defmodule FermixCoding.Acp do
   @moduledoc """
   One connection of a program that speaks the Agent Client Protocol, version 1, over its
-  input and its output. It names no harness: a launch says which program runs and how a
-  session it has is opened again (`reopen`, `resume` or `load`), and the driver asks for
-  that and for nothing in its place.
+  input and its output. It names no harness: a launch says which program runs, how a
+  session it has is opened again (`reopen`, `resume` or `load`) and what a call that the
+  owner denies does to its turn (`denied`, `goes_on` or `ends_turn`). The driver goes by
+  that and by nothing in its place.
 
   A connection is a turn's or a reader's. A turn's opens one session, runs one message in
   it and is done: a session is opened fresh for each, so what another program wrote in it
@@ -36,6 +37,7 @@ defmodule FermixCoding.Acp do
     "clientInfo" => %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
   }
   @reopens ~w(resume load)
+  @denied ~w(goes_on ends_turn)
   @abilities ~w(close fork list resume)
   @reads ~w(list replay)
   @requests Requests.methods()
@@ -60,6 +62,7 @@ defmodule FermixCoding.Acp do
       cwd: dir,
       home: home(spec),
       reopen: spec["reopen"],
+      denied: spec["denied"],
       wants: nil,
       next: 1,
       asked: %{},
@@ -124,7 +127,8 @@ defmodule FermixCoding.Acp do
 
   def control(%{reads?: true} = s, %{"type" => "late", "read" => n}), do: Reads.late(s, n)
 
-  def control(%{reads?: false, stage: :cold} = s, %{"type" => "open"} = open) do
+  def control(%{reads?: false, stage: :cold, denied: denied} = s, %{"type" => "open"} = open)
+      when denied in @denied do
     case opening(open["native_id"], open["fork_of"], s.reopen) do
       {:ok, opening} -> greet(%{s | wants: opening})
       :error -> {:error, :invalid_control}

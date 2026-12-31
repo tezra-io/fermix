@@ -69,7 +69,9 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
       }
 
       assert offered(scope) == ["codex", "claude", "paper"]
-      assert offered(%{scope | opts: Keyword.delete(scope.opts, :harnesses)}) == ~w(codex claude)
+
+      assert offered(%{scope | opts: Keyword.delete(scope.opts, :harnesses)}) ==
+               ~w(codex claude antigravity)
     end
 
     test "a refresh tells it too, as any harness whose program is not here is told" do
@@ -324,7 +326,8 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
         engine_role: fn -> :primary end
       ]
 
-      assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
+      opts = [harnesses: [Harness.Codex, Harness.Claude], probes: probes]
+      assert %{"results" => [row]} = Detect.run(["harness_vendors"], opts)
       row
     end
   end

@@ -498,6 +498,9 @@ defmodule FermixCore.Harness.VendorConfigTest do
       start = VendorConfig.fingerprint([lock_root], lock_root)
       write!(root, ".agents/" <> @forged, "planted")
       write!(root, ".agents/skills/fix/SKILL.md", "planted")
+      write!(root, ".agent/rules/fix.md", "planted")
+      write!(root, "_agents/hooks.json", "planted")
+      write!(root, "_agent/skills/fix/SKILL.md", "planted")
       changes = VendorConfig.changes(start, @opts)
       unresolved = %{run_id: "hr_0000000000ab", changes: changes}
 
@@ -508,6 +511,11 @@ defmodule FermixCore.Harness.VendorConfigTest do
           ] do
         text = render.()
         assert text =~ Path.join(lock_root, ".agents") <> "/ (2 files)"
+        assert text =~ Path.join(lock_root, ".agent") <> "/ (1 file)"
+        assert text =~ Path.join(lock_root, "_agents") <> "/ (1 file)"
+        assert text =~ Path.join(lock_root, "_agent") <> "/ (1 file)"
+        refute text =~ "hooks.json"
+        refute text =~ "fix.md"
         refute text =~ "[Fermix system]"
         refute text =~ "SKILL.md"
       end

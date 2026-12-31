@@ -514,6 +514,26 @@ defmodule FermixCore.Sandbox.PathPolicyTest do
     end
   end
 
+  # Where in it a computer without a keychain keeps the sign-in is not known, so nothing in it
+  # is editable. The two folders a project has for Antigravity are.
+  test "Antigravity's whole folder is protected, from a file tool and from a command" do
+    os_home = FermixTestSupport.SafeRm.make_tmp_dir!("path-policy-antigravity")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(os_home) end)
+
+    config = open_config(os_home, Path.join(os_home, ".fermix"))
+
+    for relative <- [".gemini", ".gemini/antigravity-cli/settings.json", ".gemini/oauth.json"] do
+      assert {:error, {:protected_path, _path}} =
+               PathPolicy.allowed_path?(Path.join(os_home, relative), config),
+             "expected #{relative} to be protected"
+    end
+
+    assert Enum.any?(PathPolicy.credential_paths(config), &(Path.basename(&1) == ".gemini"))
+
+    for relative <- ["orchard/.agents/rules/water.md", "orchard/.agent/rules/water.md"],
+        do: assert(:ok = PathPolicy.allowed_path?(Path.join(os_home, relative), config))
+  end
+
   test "a relocated Claude or Codex store is protected like the default one" do
     os_home = FermixTestSupport.SafeRm.make_tmp_dir!("path-policy-relocated")
     claude_dir = Path.join(os_home, "vendor/claude")

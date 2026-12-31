@@ -1,5 +1,5 @@
 {
-  "generation": 7,
+  "generation": 8,
   "files": {
     "config.toml": {
       "fermix_channels.acp": [
@@ -852,6 +852,7 @@
           "accepts": {
             "default_vendor": {
               "exact": [
+                "antigravity",
                 "claude",
                 "codex"
               ]

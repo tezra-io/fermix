@@ -1579,7 +1579,7 @@ defmodule FermixCore.Management.RouterTest do
       end
 
       detections =
-        Map.new(~w(codex claude), fn vendor ->
+        Map.new(~w(codex claude antigravity), fn vendor ->
           {vendor, %{vendor: vendor, available?: true, version: "9.9", auth: :authenticated}}
         end)
 

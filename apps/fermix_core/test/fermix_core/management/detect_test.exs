@@ -9,6 +9,11 @@ defmodule FermixCore.Management.DetectTest do
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.WireSchema
 
+  # What is said of a harness and beside it is asked of a computer with these two.
+  @two [Harness.Codex, Harness.Claude]
+
+  defp run(targets, opts), do: Detect.run(targets, [harnesses: @two] ++ opts)
+
   defp probes do
     [
       existing_primary: fn -> {:ok, :openai_codex} end,
@@ -38,7 +43,7 @@ defmodule FermixCore.Management.DetectTest do
   test "answers one row per target, in the order asked" do
     targets = ~w(harness_vendors existing_primary claude_code)
 
-    assert %{"results" => results} = Detect.run(targets, probes: probes())
+    assert %{"results" => results} = run(targets, probes: probes())
     assert Enum.map(results, & &1["target"]) == targets
 
     assert results == [
@@ -55,7 +60,7 @@ defmodule FermixCore.Management.DetectTest do
   end
 
   test "every row carries the three published fields, present or not" do
-    assert %{"results" => results} = Detect.run(Detect.targets(), probes: probes())
+    assert %{"results" => results} = run(Detect.targets(), probes: probes())
 
     for row <- results do
       # The per-target extras beside the three fields every row carries: the
@@ -102,7 +107,7 @@ defmodule FermixCore.Management.DetectTest do
   test "no installed harness vendor is absent rather than an empty name list" do
     probes = Keyword.put(probes(), :harness_vendors, fn -> vendors(false) end)
 
-    assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
+    assert %{"results" => [row]} = run(["harness_vendors"], probes: probes)
     refute row["present"]
     assert row["detail"] == nil
     assert length(row["vendors"]) == 2
@@ -127,7 +132,7 @@ defmodule FermixCore.Management.DetectTest do
       }
     }
 
-    result = Detect.run(["harness_vendors"], probes: [harness_vendors: fn -> detections end])
+    result = run(["harness_vendors"], probes: [harness_vendors: fn -> detections end])
     [row] = result["results"]
 
     assert row["present"]
@@ -161,7 +166,7 @@ defmodule FermixCore.Management.DetectTest do
     test "a marked agent reads signed out, with the sentence that says what clears it" do
       probes = marked_probes({:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}})
 
-      assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
+      assert %{"results" => [row]} = run(["harness_vendors"], probes: probes)
 
       assert [%{"vendor" => "claude"} = claude, %{"vendor" => "codex"} = codex] = row["vendors"]
       assert codex["signed_out"] == true
@@ -176,7 +181,7 @@ defmodule FermixCore.Management.DetectTest do
     test "marks that cannot be read leave the fact out rather than guess it" do
       probes = marked_probes({:error, :enotdir})
 
-      assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
+      assert %{"results" => [row]} = run(["harness_vendors"], probes: probes)
       for vendor <- row["vendors"], do: refute(Map.has_key?(vendor, "signed_out"))
       assert row["guidance"] == nil
     end
@@ -184,7 +189,7 @@ defmodule FermixCore.Management.DetectTest do
     test "a computer whose home is on a server says whose agents these are" do
       probes = Keyword.put(marked_probes({:ok, %{}}), :engine_role, fn -> :device end)
 
-      assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
+      assert %{"results" => [row]} = run(["harness_vendors"], probes: probes)
 
       assert row["guidance"] ==
                "These are this Mac's coding harnesses. While your home is on your server, " <>
@@ -212,6 +217,7 @@ defmodule FermixCore.Management.DetectTest do
     end
 
     options = [
+      harnesses: @two,
       probes: probes(),
       sign_in: [
         path:
@@ -267,6 +273,7 @@ defmodule FermixCore.Management.DetectTest do
     end
 
     options = [
+      harnesses: @two,
       probes: probes(),
       sign_in: [
         path:
@@ -370,7 +377,9 @@ defmodule FermixCore.Management.DetectTest do
       harnesses = ctx.options[:harnesses]
       found = Vendors.detect_all(harnesses: harnesses, find_executable: gone, home: "/nowhere")
       assert found |> Map.keys() |> Enum.sort() == ~w(claude codex paper)
-      assert Vendors.detect_all(find_executable: gone) |> Map.keys() == ~w(claude codex)
+
+      assert Vendors.detect_all(find_executable: gone) |> Map.keys() ==
+               ~w(antigravity claude codex)
     end
 
     test "has a plain name of at most 32 letters, and each is asked for once", ctx do
@@ -422,6 +431,7 @@ defmodule FermixCore.Management.DetectTest do
       end
 
       opts = [
+        harnesses: @two,
         probes: Keyword.take(marked_probes(nil), [:harness_vendors, :machine, :engine_role]),
         sign_in: [path: path, vendor_opts: [codex_home: home, claude_config_dir: home]]
       ]
@@ -459,7 +469,7 @@ defmodule FermixCore.Management.DetectTest do
       "codex" => %{vendor: "codex", available?: false, version: nil, auth: :absent}
     }
 
-    result = Detect.run(["harness_vendors"], probes: [harness_vendors: fn -> detections end])
+    result = run(["harness_vendors"], probes: [harness_vendors: fn -> detections end])
     [row] = result["results"]
 
     refute row["present"]

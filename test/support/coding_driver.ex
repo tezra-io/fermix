@@ -103,9 +103,9 @@ defmodule FermixTestSupport.CodingDriver do
     {:ok, Map.put(program, :launch, stays_up())}
   end
 
-  @doc "What a launch says of itself whose program is spoken with, as both shipped harnesses' is."
+  @doc "What a launch says of itself whose program is spoken with, as Codex's and Claude Code's."
   @spec stays_up() :: Harness.launch()
-  def stays_up, do: %{runs: :on, message: :sent, no_result: :failed}
+  def stays_up, do: %{runs: :on, message: :sent, no_result: :failed, stop_ms: 2_000}
 
   @session "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
   @fill "@@FILL@@"

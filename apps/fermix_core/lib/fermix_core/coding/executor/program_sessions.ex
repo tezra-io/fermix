@@ -32,20 +32,27 @@ defmodule FermixCore.Coding.Executor.ProgramSessions do
   A look at all the sessions the program lists (`c:FermixCore.Coding.Harness.scan/3`), from
   one start of it with `args`. What the program reports it can do is kept before the first
   row is. A look that ends with sessions left goes on from the last one kept, by its ID, with
-  another start.
+  another start. The one that ends with none left says which there are, so that those the
+  program has no more leave the list, unless it named one that could not be read.
   """
   @spec scan(map(), Harness.keep(), [String.t()], keyword()) :: {:ok, map()} | {:error, term()}
   def scan(%{vendor: agent} = source, keep, args, opts)
       when is_map(keep) and is_list(args) and is_list(opts) do
     with {:ok, program} <- Sources.program(agent, opts),
-         {:ok, rows, can} <- run(launch(agent, program, args, nil, opts), opts, &list/1),
-         {:ok, moved} <- keep.abilities.(Harnesses.reported(can)),
-         rows = Enum.sort_by(rows, & &1["id"]),
+         {:ok, said} <- run(launch(agent, program, args, nil, opts), opts, &list/1),
+         {:ok, moved} <- keep.abilities.(Harnesses.reported(said.can)),
+         rows = Enum.sort_by(said.rows, & &1["id"]),
          {:ok, seen} <-
-           keep.pages.(&{:ok, page(rows, &1, source, opts), next(rows, &1)}, nil) do
-      {:ok, Map.update!(seen, :changed, &(&1 + moved))}
+           keep.pages.(&{:ok, page(rows, &1, source, opts), next(rows, &1)}, nil),
+         {:ok, gone} <- all(seen, said, keep) do
+      {:ok, Map.update!(seen, :changed, &(&1 + moved + gone))}
     end
   end
+
+  defp all(%{coverage: :complete}, %{unread: 0, rows: rows}, keep),
+    do: keep.listed.(Enum.map(rows, & &1["id"]))
+
+  defp all(_seen, _said, _keep), do: {:ok, 0}
 
   defp page(rows, last, source, opts),
     do: for(row <- rows |> after_last(last) |> Enum.take(@page), do: row(row, source, opts))
@@ -113,17 +120,18 @@ defmodule FermixCore.Coding.Executor.ProgramSessions do
   end
 
   # A program may give its list in parts, each asked for with what the last one ended with.
-  defp list(conn, cursor \\ nil, rows \\ [], left \\ @most_bytes, parts \\ @parts)
-  defp list(_conn, _cursor, _rows, _left, 0), do: {:error, :list_too_long}
+  defp list(conn), do: list(conn, nil, %{rows: [], unread: 0}, @most_bytes, @parts)
+  defp list(_conn, _cursor, _said, _left, 0), do: {:error, :list_too_long}
 
-  defp list(conn, cursor, rows, left, parts) do
+  defp list(conn, cursor, said, left, parts) do
     with {:ok, listed, _none, left} <- ask(conn, %{type: "list", cursor: cursor}, left) do
-      :ok = left_out(conn, listed["unread_rows"], "rows of the list of sessions")
-      rows = rows ++ listed["rows"]
+      unread = listed["unread_rows"] || 0
+      :ok = left_out(conn, unread, "rows of the list of sessions")
+      said = %{rows: said.rows ++ listed["rows"], unread: said.unread + unread}
 
       case listed["next"] do
-        nil -> {:ok, rows, listed["can"]}
-        next -> list(conn, next, rows, left, parts - 1)
+        nil -> {:ok, Map.put(said, :can, listed["can"])}
+        next -> list(conn, next, said, left, parts - 1)
       end
     end
   end

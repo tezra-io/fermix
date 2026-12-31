@@ -1,66 +1,33 @@
 defmodule FermixCore.Coding.ProgramTurnTest do
   @moduledoc """
   Turns of a harness whose sessions are in no file Fermix reads, and that cannot say that one
-  of them is closed elsewhere (`FermixTestSupport.ChalkHarness`), through the real store, the
-  real live owner, the real worker and the real driver. The stand-in for a program that
-  speaks the Agent Client Protocol plays it: a part for each start, and another for whoever
-  reads the session meanwhile.
+  of them is closed elsewhere, through the real store, the real live owner, the real worker
+  and the real driver (`FermixTestSupport.ProgramTurns`). The one Fermix ships runs here
+  beside one that nothing else in the tree names (`FermixTestSupport.ChalkHarness`), so what
+  holds for the first is no answer to its name.
   """
-  use ExUnit.Case, async: true
-
-  alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.Shown
-  alias FermixCore.Coding.Executor.Sources
-  alias FermixCore.Coding.Executor.WorkerManager
-  alias FermixCore.Coding.Harness
-  alias FermixCore.Coding.Home.Service
-  alias FermixCore.Harness.MachineStore
-  alias FermixTestSupport.ChalkHarness
-  alias FermixTestSupport.CodeProjects
-  alias FermixTestSupport.CodingDriver
-  alias FermixTestSupport.FakeAgy
-  alias FermixTestSupport.ThirdHarness
-  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
-
-  # A turn starts its own process and reads its folder: a busy machine takes
-  # seconds for each.
-  @turn_ms 20_000
-  @session "11111111-aaaa-4aaa-8aaa-000000000001"
-  @copy "11111111-aaaa-4aaa-8aaa-000000000002"
-
-  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
-
-  setup ctx do
-    c = CodeProjects.start!()
-    source = Map.merge(c.source, %{vendor: "chalk", account_id: "a"})
-    assert {:ok, :active} = catalog(c, {:activate, source})
-    {:ok, %{cwd: cwd}} = Folders.folder(c.dir, c.s, c.opts)
-
-    # What the program plays when it is next started, for each it is started for.
-    parts = start_supervised!({Agent, fn -> %{} end})
-    runtime = CodingDriver.options(worker: ctx.worker)
-    replays = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: :replays)
-
-    opts =
-      c.s.opts
-      |> Keyword.merge(runtime)
-      |> Keyword.merge(harnesses: [Harness.Codex, Harness.Claude, ChalkHarness])
-      |> Keyword.merge(total_memory_bytes: 64 * 1024 ** 3)
-      |> Keyword.delete(:holds)
-
-    {:ok, _} = Registry.register(opts[:registry], {:index, c.s.home, c.s.owner}, :phone)
-
-    more = [
-      chalk_args: fn asked -> Agent.get(parts, & &1[asked]) || ["-c", ":"] end,
-      active: opts[:active],
-      replays: replays,
-      worker: ctx.worker
+  use ExUnit.Case,
+    async: true,
+    parameterize: [
+      %{agent: "antigravity", stop_ms: 10_000, no: "Deny and stop"},
+      %{agent: "chalk", stop_ms: 7_000, no: "Deny"}
     ]
 
-    home = c.s.opts[:os_home]
-    s = ThirdHarness.computer(%{c.s | opts: opts}, home, ~S(exec /bin/sh "$@"), more)
-    %{s: s, c: c, store: c.store, source: source, dir: cwd, parts: parts}
-  end
+  import ExUnit.CaptureLog
+  import FermixTestSupport.CodingDriver, only: [request: 3]
+  import FermixTestSupport.ProgramTurns
+
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Service
+  alias FermixTestSupport.FakeAgy
+
+  @turn_ms turn_ms()
+  @session session()
+  @copy "11111111-aaaa-4aaa-8aaa-000000000002"
+  @refused "The owner did not allow the command, so it was not run."
+
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+  setup ctx, do: computer!(ctx.agent, ctx.worker)
 
   test "a turn is in its own view while it runs, and in the session's history once it ended",
        ctx do
@@ -74,23 +41,22 @@ defmodule FermixCore.Coding.ProgramTurnTest do
       FakeAgy.ends("end_turn")
     ]
 
-    plays(ctx, :turn, opens("session/new", @session) ++ first)
+    plays(ctx, opens("session/new", @session) ++ first)
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
 
     # The program tells another reader that a step which still runs failed.
     before = [FakeAgy.asked(@session, "Water it"), FakeAgy.thought(@session, "step-1", "Which?")]
-    plays(ctx, :replay, says(before ++ [ran("call-1", "completed"), ran("call-2", "failed")]))
-
-    id = start!(ctx, "Water it")
-    assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
-    assert %{"items" => [], "next_cursor" => nil} = history(ctx, id)
+    plays(ctx, says(before ++ [ran("call-1", "completed"), ran("call-2", "failed")]))
+    assert {:ok, %{"items" => [], "next_cursor" => nil}} = history(ctx, id)
     assert %{"pending" => [card], "items" => live} = view = view!(ctx, id)
     assert "call-1" in ids(live)
-    answer!(ctx, view, card, "Allow", [])
+    answer!(ctx, view, card, "Allow")
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
 
     done = [ran("call-1", "completed"), ran("call-2", "completed")]
-    plays(ctx, :replay, says(before ++ done ++ [FakeAgy.reply(@session, "step-4", "All wet.")]))
-    assert %{"items" => read} = history(ctx, id)
+    plays(ctx, says(before ++ done ++ [FakeAgy.reply(@session, "step-4", "All wet.")]))
+    assert {:ok, %{"items" => read}} = history(ctx, id)
     assert ids(read) == ["message-0", "call-1", "call-2", "step-4"]
     # Each is the item the app already has, in the turn it has it in.
     refs = for %{"item_id" => item, "turn_ref" => ref} <- live, into: %{}, do: {item, ref}
@@ -98,19 +64,19 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert refs["call-1"] == ref
 
     # It is one that Fermix started, so who has it open is known, whatever a look says.
-    plays(ctx, :list, lists([FakeAgy.row(@session, ctx.dir, "Water", "2027-01-15T07:00:00Z")]))
-    assert {:ok, _} = Sources.scan(ctx.source, ctx.store, ctx.s.opts[:vendor_opts])
+    plays(ctx, lists([FakeAgy.row(@session, ctx.dir, "Water", "2027-01-15T07:00:00Z")]))
+    assert {:ok, _} = scan(ctx)
     assert %{"restriction" => nil, "allowed_actions" => actions} = row!(ctx, id)
     assert "turn" in actions and "fork" in actions
   end
 
   test "a session started outside goes on in a copy, which is Fermix's own", ctx do
-    plays(ctx, :list, lists([FakeAgy.row("slate", ctx.dir, "Slate", "2027-01-15T07:00:00Z")]))
-    assert {:ok, %{changed: 1}} = Sources.scan(ctx.source, ctx.store, ctx.s.opts[:vendor_opts])
+    plays(ctx, lists([FakeAgy.row("slate", ctx.dir, "Slate", "2027-01-15T07:00:00Z")]))
+    assert {:ok, %{changed: 1}} = scan(ctx)
     assert [%{"restriction" => "hold_unknown"} = slate] = rows(ctx)
 
     ends = [FakeAgy.reply(@copy, "step-1", "Copied."), FakeAgy.ends("end_turn")]
-    turn = plays(ctx, :turn, opens("session/fork", @copy) ++ ends)
+    turn = plays(ctx, opens("session/fork", @copy) ++ ends)
     id = sent!(ctx, slate, "fork", "Go on")
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
     assert id != slate["task_id"]
@@ -122,24 +88,166 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert %{"restriction" => "hold_unknown"} = row!(ctx, slate["task_id"])
   end
 
+  # What it says it can do goes before what its harness could.
+  test "a program that says it copies no session has none that is offered as a copy", ctx do
+    slate = FakeAgy.row("slate", ctx.dir, "Slate", "2027-01-15T07:00:00Z")
+    plays(ctx, lists([slate], ["fork"]))
+    assert {:ok, %{changed: 1}} = scan(ctx)
+    assert [%{"restriction" => "hold_unknown", "allowed_actions" => actions} = row] = rows(ctx)
+    assert "history" in actions and "fork" not in actions
+    assert {:error, {:hold_unknown, said}} = sent(ctx, row, "Go on")
+    assert said =~ "Continue it there." and not (said =~ "Fork")
+  end
+
+  test "a session of which too much is said, or whose program ends, shows none of its history",
+       ctx do
+    ends = [FakeAgy.reply(@session, "step-1", "Wet."), FakeAgy.ends("end_turn")]
+    plays(ctx, opens("session/new", @session) ++ ends)
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+    floods(ctx)
+    assert history(ctx, id) == {:error, :history_too_large}
+    plays(ctx, FakeAgy.greets() ++ [FakeAgy.hears("session/load"), {:exit, 3}])
+    log = capture_log(fn -> assert history(ctx, id) == {:error, :history_unavailable} end)
+    assert log =~ "The #{ctx.agent} CLI did not give a session's history: :cli_exited"
+  end
+
+  # What Fermix knows of its turns is in no other place.
+  test "a session that Fermix ran a turn in stays, whatever its program lists", ctx do
+    ends = [FakeAgy.reply(@session, "step-1", "Wet."), FakeAgy.ends("end_turn")]
+    plays(ctx, opens("session/new", @session) ++ ends)
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    plays(ctx, lists([]))
+    assert {:ok, %{coverage: :complete}} = scan(ctx)
+    assert [%{"task_id" => ^id, "allowed_actions" => actions}] = rows(ctx)
+    assert "turn" in actions
+  end
+
+  # A lock that a terminal let go says that one terminal is done with the session, and one
+  # that no terminal has made says nothing at all: a second one, or another app, may have it.
+  test "a lock says of a session started outside who has it, and never that nobody does", ctx do
+    plays(ctx, lists([FakeAgy.row("slate", ctx.dir, "Slate", "2027-01-15T07:00:00Z")]))
+    assert {:ok, %{changed: 1}} = scan(ctx)
+    assert [%{"restriction" => "hold_unknown"} = slate] = rows(ctx)
+    assert {:error, {:hold_unknown, said}} = sent(ctx, slate, "Go on")
+    assert said =~ "Fork it to continue here."
+
+    terminal = terminal!(ctx, "slate")
+    looked(ctx, 60)
+    assert %{"restriction" => "held_elsewhere"} = row!(ctx, slate["task_id"])
+
+    leaves!(terminal)
+    looked(ctx, 120)
+    assert %{"restriction" => "hold_unknown"} = slate = row!(ctx, slate["task_id"])
+    assert {:error, {:hold_unknown, ^said}} = sent(ctx, slate, "Go on")
+  end
+
+  # It moves as another reader opens a session, and no word was said in it then.
+  test "the time its program lists a session by moves no row, and says of nobody that they have it",
+       ctx do
+    [first, second] =
+      for {session, text} <- [{@session, "Water it"}, {@copy, "Drain it"}] do
+        ends = [FakeAgy.reply(session, "step-1", "Done."), FakeAgy.ends("end_turn")]
+        plays(ctx, opens("session/new", session) ++ ends)
+        id = start!(ctx, text)
+        assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+        id
+      end
+
+    before = rows(ctx)
+    assert first in Enum.map(before, & &1["task_id"])
+
+    for time <- ["2199-01-15T07:00:00Z", "2001-01-15T07:00:00Z"], session <- [@session, @copy] do
+      other = if session == @session, do: @copy, else: @session
+
+      listed = [
+        FakeAgy.row(session, ctx.dir, "Water", time),
+        FakeAgy.row(other, ctx.dir, "Drain", "2027-01-15T07:00:00Z")
+      ]
+
+      plays(ctx, lists(listed))
+      assert {:ok, _} = scan(ctx)
+      seen = &Enum.map(&1, fn row -> Map.take(row, ~w(task_id updated_at restriction)) end)
+      assert seen.(rows(ctx)) == seen.(before)
+    end
+
+    assert Enum.sort([first, second]) == before |> Enum.map(& &1["task_id"]) |> Enum.sort()
+  end
+
+  test "a program of another version is asked for no session, and its turn says why", ctx do
+    greeting = %{FakeAgy.greeting() | "protocolVersion" => 2}
+    turn = plays(ctx, FakeAgy.answers("initialize", greeting))
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+    assert %{"failure" => "invalid_event"} = view!(ctx, id)
+    assert methods(turn) == ["initialize"]
+  end
+
   # What another app wrote is in the session as the program opens it, so no turn goes to a
   # program that has it open from before.
   test "once another app let a session go, the next turn opens it anew", ctx do
     ends = &[FakeAgy.reply(@session, &1, "Wet."), FakeAgy.ends("end_turn")]
-    first = plays(ctx, :turn, opens("session/new", @session) ++ ends.("step-1"))
+    first = plays(ctx, opens("session/new", @session) ++ ends.("step-1"))
     id = start!(ctx, "Water it")
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
 
-    seen(ctx, %{@session => :quiet}, 60)
-    assert %{"restriction" => "held_elsewhere"} = row = row!(ctx, id)
-    assert refused(ctx, row, "Drain it") == {:error, :held_elsewhere}
+    terminal = terminal!(ctx, @session)
+    looked(ctx, 60)
+    assert %{"restriction" => "held_elsewhere", "allowed_actions" => actions} = row!(ctx, id)
+    assert "fork" in actions and "turn" not in actions
+    assert sent(ctx, row!(ctx, id), "Drain it") == {:error, :held_elsewhere}
 
-    seen(ctx, %{}, 120)
-    second = plays(ctx, :turn, opens("session/resume", @session) ++ ends.("step-2"))
+    leaves!(terminal)
+    looked(ctx, 120)
+    second = plays(ctx, opens("session/resume", @session) ++ ends.("step-2"))
     sent!(ctx, row!(ctx, id), "continue", "Drain it")
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
     assert methods(first) == ["initialize", "session/new", "session/prompt"]
     assert methods(second) == ["initialize", "session/resume", "session/prompt"]
+  end
+
+  # Antigravity ends its turn there and says no word of its own on it, so the card says that
+  # a no does. It is the owner's answer carried out, and no fault of the turn.
+  test "a command the owner denies fails alone: its turn is done, and the next one works", ctx do
+    refused = %{FakeAgy.printed("failed", @refused) | "rawOutput" => @refused}
+
+    denied = [
+      ran("call-1", "in_progress"),
+      changed("call-1", %{"status" => "pending"}),
+      FakeAgy.asks(@session, "ask-1", FakeAgy.command("call-1", "water")),
+      {:hear, ~s("optionId":"deny")},
+      changed("call-1", %{"status" => "in_progress"}),
+      changed("call-1", refused),
+      FakeAgy.ends("end_turn")
+    ]
+
+    plays(ctx, opens("session/new", @session) ++ denied)
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+    assert %{"pending" => [card]} = view = view!(ctx, id)
+    assert ["Allow", ctx.no] == Enum.map(card["choices"], & &1["label"])
+    assert List.last(card["choices"])["kind"] == "deny"
+    answer!(ctx, view, card, ctx.no)
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+    assert %{"failure" => nil, "vendor_message" => nil, "last_result" => "completed"} =
+             view!(ctx, id)
+
+    kept = [
+      FakeAgy.asked(@session, "Water it"),
+      FakeAgy.update(@session, "tool_call", FakeAgy.command("call-1", "water", refused))
+    ]
+
+    plays(ctx, says(kept))
+    assert {:ok, %{"items" => read}} = history(ctx, id)
+    assert [%{"kind" => "user"}, %{"item_id" => "call-1", "status" => "failed"}] = read
+
+    ends = [FakeAgy.reply(@session, "step-2", "Dry then."), FakeAgy.ends("end_turn")]
+    plays(ctx, opens("session/resume", @session) ++ ends)
+    sent!(ctx, row!(ctx, id), "continue", "Leave it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
   end
 
   # A card is answered once. What the program could not take leaves it open.
@@ -160,7 +268,7 @@ defmodule FermixCore.Coding.ProgramTurnTest do
       FakeAgy.ends("end_turn")
     ]
 
-    turn = plays(ctx, :turn, opens("session/new", @session) ++ steps)
+    turn = plays(ctx, opens("session/new", @session) ++ steps)
     id = start!(ctx, "Sow it")
     assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
     assert %{"pending" => [card]} = view = view!(ctx, id)
@@ -179,107 +287,98 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert map_size(content) == 1
   end
 
-  # --- the program --------------------------------------------------------------
+  # A program that ends its own turn ends the command it had started too.
+  test "a Stop asks the program to end its turn, and the session goes on in the next", ctx do
+    steps = [ran("call-1", "in_progress"), FakeAgy.hears("session/cancel")]
+    ended = [ran("call-1", "failed"), FakeAgy.ends("cancelled")]
+    first = plays(ctx, opens("session/new", @session) ++ steps ++ ended)
+    id = start!(ctx, "Water it")
+    working(ctx, id, "call-1")
+    stop!(ctx, id)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+    assert List.last(methods(first)) == "session/cancel"
 
-  defp plays(ctx, asked, steps) do
-    launch = FakeAgy.launch(ctx.c.s.opts[:os_home], steps)
-    :ok = Agent.update(ctx.parts, &Map.put(&1, asked, launch["argv"]))
-    launch
+    ends = [FakeAgy.reply(@session, "step-1", "Wet."), FakeAgy.ends("end_turn")]
+    plays(ctx, opens("session/resume", @session) ++ ends)
+    sent!(ctx, row!(ctx, id), "continue", "Go on")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
   end
 
-  # A start in which a session is opened, or copied, and is given a message.
-  defp opens(method, session) do
-    FakeAgy.greets() ++
-      FakeAgy.answers(method, FakeAgy.opened(session)) ++ [FakeAgy.hears("session/prompt")]
+  # The end of its processes misses a command the program put in a group of its own, so the
+  # program has as long as its launch says, and the log says what may be left.
+  test "a program that does not end its turn is ended once its own time is over", ctx do
+    live = stopped(ctx, id = working(ctx))
+    assert left(live) in 2_001..ctx.stop_ms
+    state = :sys.get_state(live)
+
+    log =
+      capture_log(fn ->
+        send(live, :stop_group)
+        assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+      end)
+
+    assert %{r: %{turn_id: turn}} = state
+    assert [line] = for(line <- String.split(log, "\n"), line =~ turn, do: line)
+    assert line =~ "may still run"
   end
 
-  defp says(steps) do
-    loaded = [FakeAgy.answer(FakeAgy.opened(@session))]
-    FakeAgy.greets() ++ [FakeAgy.hears("session/load")] ++ steps ++ loaded
+  # All of them share the time an engine's stop has, whatever a launch says.
+  test "an engine that stops gives a program no longer than it gives every other", ctx do
+    id = working(ctx)
+    live = live(ctx, id)
+    send(live, :engine_stopping)
+    assert left(live) in 0..2_000
+    send(live, :stop_group)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
   end
 
-  defp lists(rows),
-    do: FakeAgy.greets() ++ FakeAgy.answers("session/list", %{"sessions" => rows})
-
-  defp ran(id, status) do
-    more = FakeAgy.printed(status, "wet")
-    FakeAgy.update(@session, "tool_call", FakeAgy.command(id, "water", more))
+  test "an engine that stops shortens a Stop under way, which stays the owner's", ctx do
+    live = stopped(ctx, id = working(ctx))
+    send(live, :engine_stopping)
+    assert left(live) in 0..2_000
+    assert :sys.get_state(live).reason == "owner_stop"
+    send(live, :stop_group)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
   end
 
-  defp methods(launch), do: launch |> FakeAgy.heard() |> Enum.map(& &1["method"])
+  # --- a turn that is stopped -----------------------------------------------------
 
-  # --- the app ------------------------------------------------------------------
+  # What the program says of a command it told of before.
+  defp changed(id, more),
+    do: FakeAgy.update(@session, "tool_call_update", FakeAgy.command(id, "water", more))
 
-  defp start!(ctx, text) do
-    fields = %{"intent" => "start", "agent" => "chalk", "folder_id" => ctx.c.folder}
-    send!(ctx, Map.merge(fields, %{"expected_rev" => 0, "text" => text}))
+  # A turn whose program runs a command and answers no Stop.
+  defp working(ctx) do
+    silent = [ran("call-1", "in_progress"), FakeAgy.hears("session/cancel")]
+    plays(ctx, opens("session/new", @session) ++ silent)
+    id = start!(ctx, "Water it")
+    working(ctx, id, "call-1")
   end
 
-  defp sent!(ctx, row, intent, text), do: send!(ctx, on_row(row, intent, text), row)
-
-  # An app shows the menus of the place it sends to first.
-  defp send!(ctx, fields, place \\ nil) do
-    asked = ThirdHarness.chosen(fields, ThirdHarness.options!(ctx.s, place || fields))
-    assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", asked))
-    id
+  defp working(ctx, id, item) do
+    assert_receive {:coding_progress, _, ^id, _}, @turn_ms
+    if item in ids(view!(ctx, id)["items"]), do: id, else: working(ctx, id, item)
   end
 
-  defp refused(ctx, row, text),
-    do: Service.call(ctx.s, request(ctx.s, "turn", on_row(row, "continue", text)))
+  defp stop!(ctx, id) do
+    assert %{"turn_id" => turn, "revision" => rev} = view!(ctx, id)
+    fields = %{"task_id" => id, "turn_id" => turn, "expected_rev" => rev}
 
-  defp on_row(%{"task_id" => id, "revision" => rev}, intent, text),
-    do: %{"intent" => intent, "task_id" => id, "expected_rev" => rev, "text" => text}
-
-  defp answer!(ctx, view, card, label, given),
-    do: assert({:ok, _} = answered(ctx, view, card, label, given))
-
-  defp answered(ctx, view, card, label, given) do
-    assert %{"id" => choice} = Enum.find(card["choices"], &(&1["label"] == label))
-
-    fields = %{
-      "task_id" => card["task_id"],
-      "turn_id" => card["turn_id"],
-      "decision_id" => card["decision_id"],
-      "digest" => card["digest"],
-      "choice_id" => choice,
-      "expected_rev" => view["revision"]
-    }
-
-    answers =
-      for {field, value} <- given, do: %{"field_id" => field["field_id"], "value" => value}
-
-    fields = if answers == [], do: fields, else: Map.put(fields, "answers", answers)
-    Service.call(ctx.s, request(ctx.s, "answer", fields))
+    assert {:ok, %{"status" => "stopping"}} =
+             Service.call(ctx.s, request(ctx.s, "cancel", fields))
   end
 
-  defp history(ctx, id) do
-    assert {:ok, page} = Service.call(ctx.s, request(ctx.s, "history", %{"task_id" => id}))
-    page
+  defp stopped(ctx, id) do
+    stop!(ctx, id)
+    live(ctx, id)
   end
 
-  defp view!(ctx, id) do
-    assert {:ok, view} = Service.call(ctx.s, request(ctx.s, "open", %{"task_id" => id}))
-    view
+  defp live(ctx, id) do
+    key = {ctx.s.home, ctx.s.executor_id, ctx.s.owner, id}
+    assert [{live, _}] = Registry.lookup(ctx.s.opts[:active], key)
+    live
   end
 
-  defp rows(ctx) do
-    assert {:ok, %{"rows" => rows}} = Service.call(ctx.s, request(ctx.s, "list"))
-    rows
-  end
-
-  defp row!(ctx, id) do
-    assert %{} = row = Enum.find(rows(ctx), &(&1["task_id"] == id))
-    row
-  end
-
-  defp ids(items), do: for(%{"item_id" => id} when is_binary(id) <- items, do: id)
-
-  # What a look some seconds after the turn found. One from the second it ended in moves no
-  # hold of it.
-  defp seen(ctx, held, later) do
-    read = {held, System.os_time(:second) + later}
-    assert :ok = Shown.take(ctx.source, read, ctx.store, ctx.s.opts[:registry])
-  end
-
-  defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
+  # What is left of the time it gives the program, in milliseconds.
+  defp left(live), do: Process.read_timer(:sys.get_state(live).stop_timer)
 end

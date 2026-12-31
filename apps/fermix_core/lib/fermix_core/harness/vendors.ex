@@ -207,15 +207,15 @@ defmodule FermixCore.Harness.Vendors do
 
   @doc """
   The file `vendor` keeps its sign-in in, where it is there, else nil (Claude Code on
-  a Mac, whose sign-in is in the Keychain, which Fermix never reads). The path is read
-  the way `auth_state/2` reads it, and only its stat is ever compared
-  (`Harness.SignIn`), never its contents.
+  a Mac, whose sign-in is in the Keychain, which Fermix never reads, or a harness that
+  names no such file). The path is read the way `auth_state/2` reads it, and only its
+  stat is ever compared (`Harness.SignIn`), never its contents.
   """
   @spec sign_in_file(String.t(), keyword()) :: Path.t() | nil
   def sign_in_file(vendor, opts) when is_binary(vendor) and is_list(opts) do
     name = Harnesses.fetch!(vendor).profile().sign_in_file
-    file = Path.join(Identity.profile_dir(vendor, opts), name)
-    if File.regular?(file), do: file
+    file = name && Path.join(Identity.profile_dir(vendor, opts), name)
+    if file && File.regular?(file), do: file
   end
 
   @doc """

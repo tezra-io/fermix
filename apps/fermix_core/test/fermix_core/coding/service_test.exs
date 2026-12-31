@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.ServiceTest do
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -39,6 +40,7 @@ defmodule FermixCore.Coding.ServiceTest do
       repo: repo,
       index: index,
       enabled?: fn -> true end,
+      harnesses: [Harness.Codex, Harness.Claude],
       check: info,
       profile_mark: fn _ -> :fixture end,
       passive: fn vendor, _ -> %{vendor: vendor, state: :unverified, ready: false} end,

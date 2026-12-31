@@ -955,8 +955,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
   # Every frame of the example the apps build from, in its order, played by the engine: two
   # requests wait in a terminal, an answer is taken, and another is not confirmed at once.
-  # Then a question is answered, a plan approved, and a rule looked at and saved.
+  # Then a question is answered, a plan approved, and a rule looked at and saved. Its
+  # computer has the first two harnesses.
   @tag :terminal
+  @tag coding: [harnesses: [Harness.Codex, Harness.Claude]]
   test "the example exchange of a terminal's requests is the engine's own", ctx do
     {ctx, _first} = terminals(ctx)
     :sys.replace_state(ctx.connection, &put_in(&1.code.scope, ctx.s))

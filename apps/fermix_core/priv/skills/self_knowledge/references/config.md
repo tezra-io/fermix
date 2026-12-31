@@ -15,7 +15,7 @@
 | Voice, Meetings | the voice companion; the notetaker |
 | Phone calls | the calls Fermix places, apart from voice: **Phone calls**, **Status**, **Calls with** (GPT-Live or Grok), **Voice**, the Telnyx caller number and connection, and the chosen engine's key (the OpenAI key, or the SpaceXAI key for Grok); an app shows the pane once its release carries it (see the `phone_calls` reference) |
 | Computer | **Computer use** (**Work inside one window**), **Computer history** (**Apps**, **Summarize with**) |
-| Code (its page is titled Coding harnesses) | **Default coding harness** (**Preferred tool** in older apps and `fermix settings`), **Allow coding from chat and jobs**, **Show Claude Code's terminal requests in Fermix** (see the `code_sessions` reference). Older apps label the chat and job permission **Allow coding agents to run on this Mac** or name the server. The linked computer has its own **Coding harnesses** permission under **This computer**. |
+| Code (its page is titled Coding harnesses) | **Default coding harness** (**Preferred tool** in older apps and `fermix settings`, which list Codex and Claude Code alone), **Allow coding from chat and jobs**, **Show Claude Code's terminal requests in Fermix** (see the `code_sessions` reference). Older apps label the chat and job permission **Allow coding agents to run on this Mac** or name the server. The linked computer has its own **Coding harnesses** permission under **This computer**. |
 | Search | **Web search** backend and its key (the Brave key also powers place search) |
 | Images | **Images** backend, **Model**, its key |
 | Sandbox | **Sandbox** mode, **Command profile**, **Allowed environment variables** |
@@ -62,7 +62,7 @@ Reads and changes the same sections the Mac panes show, through the running serv
 | `[fermix_core.network]` | `proxy` (`http://host:port`), `proxy_bypass` (list of hosts or `.suffix` entries); nothing else, see Outbound proxy below. Set with `fermix setup --proxy` on Linux |
 | `[fermix_core.transcription]` | `backend` (`openai`, `xai`, `deepgram`, `local`), `model`, `max_file_mb`, `openai_api_key`/`xai_api_key` (override the chat key), `deepgram_api_key` (required for Deepgram), all in the keychain; `dictation_backend`; `speech_language` (the language speech on your computer hears, English when unset; an unknown code fails config load) |
 | `[fermix_core.meetings]` | `enabled` (off by default), `bot_name`, `announce`, `announce_message`, `transcription_backend`, `retain_audio`, the Zoom RTMS values `zoom_account_id`, `zoom_client_id`, `zoom_client_secret` (kept in the keychain) and `zoom_ws_subscription_id` |
-| `[fermix_core.harness]` | `enabled`, `default_vendor`; its `approved`, `codex_home`, `claude_config_dir` and `claude_terminal_requests` are this computer's, in `machine.toml` |
+| `[fermix_core.harness]` | `enabled`, `default_vendor` (`codex`, `claude`, `antigravity`); its `approved`, `codex_home`, `claude_config_dir` and `claude_terminal_requests` are this computer's, in `machine.toml` |
 | `[fermix_core.skill_curation]` | `enabled` |
 | `[fermix_core.open_loops]` | `enabled` (on by default; `false` turns them off; see the `open_loops` reference); nothing else |
 | `[fermix_core.phone_calls]` | `enabled` (off by default), `engine` (`openai_live`, GPT-Live, the default, or `xai_realtime`, Grok), `voice` (one of that engine's), `caller_number`, `sip_username`, `sip_password` (the secret `phone_calls_sip_password`); the API key is the chosen engine's provider's; nothing else (see the `phone_calls` reference) |

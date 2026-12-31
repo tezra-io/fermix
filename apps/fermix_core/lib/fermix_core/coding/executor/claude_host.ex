@@ -470,7 +470,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, kept(task, opts)) do
       attrs = %{
-        launch: %{runs: :on, message: :sent, no_result: :failed},
+        launch: %{runs: :on, message: :sent, no_result: :failed, stop_ms: 2_000},
         steer: true,
         resume_claim: true,
         session_id: id,

@@ -244,23 +244,8 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
 
   # --- the session ------------------------------------------------------------
 
-  # What a program is started with that greets and, once it was asked for the session and
-  # `then` ran, says 17 MB of it. A shell copies that at once and says no line of it by itself.
-  defp floods(ctx, then) do
-    words = String.duplicate("a row of beans ", 4_000)
-
-    said =
-      for n <- 1..290 do
-        {:say, message} = FakeAgy.reply(@session, "said-#{n}", words)
-        Jason.encode!(message) <> "\n"
-      end
-
-    greeting = %{"jsonrpc" => "2.0", "id" => 1, "result" => FakeAgy.greeting()}
-    File.write!(Path.join(ctx.dir, "greeting"), Jason.encode!(greeting) <> "\n")
-    File.write!(Path.join(ctx.dir, "said"), said)
-    asked = "read -r _; cat '#{ctx.dir}/greeting'; read -r _; #{then}"
-    ["-c", "#{asked}; cat '#{ctx.dir}/said'; read -r _"]
-  end
+  # What a program is started with that says more of the session than Fermix reads.
+  defp floods(ctx, then), do: ["-c", FakeAgy.flood(ctx.dir, @session, then)]
 
   # One turn of it: what the owner asked, a thought, a command and a reply.
   defp turn(n) do
