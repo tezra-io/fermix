@@ -280,7 +280,7 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
     writes = [
       {"computer.sandbox", "sandbox", %{"sandbox_mode" => "standard"}},
       {"computer.browser", "browser", %{"browser_max_tabs" => 3}},
-      {"computer.computer_use", "computer_use", %{"computer_use_enabled" => true}}
+      {"computer.computer_use", "computer_use", %{"computer_use_background" => true}}
     ]
 
     for {section, plain, values} <- writes do

@@ -94,11 +94,11 @@ defmodule FermixCore.Computers.ChoiceTest do
                Choice.resolve(elsewhere(), %{}, context(sid, [studio(), loft()]))
 
       assert sentence ==
-               "studio Mac and loft Linux both offer your screen. Name the computer to use."
+               "studio Mac and loft Linux both offer computer use. Name the computer to use."
     end
 
     test "is refused when no machine offers it", %{sid: sid} do
-      assert {:refused, :not_offered, "None of your computers offers your screen now."} =
+      assert {:refused, :not_offered, "None of your computers offers computer use now."} =
                Choice.resolve(elsewhere(), %{}, context(sid, []))
     end
   end

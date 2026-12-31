@@ -30,6 +30,8 @@ defmodule Fermix.CLI.Doctor do
   alias Fermix.CLI.Doctor.Checks
   alias Fermix.CLI.Doctor.Remote
   alias FermixCore.BuildInfo
+  alias FermixCore.Home.Role
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.Doctor, as: ProviderProbe
 
   @spec run([String.t()]) :: non_neg_integer()
@@ -96,6 +98,8 @@ defmodule Fermix.CLI.Doctor do
   defp ensure_http_pool, do: FermixCore.Application.ensure_finch_pools()
 
   defp collect_results(full?, deps) do
+    role = configured_role()
+
     base = [
       Checks.readiness(),
       Checks.provider_health(),
@@ -135,8 +139,8 @@ defmodule Fermix.CLI.Doctor do
       Checks.imessage_helper(),
       Checks.imessage_permissions(),
       Checks.acp(),
-      Checks.computer_use(computer_use_probe(deps)),
-      Checks.computer_use_background(),
+      Checks.computer_use(computer_use_probe(role, deps)),
+      Checks.computer_use_background(ProviderProbe.computer_use_background(role: role)),
       Checks.computer_history(),
       Checks.browser_disclaim(),
       Checks.accessories(),
@@ -162,8 +166,21 @@ defmodule Fermix.CLI.Doctor do
 
   # One probe for every computer-use row, so a run starts the helper once.
   # `:computer_use_probe` is the tests' seam (`Setup.Doctor.computer_use_permissions/1`).
-  defp computer_use_probe(deps),
-    do: ProviderProbe.computer_use_permissions(Keyword.get(deps, :computer_use_probe, []))
+  defp computer_use_probe(role, deps),
+    do:
+      ProviderProbe.computer_use_permissions(
+        [role: role] ++ Keyword.get(deps, :computer_use_probe, [])
+      )
+
+  # Which switch says computer use is on is the role's (`ComputerUse.enabled?/1`),
+  # and doctor runs with no engine tree. A role that cannot be read is the
+  # readiness row's failure (`Checks.readiness/1`).
+  defp configured_role do
+    case Role.configured(ConfigStore.fermix_home()) do
+      {:ok, %{role: role}} -> role
+      {:error, _said_by_readiness} -> nil
+    end
+  end
 
   @doc false
   @spec print_report([Checks.result()]) :: :ok

@@ -90,7 +90,7 @@ defmodule FermixCore.Home.MoveReadiness do
       move the apps' Settings change Fermix on the server, its sandbox and
       coding agents included, a new server's sandbox starts open, and what
       the server may use on this computer and this computer's own sandbox
-      are under This Mac (This computer on Linux), M97 §19.8;
+      are on the pages they had, Computer and Sandbox, M97 §19.8;
     * `cutover_gap`: a recurring job more than an hour late is skipped, and
       while Telegram is set up (a bot token, and not turned off), its
       messages sent during the move wait until it is done (Telegram keeps
@@ -896,9 +896,9 @@ defmodule FermixCore.Home.MoveReadiness do
 
   # M97 D28 (§19.8): after the move, every app's Settings are the server's,
   # its own machine settings included; what the server may use on this
-  # computer, and this computer's own sandbox, are under This Mac (This
-  # computer on Linux). A move back makes this computer its own home again,
-  # so it says nothing of the kind.
+  # computer, and this computer's own sandbox, are on Computer and Sandbox. A
+  # move back makes this computer its own home again, so it says nothing of
+  # the kind.
   defp settings_item(_macos?, _name, true = _returning?), do: []
 
   defp settings_item(macos?, name, false) do
@@ -910,7 +910,8 @@ defmodule FermixCore.Home.MoveReadiness do
         :ok,
         "After the move, Settings in this app change Fermix on #{name}, its sandbox and " <>
           "coding harnesses included. A new server's sandbox starts Open. What #{name} may use " <>
-          "on this #{machine}, and this #{machine}'s own sandbox, are under This #{machine}."
+          "on this #{machine} is in Settings, Computer. This #{machine} keeps its own sandbox, " <>
+          "shown above the one on #{name}."
       )
     ]
   end

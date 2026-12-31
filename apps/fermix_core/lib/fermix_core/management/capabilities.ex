@@ -32,6 +32,7 @@ defmodule FermixCore.Management.Capabilities do
 
   alias FermixCore.Auth.Redaction
   alias FermixCore.Browser.ChromeLauncher
+  alias FermixCore.ComputerUse.HelperFetch
   alias FermixCore.ComputerUse.SidecarInstaller, as: ComputerUseInstaller
   alias FermixCore.IMessage.HelperInstaller, as: IMessageHelper
   alias FermixCore.Management.Jobs
@@ -159,12 +160,19 @@ defmodule FermixCore.Management.Capabilities do
 
   defp browser_sentence(reason), do: sentence(reason)
 
+  # What the helper offers is told as after the boot's own fetch, so a server
+  # that uses this screen has all of it with no restart. `:install` and
+  # `:announce` stand for the two in a test.
   defp install_run("computer_use_sidecar", opts) do
     install = Keyword.get(opts, :install, &ComputerUseInstaller.install/0)
+    announce = Keyword.get(opts, :announce, &HelperFetch.announce/0)
 
     fn _job_id, report ->
       report.({:phase, "sidecar_downloading"})
-      done("computer_use_sidecar", install.())
+
+      with {:ok, installed} <- done("computer_use_sidecar", install.()),
+           :ok <- announce.(),
+           do: {:ok, installed}
     end
   end
 

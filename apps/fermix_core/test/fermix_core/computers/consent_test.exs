@@ -44,7 +44,7 @@ defmodule FermixCore.Computers.ConsentTest do
     assert Enum.map(block.lines, &{&1.offer, &1.label, &1.on}) == [
              {:files_and_shell, "files and commands, in this Mac's sandbox (Open)", true},
              {:browser, "the browser", true},
-             {:computer_use, "your screen", true},
+             {:computer_use, "computer use", true},
              {:imessage, "Messages", true},
              {:places, "Apple Maps", true},
              {:history, "your computer history", false}

@@ -1,8 +1,9 @@
 defmodule FermixCore.ComputerUse.HelperFetch do
   @moduledoc """
   Fetches this build's screen helper once the engine answers, when a feature
-  that needs it is on and this home has not got it: what an upgrade to a build
-  with a newer helper leaves a home in.
+  that needs it is on (`ComputerUse.enabled?/1`, or computer history) and this
+  home has not got it: what an upgrade to a build with a newer helper leaves a
+  home in.
 
   It starts after the control socket, which waits for none of it. `fermix
   upgrade` gives a new version ten seconds to answer there before it goes back
@@ -11,14 +12,15 @@ defmodule FermixCore.ComputerUse.HelperFetch do
   Until the helper is here, what needs it stays off, as on any home without it.
   Nothing restarts once it is: computer use and the recorder ask for the helper
   each time (`ComputerUse.ready?/0`, `ComputerHistory.Controller`'s tick), and
-  this task tells the two that would not ask: `HelperActions`, which reads what
-  a helper offers at its own start, and the reporter of what a linked computer
-  offers its server.
+  `announce/1` tells the two that would not ask: `HelperActions`, which reads
+  what a helper offers at its own start, and the reporter of what a linked
+  computer offers its server. An install from Settings
+  (`Management.Capabilities`) announces its helper the same way.
 
   `:temporary`: a fetch that fails is logged and tried again at the next start,
   or by Install in Settings, and a crash restarts nothing after it.
 
-  Seams: `:wanted?`, `:installer` and `:timeout_ms`
+  Seams: `:role` (`ComputerUse.enabled?/1`), `:wanted?`, `:installer` and `:timeout_ms`
   (`ComputerUse.ensure_sidecar_installed/1`), `:read` (0-arity, what the
   installed helper offers), `:actions` (the `HelperActions` told) and
   `:offers_changed` (0-arity).
@@ -43,7 +45,7 @@ defmodule FermixCore.ComputerUse.HelperFetch do
     fetch =
       opts
       |> Keyword.take([:installer, :timeout_ms])
-      |> Keyword.put(:wanted?, Keyword.get_lazy(opts, :wanted?, &wanted?/0))
+      |> Keyword.put(:wanted?, Keyword.get_lazy(opts, :wanted?, fn -> wanted?(opts) end))
 
     case ComputerUse.ensure_sidecar_installed(fetch) do
       :installed -> announce(opts)
@@ -52,10 +54,15 @@ defmodule FermixCore.ComputerUse.HelperFetch do
   end
 
   # The one helper serves both.
-  defp wanted?, do: ComputerUse.enabled?() or ComputerHistory.operative?()
+  defp wanted?(opts),
+    do: ComputerUse.enabled?(Keyword.take(opts, [:role])) or ComputerHistory.operative?()
 
-  # What it offers first: the offers sent to a server carry that reading.
-  defp announce(opts) do
+  @doc """
+  Tells the two that would not ask that a helper is here now: what it offers
+  first, since the offers sent to a server carry that reading.
+  """
+  @spec announce(keyword()) :: :ok
+  def announce(opts \\ []) when is_list(opts) do
     actions = Keyword.get(opts, :actions, HelperActions)
 
     case Keyword.get(opts, :read, &Capabilities.read/0).() do

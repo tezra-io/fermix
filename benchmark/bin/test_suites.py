@@ -1104,6 +1104,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       "laptop_removed_by_mistake": 5, "mac_removed_while_it_was_off": 5,
                       "can_you_still_text_me_on_imessage": 4,
                       "a_text_while_the_mac_sleeps": 3,
+                      "my_new_mac_joined_now_let_it_click_around": 4,
+                      "cannot_find_computer_use_after_joining": 4,
                       "a_ramen_place_in_vell": 2, "a_cafe_by_the_castle": 2,
                       # voice_lists_and_trips.yaml
                       "a_vell_trip_on_a_call": 3, "a_packing_list_on_a_call": 3,

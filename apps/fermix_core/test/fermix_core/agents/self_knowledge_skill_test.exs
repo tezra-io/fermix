@@ -1034,6 +1034,24 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     refute computers =~ "screen and Messages of a computer are listed but not used"
   end
 
+  # One switch lets the server use a computer's screen: Computer use, on the
+  # Mac app's Computer page. A live model read an older name beside it as a
+  # second switch and sent the owner to turn on both.
+  test "names one switch for a computer's screen, and the page it is on" do
+    [computers | _] =
+      references =
+      for name <- ~w(computers computer_use always_on_screen home config),
+          do: name |> reference_path() |> File.read!() |> squash()
+
+    assert computers =~ "**Files and commands**, **The browser**, **Computer use**"
+    assert computers =~ "first section of the **Computer** page."
+
+    for text <- references,
+        old <- ["**Your screen**", "the browser, your screen", "section of the Always On pane"] do
+      refute text =~ old
+    end
+  end
+
   # iMessage is the one channel whose setup is macOS permissions rather than
   # platform credentials, and the one that refuses Linux outright, so "how do I
   # connect iMessage?" and "why is it silent?" are answered only if the grants,

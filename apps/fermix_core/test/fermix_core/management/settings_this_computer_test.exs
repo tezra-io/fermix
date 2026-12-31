@@ -69,7 +69,7 @@ defmodule FermixCore.Management.SettingsThisComputerTest do
                    "Fermix on your server may use this computer",
                    "Files and commands",
                    "The browser",
-                   "Your screen",
+                   "Computer use",
                    "Messages",
                    "Apple Maps"
                  ],
@@ -79,6 +79,33 @@ defmodule FermixCore.Management.SettingsThisComputerTest do
       assert %{"value" => true} = Enum.find(rows, &(&1["key"] == "computer_files_and_shell"))
       assert %{"value" => false} = Enum.find(rows, &(&1["key"] == "computer_browser"))
     end
+  end
+
+  # One name and one switch (the owner, 2026-12-31): the row that lets the
+  # server use the screen is computer use's own on a linked computer, so the
+  # section of the helper has no second one to turn on first.
+  test "a linked computer has one computer use switch, which says what it lets in" do
+    snapshot = ConfigStore.current_snapshot()
+    keys = fn {:ok, %{"rows" => rows}} -> Enum.map(rows, & &1["key"]) end
+
+    for {macos?, machine} <- [{true, "Mac"}, {false, "computer"}] do
+      opts = [macos?: macos?, snapshot: snapshot]
+
+      assert ["computer_use_background"] ==
+               keys.(Settings.get("computer_use", [computer?: true] ++ opts))
+
+      assert ["computer_use_enabled", "computer_use_background"] ==
+               keys.(Settings.get("computer_use", [computer?: false] ++ opts))
+
+      assert {:ok, %{"rows" => rows}} = Settings.get("computer", [computer?: true] ++ opts)
+      row = Enum.find(rows, &(&1["key"] == "computer_computer_use"))
+
+      assert row["footer"] ==
+               "Fermix on your server can see this #{machine}'s screen, click and type."
+    end
+
+    assert {:error, {:invalid_params, "computer_use_enabled", _sentence}} =
+             Settings.apply("computer_use", %{"computer_use_enabled" => true}, computer?: true)
   end
 
   # M89 D13: Apple Maps is switched off, and on again, for this computer

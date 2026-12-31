@@ -39,7 +39,7 @@ defmodule FermixCore.Computers.Offer do
   @doc "The offer's id."
   @callback id() :: Switches.offer()
 
-  @doc ~s(What the offer is, in the owner's words: "commands", "the browser", "your screen".)
+  @doc ~s(What the offer is, in the owner's words: "commands", "the browser", "computer use".)
   @callback label() :: String.t()
 
   @doc "The systems that can have it."

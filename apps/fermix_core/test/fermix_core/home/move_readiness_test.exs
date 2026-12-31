@@ -145,7 +145,8 @@ defmodule FermixCore.Home.MoveReadinessTest do
     assert sentence.("settings") ==
              "After the move, Settings in this app change Fermix on north-box, its sandbox and " <>
                "coding harnesses included. A new server's sandbox starts Open. What north-box may " <>
-               "use on this Mac, and this Mac's own sandbox, are under This Mac."
+               "use on this Mac is in Settings, Computer. This Mac keeps its own sandbox, shown above " <>
+               "the one on north-box."
 
     # This home sets up no Telegram, so the gap names only the jobs (EC2 test
     # finding 7).
@@ -284,8 +285,8 @@ defmodule FermixCore.Home.MoveReadinessTest do
              )
 
     assert said =~
-             "What north-box may use on this computer, and this computer's own sandbox, " <>
-               "are under This computer."
+             "What north-box may use on this computer is in Settings, Computer. This computer " <>
+               "keeps its own sandbox, shown above the one on north-box."
   end
 
   test "plugins with a build for the server are installed again there, and say so", ctx do

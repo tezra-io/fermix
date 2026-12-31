@@ -3,6 +3,7 @@ defmodule FermixCore.ComputerUseTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCore.Computers.Switches
   alias FermixCore.ComputerUse
 
   # A stand-in for `SidecarInstaller` so these tests never touch the network.
@@ -30,14 +31,16 @@ defmodule FermixCore.ComputerUseTest do
   end
 
   setup do
-    prev = Application.get_env(:fermix_core, :computer_use)
+    for key <- [:computer_use, :computer] do
+      prev = Application.get_env(:fermix_core, key)
 
-    on_exit(fn ->
-      case prev do
-        nil -> Application.delete_env(:fermix_core, :computer_use)
-        value -> Application.put_env(:fermix_core, :computer_use, value)
-      end
-    end)
+      on_exit(fn ->
+        case prev do
+          nil -> Application.delete_env(:fermix_core, key)
+          value -> Application.put_env(:fermix_core, key, value)
+        end
+      end)
+    end
 
     :ok
   end
@@ -48,6 +51,24 @@ defmodule FermixCore.ComputerUseTest do
   defp start_stub(state) do
     {:ok, _pid} = start_supervised({InstallerStub, state})
     :ok
+  end
+
+  # One switch on a linked computer: only its server uses the screen there, so
+  # the switch that lets it in is computer use's own.
+  test "a linked computer is switched on by the switch that lets its server use the screen" do
+    for {own, switches, on?} <- [
+          {false, Switches.only([:computer_use]), true},
+          {true, Switches.only([:browser]), false},
+          {true, Switches.only([:computer_use], enabled: false), false},
+          {true, Switches.only([:computer_use], reviewed: false), false}
+        ] do
+      enable_cu(own)
+      Application.put_env(:fermix_core, :computer, switches)
+
+      assert ComputerUse.enabled?(role: :device) == on?, inspect(switches)
+      assert ComputerUse.enabled?(role: :primary) == own
+      assert ComputerUse.enabled?(role: nil) == own, "a verb that booted no engine"
+    end
   end
 
   test "does not download the sidecar when computer-use is disabled" do

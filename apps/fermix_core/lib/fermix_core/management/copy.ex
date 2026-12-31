@@ -285,6 +285,9 @@ defmodule FermixCore.Management.Copy do
     "Payload URL",
     "Webhooks",
     "Settings",
+    # The apps' page of what the server may use on a linked computer, as a
+    # sentence sends its reader there.
+    "Settings, Computer",
     # The apps' pane of the meeting notetaker, where a move back says to
     # install it again (M97 §9.5).
     "Meetings",
@@ -632,11 +635,11 @@ defmodule FermixCore.Management.Copy do
         "may use."
 
   # While a linked computer's switches wait for the owner's review: they are
-  # set under This computer, and Keep these switches takes them as they are.
+  # set on Computer, and Keep these switches takes them as they are.
   def summary_sentence(:review_note, %{machine: machine}),
     do:
       "Fermix on your server can use nothing on this #{machine} until you review the " <>
-        "switches under This computer."
+        "switches in Settings, Computer."
 
   def summary_sentence(:notice_server_sandbox, _values),
     do:

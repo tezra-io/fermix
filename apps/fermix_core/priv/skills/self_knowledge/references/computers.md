@@ -178,7 +178,7 @@ log says why).
 | Files (`files`) | reading, writing, editing and searching files inside that computer's sandbox roots | Mac, Linux |
 | Commands (`shell`) | commands held to that computer's sandbox, in its mode (`strict`, `standard` or `open`) | Mac; Linux whose kernel holds commands to the sandbox (Landlock) |
 | The browser (`browser`) | that computer's browser profiles, pane and granted tabs | Mac, Linux |
-| Your screen (`computer_use`) | seeing and controlling its screen | Apple silicon Mac or Linux x86_64, with the Computer Use helper installed and not refused the permission to see and control the screen |
+| Computer use (`computer_use`) | seeing and controlling its screen | Apple silicon Mac or Linux x86_64, with the Computer Use helper installed and not refused the permission to see and control the screen |
 | Messages (`imessage`) | the iMessage channel, through that Mac's Messages | Mac only |
 | Your computer history (`history`) | recording activity there for computer history | Mac, Linux (where its paired helper records) |
 | Apple Maps (`places`) | looking places up in Apple Maps for the server's place search (the `web` reference), and finding the town a trip's day shows (the `trips` reference) | Mac with the Fermix app, whose engine carries the Apple Maps helper |
@@ -241,11 +241,11 @@ listed as it came.
   only where both were, and on a computer linked to its server whose old
   history switch was off its recorder goes off too, so nothing the server did
   not have is sent (turn Computer history on at that computer to share it).
-- In the app it is the **This computer** settings section of the Always On
-  pane, on that computer: **Fermix on your server may use this computer**
+- In the app they are **This computer**, on that computer: the first section
+  of the **Computer** page. **Fermix on your server may use this computer**
   (the master: "Off stops everything Fermix on your server does here, from
-  its next request."), **Files and commands**, **The browser**, **Your
-  screen**, on a Mac **Messages** and **Apple Maps**, and **Coding harnesses**
+  its next request."), **Files and commands**, **The browser**, **Computer
+  use**, on a Mac **Messages** and **Apple Maps**, and **Coding harnesses**
   (Code on that computer, off until turned on there). While a review waits, the master's
   footer says so, and changing any switch is the review. It shows only on a
   computer linked to its server: a computer that never moved has none, and
@@ -336,18 +336,17 @@ server rings there, one request per connected computer, which no turn made
   files and commands (in the sandbox mode it already has), the browser, and
   the screen, Messages and computer history where their own settings had
   them on (Messages on a Mac only). Move now's review shows it as
-  a block of its own: a sentence ("After the move, Fermix on your server can
-  still use this Mac for: files and commands, in this Mac's sandbox
-  (Standard), the browser, your screen. Change this here."), one line each
-  (files and commands are one),
-  and, where files and commands stay on while the sandbox is `open`, the
+  a block of its own: a sentence ("Tick what Fermix on your server may still
+  use on this Mac after the move."), one line each (files and commands are
+  one, with this Mac's sandbox mode), and, where files and commands stay on while the sandbox is `open`, the
   warning "With files and commands on and this Mac's sandbox open, a server
   that is taken over can read and change this account's files on this Mac."
   The owner can untick any line before starting. The choice is written to
   that computer when the move commits (the history line sets its recorder,
   on or off), so a move that is undone leaves nothing, and Try again after
   it moves with the same choice, never the defaults.
-- A computer that joins later starts with everything off, its recorder too.
+- A computer that joins later starts with the master switch and Apple Maps
+  on, and every other switch and its recorder off.
 - A computer that moved to its server with an earlier Fermix offers nothing
   until the owner reviews it. At its first start on this Fermix its switches
   are set as a move would have kept them, waiting for the review; Always On
@@ -379,19 +378,31 @@ computer."
   new server's sandbox starts `open`. Installing a coding harness there and
   signing Claude Code in still take a terminal on the server; Codex can be
   signed in from the app.
-- What belongs to one computer alone sits in one place on it, **This Mac**
-  (**This computer** on Linux): what Fermix on the server may use there,
-  then its own sandbox, browser (with its Install), screen and history
-  (Mac). It changes only at that computer: neither the server
-  nor another computer writes it. StackChan is not part of Always On: while
-  the home is on the server This Mac shows no StackChan switch, and
+- What belongs to one computer alone changes only at that computer: neither
+  the server nor another computer writes it. Each setting stays on the page
+  it had before the move, the computer's own part first:
+  **Computer** starts with what Fermix on the server may use there, then has
+  its computer use, computer history and what the helper may do;
+  **Sandbox** and **Browser** hold that computer's and then the server's;
+  **Coding harnesses** has that computer's coding switch; **Permissions** its
+  macOS rights; **Always On** what Fermix did there and **Disconnect**. A
+  join ends on Computer, where only Apple Maps is on so far. An app
+  from before that has all of it on one page, **This Mac** or **This
+  computer**.
+- **Computer use** is one switch on a linked computer: in the Mac app it
+  downloads the helper, turns on and asks for the two macOS permissions, with
+  no restart. The computer's own `[fermix_core.computer_use] enabled` is not
+  read there; it is kept for a move back.
+- StackChan is not part of Always On: while
+  the home is on the server the computer shows no StackChan switch, and
   StackChan says "StackChan works only while Fermix runs on this Mac." (on
   a Mac that joined the home too); its setting stays on the Mac as it was,
   so on the Mac the home moved from it works again after a move back. Removing a computer and `/history off
   <name>` still work from anywhere. The server can be `open` while a Mac
   stays `strict`: each machine's commands run under its own sandbox.
 - A stored sandbox variable belongs to the sandbox it is typed in: the
-  server's in Settings, the computer's under This Mac.
+  server's under **Sandbox on <server>**, the computer's under **Sandbox on
+  this Mac** (**this computer** on Linux).
 - A sandbox mode, a provider key, a channel token or a coding approval set
   from an app is stored on the server at once and used from its next start:
   the app offers **Restart <server>** (on a computer, `fermix always-on
@@ -524,14 +535,14 @@ Information only: no button, no notification.
 - A computer that is away is asleep or offline: say so and when it was last
   seen, never act as if it was reached, and nothing waits for it to wake.
 - What a computer offers changes only at that computer: its **This
-  computer** section in the Always On pane (`fermix settings` there on a
+  computer** switches, on its app's **Computer** page (`fermix settings` there on a
   Linux computer without the app). Fermix cannot change it from the server
   or from a chat.
 
 ## A computer's screen
 
 - A server with no screen of its own sees and controls the screen of a
-  computer that offers it (**Your screen**, `computer_use`, under its
+  computer that offers it (**Computer use**, `computer_use`, among its
   **This computer** switches): `computer_use` with `computer`, or with no
   name when this server has no screen and exactly one computer offers its
   own. Each step is one action sent to that computer and one image back.
@@ -546,8 +557,8 @@ Information only: no button, no notification.
   holds a screen at a time: another is refused, naming where it is held.
 - While the server holds it, that computer shows a mark, "Fermix on your
   server is controlling this screen.", with **Stop** (`home.status`
-  `screen`, management `computer.screen.stop`). Stop, or switching **Your
-  screen** or everything off there, ends it at once, held keys released,
+  `screen`, management `computer.screen.stop`). Stop, or switching **Computer
+  use** or everything off there, ends it at once, held keys released,
   and the turn is told the person at that computer stopped it: do not try
   again in that turn; ask. The server holds the screen for as long as its
   session lasts, paused included, renewing its hold every 30 seconds (the

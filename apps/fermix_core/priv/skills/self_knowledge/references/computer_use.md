@@ -4,7 +4,7 @@
 
 ## Turning it on
 
-1. **Mac app**: Settings > Computer > **Computer use** ("Runs as Fermix Computer Use, a separate signed helper."), then **Restart to apply**. In the same pane, **What the helper may do** > **Ask for both rights at once** > **Grant…** raises the Screen Recording and Accessibility prompts (or use the **Screen recording** and **Accessibility** rows).
+1. **Mac app**: Settings > Computer > **Computer use** ("Runs as Fermix Computer Use, a separate signed helper."). Turning it on downloads the helper and raises the Screen Recording and Accessibility prompts; then **Restart to apply**. On a Mac whose Fermix is on a server the same switch is among what the server may use there, and needs no restart. In the same pane, **What the helper may do** > **Ask for both rights at once** > **Grant…** raises the prompts again (or use the **Screen recording** and **Accessibility** rows).
 2. **Linux and dev installs**: browser setup's Plugins tab, **Computer Use** card, **Enable** (and **Grant** on macOS), or `[fermix_core.computer_use] enabled = true`, then restart. With the flag on, the daemon downloads the helper at boot (checked against the sha256 this build pins), so the flag alone is enough, and an upgrade that needs a newer helper fetches it the same way.
 
 - **Platforms**: Apple Silicon macOS; Linux x86_64. Intel Macs and Linux arm64 are not supported. Linux reads controls through the accessibility bus on X11 and Wayland alike. Pixels work on X11; on GNOME Wayland they go through the desktop portal, which asks the person on first use, with no `paste` or `windows`; KDE and other compositors get controls only.
@@ -34,7 +34,7 @@
 
 ## On a computer of the home (Always On)
 
-On an Always On server, `computer_use` also drives the screen of a linked computer that offers it, by naming it in `computer` (or with no name, where the server has no screen and one computer offers its own): the session stays on the server, and that computer runs each step with its own helper. There the turn must be the owner's own chat or call, the access level is that computer's sandbox mode, courtesy reads its idle signal, and its mark's **Stop** or its **Your screen** switch ends the session at once. The whole picture: skill_view(name: "self-knowledge", file: "computers"), *A computer's screen*.
+On an Always On server, `computer_use` also drives the screen of a linked computer that offers it, by naming it in `computer` (or with no name, where the server has no screen and one computer offers its own): the session stays on the server, and that computer runs each step with its own helper. There the turn must be the owner's own chat or call, the access level is that computer's sandbox mode, courtesy reads its idle signal, and its mark's **Stop** or its **Computer use** switch ends the session at once. The whole picture: skill_view(name: "self-knowledge", file: "computers"), *A computer's screen*.
 
 ## What an action reports
 

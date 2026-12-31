@@ -36,6 +36,7 @@ defmodule FermixCore.Management.Settings.Tools do
   alias FermixCore.Management.Secrets
   alias FermixCore.Management.Settings.Row
   alias FermixCore.Management.Settings.Source
+  alias FermixCore.Management.Settings.ThisComputer
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.ExternalEnv
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
@@ -137,21 +138,26 @@ defmodule FermixCore.Management.Settings.Tools do
   (`PlaceSearch.Backend.resolve/2`'s `records:` and `version:`); the search
   section's place search options are the ones this build can run, its value
   the backend in force. `promise:` holds `ComputerHistory.Promise.facts/2`'s
-  seams for the history switch's footer.
+  seams for the history switch's footer. `computer?:` says whether this is a
+  linked computer (`Settings.ThisComputer.sections/1`).
   """
   @spec rows(String.t(), Source.snapshot(), keyword()) :: [Row.t()]
   def rows(section, snapshot, opts \\ [])
 
-  def rows("computer_use", snapshot, _opts) do
+  # On a linked computer its server alone uses the screen, so the one switch
+  # for it is This computer's (`Settings.ThisComputer`).
+  def rows("computer_use", snapshot, opts) do
     block = Source.core(snapshot, :computer_use)
     restart = Row.restart?(:computer_use)
 
-    [
+    enabled =
       Row.new("computer_use_enabled", :toggle, "Computer use",
         footer: "Runs as Fermix Computer Use, a separate signed helper.",
         value: Source.boolean(block, :enabled, false),
         restart: restart
-      ),
+      )
+
+    background =
       Row.new("computer_use_background", :toggle, "Work inside one window",
         footer:
           "Experimental. Fermix picks one window and works in it, and a small panel on " <>
@@ -159,7 +165,10 @@ defmodule FermixCore.Management.Settings.Tools do
         value: Source.boolean(block, :background, false),
         restart: restart
       )
-    ]
+
+    if ThisComputer.sections(Keyword.take(opts, [:computer?])) == [],
+      do: [enabled, background],
+      else: [background]
   end
 
   def rows("computer_history", snapshot, opts) do

@@ -342,7 +342,8 @@ defmodule FermixCore.Setup.Doctor do
   the web setup card), so both define readiness the same way. Returns one structured
   result:
 
-    * `%{state: :disabled}`      — the feature is off (nothing to check).
+    * `%{state: :disabled}`      — the feature is off (`ComputerUse.enabled?/1`:
+      nothing to check).
     * `%{state: :not_installed}` — enabled, but the native sidecar isn't installed.
     * `%{state: :probed, ...}`   — the live grant breakdown (`screen_capture`,
       `input_control`, `display_server`, `platform`) from a non-prompting sidecar
@@ -353,16 +354,16 @@ defmodule FermixCore.Setup.Doctor do
   is the only path that spawns the sidecar, so the disabled/not-installed cases stay
   cheap.
 
-  Options (tests only): `:installed?` (a zero-arity check, default the
-  installer's), and `:driver` and `:binary_path`, which `ComputerUse.Probe.run/1`
-  takes.
+  `:role` names this home's role to a verb that booted no engine. Options for
+  tests only: `:installed?` (a zero-arity check, default the installer's), and
+  `:driver` and `:binary_path`, which `ComputerUse.Probe.run/1` takes.
   """
   @spec computer_use_permissions(keyword()) :: {:ok, map()} | {:error, term()}
   def computer_use_permissions(opts \\ []) when is_list(opts) do
     installed? = Keyword.get(opts, :installed?, &SidecarInstaller.installed?/0)
 
     cond do
-      not ComputerUse.enabled?() -> {:ok, %{state: :disabled}}
+      not ComputerUse.enabled?(Keyword.take(opts, [:role])) -> {:ok, %{state: :disabled}}
       not installed?.() -> {:ok, %{state: :not_installed}}
       true -> probe_computer_use(Keyword.take(opts, [:driver, :binary_path]))
     end
@@ -387,11 +388,13 @@ defmodule FermixCore.Setup.Doctor do
   its handshake, which takes no capture, posts no input and opens no consent
   dialog. The first three spawn nothing at all, so on a machine with the flag off
   — which is every machine by default — the row costs nothing.
+
+  `:role` names this home's role to a verb that booted no engine.
   """
-  @spec computer_use_background() :: {:ok, map()} | {:error, term()}
-  def computer_use_background do
+  @spec computer_use_background(keyword()) :: {:ok, map()} | {:error, term()}
+  def computer_use_background(opts \\ []) when is_list(opts) do
     cond do
-      not ComputerUse.enabled?() -> {:ok, %{state: :disabled}}
+      not ComputerUse.enabled?(Keyword.take(opts, [:role])) -> {:ok, %{state: :disabled}}
       not ComputerUseConfig.background?() -> {:ok, %{state: :off}}
       not SidecarInstaller.installed?() -> {:ok, %{state: :not_installed}}
       true -> read_background_capabilities()

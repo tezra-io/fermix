@@ -13,6 +13,7 @@ defmodule FermixCore.ComputerUse do
   OS-permission state is deliberately NOT part of this gate (see `ready?/0`).
   """
 
+  alias FermixCore.Computers.Switches
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.Grant
   alias FermixCore.ComputerUse.PortDriver
@@ -27,8 +28,30 @@ defmodule FermixCore.ComputerUse do
   # what needs the sidecar stays off (fail-closed) until the next boot.
   @sidecar_ensure_timeout_ms 600_000
 
-  @spec enabled?() :: boolean()
-  def enabled?, do: Config.enabled?()
+  @doc """
+  Whether computer use is switched on here, the one answer the helper's fetch,
+  its permissions and the setup state share. On a linked computer (the device
+  role) only its server uses the screen, so that is the switch that lets it
+  (`Computers.Switches`); its own setting is kept, unread, for a move back. On
+  any other engine it is that setting, `[fermix_core.computer_use] enabled`.
+
+  Seam: `:role`, which a verb that boots no engine also names from its home
+  (`Home.Role.configured/1`).
+  """
+  @spec enabled?(keyword()) :: boolean()
+  def enabled?(opts \\ []) when is_list(opts) do
+    case Keyword.get_lazy(opts, :role, &booted_role/0) do
+      :device -> Switches.on?(Switches.current(), :computer_use)
+      _own_screen -> Config.enabled?()
+    end
+  end
+
+  defp booted_role do
+    case Role.booted() do
+      %{role: role} -> role
+      nil -> nil
+    end
+  end
 
   @doc """
   Ensure the compux OS-driver sidecar matching the COMPILED-IN version is

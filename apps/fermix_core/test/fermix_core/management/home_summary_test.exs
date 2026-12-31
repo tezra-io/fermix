@@ -412,7 +412,7 @@ defmodule FermixCore.Management.HomeSummaryTest do
 
       assert summary["detail"]["note"] ==
                "Fermix on your server can use nothing on this Mac until you review the " <>
-                 "switches under This computer."
+                 "switches in Settings, Computer."
 
       refute Map.has_key?(summary["detail"], "review")
 

@@ -662,7 +662,9 @@ defmodule FermixCore.Management.Settings do
 
   # The search section offers place search's backends as this build can run
   # them, so Tools is also handed the build's host value when a caller names it,
-  # and the history promise's facts (`ComputerHistory.Promise.facts/2`) a test names.
+  # and the history promise's facts (`ComputerHistory.Promise.facts/2`) a test names;
+  # its computer use section leaves the switch to This computer on a linked
+  # computer (`computer?:`).
   # This machine's coding approval and This computer's rows follow the host
   # (`macos?:`), which a test names.
   defp family_rows(Tools, section, snapshot, opts),
@@ -670,7 +672,7 @@ defmodule FermixCore.Management.Settings do
       Tools.rows(
         section,
         snapshot,
-        Keyword.take(opts, [:host, :promise, :computers_opts, :coding_v])
+        Keyword.take(opts, [:host, :promise, :computers_opts, :coding_v, :computer?])
       )
 
   defp family_rows(CodingMachine, section, snapshot, opts),

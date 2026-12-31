@@ -25,7 +25,7 @@ defmodule FermixCore.Computers.Offers.ComputerUse do
   def id, do: :computer_use
 
   @impl true
-  def label, do: "your screen"
+  def label, do: "computer use"
 
   @impl true
   def systems, do: [:macos, :linux]

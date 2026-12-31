@@ -45,8 +45,17 @@ defmodule FermixCore.Management.InstallsTest do
         end
       end
 
+      announce = fn ->
+        send(owner, :announced)
+        :ok
+      end
+
       assert {:ok, started} =
-               Capabilities.install_start("computer_use_sidecar", jobs: jobs, install: install)
+               Capabilities.install_start("computer_use_sidecar",
+                 jobs: jobs,
+                 install: install,
+                 announce: announce
+               )
 
       assert started["kind"] == "capability_install"
       assert started["budget_ms"] == Jobs.budget_ms(:capability_install)
@@ -54,12 +63,17 @@ defmodule FermixCore.Management.InstallsTest do
       assert_receive {:installing, pid}
       assert {:ok, running} = Jobs.get(started["job_id"], jobs)
       assert running["phase"] == "sidecar_downloading"
+      refute_received :announced
 
       send(pid, :finish)
       assert {:ok, done} = terminal(jobs, started["job_id"])
 
       assert done["status"] == "completed"
       assert done["result"] == %{"target" => "computer_use_sidecar", "installed" => true}
+
+      # Nothing restarts, so whoever reads what a helper offers is told here,
+      # as after the boot's own fetch: a server uses all of it at once.
+      assert_received :announced
     end
 
     # A meeting join needs the sidecar AND the browser it launches, so an

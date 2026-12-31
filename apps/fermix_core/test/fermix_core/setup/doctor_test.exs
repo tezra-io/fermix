@@ -3,6 +3,7 @@ defmodule FermixCore.Setup.DoctorTest do
 
   alias FermixCore.Auth.ChatGPT
   alias FermixCore.Auth.Store
+  alias FermixCore.Computers.Switches
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Setup.Doctor
   alias FermixCore.Transcription.Local.Packs
@@ -80,6 +81,21 @@ defmodule FermixCore.Setup.DoctorTest do
       # disabled short-circuits before installed?/probe, so this is deterministic.
       Application.put_env(:fermix_core, :computer_use, enabled: false)
       assert {:ok, %{state: :disabled}} = Doctor.computer_use_permissions()
+    end
+
+    # The helper's two rights read right on a computer whose server uses its
+    # screen, where nothing but that switch says computer use is on.
+    test "a linked computer's rights are read once its server may use the screen" do
+      original = Application.get_env(:fermix_core, :computer, [])
+      on_exit(fn -> Application.put_env(:fermix_core, :computer, original) end)
+      Application.put_env(:fermix_core, :computer_use, enabled: false)
+      opts = [role: :device, installed?: fn -> false end]
+
+      Application.put_env(:fermix_core, :computer, Switches.only([:browser]))
+      assert {:ok, %{state: :disabled}} = Doctor.computer_use_permissions(opts)
+
+      Application.put_env(:fermix_core, :computer, Switches.only([:computer_use]))
+      assert {:ok, %{state: :not_installed}} = Doctor.computer_use_permissions(opts)
     end
   end
 

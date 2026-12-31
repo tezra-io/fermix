@@ -14,6 +14,7 @@ defmodule FermixCore.ComputerUse.HelperFetchTest do
   alias Fermix.CLI.Daemon
   alias Fermix.CLI.Daemon.Client
   alias FermixCore.Application, as: CoreApplication
+  alias FermixCore.Computers.Switches
   alias FermixCore.ComputerUse.HelperActions
   alias FermixCore.ComputerUse.HelperFetch
   alias FermixCore.Net.Egress
@@ -71,6 +72,9 @@ defmodule FermixCore.ComputerUse.HelperFetchTest do
     )
   end
 
+  defp assert_received_if(true), do: assert_received(:offers_changed)
+  defp assert_received_if(false), do: refute_received(:offers_changed)
+
   defp put_core_env(key, value) do
     before = Application.fetch_env(:fermix_core, key)
     Application.put_env(:fermix_core, key, value)
@@ -113,6 +117,21 @@ defmodule FermixCore.ComputerUse.HelperFetchTest do
 
         refute_received :offers_changed
         assert HelperActions.reading(actions) == before
+      end
+    end
+
+    test "a linked computer fetches it by the switch that lets its server use the screen", %{
+      actions: actions
+    } do
+      put_core_env(:computer_use, enabled: false)
+      put_core_env(:computer_history, enabled: false)
+
+      for {on, told?} <- [{[], false}, {[:computer_use], true}] do
+        put_core_env(:computer, Switches.only(on))
+        opts = Missing |> fetch_opts(actions: actions, role: :device) |> Keyword.delete(:wanted?)
+
+        assert HelperFetch.run(opts) == :ok
+        assert_received_if(told?)
       end
     end
 

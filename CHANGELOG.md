@@ -29,6 +29,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`local_offered` is retired.** The switch that put the unshipped on-device
   choice back in setup is no longer read: a home that set it boots, says so once
   in the log, and the next settings save writes the file without it.
+- **A computer on your server has one switch for computer use.** It took two,
+  **Your screen** and **Computer use**, and a restart. On a computer whose Fermix
+  is on a server, **Computer use** among what the server may use there is now the
+  only one, and the helper it needs can be installed without a restart.
+  Sentences about it say computer use, where they said your screen, and the
+  ones that sent you to This Mac or This computer name the page the setting is on.
 
 ### Removed
 
@@ -42,6 +48,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Your server learns at once what a newly installed screen helper can do.**
+  After an install while Fermix ran, it was told only of the basic clicks and
+  keys until its first task on that screen.
+- **The screen permissions of a computer on your server read right.** They showed
+  as not granted, though macOS had granted them, unless a second switch was on.
 - **An upgrade over a slow line no longer goes back to the old version.** With
   computer use or computer history on, a version with a newer screen helper
   downloaded it before it answered at all, and `fermix upgrade` waits ten seconds

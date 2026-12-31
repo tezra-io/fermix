@@ -622,7 +622,7 @@ reminders, coding runs, meetings and calls as they were.
   holds them, its own sandbox, browser and coding harnesses included. Answered
   here: Fermix's own status and lifecycle, its logs, diagnostics and Doctor,
   the setup page, computer use, iMessage, its browser's installer, and its
-  own settings under This Mac (the `computers` reference, "Settings after a
+  own settings (the `computers` reference, "Settings after a
   move"); iMessage's owner and guests are the primary's.
 - Two answers are put together here: the home's status is this computer's
   own (its role, its link, where the move went) with the primary's own
