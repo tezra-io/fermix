@@ -1,0 +1,1465 @@
+defmodule FermixCoding.AcpTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCoding.Acp
+  alias FermixCoding.Session
+  alias FermixCoding.Stream
+  alias FermixTestSupport.FakeAgy
+
+  @session "11111111-aaaa-4aaa-8aaa-000000000001"
+  @other "22222222-bbbb-4bbb-8bbb-000000000002"
+  @can ~w(close fork list load resume)
+  @open %{"type" => "open", "native_id" => nil, "fork_of" => nil}
+  @go %{"type" => "send", "text" => "Plan the herb bed", "images" => []}
+  @replay %{"type" => "replay", "native_id" => @session, "cwd" => "/garden"}
+  @unreadable "invalid_event"
+  @questions [{"Which bed is first?", ["North", "South"]}, {"Which herb?", ["Sage", "Dill"]}]
+
+  # The worker's own session over the fake program. Nothing here waits for time: each wait
+  # is for a line of the program or for its end.
+  defp connect(launch) do
+    id = "acp-#{System.unique_integer([:positive])}"
+    start = {GenServer, :start_link, [Session, {self(), id, launch}]}
+    pid = start_supervised!(%{id: id, start: start, restart: :temporary})
+    assert_receive {:out, ^id, %{"type" => "prepared"}}, 10_000
+    send(pid, {:control, %{"type" => "dispatch"}})
+    %{id: id, pid: pid}
+  end
+
+  defp tell(link, control) do
+    data = control |> Jason.encode!() |> Base.encode64()
+    send(link.pid, {:control, %{"type" => "input", "data" => data}})
+    link
+  end
+
+  # What the driver said, up to the first event of `type`, or up to the program's end.
+  defp until(link, type) do
+    {said, left} = link |> heard_until(type, waiting(link)) |> Enum.split(taken(link, type))
+    Process.put(link.id, left)
+    said
+  end
+
+  defp taken(link, type) do
+    link |> waiting() |> Enum.find_index(&(&1["type"] == type)) |> Kernel.+(1)
+  end
+
+  defp waiting(link), do: Process.get(link.id, [])
+
+  defp heard_until(link, type, events) do
+    if Enum.any?(events, &(&1["type"] == type)) do
+      events
+    else
+      id = link.id
+      assert_receive {:out, ^id, frame}, 10_000
+      events = events ++ said(link, frame)
+      Process.put(id, events)
+      heard_until(link, type, events)
+    end
+  end
+
+  # A frame ends where a piece of the output does, which need not be a line's end.
+  defp said(link, %{"type" => "data", "data" => data}) do
+    send(link.pid, {:control, %{"type" => "ack"}})
+    text = Process.get({:open, link.id}, "") <> Base.decode64!(data)
+
+    {open, lines} = text |> String.split("\n") |> List.pop_at(-1)
+
+    Process.put({:open, link.id}, open)
+    Enum.map(lines, &Jason.decode!/1)
+  end
+
+  defp said(_link, exit), do: [exit]
+
+  defp items(events), do: for(%{"type" => "item"} = item <- events, do: Map.delete(item, "type"))
+  defp types(events), do: Enum.map(events, & &1["type"])
+
+  # What comes once the owner answered the questions, and in the order it came.
+  defp asked_and_done(session) do
+    for(
+      status <- ["in_progress", "completed"],
+      call = FakeAgy.questions("call_q", @questions, %{"status" => status}),
+      do: FakeAgy.update(session, "tool_call_update", call)
+    ) ++ [FakeAgy.reply(session, "step-3", "South first.")]
+  end
+
+  defp file(more), do: FakeAgy.writes("call_w", "/garden/beds.txt", "sage\n", more)
+  defp wrote, do: FakeAgy.wrote("/garden/beds.txt", "sage\n")
+
+  # It says that the write runs before it waits for the owner. Only what asks for it has
+  # the lines.
+  defp asks_to_write(session) do
+    waits = %{"status" => "pending"}
+
+    [
+      FakeAgy.update(session, "tool_call", file(%{})),
+      FakeAgy.update(session, "tool_call_update", file(waits)),
+      FakeAgy.asks(session, "2", waits |> Map.merge(wrote()) |> file())
+    ]
+  end
+
+  defp written(session) do
+    done = Map.merge(%{"status" => "completed", "rawOutput" => %{}}, wrote())
+
+    [
+      FakeAgy.update(session, "tool_call_update", file(%{})),
+      FakeAgy.update(session, "tool_call_update", file(done)),
+      FakeAgy.reply(session, "step-7", "Done.")
+    ]
+  end
+
+  # The turn every test of the way through begins with.
+  defp greets_and(method, session),
+    do: FakeAgy.greets() ++ FakeAgy.answers(method, FakeAgy.opened(session))
+
+  # What the program says of one turn, live and when the session is read back alike.
+  defp work(session) do
+    [
+      FakeAgy.reply(session, "step-1", "Soil "),
+      FakeAgy.reply(session, "step-1", "first."),
+      FakeAgy.update(session, "tool_call", FakeAgy.command("call_a", "water --beds 2")),
+      FakeAgy.update(
+        session,
+        "tool_call_update",
+        FakeAgy.command("call_a", "water --beds 2", FakeAgy.printed("completed", "two beds\n"))
+      ),
+      FakeAgy.reply(session, "step-3", "\n\nThe beds are wet.")
+    ]
+  end
+
+  describe "a turn" do
+    @describetag :tmp_dir
+
+    test "in a new session runs in the launch's folder and shows what the program says", %{
+      tmp_dir: dir
+    } do
+      steps =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears("session/prompt")] ++
+          FakeAgy.asides(@session) ++ work(@session) ++ [FakeAgy.ends("end_turn")]
+
+      launch = FakeAgy.launch(dir, steps)
+      link = launch |> connect() |> tell(@open)
+
+      assert until(link, "bound") == [
+               %{
+                 "type" => "bound",
+                 "native_id" => @session,
+                 "model" => "marble-2",
+                 "can" => @can
+               }
+             ]
+
+      events = link |> tell(@go) |> until("result")
+
+      assert hd(events) == %{
+               "type" => "started",
+               "native_turn" => "step-1",
+               "model" => "marble-2"
+             }
+
+      assert List.last(events) == %{"type" => "result", "outcome" => "completed"}
+
+      command = %{
+        "kind" => "command",
+        "item_id" => "call_a",
+        "command" => "water --beds 2",
+        "category" => "run",
+        "summary" => "water --beds 2"
+      }
+
+      assert items(events) == [
+               reply("step-1", "delta", "Soil "),
+               reply("step-1", "delta", "first."),
+               reply("step-1", "final", "Soil first."),
+               Map.merge(command, %{"phase" => "started", "status" => "running"}),
+               Map.merge(command, %{"phase" => "final", "status" => "completed"}),
+               reply("step-3", "delta", "The beds are wet."),
+               reply("step-3", "final", "The beds are wet.")
+             ]
+
+      assert [greeting, new, prompt] = FakeAgy.heard(launch)
+
+      assert greeting == %{
+               "jsonrpc" => "2.0",
+               "id" => 1,
+               "method" => "initialize",
+               "params" => %{
+                 "protocolVersion" => 1,
+                 "clientCapabilities" => %{
+                   "fs" => %{"readTextFile" => false, "writeTextFile" => false},
+                   "terminal" => false,
+                   "elicitation" => %{"form" => %{}}
+                 },
+                 "clientInfo" => %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
+               }
+             }
+
+      assert {new["method"], new["params"]} ==
+               {"session/new", %{"cwd" => dir, "mcpServers" => []}}
+
+      assert {prompt["method"], prompt["params"]} ==
+               {"session/prompt",
+                %{
+                  "sessionId" => @session,
+                  "prompt" => [%{"type" => "text", "text" => "Plan the herb bed"}]
+                }}
+    end
+
+    test "in a session it has resumes it, or loads it where the launch says so", %{tmp_dir: dir} do
+      for {reopen, replayed} <- [{"resume", []}, {"load", [FakeAgy.asked(@session, "Before")]}] do
+        method = "session/" <> reopen
+
+        steps =
+          FakeAgy.greets() ++
+            [FakeAgy.hears(method)] ++
+            replayed ++
+            Enum.map(replayed, fn _ -> FakeAgy.reply(@session, "step-1", "Read back") end) ++
+            [FakeAgy.answer(FakeAgy.opened(@session)), FakeAgy.hears("session/prompt")] ++
+            [FakeAgy.reply(@session, "step-5", "Weeded."), FakeAgy.ends("end_turn")]
+
+        launch = FakeAgy.launch(dir, steps, %{"reopen" => reopen})
+        link = launch |> connect() |> tell(%{@open | "native_id" => @session})
+        assert [%{"type" => "bound", "native_id" => @session}] = until(link, "bound")
+
+        assert link |> tell(@go) |> until("result") |> items() == [
+                 reply("step-5", "delta", "Weeded."),
+                 reply("step-5", "final", "Weeded.")
+               ]
+
+        assert Enum.at(FakeAgy.heard(launch), 1)["params"] ==
+                 %{"sessionId" => @session, "cwd" => dir, "mcpServers" => []}
+      end
+    end
+
+    test "in a copy runs under the copy's ID and says nothing to the original", %{tmp_dir: dir} do
+      steps =
+        greets_and("session/fork", @other) ++
+          [FakeAgy.hears("session/prompt"), FakeAgy.reply(@other, "step-4", "Copied.")] ++
+          [FakeAgy.ends("end_turn")]
+
+      launch = FakeAgy.launch(dir, steps)
+      link = launch |> connect() |> tell(%{@open | "fork_of" => @session})
+      assert [%{"type" => "bound", "native_id" => @other}] = until(link, "bound")
+      assert [_, _ | _] = link |> tell(@go) |> until("result") |> items()
+
+      assert [_greeting, fork, prompt] = FakeAgy.heard(launch)
+      assert fork["params"]["sessionId"] == @session
+      assert prompt["params"]["sessionId"] == @other
+    end
+
+    test "asks the owner, and the answer goes back on the same connection", %{tmp_dir: dir} do
+      call = FakeAgy.command("call_a", "water --beds 2", %{"status" => "pending"})
+
+      steps =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears("session/prompt"), FakeAgy.update(@session, "tool_call", call)] ++
+          [FakeAgy.asks(@session, "1", call), {:hear, ~s("outcome")}] ++
+          [FakeAgy.reply(@session, "step-3", "Wet."), FakeAgy.ends("end_turn")]
+
+      launch = FakeAgy.launch(dir, steps)
+      link = launch |> connect() |> tell(@open)
+      until(link, "bound")
+      card = link |> tell(@go) |> until("decision") |> List.last()
+
+      assert %{"kind" => "command", "item_id" => "call_a", "title" => "Run a command"} = card
+      assert card["detail"] == "water --beds 2\n\nWaitMsBeforeAsync: 4000\ntoolSummary: Water"
+      assert [{"allow_once", "Allow"}, {"deny", "Deny"}] = choices(card)
+
+      events = link |> tell(answer(card, "allow_once")) |> until("result")
+      assert hd(events) == %{"type" => "resolved", "ref" => card["ref"]}
+      assert List.last(events)["outcome"] == "completed"
+
+      assert launch |> FakeAgy.heard() |> List.last() == %{
+               "jsonrpc" => "2.0",
+               "id" => "1",
+               "result" => %{"outcome" => %{"outcome" => "selected", "optionId" => "allow"}}
+             }
+    end
+
+    test "asks its questions as a form, and what was left empty is not in the answer", %{
+      tmp_dir: dir
+    } do
+      steps =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears("session/prompt"), FakeAgy.thought(@session, "step-1", "Which bed?")] ++
+          [FakeAgy.update(@session, "tool_call", FakeAgy.questions("call_q", @questions))] ++
+          [FakeAgy.questionnaire(@session, "1", "call_q", @questions), {:hear, ~s("accept")}] ++
+          asked_and_done(@session) ++ [FakeAgy.ends("end_turn")]
+
+      launch = FakeAgy.launch(dir, steps)
+      link = launch |> connect() |> tell(@open)
+      until(link, "bound")
+      events = link |> tell(@go) |> until("decision")
+
+      # What it thinks is the first thing it says, so the turn starts and is named there.
+      assert [
+               %{"type" => "started", "native_turn" => "step-1"},
+               %{"kind" => "progress", "phase" => "thinking"},
+               %{"kind" => "tool", "name" => "ask_question", "item_id" => "call_q"},
+               %{"kind" => "question", "item_id" => "call_q"} = card
+             ] = events
+
+      assert Enum.map(card["fields"], &{&1["id"], &1["label"], &1["required"]}) == [
+               {"q1", "Which bed is first?", false},
+               {"q1_other", "Other: Optional free-form answer to: Which bed is first?", false},
+               {"q2", "Which herb?", false},
+               {"q2_other", "Other: Optional free-form answer to: Which herb?", false}
+             ]
+
+      events = link |> tell(answer(card, "submit", %{"q1" => "2"})) |> until("result")
+      assert List.last(events)["outcome"] == "completed"
+
+      assert launch |> FakeAgy.heard() |> List.last() == %{
+               "jsonrpc" => "2.0",
+               "id" => "1",
+               "result" => %{"action" => "accept", "content" => %{"q1" => "2"}}
+             }
+    end
+
+    test "writes a file once the owner lets it, and shows what it wrote", %{tmp_dir: dir} do
+      steps =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears("session/prompt")] ++
+          asks_to_write(@session) ++
+          [{:hear, ~s("outcome")}] ++ written(@session) ++ [FakeAgy.ends("end_turn")]
+
+      link = dir |> FakeAgy.launch(steps) |> connect() |> tell(@open)
+      until(link, "bound")
+      card = link |> tell(@go) |> until("decision") |> List.last()
+
+      assert {card["kind"], card["title"], card["item_id"]} ==
+               {"edit", "Edit beds.txt", "call_w"}
+
+      assert card["detail"] == """
+             Create /garden/beds.txt
+             @@ -0,0 +1,1 @@
+             +sage
+
+             File beds.txt
+             Overwrite: true\
+             """
+
+      events = link |> tell(answer(card, "allow_once")) |> until("result")
+
+      assert [%{"status" => "completed", "files" => ["beds.txt"], "change" => change}] =
+               for(%{"kind" => "files", "phase" => "final"} = item <- events, do: item)
+
+      assert %{"files" => [%{"change" => "added", "added" => 1}]} = change
+    end
+
+    test "that is stopped with an approval open answers it cancelled, and the next message works",
+         %{tmp_dir: dir} do
+      call = FakeAgy.command("call_a", "sleep 40", %{"status" => "pending"})
+      ended = FakeAgy.command("call_a", "sleep 40", FakeAgy.printed("failed", "stopped"))
+
+      steps =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears("session/prompt"), FakeAgy.asks(@session, "1", call)] ++
+          [FakeAgy.hears("session/cancel"), {:hear, ~s("outcome")}] ++
+          [FakeAgy.update(@session, "tool_call_update", ended), FakeAgy.ends("cancelled")]
+
+      launch = FakeAgy.launch(dir, steps)
+      link = launch |> connect() |> tell(@open)
+      until(link, "bound")
+      card = link |> tell(@go) |> until("decision") |> List.last()
+      events = link |> tell(%{"type" => "interrupt"}) |> until("result")
+
+      assert hd(events) == %{"type" => "resolved", "ref" => card["ref"]}
+      assert List.last(events) == %{"type" => "result", "outcome" => "interrupted"}
+      assert [%{"item_id" => "call_a", "status" => "failed"}] = items(events)
+
+      assert [_, _, _, cancel, answered] = FakeAgy.heard(launch)
+      assert cancel["params"] == %{"sessionId" => @session}
+      refute is_map_key(cancel, "id")
+
+      assert {answered["id"], answered["result"]} ==
+               {"1", %{"outcome" => %{"outcome" => "cancelled"}}}
+
+      # The connection said all it will: the next message opens the session on its own.
+      next =
+        greets_and("session/resume", @session) ++
+          [FakeAgy.hears("session/prompt"), FakeAgy.reply(@session, "step-12", "Awake.")] ++
+          [FakeAgy.ends("end_turn")]
+
+      link = dir |> FakeAgy.launch(next) |> connect() |> tell(%{@open | "native_id" => @session})
+      until(link, "bound")
+
+      assert link |> tell(@go) |> until("result") |> List.last() |> Map.get("outcome") ==
+               "completed"
+    end
+
+    test "ends where the program does", %{tmp_dir: dir} do
+      opened = greets_and("session/new", @session)
+      half = [FakeAgy.hears("session/prompt"), FakeAgy.reply(@session, "step-1", "Half a")]
+
+      # In the greeting, as the session opens, and in the middle of a reply.
+      for steps <- [[FakeAgy.hears("initialize")], Enum.drop(opened, -1), opened ++ half] do
+        link = dir |> FakeAgy.launch(steps ++ [{:exit, 3}]) |> connect() |> tell(@open)
+        if length(steps) > length(opened), do: link |> tap(&until(&1, "bound")) |> tell(@go)
+        events = until(link, "exit")
+        assert %{"type" => "exit", "exit" => 3} = List.last(events)
+        # What it had said stands, and nothing says that the turn ended well.
+        assert for(%{"phase" => "final"} = item <- items(events), do: item["text"]) ==
+                 if(length(steps) > length(opened), do: ["Half a"], else: [])
+
+        refute "result" in types(events)
+      end
+    end
+  end
+
+  describe "a read" do
+    @describetag :tmp_dir
+
+    defp reads(dir, steps), do: FakeAgy.launch(dir, steps, %{"mode" => "account"})
+
+    test "lists the sessions of every folder on a connection that prompts nothing", %{
+      tmp_dir: dir
+    } do
+      rows = [
+        FakeAgy.row(@session, "/garden", "Plan the herb bed", "2031-04-05T06:07:08Z"),
+        FakeAgy.row(@other, "/shed", "Sort the seeds", "2031-04-04T00:00:00Z")
+      ]
+
+      launch =
+        reads(dir, FakeAgy.greets() ++ FakeAgy.answers("session/list", %{"sessions" => rows}))
+
+      assert [listed] = launch |> connect() |> tell(%{"type" => "list"}) |> until("listed")
+
+      assert listed == %{
+               "type" => "listed",
+               "can" => @can,
+               "rows" => [
+                 %{
+                   "id" => @session,
+                   "cwd" => "/garden",
+                   "title" => "Plan the herb bed",
+                   "updated_at" => 1_933_135_628
+                 },
+                 %{
+                   "id" => @other,
+                   "cwd" => "/shed",
+                   "title" => "Sort the seeds",
+                   "updated_at" => 1_933_027_200
+                 }
+               ]
+             }
+
+      assert [%{"method" => "initialize"}, %{"method" => "session/list", "params" => %{}} = ask] =
+               FakeAgy.heard(launch)
+
+      assert ask["params"] == %{}
+    end
+
+    # The whole of what makes a session read back the one that was seen live.
+    test "of a session gives the items its turn gave, with the same IDs", %{tmp_dir: dir} do
+      live =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears("session/prompt")] ++ work(@session) ++ [FakeAgy.ends("end_turn")]
+
+      link = dir |> FakeAgy.launch(live) |> connect() |> tell(@open)
+      until(link, "bound")
+      events = link |> tell(@go) |> until("result")
+      [%{"native_turn" => turn}] = for %{"type" => "started"} = event <- events, do: event
+
+      seen =
+        for %{"phase" => "final"} = item <- items(events), do: Map.delete(item, "phase")
+
+      again =
+        FakeAgy.greets() ++
+          [FakeAgy.hears("session/load"), FakeAgy.asked(@session, "Plan the herb bed")] ++
+          work(@session) ++ [FakeAgy.answer(FakeAgy.opened(@session))] ++ FakeAgy.asides(@session)
+
+      launch = reads(dir, again)
+      replay = %{"type" => "replay", "native_id" => @session, "cwd" => "/garden"}
+      events = launch |> connect() |> tell(replay) |> until("replayed")
+
+      assert List.last(events) ==
+               %{"type" => "replayed", "native_id" => @session, "count" => 4, "can" => @can}
+
+      # Each comes once nothing more can come for it, and says where it stands: the reply
+      # before the call could still have gone on after it.
+      records = for %{"type" => "record", "record" => record} <- events, do: record
+      assert Enum.map(records, & &1["at"]) == [0, 2, 1, 3]
+      records = Enum.sort_by(records, & &1["at"])
+      place = %{dir: dir}
+
+      assert [asked | read] =
+               for(
+                 record <- records,
+                 item <- Acp.items(record, :desktop, place),
+                 do: worded(item)
+               )
+
+      assert asked == %{
+               "kind" => "user",
+               "text" => "Plan the herb bed",
+               "item_id" => "message-0"
+             }
+
+      assert read == seen
+      assert hd(read)["item_id"] == turn
+
+      assert [nil, nil, %{id: "call_a", output: "two beds\n"}, nil] =
+               Enum.map(records, &Acp.step(&1, dir))
+
+      assert List.last(FakeAgy.heard(launch))["params"] ==
+               %{"sessionId" => @session, "cwd" => "/garden", "mcpServers" => []}
+    end
+
+    test "ends where the program does", %{tmp_dir: dir} do
+      for steps <- [
+            [FakeAgy.hears("initialize")],
+            FakeAgy.greets() ++ [FakeAgy.hears("session/list")]
+          ] do
+        link = dir |> reads(steps ++ [{:exit, 4}]) |> connect() |> tell(%{"type" => "list"})
+        assert [%{"type" => "exit", "exit" => 4}] = until(link, "exit")
+      end
+    end
+  end
+
+  # From here the driver is asked without a process: what it is told, and what it says.
+
+  defp launch(more \\ %{}) do
+    Map.merge(
+      %{
+        "cwd" => "/garden",
+        "env" => %{"HOME" => "/Users/someone"},
+        "mode" => "interactive",
+        "reopen" => "resume"
+      },
+      more
+    )
+  end
+
+  # The steps of the fake, as its lines would come.
+  defp hear(state, steps) do
+    Enum.reduce(List.wrap(steps), {state, []}, fn step, {state, said} ->
+      assert {:ok, state, actions} = Acp.native(state, message(step))
+      {state, said ++ actions}
+    end)
+  end
+
+  defp message({:say, message}), do: message
+
+  defp answered(state, id, result),
+    do: hear(state, {:say, %{"jsonrpc" => "2.0", "id" => id, "result" => result}})
+
+  defp erred(state, id, code, words) do
+    error = %{"code" => code, "message" => words}
+    hear(state, {:say, %{"jsonrpc" => "2.0", "id" => id, "error" => error}})
+  end
+
+  defp events(actions), do: for({:event, event} <- actions, do: event)
+  defp writes(actions), do: for({:write, message} <- actions, do: message)
+
+  defp greeted(open \\ @open, more \\ %{}, greeting \\ FakeAgy.greeting()) do
+    assert {:ok, state, [{:write, %{"id" => 1, "method" => "initialize"}}]} =
+             Acp.control(Acp.new(launch(more)), open)
+
+    answered(state, 1, greeting)
+  end
+
+  defp bound do
+    {state, [{:write, %{"id" => 2}}]} = greeted()
+    {state, _said} = answered(state, 2, FakeAgy.opened(@session))
+    state
+  end
+
+  defp running do
+    assert {:ok, state, [{:write, %{"id" => 3}}]} = Acp.control(bound(), @go)
+    state
+  end
+
+  # A turn that said something, all of which is shown.
+  defp spoken do
+    ended = %{"title" => "Look", "status" => "completed"}
+    {state, _said} = hear(running(), call("call_0", ended))
+    state
+  end
+
+  defp reading(control, greeting \\ FakeAgy.greeting()) do
+    state = Acp.new(launch(%{"mode" => "account"}))
+
+    assert {:ok, state, [{:write, %{"id" => 1}}, {:after, ms, late}]} =
+             Acp.control(state, control)
+
+    assert ms == 60_000
+    {state, actions} = answered(state, 1, greeting)
+    {state, actions, late}
+  end
+
+  defp reply(id, phase, text),
+    do: %{"kind" => "reply", "item_id" => id, "phase" => phase, "text" => text}
+
+  defp worded(item), do: Map.new(item, fn {key, value} -> {Atom.to_string(key), value} end)
+  defp choices(card), do: for(choice <- card["choices"], do: {choice["kind"], choice["label"]})
+
+  defp answer(card, kind, answers \\ %{}) do
+    choice = Enum.find(card["choices"], &(&1["kind"] == kind))["id"]
+    %{"type" => "answer", "ref" => card["ref"], "choice" => choice, "answers" => answers}
+  end
+
+  defp call(id, fields),
+    do: FakeAgy.update(@session, "tool_call", Map.put(fields, "toolCallId", id))
+
+  describe "the greeting" do
+    test "of another version, or one that cannot be read, starts nothing" do
+      {state, _said} = greeted()
+      assert state.can == @can
+
+      for greeting <- [
+            %{FakeAgy.greeting() | "protocolVersion" => 2},
+            %{"agentCapabilities" => %{}},
+            %{FakeAgy.greeting() | "agentCapabilities" => "all of them"}
+          ] do
+        {state, said} = greeted(@open, %{}, greeting)
+        assert [{:event, %{"type" => "error", "code" => @unreadable}}] = said
+        assert {^state, []} = hear(state, FakeAgy.reply(@session, "step-1", "More"))
+      end
+    end
+
+    test "says what the program can do, and nothing is asked of it that it cannot" do
+      for {without, open, more} <- [
+            {"resume", %{@open | "native_id" => @session}, %{}},
+            {"load", %{@open | "native_id" => @session}, %{"reopen" => "load"}},
+            {"fork", %{@open | "fork_of" => @session}, %{}}
+          ] do
+        {state, said} = greeted(open, more, FakeAgy.greeting([without]))
+        assert state.can == @can -- [without]
+        assert [{:event, %{"type" => "error", "code" => "incompatible"}}] = said
+      end
+
+      without = FakeAgy.greeting(~w(resume load fork list close))
+      {state, [{:write, %{"method" => "session/new"}}]} = greeted(@open, %{}, without)
+      {_state, [{:event, bound}]} = answered(state, 2, FakeAgy.opened(@session))
+      assert bound["can"] == []
+    end
+
+    test "that fails says so in the program's words" do
+      {:ok, state, _hello} = Acp.control(Acp.new(launch()), @open)
+      {_state, said} = erred(state, 1, -32_603, "No room left")
+      assert [%{"code" => "native_error", "vendor_message" => "No room left"}] = events(said)
+
+      {:ok, state, _hello} = Acp.control(Acp.new(launch()), @open)
+      {_state, said} = erred(state, 1, -32_000, "Sign in first")
+      assert [%{"code" => "signed_out", "vendor_message" => "Sign in first"}] = events(said)
+    end
+  end
+
+  describe "the opening" do
+    test "takes only the session it asked for, and a copy that is one" do
+      for {open, more, session} <- [
+            {%{@open | "native_id" => @session}, %{}, @other},
+            {%{@open | "native_id" => @session}, %{"reopen" => "load"}, @other},
+            {%{@open | "fork_of" => @session}, %{}, @session}
+          ] do
+        {state, _said} = greeted(open, more)
+        {_state, said} = answered(state, 2, FakeAgy.opened(session))
+        assert [%{"type" => "error", "code" => "binding_mismatch"}] = events(said)
+      end
+    end
+
+    # What a loaded session said of its past, or says of itself, is no part of the turn.
+    test "shows nothing that is said before the message goes in" do
+      {state, said} = hear(bound(), FakeAgy.reply(@session, "step-0", "An old answer"))
+      assert said == []
+      assert {:ok, state, [{:write, %{"id" => 3}}]} = Acp.control(state, @go)
+      {_state, said} = hear(state, FakeAgy.reply(@session, "step-1", "A new one"))
+      assert [%{"type" => "started", "native_turn" => "step-1"}, _reply] = events(said)
+    end
+
+    # The protocol gives a session that was opened again no ID of its own to say.
+    test "takes an answer that names no session for the one it asked for" do
+      {state, _said} = greeted(%{@open | "native_id" => @session})
+      {_state, said} = answered(state, 2, %{})
+      assert [%{"type" => "bound", "native_id" => @session, "model" => nil}] = events(said)
+
+      {state, _said} = greeted()
+      {_state, said} = answered(state, 2, %{})
+      assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+    end
+
+    test "is refused where the launch does not say how a session it has is opened" do
+      for more <- [%{"reopen" => nil}, %{"reopen" => "either"}] do
+        state = Acp.new(launch(more))
+
+        assert Acp.control(state, %{@open | "native_id" => @session}) ==
+                 {:error, :invalid_control}
+      end
+
+      both = %{@open | "native_id" => @session, "fork_of" => @other}
+      assert Acp.control(Acp.new(launch()), both) == {:error, :invalid_control}
+    end
+  end
+
+  describe "the items of a turn" do
+    test "leave out what changes nothing an app shows" do
+      {state, said} = hear(running(), FakeAgy.asides(@session))
+      assert said == []
+
+      for kind <- ~w(current_mode_update config_option_update),
+          do: assert({_state, []} = hear(state, FakeAgy.update(@session, kind, %{})))
+
+      assert {_state, []} = hear(state, FakeAgy.reply(@other, "step-1", "Another's"))
+      assert {_state, []} = hear(state, FakeAgy.asked(@session, "The owner's own words"))
+    end
+
+    test "say that the harness is thinking, once, and never what" do
+      thought = FakeAgy.thought(@session, "step-1", "Hm")
+      {state, said} = hear(running(), [thought, thought, FakeAgy.reply(@session, "step-1", "So")])
+
+      assert events(said) == [
+               %{"type" => "started", "native_turn" => "step-1", "model" => "marble-2"},
+               %{"type" => "item", "kind" => "progress", "phase" => "thinking"},
+               Map.put(reply("step-1", "delta", "So"), "type", "item")
+             ]
+
+      {state, said} = hear(state, thought)
+      assert [%{"kind" => "progress"}] = events(said)
+
+      {_state, said} = hear(state, [call("call_a", %{"title" => "Look"}), thought])
+
+      assert [%{"kind" => "reply"}, %{"kind" => "tool"}, %{"kind" => "progress"}] =
+               items(events(said))
+    end
+
+    test "say a message whole again where it goes on after a call" do
+      steps = [
+        FakeAgy.reply(@session, "step-1", "One"),
+        call("call_a", %{"kind" => "read", "title" => "Read", "status" => "in_progress"}),
+        FakeAgy.reply(@session, "step-1", ", two")
+      ]
+
+      {_state, said} = hear(running(), steps)
+
+      assert [
+               reply("step-1", "delta", "One"),
+               reply("step-1", "final", "One"),
+               reply("step-1", "final", "One, two")
+             ] == Enum.filter(items(events(said)), &(&1["kind"] == "reply"))
+    end
+
+    # A list has no ID of its own to name the turn by.
+    test "hold a checklist until something names the turn" do
+      entries = [
+        %{"content" => "Dig", "priority" => "high", "status" => "completed"},
+        %{"content" => "Sow", "priority" => "low", "status" => "in_progress"}
+      ]
+
+      plan = FakeAgy.update(@session, "plan", %{"entries" => entries})
+      {state, []} = hear(running(), plan)
+      {_state, said} = hear(state, FakeAgy.reply(@session, "step-1", "So"))
+      assert ["started", "item", "item"] = said |> events() |> types()
+
+      assert [%{"kind" => "checklist", "steps" => steps}, %{"kind" => "reply"}] =
+               said |> events() |> items()
+
+      assert steps == [
+               %{"text" => "Dig", "state" => "completed"},
+               %{"text" => "Sow", "state" => "running"}
+             ]
+
+      # A turn that says nothing else still shows it.
+      {_state, said} = answered(state, 3, %{"stopReason" => "end_turn"})
+      assert ["started", "item", "result"] = said |> events() |> types()
+    end
+
+    test "are not said again where an update changed nothing they show" do
+      pending = %{"kind" => "execute", "title" => "water", "status" => "pending"}
+      {state, said} = hear(running(), call("call_a", pending))
+      assert [%{"status" => "running"}] = said |> events() |> items()
+      {_state, said} = hear(state, call("call_a", %{"status" => "in_progress"}))
+      assert said == []
+    end
+
+    test "are of a session's own words, so one that cannot be read ends the turn" do
+      for {kind, fields} <- [
+            {"tool_call", %{"title" => "No ID"}},
+            {"tool_call_update", %{"toolCallId" => 7}},
+            {"plan", %{"entries" => "all"}},
+            {"agent_message_chunk", %{"content" => "bare words"}},
+            {"agent_message_chunk", %{"content" => %{"type" => "text"}}}
+          ] do
+        {state, said} = hear(spoken(), FakeAgy.update(@session, kind, fields))
+        assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+        assert {^state, []} = hear(state, FakeAgy.reply(@session, "step-1", "More"))
+      end
+
+      {_state, said} = hear(spoken(), FakeAgy.notifies("session/update", %{"update" => %{}}))
+      assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+    end
+
+    # A program that gives its messages no ID says one after another as one text.
+    test "take pieces with no ID for one message until something else comes" do
+      bare = fn text ->
+        content = %{"type" => "text", "text" => text}
+        FakeAgy.update(@session, "agent_message_chunk", %{"content" => content})
+      end
+
+      steps = [bare.("One"), bare.(" two"), call("call_a", %{"title" => "Look"}), bare.("Three")]
+      {state, said} = hear(running(), steps)
+      {_state, last} = answered(state, 3, %{"stopReason" => "end_turn"})
+      events = events(said ++ last)
+      replies = for %{"kind" => "reply", "phase" => "final"} = item <- events, do: item
+      assert Enum.map(replies, & &1["text"]) == ["One two", "Three"]
+      refute Enum.any?(replies, &is_map_key(&1, "item_id"))
+      assert %{"type" => "started", "native_turn" => name} = hd(events)
+      assert byte_size(name) in 1..256
+    end
+
+    test "show nothing more of a call that ended" do
+      ended = FakeAgy.command("call_a", "water", FakeAgy.printed("completed", "wet"))
+      {state, _said} = hear(running(), FakeAgy.update(@session, "tool_call", ended))
+      late = FakeAgy.command("call_a", "water", %{"status" => "in_progress"})
+      assert {_state, []} = hear(state, FakeAgy.update(@session, "tool_call_update", late))
+    end
+
+    # What a program never ends would be kept for as long as its turn runs.
+    test "give up the oldest of more calls than can be open" do
+      calls = for n <- 1..65, do: call("call_#{n}", %{"title" => "Look", "status" => "pending"})
+      {_state, said} = hear(running(), calls)
+      ended = for %{"phase" => "final"} = item <- events(said), do: item
+      assert [%{"item_id" => "call_1"} = oldest] = ended
+      refute is_map_key(oldest, "status")
+    end
+
+    test "show a gap for a line too long to read" do
+      assert {:ok, _state, [{:event, gap}]} = Acp.oversized(running())
+      assert %{"kind" => "gap", "reason" => "item_too_large"} = gap
+      assert {:ok, _state, []} = Acp.oversized(bound())
+    end
+  end
+
+  describe "what the program says that nobody here knows" do
+    test "lets the turn run on, and its end names it" do
+      steps = [
+        FakeAgy.update(@session, "weather_update", %{"sky" => "grey"}),
+        FakeAgy.update(@session, "weather_update", %{"sky" => "blue"}),
+        FakeAgy.notifies("_garden/gate", %{}),
+        FakeAgy.reply(@session, "step-1", "Done")
+      ]
+
+      {state, _said} = hear(running(), steps)
+      {_state, said} = answered(state, 3, %{"stopReason" => "end_turn"})
+
+      assert List.last(events(said)) == %{
+               "type" => "result",
+               "outcome" => "completed",
+               "unread" => ["weather_update", "_garden/gate"]
+             }
+    end
+
+    test "is refused at once where it waits for an answer" do
+      for method <- ["fs/read_text_file", "terminal/create", "_garden/gate"] do
+        {state, said} = hear(running(), FakeAgy.request(9, method, %{"sessionId" => @session}))
+        assert [%{"id" => 9, "error" => %{"code" => -32_601}}] = writes(said)
+        assert events(said) == []
+        assert {_state, [_ | _]} = hear(state, FakeAgy.reply(@session, "step-1", "On"))
+      end
+    end
+
+    # A line that is no JSON never reaches a driver. The word for it is every harness's.
+    test "ends the turn where it is no message at all" do
+      launch = launch(%{"driver" => "Elixir.FermixCoding.Acp"})
+      {:ok, stream} = Stream.new(launch)
+      {:ok, stream, [_greeting]} = Stream.control(stream, Jason.encode!(@open))
+      assert Stream.output(stream, "Loading the garden\n") == {:error, :invalid_native_frame}
+
+      for message <- [%{"jsonrpc" => "2.0"}, %{"id" => 3}, %{"method" => 7}] do
+        {_state, said} = hear(spoken(), {:say, message})
+        assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+      end
+    end
+
+    test "ends the turn where it answers what nobody asked" do
+      {_state, said} = answered(spoken(), 44, %{"stopReason" => "end_turn"})
+      assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+
+      {_state, said} = erred(spoken(), nil, -32_700, "Cannot read that")
+      assert [%{"code" => "native_error", "vendor_message" => "Cannot read that"}] = events(said)
+    end
+  end
+
+  describe "the end of a turn" do
+    test "is what the program says of it" do
+      for {reason, outcome} <- [{"end_turn", "completed"}, {"cancelled", "interrupted"}] do
+        {_state, said} = answered(spoken(), 3, %{"stopReason" => reason})
+        assert events(said) == [%{"type" => "result", "outcome" => outcome}]
+      end
+
+      for reason <- ~w(max_tokens max_turn_requests refusal) do
+        {_state, said} = answered(spoken(), 3, %{"stopReason" => reason})
+
+        assert events(said) ==
+                 [%{"type" => "error", "code" => "native_error", "vendor_message" => reason}]
+      end
+
+      for result <- [%{"stopReason" => "bored"}, %{}] do
+        {_state, said} = answered(spoken(), 3, result)
+        assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+      end
+    end
+
+    # The engine shows the message a turn ran for once the turn says that it started.
+    test "says that the turn started where nothing else had" do
+      {_state, said} = erred(running(), 3, -32_603, "Out of credit")
+      assert [%{"type" => "started"}, %{"type" => "error"} = ended] = events(said)
+      assert ended["vendor_message"] == "Out of credit"
+
+      assert {:ok, _state, [{:event, %{"type" => "started"}}]} = Acp.exited(running())
+      assert {:ok, _state, []} = Acp.exited(spoken())
+      assert {:ok, _state, []} = Acp.exited(bound())
+    end
+
+    test "leaves no reply and no call half said" do
+      steps = [
+        call("call_a", %{"kind" => "execute", "title" => "water", "status" => "in_progress"}),
+        FakeAgy.reply(@session, "step-2", "Half")
+      ]
+
+      {state, _said} = hear(running(), steps)
+      {state, said} = erred(state, 3, -32_603, "Lost the line")
+
+      assert [
+               %{"item_id" => "call_a", "phase" => "final"} = call,
+               %{"item_id" => "step-2", "phase" => "final"},
+               %{"type" => "error", "vendor_message" => "Lost the line"}
+             ] = events(said)
+
+      refute is_map_key(call, "status")
+      assert {^state, []} = hear(state, FakeAgy.reply(@session, "step-3", "More"))
+    end
+  end
+
+  describe "the owner's controls" do
+    test "are refused where the turn takes none, and the turn runs on" do
+      steer = %{"type" => "steer", "ref" => "r1", "text" => "Also the roses"}
+      assert {:ok, _state, [{:event, %{"type" => "rejected"}}]} = Acp.control(running(), steer)
+
+      stop = %{"type" => "interrupt"}
+      assert {:ok, _state, [{:event, %{"type" => "rejected"}}]} = Acp.control(bound(), stop)
+
+      assert {:ok, state, [{:write, %{"method" => "session/cancel"}}]} =
+               Acp.control(running(), stop)
+
+      assert {:ok, ^state, []} = Acp.control(state, stop)
+
+      late = %{"type" => "answer", "ref" => "gone", "choice" => "x", "answers" => %{}}
+      assert {:ok, _state, [{:event, %{"type" => "rejected"}}]} = Acp.control(running(), late)
+      picture = %{"path" => "/tmp/a.png", "media_type" => "image/png", "bytes" => 3}
+      assert Acp.control(bound(), %{@go | "images" => [picture]}) == {:error, :invalid_control}
+    end
+  end
+
+  describe "a request of the program" do
+    defp card(steps) do
+      {state, said} = hear(running(), steps)
+      assert %{"type" => "decision"} = card = said |> events() |> List.last()
+      {state, card}
+    end
+
+    test "for an edit shows every line of it" do
+      diffs = [
+        %{
+          "type" => "diff",
+          "path" => "/garden/beds.txt",
+          "oldText" => "sage\nmint\n",
+          "newText" => "sage\ndill\n"
+        },
+        %{"type" => "diff", "path" => "/garden/new.txt", "oldText" => nil, "newText" => "thyme\n"}
+      ]
+
+      edit = %{
+        "kind" => "edit",
+        "title" => "Edit two files",
+        "status" => "pending",
+        "content" => diffs,
+        "rawInput" => %{"TargetFile" => "/garden/beds.txt", "Why" => "No mint"}
+      }
+
+      {_state, card} = card(FakeAgy.asks(@session, 5, Map.put(edit, "toolCallId", "call_e")))
+      assert {card["kind"], card["title"]} == {"edit", "Change 2 files"}
+
+      assert card["detail"] == """
+             Edit beds.txt
+             @@ -1,2 +1,2 @@
+              sage
+             -mint
+             +dill
+
+             Create new.txt
+             @@ -0,0 +1,1 @@
+             +thyme
+
+             Edit two files
+             Why: No mint\
+             """
+    end
+
+    test "for any other call shows its name, its title and what it was given" do
+      call = %{
+        "toolCallId" => "call_f",
+        "kind" => "fetch",
+        "name" => "read_page",
+        "title" => "Fetch the frost dates",
+        "status" => "pending",
+        "rawInput" => %{"Url" => "https://frost.example/dates", "Depth" => 2}
+      }
+
+      {_state, card} = card(FakeAgy.asks(@session, 5, call))
+      assert {card["kind"], card["title"]} == {"tool", "Use read_page"}
+
+      assert card["detail"] ==
+               "Fetch the frost dates\n\nDepth: 2\nUrl: https://frost.example/dates"
+    end
+
+    # The protocol says that such an answer is remembered, and not for how long or for what.
+    test "offers the program's own answers, without one that is remembered" do
+      options = [
+        %{"optionId" => "a", "name" => "Go", "kind" => "allow_once"},
+        %{"optionId" => "b", "name" => "Always", "kind" => "allow_always"},
+        %{"optionId" => "c", "name" => "Never", "kind" => "reject_always"},
+        %{"optionId" => "d", "name" => "No", "kind" => "reject_once"}
+      ]
+
+      call = FakeAgy.command("call_a", "water")
+      {state, card} = card(FakeAgy.asks(@session, 5, call, options))
+      assert choices(card) == [{"allow_once", "Go"}, {"deny", "No"}]
+
+      assert {:ok, _state, actions} = Acp.control(state, answer(card, "deny"))
+
+      assert [%{"id" => 5, "result" => %{"outcome" => outcome}}] = writes(actions)
+      assert outcome == %{"outcome" => "selected", "optionId" => "d"}
+
+      {_state, said} = hear(running(), FakeAgy.asks(@session, 5, call, [Enum.at(options, 1)]))
+
+      assert %{"type" => "error", "code" => "unsupported_decision"} =
+               said |> events() |> List.last()
+    end
+
+    test "that says nothing of its call can only be denied" do
+      {_state, card} = card(FakeAgy.asks(@session, 5, %{"toolCallId" => "call_a"}))
+      assert {card["kind"], card["title"]} == {"tool", "Use a tool"}
+      assert card["detail"] == "The harness did not say more of it."
+      assert choices(card) == [{"deny", "Deny"}]
+    end
+
+    test "names its call as the turn does, however long its ID is" do
+      call = FakeAgy.command(String.duplicate("c", 400), "water")
+      {_state, said} = hear(running(), FakeAgy.asks(@session, 5, call))
+      assert [_started, %{"item_id" => shown}, %{"item_id" => asked}] = events(said)
+      assert shown == asked
+      assert byte_size(shown) <= 120
+    end
+
+    test "that it takes back is taken off the screen" do
+      {state, card} = card(FakeAgy.asks(@session, 5, FakeAgy.command("call_a", "water")))
+      {state, said} = hear(state, FakeAgy.notifies("$/cancel_request", %{"requestId" => 5}))
+      assert events(said) == [%{"type" => "resolved", "ref" => card["ref"]}]
+      assert [%{"id" => 5, "error" => %{"code" => -32_800}}] = writes(said)
+
+      assert {:ok, _state, [{:event, %{"type" => "rejected", "control" => "answer"}}]} =
+               Acp.control(state, answer(card, "deny"))
+    end
+
+    test "gets no card once the turn is asked to stop, or before one runs" do
+      ask = FakeAgy.asks(@session, 5, FakeAgy.command("call_a", "water"))
+      form = FakeAgy.form(@session, 6, "Which bed?", %{"properties" => %{}})
+      {:ok, stopping, _cancel} = Acp.control(running(), %{"type" => "interrupt"})
+
+      for state <- [stopping, bound()] do
+        assert {_state, [{:write, %{"id" => 5, "result" => result}}]} = hear(state, ask)
+        assert result == %{"outcome" => %{"outcome" => "cancelled"}}
+        assert {_state, [{:write, %{"id" => 6, "result" => result}}]} = hear(state, form)
+        assert result == %{"action" => "cancel"}
+      end
+    end
+
+    test "takes no answer once its turn has ended" do
+      {state, card} = card(FakeAgy.asks(@session, 5, FakeAgy.command("call_a", "water")))
+      {state, _said} = answered(state, 3, %{"stopReason" => "end_turn"})
+
+      assert {:ok, _state, [{:event, %{"type" => "rejected", "control" => "answer"}}]} =
+               Acp.control(state, answer(card, "allow_once"))
+    end
+
+    test "that cannot be read ends the turn" do
+      for params <- [
+            %{"sessionId" => @session, "toolCall" => %{"title" => "No ID"}, "options" => []},
+            %{"sessionId" => @session, "options" => []}
+          ] do
+        {_state, said} =
+          hear(spoken(), FakeAgy.request(5, "session/request_permission", params))
+
+        assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+      end
+    end
+  end
+
+  # No recording has a form: each is built from the protocol, and nothing here was seen
+  # to come from the real program.
+  describe "a form" do
+    @fields %{
+      "properties" => %{
+        "bed" => %{"type" => "string", "title" => "Bed", "description" => "Where to sow"},
+        "rows" => %{"type" => "integer", "minimum" => 1, "maximum" => 9},
+        "space" => %{"type" => "number"},
+        "covered" => %{"type" => "boolean", "title" => "Under glass"},
+        "herb" => %{
+          "type" => "string",
+          "oneOf" => [
+            %{"const" => "sage", "title" => "Sage"},
+            %{"const" => "dill", "title" => "Dill"}
+          ]
+        },
+        "days" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ["Mon", "Tue"]}}
+      },
+      "required" => ["bed", "rows"]
+    }
+
+    defp asked(schema) do
+      {state, said} = hear(running(), FakeAgy.form(@session, "f1", "What shall I sow?", schema))
+      {state, said |> events() |> List.last()}
+    end
+
+    test "is a card with a field for each of its own, and says which may stay empty" do
+      {_state, card} = asked(@fields)
+      assert {card["kind"], card["item_id"]} == {"question", nil}
+
+      assert {card["title"], card["detail"]} ==
+               {"The harness has a question", "What shall I sow?"}
+
+      assert choices(card) == [{"submit", "Answer"}, {"deny", "Decline"}]
+      fields = Map.new(card["fields"], &{&1["id"], &1})
+
+      assert Map.new(fields, fn {id, field} -> {id, field["required"]} end) == %{
+               "bed" => true,
+               "rows" => true,
+               "space" => false,
+               "covered" => false,
+               "herb" => false,
+               "days" => false
+             }
+
+      assert fields["bed"]["label"] == "Bed: Where to sow"
+      assert fields["rows"]["label"] == "rows (whole number, between 1 and 9)"
+      assert fields["space"]["label"] == "space (number)"
+      assert fields["bed"]["free_text"] and fields["rows"]["free_text"]
+
+      assert fields["covered"]["options"] ==
+               [%{"label" => "Yes", "value" => "true"}, %{"label" => "No", "value" => "false"}]
+
+      assert fields["herb"]["options"] ==
+               [%{"label" => "Sage", "value" => "sage"}, %{"label" => "Dill", "value" => "dill"}]
+
+      assert fields["days"]["multiple"]
+      refute fields["days"]["free_text"]
+    end
+
+    test "is answered in the types it asked for, without what was left empty" do
+      {state, card} = asked(@fields)
+
+      given = %{
+        "bed" => "north",
+        "rows" => "3",
+        "space" => "1.5",
+        "covered" => "false",
+        "herb" => "dill",
+        "days" => ["Mon", "Tue"]
+      }
+
+      assert {:ok, _state, [{:write, all}, {:event, resolved}]} =
+               Acp.control(state, answer(card, "submit", given))
+
+      assert resolved == %{"type" => "resolved", "ref" => card["ref"]}
+
+      assert {all["id"], all["result"]} ==
+               {"f1",
+                %{
+                  "action" => "accept",
+                  "content" => %{
+                    "bed" => "north",
+                    "rows" => 3,
+                    "space" => 1.5,
+                    "covered" => false,
+                    "herb" => "dill",
+                    "days" => ["Mon", "Tue"]
+                  }
+                }}
+
+      few = %{"bed" => "north", "rows" => "3", "space" => ""}
+      assert {:ok, _state, actions} = Acp.control(state, answer(card, "submit", few))
+      assert [%{"result" => %{"content" => content}}] = writes(actions)
+      assert content == %{"bed" => "north", "rows" => 3}
+
+      for bad <- [%{"bed" => "north"}, %{few | "rows" => "three"}, Map.put(few, "extra", "x")],
+          do: assert(Acp.control(state, answer(card, "submit", bad)) == {:error, :invalid_choice})
+
+      assert {:ok, _state, actions} = Acp.control(state, answer(card, "deny"))
+      assert [%{"id" => "f1", "result" => %{"action" => "decline"}}] = writes(actions)
+    end
+
+    test "that a stop finds open is cancelled" do
+      {state, card} = asked(@fields)
+      assert {:ok, _state, actions} = Acp.control(state, %{"type" => "interrupt"})
+      assert [%{"method" => "session/cancel"}, answered] = writes(actions)
+      assert {answered["id"], answered["result"]} == {"f1", %{"action" => "cancel"}}
+      assert events(actions) == [%{"type" => "resolved", "ref" => card["ref"]}]
+    end
+
+    test "Code cannot show ends the turn, and one that opens a page is refused" do
+      many = Map.new(1..13, &{"field#{&1}", %{"type" => "string"}})
+
+      for schema <- [
+            %{"properties" => many},
+            %{"properties" => %{"plot" => %{"type" => "object"}}},
+            %{"properties" => %{"bed" => "north"}},
+            %{@fields | "required" => "bed"}
+          ] do
+        {_state, event} = asked(schema)
+        assert %{"type" => "error", "code" => "unsupported_decision"} = event
+      end
+
+      page = %{
+        "mode" => "url",
+        "sessionId" => @session,
+        "message" => "Open this",
+        "url" => "https://frost.example",
+        "elicitationId" => "e1"
+      }
+
+      {_state, said} = hear(running(), FakeAgy.request("f2", "elicitation/create", page))
+      assert [{:write, %{"id" => "f2", "error" => %{"code" => -32_602}}}] = said
+    end
+  end
+
+  describe "the list" do
+    test "goes on where the program ended a page, on the same connection" do
+      {state, [{:write, %{"method" => "session/list", "params" => first}}], _late} =
+        reading(%{"type" => "list"})
+
+      assert first == %{}
+
+      {state, said} = answered(state, 2, %{"sessions" => [], "nextCursor" => "p2"})
+      assert [%{"type" => "listed", "rows" => [], "next" => "p2"}] = events(said)
+
+      assert {:ok, _state, [{:write, more}, {:after, _ms, _late}]} =
+               Acp.control(state, %{"type" => "list", "cursor" => "p2"})
+
+      assert {more["id"], more["params"]} == {3, %{"cursor" => "p2"}}
+    end
+
+    test "says how many rows it could not read, and shows the others" do
+      {state, _said, _late} = reading(%{"type" => "list"})
+      bare = %{"sessionId" => @session, "cwd" => "/garden", "title" => nil}
+      rows = [bare, %{"cwd" => "/shed"}, "a row", %{bare | "sessionId" => ""}]
+      {_state, said} = answered(state, 2, %{"sessions" => rows})
+      assert [%{"rows" => [row], "unread_rows" => 3}] = events(said)
+      assert row == %{"id" => @session, "cwd" => "/garden", "title" => nil, "updated_at" => nil}
+
+      {state, _said, _late} = reading(%{"type" => "list"})
+      {_state, said} = answered(state, 2, %{"sessions" => "none"})
+      assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+    end
+
+    test "is not asked for where the program has none" do
+      {_state, said, _late} = reading(%{"type" => "list"}, FakeAgy.greeting(["list"]))
+      assert [{:event, %{"type" => "error", "code" => "incompatible"}}] = said
+    end
+
+    # The bound of a read is its own: no turn waits on it, and nobody stops it.
+    test "that is not answered in a minute ends, and one that was answered does not" do
+      {state, _said, late} = reading(%{"type" => "list"})
+      assert {:ok, done, [{:event, ended}]} = Acp.control(state, late)
+      assert %{"type" => "error", "code" => "timeout"} = ended
+      assert {^done, []} = answered(done, 2, %{"sessions" => []})
+
+      {state, _said, late} = reading(%{"type" => "list"})
+      {state, _said} = answered(state, 2, %{"sessions" => []})
+      assert {:ok, ^state, []} = Acp.control(state, late)
+    end
+
+    test "comes only on a connection that is not a turn's, and no turn on one that reads" do
+      assert Acp.reads?()
+      assert Acp.control(Acp.new(launch()), %{"type" => "list"}) == {:error, :invalid_control}
+
+      reads = Acp.new(launch(%{"mode" => "account"}))
+      assert Acp.control(reads, @open) == {:error, :invalid_control}
+    end
+
+    # A real one gave a session that it had loaded itself a time five minutes on.
+    test "is not taken from a connection that loaded a session" do
+      replay = %{"type" => "replay", "native_id" => @session, "cwd" => "/garden"}
+      {state, _said, _late} = reading(replay)
+      {state, _said} = answered(state, 2, %{})
+      assert Acp.control(state, %{"type" => "list"}) == {:error, :invalid_control}
+      assert {:ok, _state, _asked} = Acp.control(state, replay)
+    end
+  end
+
+  describe "a session read back" do
+    # The recorded order: the message with no ID, what was thought in one piece, each call
+    # once and as it ended, and never the form or the approval.
+    test "gives a form's call and a written file as their turns did, and names each turn" do
+      ended = %{"status" => "completed"}
+
+      {_state, first} =
+        hear(running(), [
+          FakeAgy.thought(@session, "step-1", "Which "),
+          FakeAgy.thought(@session, "step-1", "bed?"),
+          FakeAgy.update(@session, "tool_call", FakeAgy.questions("call_q", @questions)),
+          FakeAgy.questionnaire(@session, "1", "call_q", @questions) | asked_and_done(@session)
+        ])
+
+      {_state, second} = hear(running(), asks_to_write(@session) ++ written(@session))
+
+      {state, _ask, _late} = reading(@replay)
+
+      {_state, said} =
+        hear(state, [
+          FakeAgy.asked(@session, "Plan the herb bed"),
+          FakeAgy.thought(@session, "step-1", "Which bed?"),
+          FakeAgy.update(@session, "tool_call", FakeAgy.questions("call_q", @questions, ended)),
+          FakeAgy.reply(@session, "step-3", "South first."),
+          FakeAgy.asked(@session, "Write it down"),
+          FakeAgy.update(@session, "tool_call", ended |> Map.merge(wrote()) |> file()),
+          FakeAgy.reply(@session, "step-7", "Done."),
+          {:say, %{"jsonrpc" => "2.0", "id" => 2, "result" => FakeAgy.opened(@session)}}
+        ])
+
+      records = for %{"type" => "record", "record" => record} <- events(said), do: record
+      records = Enum.sort_by(records, & &1["at"])
+
+      # A thought is a record with none of its words, for the ID it has.
+      assert Enum.map(records, & &1["id"]) ==
+               ~w(message-0 step-1 call_q step-3 message-4 call_w step-7)
+
+      assert Enum.at(records, 1) == %{"type" => "thought", "id" => "step-1", "at" => 1}
+
+      read =
+        for record <- records,
+            item <- Acp.items(record, :desktop, %{dir: "/project"}),
+            item.kind != "user",
+            do: worded(item)
+
+      final = fn said ->
+        for %{"phase" => "final"} = item <- items(events(said)), do: Map.delete(item, "phase")
+      end
+
+      # The last reply of a turn is final as the turn ends, which these two never did.
+      reply = fn id, text -> %{"kind" => "reply", "item_id" => id, "text" => text} end
+
+      assert read ==
+               final.(first) ++
+                 [reply.("step-3", "South first.")] ++
+                 final.(second) ++ [reply.("step-7", "Done.")]
+
+      # Each turn has the name of the first record after the owner's message.
+      names = for said <- [first, second], %{"native_turn" => name} <- events(said), do: name
+      assert names == [Enum.at(records, 1)["id"], Enum.at(records, 5)["id"]]
+    end
+
+    test "names each message without an ID by its place, and keeps a gap" do
+      {state, [{:write, %{"method" => "session/load"}}], _late} = reading(@replay)
+
+      {state, said} =
+        hear(state, [FakeAgy.asked(@session, "Hello"), FakeAgy.reply(@session, "step-1", "Hi")])
+
+      assert [%{"record" => %{"id" => "message-0", "text" => "Hello"}}] = events(said)
+
+      {:ok, state, [{:event, %{"record" => gap}}]} = Acp.oversized(state)
+      assert [%{kind: "gap", item_id: "gap-2"}] = Acp.items(gap, :desktop, %{})
+
+      {state, _said} = hear(state, FakeAgy.asked(@session, "More"))
+      {state, said} = answered(state, 2, FakeAgy.opened(@session))
+
+      assert [%{"record" => %{"id" => "message-3"}}, %{"type" => "replayed", "count" => 4}] =
+               events(said)
+
+      # The next one starts from nothing.
+      {:ok, state, _asked} = Acp.control(state, @replay)
+      {state, _said} = hear(state, FakeAgy.asked(@session, "Hello"))
+      {_state, said} = answered(state, 3, %{})
+      assert [%{"record" => %{"id" => "message-0"}}, %{"count" => 1}] = events(said)
+    end
+
+    test "has one record of a thought that goes on" do
+      hm = %{"content" => %{"type" => "text", "text" => "Hm"}}
+      unnamed = FakeAgy.update(@session, "agent_thought_chunk", hm)
+      named = FakeAgy.thought(@session, "step-1", "Hm")
+      ended = call("call_a", %{"status" => "completed"})
+
+      {state, _ask, _late} = reading(@replay)
+
+      {_state, said} =
+        hear(state, [
+          named,
+          ended,
+          named,
+          unnamed,
+          unnamed,
+          ended,
+          call("b", %{"status" => "completed"}),
+          unnamed
+        ])
+
+      assert for(%{"record" => record} <- events(said), do: {record["type"], record["id"]}) == [
+               {"thought", "step-1"},
+               {"call", "call_a"},
+               {"thought", nil},
+               {"call", "b"},
+               {"thought", nil}
+             ]
+    end
+
+    test "shows that the owner sent a picture" do
+      picture = %{"type" => "image", "mimeType" => "image/png", "data" => "aW52ZW50ZWQ="}
+
+      steps = [
+        FakeAgy.asked(@session, "Which herb is this?"),
+        FakeAgy.update(@session, "user_message_chunk", %{"content" => picture})
+      ]
+
+      {state, _said, _late} = reading(@replay)
+      {state, []} = hear(state, steps)
+      {_state, said} = answered(state, 2, %{})
+      assert [%{"record" => record}, _replayed] = events(said)
+      refute Jason.encode!(record) =~ "aW52ZW50ZWQ="
+
+      assert Acp.items(record, :desktop, %{}) == [
+               %{
+                 kind: "user",
+                 text: "Which herb is this?",
+                 attachments: [%{kind: "picture"}],
+                 item_id: "message-0"
+               }
+             ]
+    end
+
+    test "says in order what ended out of it" do
+      steps = [
+        call("call_a", %{"kind" => "execute", "title" => "slow"}),
+        call("call_b", %{"kind" => "execute", "title" => "quick", "status" => "completed"})
+      ]
+
+      {state, _said, _late} = reading(@replay)
+      {state, said} = hear(state, steps)
+      assert [%{"record" => %{"id" => "call_b", "at" => 1}}] = events(said)
+      {_state, said} = answered(state, 2, %{})
+      assert [%{"record" => %{"id" => "call_a", "at" => 0} = slow}, _replayed] = events(said)
+      assert [%{item_id: "call_a"} = item] = Acp.items(slow, :desktop, %{})
+      refute is_map_key(item, :status)
+    end
+
+    test "names what it holds that nobody here knows, and asks the owner nothing" do
+      {state, _said, _late} = reading(@replay)
+      {state, []} = hear(state, FakeAgy.update(@session, "weather_update", %{}))
+      ask = FakeAgy.asks(@session, 5, FakeAgy.command("call_a", "water"))
+      assert {_state, [{:write, %{"id" => 5}}]} = hear(state, ask)
+      {_state, said} = answered(state, 2, %{})
+
+      assert [%{"type" => "replayed", "count" => 0, "unread" => ["weather_update"]}] =
+               events(said)
+    end
+  end
+end

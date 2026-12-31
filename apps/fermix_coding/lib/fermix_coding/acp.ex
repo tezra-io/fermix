@@ -1,0 +1,364 @@
+defmodule FermixCoding.Acp do
+  @moduledoc """
+  One connection of a program that speaks the Agent Client Protocol, version 1, over its
+  input and its output. It names no harness: a launch says which program runs and how a
+  session it has is opened again (`reopen`, `resume` or `load`), and the driver asks for
+  that and for nothing in its place.
+
+  A connection is a turn's or a reader's. A turn's opens one session, runs one message in
+  it and is done: a session is opened fresh for each, so what another program wrote in it
+  meanwhile is read before the next message. A reader's lists sessions or reads one, and
+  prompts nothing (`FermixCoding.Acp.Reads`), in a launch of the mode `account`.
+
+  Nothing here waits. The engine bounds the opening of a turn and its stop, a read has a
+  bound of its own, and the program's exit ends any of them (`FermixCoding.Session`). A
+  turn has no bound, as no harness's has one.
+  """
+  @behaviour FermixCoding.Driver
+  alias FermixCoding.Acp.Items
+  alias FermixCoding.Acp.Reads
+  alias FermixCoding.Acp.Records
+  alias FermixCoding.Acp.Requests
+  alias FermixCoding.Acp.Rpc
+  alias FermixCoding.Acp.Shown
+  alias FermixCoding.Driver
+  alias FermixCoding.Wire
+
+  @version 1
+  # Fermix serves no files and no terminal to the program, which has both on its computer.
+  @client %{
+    "protocolVersion" => @version,
+    "clientCapabilities" => %{
+      "fs" => %{"readTextFile" => false, "writeTextFile" => false},
+      "terminal" => false,
+      "elicitation" => %{"form" => %{}}
+    },
+    "clientInfo" => %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
+  }
+  @reopens ~w(resume load)
+  @abilities ~w(close fork list resume)
+  @reads ~w(list replay)
+  @requests Requests.methods()
+
+  # What changes nothing an app shows. A session's title comes with the list.
+  @passed ~w(usage_update available_commands_update session_info_update current_mode_update
+             config_option_update)
+  @calls ~w(tool_call tool_call_update)
+  # The words it says that nobody here knows are named at the end, the first few of them.
+  @unread 8
+  @unread_length 64
+
+  @outcomes %{"end_turn" => "completed", "cancelled" => "interrupted"}
+  # The turn ended short of its answer, for the reason the program names.
+  @short ~w(max_tokens max_turn_requests refusal)
+
+  @impl true
+  def new(%{"cwd" => dir} = spec) when is_binary(dir) do
+    connection = %{
+      stage: :cold,
+      reads?: spec["mode"] == "account",
+      cwd: dir,
+      home: home(spec),
+      reopen: spec["reopen"],
+      wants: nil,
+      next: 1,
+      asked: %{},
+      can: [],
+      session: nil,
+      model: nil,
+      records: Records.new(),
+      unread: [],
+      pending: %{},
+      # Which read of the connection this is, and how many records it has said.
+      read: 0,
+      count: 0
+    }
+
+    Map.merge(connection, Shown.new())
+  end
+
+  # The owner's home, from the program's environment, which a card writes as `~`.
+  defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
+  defp home(_spec), do: nil
+
+  @impl true
+  def reads?, do: true
+
+  # The protocol takes a picture's bytes. Fermix sends this program none yet.
+  @impl true
+  def inline_picture_bytes, do: nil
+
+  @impl true
+  def items(record, audience, place), do: Items.items(record, audience, place)
+
+  @impl true
+  def step(record, dir), do: Items.step(record, dir)
+
+  @impl true
+  def exited(s) do
+    {s, last} = Shown.settled(s)
+    {:ok, s, last}
+  end
+
+  # A line too long to read stands for something the turn or the session shows. The answer
+  # to a list is one line, which is the list. Before that, nothing that comes is shown, and
+  # an answer that was lost so is one that never came.
+  @impl true
+  def oversized(%{stage: stage} = s) when stage in [:running, :stopping],
+    do: {:ok, s, [Driver.gap()]}
+
+  def oversized(%{stage: :reading, wants: {:list, _cursor}} = s),
+    do: Rpc.ended(s, :invalid_event, "a list too long to read")
+
+  def oversized(%{stage: :reading} = s), do: noted(s, Records.gap(s.records))
+  def oversized(s), do: {:ok, s, []}
+
+  @impl true
+  def control(%{reads?: true, stage: stage} = s, %{"type" => type} = control)
+      when type in @reads and stage in [:cold, :ready] do
+    with {:ok, s, late} <- Reads.begin(s, control) do
+      {:ok, s, asked} = if stage == :cold, do: greet(s), else: Reads.ask(s)
+      {:ok, s, asked ++ [late]}
+    end
+  end
+
+  def control(%{reads?: true} = s, %{"type" => "late", "read" => n}), do: Reads.late(s, n)
+
+  def control(%{reads?: false, stage: :cold} = s, %{"type" => "open"} = open) do
+    case opening(open["native_id"], open["fork_of"], s.reopen) do
+      {:ok, opening} -> greet(%{s | wants: opening})
+      :error -> {:error, :invalid_control}
+    end
+  end
+
+  def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = message)
+      when is_binary(text) do
+    if Map.get(message, "images", []) == [] do
+      prompt = [%{"type" => "text", "text" => text}]
+      params = %{"sessionId" => s.session, "prompt" => prompt}
+      Rpc.ask(%{s | stage: :running}, :prompt, "session/prompt", params)
+    else
+      {:error, :invalid_control}
+    end
+  end
+
+  # A turn that is asked to stop still ends with its answer, and whoever asked cancels
+  # every request it has open, as the protocol has it.
+  def control(%{stage: :running} = s, %{"type" => "interrupt"}) do
+    {s, cancelled} = Requests.cancel(%{s | stage: :stopping})
+    {:ok, s, [Rpc.notify("session/cancel", %{"sessionId" => s.session}) | cancelled]}
+  end
+
+  def control(%{stage: :stopping} = s, %{"type" => "interrupt"}), do: {:ok, s, []}
+  def control(s, %{"type" => "interrupt"}), do: Driver.rejected(s, "interrupt")
+
+  # The protocol has no message into a turn that runs.
+  def control(s, %{"type" => "steer", "ref" => ref}) when is_binary(ref),
+    do: Driver.rejected(s, "steer", ref)
+
+  def control(s, %{"type" => "answer"} = answer), do: Requests.answer(s, answer)
+  def control(_s, _control), do: {:error, :invalid_control}
+
+  # How a turn's session is opened: a new one, a copy of one, or one the program has, in
+  # the way the launch says.
+  defp opening(nil, nil, _reopen), do: {:ok, %{ability: nil, method: "session/new", id: nil}}
+
+  defp opening(nil, source, _reopen) when is_binary(source),
+    do: {:ok, %{ability: "fork", method: "session/fork", id: source}}
+
+  defp opening(id, nil, reopen) when is_binary(id) and reopen in @reopens,
+    do: {:ok, %{ability: reopen, method: "session/" <> reopen, id: id}}
+
+  defp opening(_id, _source, _reopen), do: :error
+
+  defp greet(s), do: Rpc.ask(%{s | stage: :greeting}, :greeting, "initialize", @client)
+
+  @impl true
+  def native(%{stage: :done} = s, _message), do: {:ok, s, []}
+
+  def native(s, %{"id" => id, "method" => method} = request)
+      when (is_binary(id) or is_integer(id)) and is_binary(method),
+      do: requested(s, id, method, request["params"])
+
+  def native(s, %{"method" => "session/update", "params" => params}), do: told(s, params)
+
+  def native(s, %{"method" => "$/cancel_request", "params" => %{"requestId" => id}}),
+    do: Requests.withdrawn(s, id)
+
+  def native(s, %{"method" => method}) when is_binary(method), do: unknown(s, method)
+
+  # An answer that names no request is to one the program could not read.
+  def native(s, %{"id" => nil, "error" => error}), do: Rpc.failed(s, error)
+
+  def native(s, %{"id" => id} = answer) do
+    case {Rpc.answered(s, id), answer} do
+      {{nil, s}, _answer} -> Rpc.ended(s, :invalid_event, "an answer to nothing asked")
+      {{_what, s}, %{"error" => error}} -> Rpc.failed(s, error)
+      {{what, s}, %{"result" => %{} = result}} -> answered(s, what, result)
+      {{_what, s}, _neither} -> Rpc.ended(s, :invalid_event, "an answer with no result")
+    end
+  end
+
+  def native(s, _message),
+    do: Rpc.ended(s, :invalid_event, "a message in no form of the protocol")
+
+  defp answered(s, :greeting, %{"protocolVersion" => @version} = greeting) do
+    case abilities(greeting["agentCapabilities"] || %{}) do
+      {:ok, can} -> greeted(%{s | can: can})
+      :error -> Rpc.ended(s, :invalid_event, "abilities in no form of the protocol")
+    end
+  end
+
+  defp answered(s, :greeting, _greeting),
+    do: Rpc.ended(s, :invalid_event, "the program speaks another version of the protocol")
+
+  defp answered(s, :opening, result),
+    do: opened(s, Rpc.session(result, asked_for(s.wants)), result)
+
+  defp answered(s, :prompt, %{"stopReason" => reason}) when is_map_key(@outcomes, reason) do
+    result = %{"type" => "result", "outcome" => @outcomes[reason]}
+    Rpc.closed(s, Rpc.put_any(result, "unread", s.unread))
+  end
+
+  defp answered(s, :prompt, %{"stopReason" => reason}) when reason in @short,
+    do: Rpc.closed(s, Wire.failure(:native_error, reason))
+
+  defp answered(s, :prompt, _result),
+    do: Rpc.ended(s, :invalid_event, "a turn that ended for no reason of the protocol")
+
+  defp answered(s, read, result), do: Reads.answered(s, read, result)
+
+  # Loading a session was in the protocol first, and is reported in a place of its own.
+  defp abilities(%{} = said) do
+    case said["sessionCapabilities"] || %{} do
+      %{} = sessions ->
+        others = for ability <- @abilities, sessions[ability], do: ability
+        {:ok, Enum.sort(if(said["loadSession"] == true, do: ["load" | others], else: others))}
+
+      _other ->
+        :error
+    end
+  end
+
+  defp abilities(_said), do: :error
+
+  defp greeted(%{reads?: true} = s), do: Reads.ask(s)
+
+  defp greeted(%{wants: %{ability: ability, method: method, id: id}} = s) do
+    params = Rpc.put_any(%{"cwd" => s.cwd, "mcpServers" => []}, "sessionId", id)
+    Rpc.ask(%{s | stage: :opening}, :opening, method, params, ability)
+  end
+
+  # A copy has an ID of its own, which only the program knows.
+  defp asked_for(%{method: "session/fork"}), do: nil
+  defp asked_for(%{id: id}), do: id
+
+  defp opened(%{wants: %{method: "session/fork", id: id}} = s, {:ok, id}, _result),
+    do: Rpc.ended(s, :binding_mismatch, "a copy with the ID of its original")
+
+  defp opened(s, {:ok, id}, result) do
+    model = model(result["configOptions"])
+    bound = %{"type" => "bound", "native_id" => id, "model" => model, "can" => s.can}
+    {:ok, %{s | stage: :bound, session: id, model: model}, [{:event, bound}]}
+  end
+
+  defp opened(s, {:other, _id}, _result),
+    do: Rpc.ended(s, :binding_mismatch, "opened another session than the one asked for")
+
+  defp opened(s, :error, _result), do: Rpc.ended(s, :invalid_event, "an opening of no session")
+
+  defp model(options) when is_list(options) do
+    Enum.find_value(options, fn
+      %{"category" => "model", "currentValue" => model} when is_binary(model) -> model
+      _other -> nil
+    end)
+  end
+
+  defp model(_none), do: nil
+
+  # The owner is asked only in a turn that runs. What comes before one or after its stop is
+  # cancelled at once.
+  defp requested(%{stage: :running, session: session} = s, id, method, params)
+       when method in @requests do
+    case params do
+      %{"sessionId" => ^session} -> asks_owner(s, id, method, params)
+      _other -> Rpc.ended(s, :invalid_event, "#{method} of another session")
+    end
+  end
+
+  defp requested(s, id, method, _params) when method in @requests,
+    do: {:ok, s, [Requests.cancelled(id, method)]}
+
+  defp requested(s, id, _method, _params),
+    do: {:ok, s, [Rpc.refusal(id, :method_not_found, "Method not found")]}
+
+  defp asks_owner(s, id, "elicitation/create", %{"mode" => "form"} = params),
+    do: Requests.form(s, id, params)
+
+  defp asks_owner(s, id, "elicitation/create", _params),
+    do: {:ok, s, [Rpc.refusal(id, :invalid_params, "Only forms are supported")]}
+
+  # What the request says of its call is the newest that is known of it.
+  defp asks_owner(s, id, _permission, %{"toolCall" => %{} = said, "options" => options})
+       when is_list(options) do
+    with {:ok, records, %{} = call, changes} <- Records.call(s.records, said),
+         {:ok, s, shown} = noted(s, {:ok, records, changes}),
+         {:ok, s, card} <- Requests.permission(s, id, call, options) do
+      {:ok, s, shown ++ card}
+    else
+      _unreadable -> Rpc.ended(s, :invalid_event, "an approval of no open call")
+    end
+  end
+
+  defp asks_owner(s, _id, _permission, _params),
+    do: Rpc.ended(s, :invalid_event, "an approval in no form of the protocol")
+
+  # What the program says of another session, or as it opens this one, is nothing the turn
+  # shows.
+  defp told(%{stage: stage, session: session} = s, %{"sessionId" => session, "update" => update})
+       when stage in [:running, :stopping, :reading] and is_map(update),
+       do: updated(s, update["sessionUpdate"], update)
+
+  defp told(s, %{"sessionId" => session, "update" => %{}}) when is_binary(session),
+    do: {:ok, s, []}
+
+  defp told(s, _params), do: Rpc.ended(s, :invalid_event, "an update in no form of the protocol")
+
+  defp updated(s, kind, _update) when kind in @passed, do: {:ok, s, []}
+  defp updated(s, "agent_thought_chunk", said), do: noted(s, Records.thought(s.records, said))
+
+  defp updated(s, "agent_message_chunk", said),
+    do: noted(s, Records.message(s.records, "agent", said))
+
+  defp updated(s, "user_message_chunk", said),
+    do: noted(s, Records.message(s.records, "user", said))
+
+  defp updated(s, "plan", said), do: noted(s, Records.plan(s.records, said))
+
+  defp updated(s, kind, said) when kind in @calls do
+    case Records.call(s.records, said) do
+      {:ok, records, _call, changes} -> noted(s, {:ok, records, changes})
+      :error -> noted(s, :error)
+    end
+  end
+
+  defp updated(s, kind, _update) when is_binary(kind), do: unknown(s, kind)
+  defp updated(s, _kind, _update), do: Rpc.ended(s, :invalid_event, "an update of no kind")
+
+  defp noted(s, :error), do: Rpc.ended(s, :invalid_event, "an update in no form of its kind")
+
+  defp noted(%{reads?: true} = s, {:ok, records, changes}),
+    do: Reads.heard(%{s | records: records}, changes)
+
+  defp noted(s, {:ok, records, changes}), do: Shown.shown(%{s | records: records}, changes)
+
+  # A program newer than this driver says more than it knows. The turn is none the worse
+  # for it, and its end names what was not read, for the engine's log.
+  defp unknown(s, name) do
+    name = String.slice(name, 0, @unread_length)
+
+    if name in s.unread or length(s.unread) == @unread,
+      do: {:ok, s, []},
+      else: {:ok, %{s | unread: s.unread ++ [name]}, []}
+  end
+end

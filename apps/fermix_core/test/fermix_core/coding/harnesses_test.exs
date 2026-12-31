@@ -281,7 +281,7 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     # Nothing else in the tree says which module of the coding worker reads its records.
     test "names the driver that reads its records" do
-      asked = Driver.behaviour_info(:callbacks)
+      asked = Driver.behaviour_info(:callbacks) -- Driver.behaviour_info(:optional_callbacks)
       assert {:items, 3} in asked and {:step, 2} in asked
 
       for harness <- Harnesses.all() do

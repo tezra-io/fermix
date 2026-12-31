@@ -20,6 +20,10 @@ defmodule FermixCoding.Change do
   @line_bytes 120
   @name_bytes 1024
   @marks [" ", "+", "-", "\\"]
+  # The lines a diff keeps around a change, and the most lines that `between/2` compares.
+  @context 3
+  @compared 1_000
+  @no_newline "\n\\ No newline at end of file"
   @hunk ~r/\A@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 
   @typedoc "A part of a file, with the line it starts at on each side; a line keeps its diff's mark."
@@ -79,20 +83,76 @@ defmodule FermixCoding.Change do
   # A file's every line under one mark, as a diff against no file has them.
   defp whole("", _mark, _at), do: []
 
-  defp whole(text, mark, at) when is_binary(text) do
-    lines =
-      case text |> String.split("\n") |> List.pop_at(-1) do
-        {"", lines} ->
-          Enum.map(lines, &(mark <> &1))
-
-        {last, lines} ->
-          Enum.map(lines ++ [last], &(mark <> &1)) ++ ["\\ No newline at end of file"]
-      end
-
-    [Map.put(at, :lines, lines)]
-  end
+  defp whole(text, mark, at) when is_binary(text),
+    do: [Map.put(at, :lines, text |> lines_of() |> marked(mark))]
 
   defp whole(_unknown, _mark, _at), do: nil
+
+  @doc """
+  The hunks of a file that had one text and has another, for a harness that records both.
+  Where the lines from the first that differs to the last are more than #{@compared}, all
+  the old ones are shown removed and all the new ones added.
+  """
+  @spec between(String.t(), String.t()) :: [hunk()]
+  def between(same, same) when is_binary(same), do: []
+  def between("", new) when is_binary(new), do: added(new)
+  def between(old, "") when is_binary(old), do: removed(old)
+
+  def between(old, new) when is_binary(old) and is_binary(new) do
+    {head, old, new} = shared(lines_of(old), lines_of(new), [])
+    {tail, old, new} = shared(Enum.reverse(old), Enum.reverse(new), [])
+    first = head |> Enum.take(@context) |> Enum.reverse()
+    edits = edits(Enum.reverse(old), Enum.reverse(new))
+    at = length(head) - length(first) + 1
+    parts([{:eq, first}] ++ edits ++ [{:eq, Enum.take(tail, @context)}], open(at, at))
+  end
+
+  # The lines two texts begin with, the last of them first, and what follows them in each.
+  defp shared([line | old], [line | new], same), do: shared(old, new, [line | same])
+  defp shared(old, new, same), do: {same, old, new}
+
+  defp edits(old, new) when length(old) + length(new) > @compared, do: [del: old, ins: new]
+  defp edits(old, new), do: List.myers_difference(old, new)
+
+  # A hunk ends where more lines than two changes keep around them stayed as they were.
+  defp parts([], open), do: [Map.take(open, [:old, :new, :lines])]
+
+  defp parts([{:eq, same} | rest], open) when length(same) > 2 * @context do
+    {kept, passed} = Enum.split(same, @context)
+    {old, new} = open.at
+    begun = length(passed)
+    next = open(old + begun, new + begun)
+    [ended] = parts([], grown(open, :eq, kept))
+    [ended | parts([{:eq, Enum.take(same, -@context)} | rest], next)]
+  end
+
+  defp parts([{edit, lines} | rest], open), do: parts(rest, grown(open, edit, lines))
+
+  # `at` is the line each side has reached.
+  defp open(old, new), do: %{old: old, new: new, lines: [], at: {old, new}}
+
+  defp grown(%{at: {old, new}} = open, edit, lines) do
+    count = length(lines)
+
+    {mark, at} =
+      case edit do
+        :eq -> {" ", {old + count, new + count}}
+        :del -> {"-", {old + count, new}}
+        :ins -> {"+", {old, new + count}}
+      end
+
+    %{open | lines: open.lines ++ marked(lines, mark), at: at}
+  end
+
+  # A text's lines. The last one says so where no line's end follows it, as a diff does.
+  defp lines_of(text) do
+    case text |> String.split("\n") |> List.pop_at(-1) do
+      {"", lines} -> lines
+      {last, lines} -> lines ++ [last <> @no_newline]
+    end
+  end
+
+  defp marked(lines, mark), do: Enum.flat_map(lines, &String.split(mark <> &1, "\n"))
 
   @doc """
   The hunks of a unified diff. What stands outside of one, such as where a moved file went,
@@ -214,9 +274,16 @@ defmodule FermixCoding.Change do
   def diff(%{hunks: nil}), do: nil
 
   def diff(%{hunks: hunks, name: name, from: from}) do
-    head = "--- a/#{from || name}\n+++ b/#{name}\n"
-    IO.iodata_to_binary([head | Enum.map(hunks, &part/1)])
+    "--- a/#{from || name}\n+++ b/#{name}\n" <> written(hunks)
   end
+
+  @doc """
+  Hunks as a diff writes them, with no file named. They are every line there is, those of
+  a file Code never shows too, so only a card that asks for the edit shows this.
+  """
+  @spec written([hunk()]) :: String.t()
+  def written(hunks) when is_list(hunks),
+    do: hunks |> Enum.map(&part/1) |> IO.iodata_to_binary()
 
   defp part(%{old: old, new: new, lines: lines} = hunk) do
     same = count([hunk], " ")

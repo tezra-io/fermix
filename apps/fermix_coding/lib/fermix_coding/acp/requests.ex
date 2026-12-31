@@ -1,0 +1,129 @@
+defmodule FermixCoding.Acp.Requests do
+  @moduledoc """
+  What an ACP program asks of the owner: an approval of a call, or a form. Each is a card,
+  and the answer goes back as the answer to that request on the connection it came on. The
+  program says nothing of an answer it took, so a card is settled as its answer is sent.
+  """
+  alias FermixCoding.Acp.Cards
+  alias FermixCoding.Acp.Form
+  alias FermixCoding.Acp.Records
+  alias FermixCoding.Acp.Rpc
+  alias FermixCoding.Driver
+
+  @permission "session/request_permission"
+  @form "elicitation/create"
+  @cancelled %{
+    @permission => %{"outcome" => %{"outcome" => "cancelled"}},
+    @form => %{"action" => "cancel"}
+  }
+  # The program's other two answers are remembered. The protocol does not say for what, for
+  # how long or where to take one back, so a card cannot say it either and offers neither.
+  @offered %{"allow_once" => "allow_once", "reject_once" => "deny"}
+
+  @doc "The requests that are the owner's to answer."
+  @spec methods() :: [String.t(), ...]
+  def methods, do: Map.keys(@cancelled)
+
+  @doc "The answer to a request that no turn is there to ask the owner."
+  @spec cancelled(term(), String.t()) :: Driver.action()
+  def cancelled(id, method) when is_map_key(@cancelled, method),
+    do: Rpc.result(id, @cancelled[method])
+
+  @doc "Asks for the approval of `call`, a record of the turn, with the program's own answers."
+  @spec permission(map(), term(), map(), [term()]) :: Driver.reply()
+  def permission(s, id, %{"type" => "call"} = call, options) when is_list(options) do
+    card = Cards.call(call, s)
+    choices = options |> offered() |> informed(card.detail)
+    detail = if card.detail == "", do: "The harness did not say more of it.", else: card.detail
+    info = %{title: card.title, detail: detail, item_id: call["id"], choices: choices}
+
+    if choices == [],
+      do: Rpc.ended(s, :unsupported_decision, "an approval with no answer that Fermix can give"),
+      else: asked(s, Cards.kind(call), info, %{id: id, method: @permission, taken: %{}}, [])
+  end
+
+  defp offered(options) do
+    for %{"optionId" => id, "name" => name, "kind" => kind} <- options,
+        is_binary(id) and is_binary(name) and is_map_key(@offered, kind) do
+      {@offered[kind], name, %{"outcome" => %{"outcome" => "selected", "optionId" => id}}}
+    end
+  end
+
+  # Nobody can say yes to what the card cannot show.
+  defp informed(choices, ""), do: Enum.reject(choices, &(elem(&1, 0) == "allow_once"))
+  defp informed(choices, _detail), do: choices
+
+  @doc "Asks the owner to fill in a form."
+  @spec form(map(), term(), map()) :: Driver.reply()
+  def form(s, id, params) when is_map(params) do
+    case Form.card(params) do
+      {:ok, info, fields, taken} ->
+        choices = [{"submit", "Answer", :content}, {"deny", "Decline", %{"action" => "decline"}}]
+        info = Map.merge(info, %{item_id: Records.id(params["toolCallId"]), choices: choices})
+        asked(s, "question", info, %{id: id, method: @form, taken: taken}, fields)
+
+      :error ->
+        Rpc.ended(s, :unsupported_decision, "a form in no shape a card can show")
+    end
+  end
+
+  # The engine ends a turn that asks more at once than it can show.
+  defp asked(s, kind, info, request, fields) do
+    {card, handle} = Driver.question(kind, info, request, fields)
+    {:ok, put_in(s.pending[handle.ref], handle), [{:event, card}]}
+  end
+
+  @doc """
+  The owner's answer. A request that is settled or was taken back takes none, and one the
+  card never offered ends the turn.
+  """
+  @spec answer(map(), map()) :: Driver.reply()
+  def answer(s, %{"ref" => ref, "choice" => choice, "answers" => answers}) when is_map(answers) do
+    case Map.pop(s.pending, ref) do
+      {nil, _pending} -> Driver.rejected(s, "answer")
+      {handle, left} -> answered(%{s | pending: left}, handle, choice, answers)
+    end
+  end
+
+  def answer(_s, _control), do: {:error, :invalid_choice}
+
+  defp answered(s, handle, choice, answers) do
+    with {:ok, reply} <- Map.fetch(handle.replies, choice),
+         {:ok, result} <- reply(reply, handle.taken, answers) do
+      {:ok, s, [Rpc.result(handle.id, result), resolved(handle)]}
+    else
+      :error -> {:error, :invalid_choice}
+    end
+  end
+
+  defp reply(:content, taken, answers) do
+    with {:ok, content} <- Form.content(taken, answers),
+         do: {:ok, %{"action" => "accept", "content" => content}}
+  end
+
+  defp reply(result, _taken, answers) when answers == %{}, do: {:ok, result}
+  defp reply(_result, _taken, _answers), do: :error
+
+  @doc "The program takes back the request it made under `id`, which is still to be answered."
+  @spec withdrawn(map(), term()) :: Driver.reply()
+  def withdrawn(s, id) do
+    case Enum.find(s.pending, fn {_ref, handle} -> handle.id === id end) do
+      {ref, handle} ->
+        taken_back = Rpc.refusal(id, :request_cancelled, "Cancelled")
+        {:ok, %{s | pending: Map.delete(s.pending, ref)}, [taken_back, resolved(handle)]}
+
+      nil ->
+        {:ok, s, []}
+    end
+  end
+
+  @doc "Cancels every open request, as the protocol asks of a client that stops a turn."
+  @spec cancel(map()) :: {map(), [Driver.action()]}
+  def cancel(s) do
+    open = Map.values(s.pending)
+    answers = for handle <- open, do: cancelled(handle.id, handle.method)
+    {%{s | pending: %{}}, answers ++ Enum.map(open, &resolved/1)}
+  end
+
+  defp resolved(handle), do: {:event, %{"type" => "resolved", "ref" => handle.ref}}
+end

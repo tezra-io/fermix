@@ -24,11 +24,12 @@ defmodule FermixCoding.Stream do
 
   @doc "The codec of a launch that names a driver, nil for one whose lines go through as they are."
   @spec new(map()) :: {:ok, t() | nil} | {:error, String.t()}
-  def new(%{"driver" => name, "mode" => "interactive"} = spec) do
-    case driver(name) do
-      nil -> {:error, "invalid_launch"}
-      codec -> {:ok, %{codec: codec, state: codec.new(spec), tail: [], size: 0, skipping: false}}
-    end
+  def new(%{"driver" => name, "mode" => mode} = spec) when mode in ["interactive", "account"] do
+    codec = driver(name)
+
+    if codec && (mode == "interactive" or reads?(codec)),
+      do: {:ok, %{codec: codec, state: codec.new(spec), tail: [], size: 0, skipping: false}},
+      else: {:error, "invalid_launch"}
   end
 
   def new(spec) when is_map(spec) and is_map_key(spec, "driver"), do: {:error, "invalid_launch"}
@@ -46,6 +47,9 @@ defmodule FermixCoding.Stream do
     behaviours = module.module_info(:attributes) |> Keyword.get_values(:behaviour)
     Driver in List.flatten(behaviours)
   end
+
+  # Which drivers read with no turn (`c:FermixCoding.Driver.reads?/0`).
+  defp reads?(codec), do: function_exported?(codec, :reads?, 0) and codec.reads?()
 
   @spec control(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
   def control(%{codec: codec} = s, data) when is_binary(data) and byte_size(data) <= @frame do

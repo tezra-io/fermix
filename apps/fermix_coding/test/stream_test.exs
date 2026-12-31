@@ -69,6 +69,15 @@ defmodule FermixCoding.StreamTest do
 
       assert Stream.new(%{"mode" => "one_shot"}) == {:ok, nil}
     end
+
+    # Its reads are an account launch: they prompt nothing and may have a deadline.
+    test "is named by a read of one that says it reads" do
+      spec = %{"driver" => "Elixir.FermixCoding.Acp", "cwd" => "/project"}
+      new = &Stream.new(Map.put(spec, "mode", &1))
+      assert {:ok, %{codec: FermixCoding.Acp, state: %{reads?: true}}} = new.("account")
+      assert {:ok, %{codec: FermixCoding.Acp, state: %{reads?: false}}} = new.("interactive")
+      for mode <- ["one_shot", "probe"], do: assert({:error, _} = new.(mode))
+    end
   end
 
   defp send_message(s, images),

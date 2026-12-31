@@ -152,6 +152,62 @@ defmodule FermixCoding.ChangeTest do
              "--- a/lib/old.ex\n+++ b/lib/new.ex\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n"
   end
 
+  # A harness that records a file's text before and after an edit, and no diff.
+  test "two texts of a file differ by the lines a diff of them has" do
+    old = Enum.map_join(1..20, "", &"bed #{&1}\n")
+    new = old |> String.replace("bed 5\n", "bed 5a\nbed 5b\n") |> String.replace("bed 18\n", "")
+
+    assert Change.between(old, new) == [
+             %{
+               old: 2,
+               new: 2,
+               lines: [
+                 " bed 2",
+                 " bed 3",
+                 " bed 4",
+                 "-bed 5",
+                 "+bed 5a",
+                 "+bed 5b",
+                 " bed 6",
+                 " bed 7",
+                 " bed 8"
+               ]
+             },
+             %{
+               old: 15,
+               new: 16,
+               lines: [" bed 15", " bed 16", " bed 17", "-bed 18", " bed 19", " bed 20"]
+             }
+           ]
+
+    assert old |> Change.between(new) |> Change.written() |> Change.unified() ==
+             Change.between(old, new)
+
+    # Two changes whose lines meet are one place.
+    near = old |> String.replace("bed 5\n", "") |> String.replace("bed 11\n", "")
+    assert [%{old: 2, lines: lines}] = Change.between(old, near)
+    assert length(lines) == 13
+
+    assert Change.between("sage\n", "sage\n") == []
+    assert Change.between("", "sage\n") == Change.added("sage\n")
+    assert Change.between("sage\n", "") == Change.removed("sage\n")
+    assert [%{old: 1, new: 1, lines: ["-sage", "+dill"]}] = Change.between("sage\n", "dill\n")
+
+    assert [%{lines: ["-sage", "\\ No newline at end of file", "+sage"]}] =
+             Change.between("sage", "sage\n")
+  end
+
+  test "two texts too far apart to compare are all removed and all added" do
+    text = fn word, lines -> Enum.map_join(1..lines, "", &"#{word} #{&1}\n") end
+    bed = fn word -> "first\n" <> text.(word, 300) <> "path\n" <> text.(word, 300) <> "last\n" end
+    assert [%{old: 1, new: 1, lines: lines}] = Change.between(bed.("sage"), bed.("dill"))
+    assert length(lines) == 1_204
+    assert Enum.take(lines, 2) == [" first", "-sage 1"]
+    assert Enum.at(lines, 602) == "+dill 1"
+    # The line both have in the middle is among those of each.
+    assert Enum.filter(lines, &String.contains?(&1, "path")) == ["-path", "+path"]
+  end
+
   test "a step of several files names eight, counts them all and draws the first with lines" do
     files =
       codex([

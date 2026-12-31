@@ -77,6 +77,14 @@ defmodule FermixCoding.Driver do
   @doc "What did the step that ends with this record do, nil for a record that ends none?"
   @callback step(record :: map(), dir :: String.t() | nil) :: step() | nil
 
+  @doc """
+  Does this driver also ask its program for its sessions, or for one's history, with no
+  turn? Left out where the program's own files say it, as they do for most. Such a read is
+  a launch of the mode `account`, and one that names any other driver is refused.
+  """
+  @callback reads?() :: boolean()
+  @optional_callbacks reads?: 0
+
   @spec token() :: String.t()
   def token, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
