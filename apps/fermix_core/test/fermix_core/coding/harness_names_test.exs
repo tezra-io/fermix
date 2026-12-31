@@ -13,7 +13,8 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   A harness's own modules may name it (`@own`). They go with it when it is removed.
   Some other code speaks of a different thing that has the same name (`@others`), and
   each such place says what. Both lists only shrink: a path that no longer names a
-  harness fails here until it is taken off.
+  harness fails here until it is taken off. A file that is shared but for one such
+  thing (`@partly`) may name a harness on the lines that thing takes, and on no other.
   """
   use ExUnit.Case, async: true
 
@@ -28,9 +29,9 @@ defmodule FermixCore.Coding.HarnessNamesTest do
 
   # The most specific first: a file counts in the first area it is under.
   @budgets [
-    {@core <> "coding/", 305},
-    {@core <> "harness/", 64},
-    {"apps/fermix_core/lib/", 40},
+    {@core <> "coding/", 257},
+    {@core <> "harness/", 21},
+    {"apps/fermix_core/lib/", 34},
     {"apps/fermix_coding/lib/", 104},
     {"apps/fermix_channels/lib/", 0},
     {"apps/fermix_web/lib/", 20}
@@ -43,6 +44,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   # that owns them.
   @own %{
     "claude" => [
+      @executor <> "claude_account.ex",
       @executor <> "claude_flags.ex",
       @executor <> "claude_host.ex",
       @executor <> "claude_record.ex",
@@ -55,8 +57,10 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @worker <> "claude/"
     ],
     "codex" => [
+      @executor <> "codex_account.ex",
       @executor <> "codex_holds.ex",
       @executor <> "codex_items.ex",
+      @executor <> "codex_login.ex",
       @executor <> "codex_reader.ex",
       @executor <> "codex_rpc.ex",
       @executor <> "codex_watch.ex",
@@ -100,6 +104,13 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     {"an import from another program", [@core <> "management/mcp_servers/"]}
   ]
 
+  @partly %{
+    # Which programs the run tools start once, the models Codex offers one of them, and
+    # the ChatGPT sign-in that a model provider takes over. The rest of the file finds
+    # any harness's program, folder and files.
+    (@core <> "harness/vendors.ex") => 13
+  }
+
   setup_all do
     named =
       for app <- @apps,
@@ -114,7 +125,8 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   end
 
   test "shared code names a harness on no more lines than it did, and on no fewer unsaid", ctx do
-    allowed = @boundary ++ Enum.concat(Map.values(@own)) ++ Enum.flat_map(@others, &elem(&1, 1))
+    others = Enum.flat_map(@others, &elem(&1, 1)) ++ Map.keys(@partly)
+    allowed = @boundary ++ Enum.concat(Map.values(@own)) ++ others
     shared = Map.reject(ctx.named, fn {path, _lines} -> under?(path, allowed) end)
     found = Enum.group_by(shared, fn {path, _lines} -> area(path) end)
 
@@ -134,6 +146,13 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     for path <- @boundary ++ Enum.concat(Map.values(@own)) ++ others do
       assert Enum.any?(ctx.named, fn {named, _lines} -> under?(named, [path]) end),
              "#{path} names no harness any more: take it off the list in this test"
+    end
+  end
+
+  test "a shared file that also holds one of those names no harness anywhere else", ctx do
+    for {path, count} <- @partly do
+      named = Map.get(ctx.named, path, [])
+      assert length(named) == count, told(path, length(named), count, [{path, named}])
     end
   end
 

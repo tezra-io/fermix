@@ -11,6 +11,8 @@ defmodule FermixTestSupport.PaperHarness do
 
   @behaviour FermixCore.Coding.Harness
 
+  alias FermixCore.Coding.Executor.Native
+
   @impl true
   def name, do: "paper"
 
@@ -25,4 +27,49 @@ defmodule FermixTestSupport.PaperHarness do
 
   @impl true
   def sign_in_stores(home), do: [Path.join(home, ".paper")]
+
+  @impl true
+  def profile do
+    %{
+      program: "paper",
+      folder: ".paper",
+      folder_env: "PAPER_HOME",
+      folder_option: :paper_home,
+      folder_set: nil,
+      sessions: "sheets",
+      sign_in_file: "token",
+      sign_in_also: nil,
+      settings: [{:folder, "paper.toml"}, {:system, "etc/paper/paper.toml"}]
+    }
+  end
+
+  @impl true
+  def sign_in_state(folder) do
+    if File.regular?(Path.join(folder, "token")), do: :authenticated, else: :absent
+  end
+
+  # `paper who` says whose account it is, and nothing where nobody is signed in.
+  @impl true
+  def account(program, opts) do
+    with {:ok, spec} <- Native.setup(name(), program, ["who"], opts),
+         {:ok, %{exit: 0, stdout: said}} <- Native.run(spec, opts) do
+      {:ok, who(String.trim(said))}
+    else
+      {:error, reason} -> {:error, {"who", reason}}
+      _ -> {:error, {"who", :unreadable_answer}}
+    end
+  end
+
+  defp who(""), do: :signed_out
+
+  defp who(email) do
+    %{
+      billing: :subscription,
+      user: email,
+      workspace: nil,
+      name: nil,
+      email: email,
+      expires: nil
+    }
+  end
 end

@@ -9,18 +9,26 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Executor.TerminalCards
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Computers.Outcome
+  alias FermixCore.Harness.Identity
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
+  alias FermixCore.Harness.Vendors
+  alias FermixCore.Management.Computer
   alias FermixCore.Management.Router
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
@@ -62,9 +70,7 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
       assert offered(%{scope | opts: Keyword.delete(scope.opts, :harnesses)}) == ~w(codex claude)
     end
 
-    # Code cannot find its profile yet, so its own check ends without an answer.
-    @tag :capture_log
-    test "a refresh tells it too, all three in the order of their names" do
+    test "a refresh tells it too, as any harness whose program is not here is told" do
       store = CodingStore.start!()
       index = start_supervised!({Index, name: nil, store: store, enabled?: fn -> false end})
       tasks = start_supervised!(Task.Supervisor)
@@ -82,15 +88,21 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
           harnesses: @here,
           index: index,
           task_supervisor: tasks,
-          vendor_opts: [home: home, codex_home: home, claude_config_dir: home],
+          vendor_opts: [
+            home: home,
+            codex_home: home,
+            claude_config_dir: home,
+            find_executable: fn _ -> nil end
+          ],
           account_check: checks,
-          total_memory_bytes: 8_000_000_000,
-          check: fn v, _ -> %{vendor: v, state: :missing, ready: false, recovery: nil} end
+          total_memory_bytes: 8_000_000_000
         ]
       }
 
       assert {:ok, %{agents: agents}} = Executor.call(scope, %{"type" => "coding_refresh"})
-      assert Enum.map(agents, & &1.vendor) == ["claude", "codex", "paper"]
+      # In the order of their names.
+      assert Enum.map(agents, &{&1.vendor, &1.state, &1.recovery}) ==
+               for(vendor <- ~w(claude codex paper), do: {vendor, :missing, :host})
     end
 
     test "Check again takes its name, and names it when none is named" do
@@ -302,7 +314,129 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
     end
   end
 
-  describe "its CLI and its sign-in" do
+  describe "its program and its sign-in" do
+    setup do
+      home = SafeRm.make_tmp_dir!("third-harness-sign-in")
+      on_exit(fn -> SafeRm.rm_rf!(home) end)
+
+      opts = [
+        home: home,
+        path: "/usr/bin:/bin",
+        user: "someone",
+        find_executable: fn name ->
+          file = Path.join(home, name)
+          if File.exists?(file), do: file
+        end
+      ]
+
+      %{home: home, folder: Path.join(home, ".paper"), opts: opts}
+    end
+
+    test "are where its own profile says", ctx do
+      assert Vendors.binary("paper", ctx.opts) == {:error, :cli_unavailable}
+      File.write!(Path.join(ctx.home, "paper"), "")
+      assert Vendors.binary("paper", ctx.opts) == {:ok, Path.join(ctx.home, "paper")}
+
+      assert Identity.profile_dir("paper", ctx.opts) == ctx.folder
+      assert Identity.vendor_config_env("paper", ctx.opts) == %{}
+      moved = [paper_home: "/srv/paper"] ++ ctx.opts
+      assert Identity.profile_dir("paper", moved) == "/srv/paper"
+      assert Identity.vendor_config_env("paper", moved) == %{"PAPER_HOME" => "/srv/paper"}
+
+      assert Vendors.settings_files("paper", [system_root: "/machine"] ++ moved) ==
+               ["/srv/paper/paper.toml", "/machine/etc/paper/paper.toml"]
+
+      assert Vendors.sign_in_file("paper", ctx.opts) == nil
+      signed_in(ctx)
+      assert Vendors.sign_in_file("paper", ctx.opts) == Path.join(ctx.folder, "token")
+    end
+
+    test "are told from its files, with nothing started", ctx do
+      assert %{vendor: "paper", state: :missing} = Host.passive("paper", ctx.opts)
+      File.write!(Path.join(ctx.home, "paper"), "")
+
+      assert Host.passive("paper", ctx.opts) ==
+               %{vendor: "paper", state: :missing_login, ready: false, recovery: :host}
+
+      signed_in(ctx)
+
+      assert Host.passive("paper", ctx.opts) ==
+               %{vendor: "paper", state: :login_found, ready: false, recovery: :host}
+    end
+
+    test "are told from what its own program says of its account", ctx do
+      worker = start_supervised!({WorkerManager, name: nil})
+      opts = [worker: worker] ++ ctx.opts
+      program(ctx, "echo wren@example.test")
+
+      assert %{
+               vendor: "paper",
+               state: :ready,
+               ready: true,
+               billing: :subscription,
+               version: "3.1.4",
+               account_label: "w…@example.test",
+               account_id: account,
+               recovery: :host
+             } = Host.check("paper", opts)
+
+      program(ctx, "echo finch@example.test")
+      assert %{ready: true, account_id: other} = Host.check("paper", opts)
+      assert other != account
+
+      program(ctx, "exit 0")
+
+      assert %{vendor: "paper", state: :signed_out, ready: false, recovery: :host} =
+               Host.check("paper", opts)
+    end
+
+    # Its profile says that nothing but this file decides who is signed in.
+    test "an answer is kept while its sign-in file is as it was", ctx do
+      checks = start_supervised!({AccountCheck, name: nil})
+      program(ctx, "exit 0")
+      signed_in(ctx)
+      test = self()
+
+      check = fn vendor, _opts ->
+        send(test, {:asked, vendor})
+        %{vendor: vendor, state: :ready, ready: true, account_id: "a", version: "3.1.4"}
+      end
+
+      current = fn ->
+        opts = [account_check: checks, check: check]
+        AccountCheck.current({"home", "owner", "paper"}, ctx.opts, opts)
+      end
+
+      assert {:asked, %{ready: true}} = current.()
+      assert {:kept, %{ready: true}} = current.()
+      File.write!(Path.join(ctx.folder, "token"), "another account's")
+      assert {:asked, %{ready: true}} = current.()
+      assert_received {:asked, "paper"}
+      assert_received {:asked, "paper"}
+      refute_received {:asked, "paper"}
+    end
+
+    # What offers a sign-in and what starts one ask the same thing of a harness.
+    test "an app is offered no sign-in, and is refused one it asks for", ctx do
+      for vendor <- Enum.map(@here, & &1.name()) do
+        File.write!(Path.join(ctx.home, vendor), "")
+        info = Host.passive(vendor, ctx.opts)
+        offered? = Challenge.surface(info, []).recovery == :device_code
+        assert offered? == Harnesses.can?(vendor, :login)
+
+        # A managed service refuses for a reason of its own, once it gets that far.
+        refused = if offered?, do: :not_permitted, else: :host_sign_in_required
+        assert Login.begin(vendor, "phone", deployment: :managed) == {:error, refused}
+      end
+
+      assert Challenge.surface(%{vendor: "paper", recovery: :device_code}, []).recovery == :host
+      begin = &%{"type" => "coding_login_begin", "agent" => &1}
+      assert Executor.call(%{opts: []}, begin.("paper")) == {:error, :host_sign_in_required}
+
+      assert {:error, :invalid_params, %{"field" => "vendor"}} =
+               Computer.sign_in_command(%{"vendor" => "paper"}, ctx.opts)
+    end
+
     test "the engine's own watchers take its name" do
       index = start_supervised!({Index, name: nil, store: nil, enabled?: fn -> false end})
       assert Index.watched("paper", index) == []
@@ -333,6 +467,27 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
 
       assert :ok = PathPolicy.allowed_path?(Path.join(home, "papers"), config)
     end
+  end
+
+  # The program its account is asked of. It answers for its release too.
+  defp program(ctx, who) do
+    file = Path.join(ctx.home, "paper")
+
+    File.write!(file, """
+    #!/bin/sh
+    case "$*" in
+      --version) echo 'paper 3.1.4';;
+      who) #{who};;
+      *) exit 9;;
+    esac
+    """)
+
+    File.chmod!(file, 0o700)
+  end
+
+  defp signed_in(ctx) do
+    File.mkdir_p!(ctx.folder)
+    File.write!(Path.join(ctx.folder, "token"), "an account's")
   end
 
   defp offered(scope), do: Enum.map(Home.Service.offer(scope, "Lab").agents, & &1.vendor)

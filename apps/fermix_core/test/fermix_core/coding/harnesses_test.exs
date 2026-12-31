@@ -39,7 +39,31 @@ defmodule FermixCore.Coding.HarnessesTest do
     end
   end
 
+  describe "what a harness can do" do
+    test "is what its module answers of the questions that only some can" do
+      can = fn question -> Enum.filter(~w(codex claude paper), &Harnesses.can?(&1, question)) end
+      assert can.(:login) == ["codex"]
+      assert can.(:terminal_login) == ["claude"]
+    end
+
+    test "is asked of a known name, and only where a harness may answer no" do
+      assert_raise ArgumentError, fn -> Harnesses.can?("cursor", :login) end
+      assert_raise KeyError, fn -> Harnesses.can?("codex", :account) end
+      assert_raise KeyError, fn -> Harnesses.can?("codex", :sing) end
+    end
+  end
+
   describe "every known harness" do
+    # What a run reads to sign in is what no task may read.
+    test "keeps its sign-in file in a place that is protected" do
+      for harness <- Harnesses.all() do
+        %{folder: folder, sign_in_file: name} = harness.profile()
+        file = Path.join(["/home/someone", folder, name])
+        stores = harness.sign_in_stores("/home/someone")
+        assert Enum.any?(stores, &(file == &1 or String.starts_with?(file, &1 <> "/"))), file
+      end
+    end
+
     test "answers each question under a name of its own" do
       known = Harnesses.all()
       assert [Harness.Codex, Harness.Claude, PaperHarness] == known

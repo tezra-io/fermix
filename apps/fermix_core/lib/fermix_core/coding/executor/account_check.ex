@@ -75,7 +75,6 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   """
   @spec current(key(), keyword(), keyword()) :: {:kept, map()} | {:asked, map()}
   def current(key, vendor_opts, opts) when is_key(key) and is_list(vendor_opts) do
-    _harness = Harnesses.fetch!(elem(key, 2))
     marks = marks(key, vendor_opts, opts)
 
     case proven(key, marks, opts) do
@@ -93,7 +92,6 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   @spec shown(key(), keyword(), keyword(), view()) :: map() | {:error, term()}
   def shown(key, vendor_opts, opts, %{scope: scope, folder_id: folder, record: record})
       when is_key(key) and is_list(vendor_opts) and is_binary(folder) and is_function(record, 1) do
-    _harness = Harnesses.fetch!(elem(key, 2))
     marks = marks(key, vendor_opts, opts)
 
     check = fn known -> recorded(key, marks, known ++ vendor_opts, opts, record) end
@@ -121,8 +119,7 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   """
   @spec holds?(key(), String.t() | nil, keyword()) :: boolean()
   def holds?(key, account, opts) when is_key(key) and is_list(opts) do
-    _harness = Harnesses.fetch!(elem(key, 2))
-    GenServer.call(server(opts), {:holds, key, account})
+    GenServer.call(server(opts), {:holds, known!(key), account})
   end
 
   # Whom a view's answer went to, as the frame that takes it back names it.
@@ -138,7 +135,6 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   """
   @spec ask(key(), keyword(), keyword()) :: map()
   def ask(key, vendor_opts, opts) when is_key(key) and is_list(vendor_opts) do
-    _harness = Harnesses.fetch!(elem(key, 2))
     {_newest?, found} = check(key, marks(key, vendor_opts, opts), vendor_opts, opts)
     found
   end
@@ -163,11 +159,16 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   """
   @spec forget(key(), keyword()) :: :ok
   def forget(key, opts) when is_key(key) and is_list(opts) do
-    _harness = Harnesses.fetch!(elem(key, 2))
-    GenServer.cast(server(opts), {:forget, key, now()})
+    GenServer.cast(server(opts), {:forget, known!(key), now()})
   end
 
   defp server(opts), do: Keyword.get(opts, :account_check, __MODULE__)
+
+  # What reads no profile still takes a key of a known harness only.
+  defp known!({_home, _owner, vendor} = key) do
+    true = Harnesses.member?(vendor)
+    key
+  end
 
   defp proven(_key, @none, _opts), do: {:ask, []}
   defp proven(key, marks, opts), do: GenServer.call(server(opts), {:proven, key, marks})
@@ -179,7 +180,8 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
     case Keyword.get(opts, :profile_mark, &Host.mark(&1, vendor_opts)).(source) do
       {program, sign_in, _profile} = mark when is_tuple(program) ->
-        proven? = vendor == "codex" and is_tuple(sign_in)
+        alone? = is_nil(Harnesses.fetch!(vendor).profile().sign_in_also)
+        proven? = alone? and is_tuple(sign_in)
         %{program: program, profile: {source.dir, mark}, proven?: proven?, began: now()}
 
       _no_program ->

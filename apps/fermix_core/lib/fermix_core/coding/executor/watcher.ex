@@ -23,16 +23,16 @@ defmodule FermixCore.Coding.Executor.Watcher do
   def source(%{dir: dir} = s, _) when is_binary(dir) and dir != "", do: s
 
   def source(%{vendor: vendor} = s, opts) when is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
-    profiled(s, Identity.profile_dir(vendor, opts))
+    folder = Identity.profile_dir(vendor, opts)
+    sessions = Harnesses.fetch!(vendor).profile().sessions
+    dir = if sessions, do: Path.join(folder, sessions), else: folder
+    s |> Map.put(:dir, dir) |> live(folder)
   end
 
-  defp profiled(%{vendor: "codex"} = s, profile), do: Map.put(s, :dir, profile)
+  defp live(%{vendor: "claude"} = s, folder),
+    do: Map.put(s, :live_dir, Path.join(folder, "sessions"))
 
-  defp profiled(%{vendor: "claude"} = s, profile) do
-    dirs = %{dir: Path.join(profile, "projects"), live_dir: Path.join(profile, "sessions")}
-    Map.merge(s, dirs)
-  end
+  defp live(s, _folder), do: s
 
   @spec open(map()) :: {:ok, [port()]} | {:error, term()}
   def open(source) when is_map(source) do

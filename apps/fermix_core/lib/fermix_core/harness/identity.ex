@@ -53,18 +53,11 @@ defmodule FermixCore.Harness.Identity do
 
   require Logger
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.CommandRunner
-  alias FermixCore.Harness.Config
 
   @id_binary "id"
   @timeout_ms 2_000
-
-  # The vendor's own "my state lives here" variable. Claude Code additionally
-  # derives its Keychain service name from this value; codex only relocates files.
-  @vendor_config_env %{
-    "claude" => {:claude_config_dir, "CLAUDE_CONFIG_DIR"},
-    "codex" => {:codex_home, "CODEX_HOME"}
-  }
 
   @type opt :: {:resolver, (-> String.t() | nil)}
 
@@ -90,36 +83,35 @@ defmodule FermixCore.Harness.Identity do
   """
   @spec vendor_config_dir(String.t(), keyword()) :: String.t() | nil
   def vendor_config_dir(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
-    case @vendor_config_env[vendor] do
-      {key, name} ->
-        present(opts[key]) || present(configured_dir(vendor)) || present(System.get_env(name))
-
-      nil ->
-        nil
+    case Harnesses.fetch(vendor) do
+      {:ok, harness} -> moved_to(harness.profile(), opts)
+      :error -> nil
     end
   end
 
+  defp moved_to(%{folder_option: option, folder_set: set, folder_env: name}, opts),
+    do: present(opts[option]) || present(set) || present(System.get_env(name))
+
   @doc "Resolve a CLI's on-disk profile without exporting a default directory into its environment."
   @spec profile_dir(String.t(), keyword()) :: Path.t()
-  def profile_dir(vendor, opts) when is_map_key(@vendor_config_env, vendor) and is_list(opts) do
-    vendor_config_dir(vendor, opts) ||
-      Path.join(Keyword.get_lazy(opts, :home, &System.user_home!/0), "." <> vendor)
+  def profile_dir(vendor, opts) when is_binary(vendor) and is_list(opts) do
+    profile = Harnesses.fetch!(vendor).profile()
+
+    moved_to(profile, opts) ||
+      Path.join(Keyword.get_lazy(opts, :home, &System.user_home!/0), profile.folder)
   end
 
   @doc "Only an explicit directory is passed to a child. Claude keys its Keychain service on this."
   @spec vendor_config_env(String.t(), keyword()) :: %{optional(String.t()) => String.t()}
   def vendor_config_env(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
-    with {_, name} <- @vendor_config_env[vendor],
-         dir when is_binary(dir) <- vendor_config_dir(vendor, opts) do
+    with {:ok, harness} <- Harnesses.fetch(vendor),
+         %{folder_env: name} = profile = harness.profile(),
+         dir when is_binary(dir) <- moved_to(profile, opts) do
       %{name => dir}
     else
-      nil -> %{}
+      _unknown_or_not_moved -> %{}
     end
   end
-
-  defp configured_dir("claude"), do: Config.claude_config_dir()
-  defp configured_dir("codex"), do: Config.codex_home()
-  defp configured_dir(_other), do: nil
 
   defp present(value) when is_binary(value) and value != "", do: value
   defp present(_absent_or_empty), do: nil

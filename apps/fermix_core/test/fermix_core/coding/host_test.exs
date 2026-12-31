@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.HostTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.CodexAccount
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Probe
@@ -211,7 +212,7 @@ exit 1
 
     assert %{account_label: "o…@example.test"} =
              view =
-             Host.codex({:ok, %{"account" => account}, %{}},
+             Host.record("codex", CodexAccount.said({:ok, %{"account" => account}, %{}}),
                home: "/fixture",
                codex_home: "/fixture/store"
              )

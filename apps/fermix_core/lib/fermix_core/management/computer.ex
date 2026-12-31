@@ -28,16 +28,19 @@ defmodule FermixCore.Management.Computer do
   class as well. Seam: `:seat` (the seat's name).
 
   `computer.sign_in_command` (M61) is the command that signs `vendor`'s coding
-  CLI in on this computer, which an app runs in a terminal: Claude Code takes
-  its sign-in only from its own command. It names the program Fermix runs and
-  the sign-in Fermix reads, whatever the terminal's shell exports. An app asks
-  its own computer, never a server, for what it runs in its owner's terminal.
+  CLI in on this computer, which an app runs in a terminal. It is for a harness that
+  takes its sign-in only from its own command, as Claude Code does
+  (`c:FermixCore.Coding.Harness.terminal_login/0`); any other `vendor` is refused. It
+  names the program Fermix runs and the sign-in Fermix reads, whatever the terminal's
+  shell exports. An app asks its own computer, never a server, for what it runs in its
+  owner's terminal.
   Answers `{argv}`, or `unavailable` where the CLI is not here. Seams:
   `:find_executable` and `:config_dir` (`Harness.Identity.vendor_config_dir/1`).
   """
 
   require Logger
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Computers.Capability
   alias FermixCore.Computers.Journal
   alias FermixCore.ComputerUse.Seat
@@ -52,7 +55,6 @@ defmodule FermixCore.Management.Computer do
   @id ~r/\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z/
   @unreadable "This computer's record of what Fermix did here could not be read. See the " <>
                 "daemon log."
-  @no_claude "Claude Code was not found on this computer. Install it, then sign in."
 
   @doc "`computer.journal.list` (the moduledoc)."
   @spec journal_list(map(), keyword()) :: Protocol.route_result()
@@ -82,26 +84,36 @@ defmodule FermixCore.Management.Computer do
 
   @doc "`computer.sign_in_command` (the moduledoc)."
   @spec sign_in_command(map(), keyword()) :: Protocol.route_result()
-  def sign_in_command(params, opts \\ [])
-
-  def sign_in_command(%{"vendor" => "claude"} = params, opts) when is_list(opts) do
-    with :ok <- no_params(Map.delete(params, "vendor")),
-         {:ok, program} <- Vendors.binary("claude", opts) do
-      dir = Keyword.get(opts, :config_dir, &Identity.vendor_config_dir/1).("claude")
-      {:ok, %{"argv" => ["/usr/bin/env" | place(dir)] ++ [program, "auth", "login"]}}
+  def sign_in_command(params, opts \\ []) when is_map(params) and is_list(opts) do
+    with {:ok, vendor} <- signed_in_from_a_terminal(Map.get(params, "vendor")),
+         :ok <- no_params(Map.delete(params, "vendor")),
+         {:ok, program} <- Vendors.binary(vendor, opts) do
+      dir = Keyword.get(opts, :config_dir, &Identity.vendor_config_dir/1).(vendor)
+      harness = Harnesses.fetch!(vendor)
+      place = place(harness.profile().folder_env, dir)
+      {:ok, %{"argv" => ["/usr/bin/env" | place] ++ [program | harness.terminal_login()]}}
     else
-      {:error, :cli_unavailable} -> {:error, :unavailable, %{"sentence" => @no_claude}}
-      refused -> refused
+      {:error, :cli_unavailable} ->
+        {:error, :unavailable, %{"sentence" => not_found(params["vendor"])}}
+
+      refused ->
+        refused
     end
   end
 
-  def sign_in_command(params, opts) when is_map(params) and is_list(opts),
-    do: {:error, :invalid_params, %{"field" => "vendor"}}
+  defp signed_in_from_a_terminal(vendor) do
+    if Harnesses.member?(vendor) and Harnesses.can?(vendor, :terminal_login),
+      do: {:ok, vendor},
+      else: {:error, :invalid_params, %{"field" => "vendor"}}
+  end
 
-  # Claude Code keeps a sign-in for each directory, so one set for the shell
+  # A harness keeps a sign-in for each config folder, so one set for the shell
   # alone would sign in where Fermix does not look.
-  defp place(nil), do: ["-u", "CLAUDE_CONFIG_DIR"]
-  defp place(dir), do: ["CLAUDE_CONFIG_DIR=" <> dir]
+  defp place(env, nil), do: ["-u", env]
+  defp place(env, dir), do: [env <> "=" <> dir]
+
+  defp not_found(vendor),
+    do: "#{Harnesses.label(vendor)} was not found on this computer. Install it, then sign in."
 
   # A computer that runs no seat holds no screen for its server.
   defp stopped?(seat) do
@@ -112,7 +124,10 @@ defmodule FermixCore.Management.Computer do
 
   @doc "Every sentence these methods say, for the copy rules."
   @spec sentences() :: [String.t()]
-  def sentences, do: [@unreadable, @no_claude]
+  def sentences do
+    asked = for vendor <- Harnesses.names(), Harnesses.can?(vendor, :terminal_login), do: vendor
+    [@unreadable | Enum.map(asked, &not_found/1)]
+  end
 
   defp listed({:ok, %{entries: entries, more: more}}) do
     capabilities = Application.fetch_env!(:fermix_core, :computer_capabilities).capabilities()

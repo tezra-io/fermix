@@ -3,7 +3,13 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   @behaviour FermixCore.Coding.Harness
 
+  alias FermixCore.Coding.Executor.CodexAccount
+  alias FermixCore.Coding.Executor.CodexLogin
+  alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
+
+  @folder ".codex"
+  @sign_in_file "auth.json"
 
   @impl true
   def name, do: "codex"
@@ -21,5 +27,45 @@ defmodule FermixCore.Coding.Harness.Codex do
   # folder is protected whole, and so is the one `CODEX_HOME` names.
   @impl true
   def sign_in_stores(home) when is_binary(home),
-    do: [Path.join(home, ".codex") | List.wrap(Identity.vendor_config_dir(name()))]
+    do: [Path.join(home, @folder) | List.wrap(Identity.vendor_config_dir(name()))]
+
+  # `config.toml` is the owner's; the machine's are what its administrator set. The
+  # model list Codex rewrites is not a setting.
+  @impl true
+  def profile do
+    machine = for file <- ~w(config.toml managed_config.toml requirements.toml), do: machine(file)
+
+    %{
+      program: "codex",
+      folder: @folder,
+      folder_env: "CODEX_HOME",
+      folder_option: :codex_home,
+      folder_set: Config.codex_home(),
+      sessions: nil,
+      sign_in_file: @sign_in_file,
+      sign_in_also: nil,
+      settings:
+        [{:folder, "config.toml"}] ++ machine ++ [{:preferences, "com.openai.codex.plist"}]
+    }
+  end
+
+  defp machine(file), do: {:system, Path.join("etc/codex", file)}
+
+  # Its file holds the sign-in itself, in a form Codex writes: ChatGPT tokens or an
+  # API key.
+  @impl true
+  def sign_in_state(folder) when is_binary(folder) do
+    case CodexAccount.kept(Path.join(folder, @sign_in_file)) do
+      :none -> :absent
+      _chatgpt_or_api_key -> :authenticated
+    end
+  end
+
+  @impl true
+  def account(program, opts) when is_binary(program) and is_list(opts),
+    do: CodexAccount.ask(program, opts)
+
+  @impl true
+  def login(show, opts) when is_function(show, 1) and is_list(opts),
+    do: CodexLogin.run(show, opts)
 end

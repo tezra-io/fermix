@@ -51,6 +51,19 @@ defmodule FermixCore.Coding.Harnesses do
   @spec member?(term()) :: boolean()
   def member?(name), do: fetch(name) != :error
 
+  @doc """
+  Whether the harness of that name can do what `question` asks for: one of the
+  behaviour's optional callbacks (`FermixCore.Coding.Harness`), which it answers or
+  does not have. Any other name raises, and so does any other question.
+  """
+  @spec can?(term(), atom()) :: boolean()
+  def can?(name, question) when is_atom(question) do
+    harness = fetch!(name)
+    arity = Keyword.fetch!(Harness.behaviour_info(:optional_callbacks), question)
+    {:module, ^harness} = Code.ensure_loaded(harness)
+    function_exported?(harness, question, arity)
+  end
+
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()
   def label(name), do: fetch!(name).label()

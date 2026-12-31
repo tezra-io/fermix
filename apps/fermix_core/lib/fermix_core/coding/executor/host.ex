@@ -9,9 +9,8 @@ defmodule FermixCore.Coding.Executor.Host do
   """
   require Logger
 
-  alias FermixCore.Coding.Executor.CodexRPC
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Identity
@@ -29,31 +28,20 @@ defmodule FermixCore.Coding.Executor.Host do
   database. The program is the one `opts` find (`Vendors.binary/2`).
   """
   @spec mark(map(), keyword()) :: tuple()
-  def mark(%{vendor: v, dir: dir}, opts \\ [])
-      when is_binary(dir) and is_list(opts) do
-    _harness = Harnesses.fetch!(v)
-
-    opts =
-      if v == "codex",
-        do: Keyword.put(opts, :codex_home, dir),
-        else: Keyword.put(opts, :claude_config_dir, Path.dirname(dir))
+  def mark(%{vendor: vendor, dir: dir}, opts \\ []) when is_binary(dir) and is_list(opts) do
+    profile = Harnesses.fetch!(vendor).profile()
+    folder = if profile.sessions, do: Path.dirname(dir), else: dir
+    opts = Keyword.put(opts, profile.folder_option, folder)
 
     program =
-      case Vendors.binary(v, opts) do
+      case Vendors.binary(vendor, opts) do
         {:ok, exe} -> stamp(exe)
         {:error, why} -> why
       end
 
-    {program, stamp(Vendors.sign_in_file(v, opts)), profile_mark(v, dir)}
+    also = if file = profile.sign_in_also, do: stamp(Path.join(folder, file)), else: :file
+    {program, stamp(Vendors.sign_in_file(vendor, opts)), also}
   end
-
-  defp profile_mark("codex", _), do: :file
-
-  # Claude rewrites .claude.json on ordinary session activity. It is
-  # neither the credential store nor proof of an account switch. Its CLI
-  # settings can change the configured login source. Keychain identity is
-  # checked by the CLI on account verification and before a new turn.
-  defp profile_mark("claude", dir), do: stamp(Path.join(Path.dirname(dir), "settings.json"))
 
   @doc "What a file's stat says of it, or why there is none: `:absent` for no file named."
   @spec stamp(Path.t() | nil) :: tuple() | atom()
@@ -74,8 +62,6 @@ defmodule FermixCore.Coding.Executor.Host do
   """
   @spec check(String.t(), keyword()) :: map()
   def check(vendor, opts \\ []) when is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
-
     result =
       case {Keyword.get(opts, :deployment, :owner), Vendors.binary(vendor, opts)} do
         {:managed, _} -> unavailable(vendor, :not_permitted)
@@ -88,8 +74,6 @@ defmodule FermixCore.Coding.Executor.Host do
 
   @spec passive(String.t(), keyword()) :: map()
   def passive(vendor, opts \\ []) when is_list(opts) do
-    _harness = Harnesses.fetch!(vendor)
-
     if Vendors.available?(vendor, opts) do
       case Vendors.auth_state(vendor, opts) do
         :authenticated -> unavailable(vendor, :login_found)
@@ -139,40 +123,10 @@ defmodule FermixCore.Coding.Executor.Host do
   end
 
   # The account's record, or the step that failed and why.
-  defp verify("claude", program, opts) do
-    with {:ok, spec} <- Native.setup("claude", program, ["auth", "status", "--json"], opts),
-         {:ok, %{exit: exit, stdout: data, truncated?: false}} when exit in [0, 1] <-
-           Native.run(spec, opts),
-         {:ok, %{} = info} <- Jason.decode(data) do
-      claude(info, exit, opts)
-    else
-      # A decode error holds the CLI's output, which never reaches the log.
-      {:error, %Jason.DecodeError{}} -> {"auth status", :unreadable_answer}
-      {:error, reason} -> {"auth status", reason}
-      _ -> {"auth status", :unreadable_answer}
-    end
-  end
-
-  defp verify("codex", program, opts) do
-    Native.with_manager(opts, fn worker ->
-      # Its one call after initialize: account/read.
-      session = Keyword.merge(opts, worker: worker, timeout_ms: CodexRPC.session_ms(0, 1))
-
-      case CodexRPC.open(program, session) do
-        {:ok, conn} -> read_account(conn, opts)
-        {:error, reason} -> {"open", reason}
-      end
-    end)
-  end
-
-  # As at open, a failed exchange decides the check before its close does.
-  defp read_account(conn, opts) do
-    result = CodexRPC.call(conn, 2, "account/read", %{refreshToken: false})
-
-    case {result, CodexRPC.close(conn)} do
-      {{:ok, _, _}, :ok} -> codex(result, opts)
-      {{:error, reason}, _closed} -> {"account read", reason}
-      {_read, {:error, reason}} -> {"close", reason}
+  defp verify(vendor, program, opts) do
+    case Harnesses.fetch!(vendor).account(program, opts) do
+      {:ok, account} -> record(vendor, account, opts)
+      {:error, {step, reason}} -> {step, reason}
     end
   end
 
@@ -205,30 +159,25 @@ defmodule FermixCore.Coding.Executor.Host do
   def cli_fault?({:cleanup_unconfirmed, :process_group}), do: true
   def cli_fault?(_worker_or_engine), do: false
 
-  defp claude(%{"loggedIn" => false}, _, _), do: unavailable("claude", :signed_out)
+  @doc """
+  The record of `account`, what the harness said of who is signed in
+  (`t:FermixCore.Coding.Harness.account/0`): its state, a label that shows no private
+  detail, and the opaque handle that tells one account from another.
+  """
+  @spec record(String.t(), Harness.account(), keyword()) :: map()
+  def record(vendor, account, opts)
+      when is_binary(vendor) and account in [:signed_out, :unverified] and is_list(opts),
+      do: unavailable(vendor, account)
 
-  defp claude(%{"loggedIn" => true, "authMethod" => method} = info, 0, opts) do
-    billing =
-      case method do
-        value when value in ["claude.ai", "oauth", "claudeAi", "subscription"] -> :subscription
-        value when value in ["apiKey", "api_key", "apiKeyHelper", "console"] -> :api
-        _ -> :unknown
-      end
+  def record(vendor, account, opts)
+      when is_binary(vendor) and is_map(account) and is_list(opts) do
+    now = Keyword.get_lazy(opts, :now, fn -> System.system_time(:second) end)
 
-    identity = info["accountUuid"] || info["email"]
-
-    binding =
-      bind("claude", billing, identity, info["orgId"], opts)
-      |> label(info["orgName"], info["email"])
-
-    expiry(
-      binding,
-      info["loginExpiresAt"],
-      Keyword.get_lazy(opts, :now, fn -> System.system_time(:second) end)
-    )
+    vendor
+    |> bind(account.billing, account.user, account.workspace, opts)
+    |> label(account.name, account.email)
+    |> expiry(account.expires, now)
   end
-
-  defp claude(_, _, _), do: unavailable("claude", :unverified)
 
   defp expiry(%{ready: true} = record, value, now) when is_binary(value) do
     case DateTime.from_iso8601(value) do
@@ -249,26 +198,6 @@ defmodule FermixCore.Coding.Executor.Host do
   end
 
   defp expiry(record, _absent, _now), do: record
-
-  @doc false
-  @spec codex(term(), keyword()) :: map()
-  def codex({:ok, %{"account" => nil}, _}, _), do: unavailable("codex", :signed_out)
-
-  def codex({:ok, %{"account" => %{"type" => "chatgpt"} = account} = info, _}, opts) do
-    bind(
-      "codex",
-      :subscription,
-      info["userId"] || account["email"],
-      account["workspaceName"],
-      opts
-    )
-    |> label(account["workspaceName"], account["email"])
-  end
-
-  def codex({:ok, %{"account" => %{"type" => "apiKey"}}, _}, opts),
-    do: bind("codex", :api, nil, nil, opts)
-
-  def codex(_, _), do: unavailable("codex", :unverified)
 
   defp bind(vendor, :unknown, _, _, _), do: unavailable(vendor, :unverified)
   defp bind(vendor, :subscription, nil, _, _), do: unavailable(vendor, :unverified)
@@ -336,6 +265,6 @@ defmodule FermixCore.Coding.Executor.Host do
     %{vendor: vendor, state: state, ready: false, recovery: action}
   end
 
-  defp recovery("codex"), do: :device_code
-  defp recovery("claude"), do: :host
+  defp recovery(vendor),
+    do: if(Harnesses.can?(vendor, :login), do: :device_code, else: :host)
 end

@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Executor.Challenge do
   """
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Executor.Login
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
 
   @lifetime_ms 600_000
@@ -22,7 +23,7 @@ defmodule FermixCore.Coding.Executor.Challenge do
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_login_begin", "agent" => agent} = req) when is_map(scope) do
-    if agent == "codex" and available?(scope.opts) do
+    if Harnesses.can?(agent, :login) and available?(scope.opts) do
       with :none <- again(scope, req), do: start(scope, req)
     else
       {:error, :host_sign_in_required}
@@ -45,12 +46,14 @@ defmodule FermixCore.Coding.Executor.Challenge do
   defp asked("coding_login_callback" = type, bound, %{"query" => query}), do: {type, bound, query}
   defp asked(type, bound, _req), do: {type, bound}
 
+  @doc "`info` as an app is told it: a sign-in it could not start is not offered."
   @spec surface(map(), keyword()) :: map()
-  def surface(%{vendor: "codex", recovery: :device_code} = info, opts) when is_list(opts) do
-    if available?(opts), do: info, else: %{info | recovery: :host}
+  def surface(%{vendor: vendor, recovery: :device_code} = info, opts) when is_list(opts) do
+    if Harnesses.can?(vendor, :login) and available?(opts),
+      do: info,
+      else: %{info | recovery: :host}
   end
 
-  def surface(%{recovery: :device_code} = info, _opts), do: %{info | recovery: :host}
   def surface(info, opts) when is_map(info) and is_list(opts), do: info
 
   @doc "A computer the owner runs offers the device login; a managed service never does."
@@ -69,10 +72,12 @@ defmodule FermixCore.Coding.Executor.Challenge do
   defp holder(scope),
     do: Map.take(scope, [:actor, :device, :executor_id, :home, :owner, :binding_revision])
 
+  defp attempt(scope, req), do: {:signing_in, req["agent"], holder(scope)}
+
   # This device's own attempt, moved to the window it asks from now, or none:
   # one that is over makes way for a new one.
   defp again(scope, req) do
-    case Registry.lookup(active(scope), {:signing_in, holder(scope)}) do
+    case Registry.lookup(active(scope), attempt(scope, req)) do
       [{pid, _}] -> GenServer.call(pid, {:again, binding(scope, req), method(req)})
       [] -> :none
     end
@@ -90,8 +95,8 @@ defmodule FermixCore.Coding.Executor.Challenge do
 
     opts = scope.opts |> Keyword.get(:vendor_opts, []) |> Keyword.put(:method, method(req))
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
-    place = {active(scope), {:signing_in, holder(scope)}}
-    args = {name, id, scope.device, binding(scope, req), opts, registry, place}
+    place = {active(scope), attempt(scope, req)}
+    args = {name, id, req["agent"], scope.device, binding(scope, req), opts, registry, place}
 
     with {:ok, pid} <- DynamicSupervisor.start_child(sup, {__MODULE__, args}),
          do: ready(pid, sup, Keyword.get(scope.opts, :login_wait_ms, @begin_ms))
@@ -107,25 +112,25 @@ defmodule FermixCore.Coding.Executor.Challenge do
   end
 
   @spec start_link(tuple()) :: GenServer.on_start()
-  def start_link({name, _, _, _, _, _, _} = args),
+  def start_link({name, _, _, _, _, _, _, _} = args),
     do: GenServer.start_link(__MODULE__, args, name: name)
 
   @impl true
-  def init({_, id, device, bound, opts, registry, place}) do
+  def init({_, id, agent, device, bound, opts, registry, place}) do
     Process.flag(:sensitive, true)
     {:ok, _} = Registry.register(registry, :clients, device)
     {:ok, _} = Registry.register(registry, :managed_turns, :login)
     Process.send_after(self(), :expired, @lifetime_ms)
     until = now() + @lifetime_ms
-    state = %{id: id, device: device, binding: bound, opts: opts, place: place, until: until}
+    begun = %{id: id, agent: agent, device: device, binding: bound, opts: opts}
     none = %{native: nil, server: nil, caller: nil, view: nil, told: false, leaving: nil}
-    {:ok, Map.merge(state, none)}
+    {:ok, begun |> Map.merge(%{place: place, until: until}) |> Map.merge(none)}
   end
 
   @impl true
   def handle_call(:ready, from, %{place: {active, holder}} = s) do
     with {:ok, _} <- Registry.register(active, holder, nil),
-         {:ok, ref} <- Login.begin("codex", s.device, s.opts) do
+         {:ok, ref} <- Login.begin(s.agent, s.device, s.opts) do
       {:noreply, %{s | native: ref, caller: from, server: Login.monitor(s.opts)}}
     else
       {:error, {:already_registered, _}} -> {:stop, :normal, {:error, :login_pending}, s}

@@ -1637,7 +1637,9 @@ agent's answer may be, and what is taken out of it), `Harness` (what Code
 asks a coding harness) and `Harnesses` (the one list of them). Each harness
 is one module, `Coding.Harness.*`, and one line in that list; shared code asks
 it and never compares a name, and `Coding.HarnessNamesTest` counts the lines
-that still do, a count that only goes down.
+that still do, a count that only goes down. What only some harnesses can do is
+an optional callback: what offers it and what does it both ask
+`Harnesses.can?/2`.
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no

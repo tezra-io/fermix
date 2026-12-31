@@ -3,7 +3,14 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @behaviour FermixCore.Coding.Harness
 
+  alias FermixCore.Coding.Executor.ClaudeAccount
+  alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
+
+  @folder ".claude"
+  @sign_in_file ".credentials.json"
+  # Where an administrator's files are on macOS and on Linux, from the system's root.
+  @managed ["Library/Application Support/ClaudeCode", "etc/claude-code"]
 
   @impl true
   def name, do: "claude"
@@ -24,11 +31,57 @@ defmodule FermixCore.Coding.Harness.Claude do
   # owner asks the agent to edit.
   @impl true
   def sign_in_stores(home) when is_binary(home) do
-    dirs = [Path.join(home, ".claude") | List.wrap(Identity.vendor_config_dir(name()))]
+    dirs = [Path.join(home, @folder) | List.wrap(Identity.vendor_config_dir(name()))]
 
     files =
-      for dir <- dirs, file <- [".credentials.json", ".claude.json"], do: Path.join(dir, file)
+      for dir <- dirs, file <- [@sign_in_file, ".claude.json"], do: Path.join(dir, file)
 
     [Path.join(home, ".claude.json") | files]
   end
+
+  # Its settings can change the sign-in it uses, and a Mac keeps that in the Keychain,
+  # which Fermix never reads. So no file here proves whose account it is: Claude Code
+  # is asked on every check and before a new turn. It rewrites `.claude.json` in
+  # ordinary use, which is neither a setting nor a sign of another account.
+  @impl true
+  def profile do
+    %{
+      program: "claude",
+      folder: @folder,
+      folder_env: "CLAUDE_CONFIG_DIR",
+      folder_option: :claude_config_dir,
+      folder_set: Config.claude_config_dir(),
+      sessions: "projects",
+      sign_in_file: @sign_in_file,
+      sign_in_also: "settings.json",
+      settings:
+        [{:folder, "settings.json"}, {:folder, "remote-settings.json"}] ++
+          Enum.flat_map(@managed, &managed/1) ++
+          [{:preferences, "com.anthropic.claudecode.plist"}]
+    }
+  end
+
+  defp managed(at) do
+    [
+      {:system, Path.join(at, "managed-settings.json")},
+      {:system_folder, Path.join(at, "managed-settings.d")}
+    ]
+  end
+
+  # The folder alone is a sign-in that is not verified: a Mac's is in the Keychain.
+  @impl true
+  def sign_in_state(folder) when is_binary(folder) do
+    cond do
+      File.regular?(Path.join(folder, @sign_in_file)) -> :authenticated
+      File.dir?(folder) -> :unverified
+      true -> :absent
+    end
+  end
+
+  @impl true
+  def account(program, opts) when is_binary(program) and is_list(opts),
+    do: ClaudeAccount.ask(program, opts)
+
+  @impl true
+  def terminal_login, do: ["auth", "login"]
 end
