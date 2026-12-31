@@ -1,9 +1,9 @@
 defmodule FermixCore.Coding.CatalogTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Pages
@@ -175,7 +175,7 @@ defmodule FermixCore.Coding.CatalogTest do
     # The interrupt lines change nothing the row shows, so only the first
     # observation moves it.
     observe = fn n ->
-      assert {:ok, %{native_turn: turn}} = Transcript.header(path)
+      assert {:ok, %{native_turn: turn}} = ClaudeTranscript.header(path)
       row = Map.put(%{entry(n, ctx) | agent: "claude", native_id: id}, :native_turn, turn)
       moved = if n == 1, do: 1, else: 0
       assert {:ok, ^moved} = catalog(ctx, {:delta, s, [row]})

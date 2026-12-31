@@ -717,7 +717,7 @@ defmodule FermixCoding.CodexTest do
       }
 
       [%{kind: "command", status: status}] =
-        FermixCoding.Items.codex(Map.merge(item, facts), :desktop)
+        Codex.items(Map.merge(item, facts), :desktop)
 
       status
     end

@@ -37,7 +37,7 @@ defmodule FermixCoding.Codex.Approvals do
 
   # The step a request gates. On this turn's thread it is the item the
   # request names, which carries Codex's ID for it when one of 1 to 120
-  # bytes (`FermixCoding.Items`). A helper's steps never come on the live
+  # bytes (`FermixCoding.Codex.Items`). A helper's steps never come on the live
   # view, so a helper's request names the helper's step, the item that
   # started it.
   defp gated(%{thread: thread}, %{"threadId" => thread, "itemId" => id})

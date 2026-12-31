@@ -7,9 +7,10 @@ defmodule FermixCore.Coding.Executor.ClaudeSource do
   require Logger
 
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Sources
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Harness
 
   @doc """
@@ -91,7 +92,7 @@ defmodule FermixCore.Coding.Executor.ClaudeSource do
 
   defp changed?(path, marks) when is_map_key(marks, path) do
     case File.lstat(path, time: :posix) do
-      {:ok, stat} -> Transcript.stamp(stat) != marks[path]
+      {:ok, stat} -> SessionFile.stamp(stat) != marks[path]
       {:error, _} -> true
     end
   end
@@ -125,7 +126,7 @@ defmodule FermixCore.Coding.Executor.ClaudeSource do
     folder = Path.join(dir, project)
 
     with {:ok, %{type: :directory}} <- File.lstat(folder), {:ok, names} <- File.ls(folder) do
-      for name <- Enum.sort(names), Transcript.name?(name), do: Path.join(folder, name)
+      for name <- Enum.sort(names), SessionFile.name?(name), do: Path.join(folder, name)
     else
       _ -> []
     end
@@ -136,7 +137,7 @@ defmodule FermixCore.Coding.Executor.ClaudeSource do
           {:ok, map()} | {:error, term()}
   def entry(path, source, active, opts)
       when is_binary(path) and is_map(source) and (is_list(active) or active == :passive) do
-    with {:ok, header} <- Transcript.header(path) do
+    with {:ok, header} <- ClaudeTranscript.header(path) do
       {holder, quiet} = holder(active, header.native_id)
       attrs = %{holder: holder, quiet: quiet, agent: "claude", archived: false}
       {:ok, header |> Map.merge(Sources.location(header.cwd, source, opts)) |> Map.merge(attrs)}

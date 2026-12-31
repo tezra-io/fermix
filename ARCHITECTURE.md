@@ -1643,7 +1643,14 @@ an optional callback: what offers it and what does it both ask
 `Executor.Sources` and `Executor.Repair` keep what it finds, and one that lists
 none has only the sessions Fermix started in it. A harness also says whether the
 time it lists a session by can be trusted, and `Store.Inventory` keeps none that
-cannot, so no rule that reads a session's time has to ask again.
+cannot, so no rule that reads a session's time has to ask again. What a session
+says and how a turn of it ended, every harness answers, each from its own
+records: `Executor.History` keeps what holds for all (the seal on a page's
+cursor, what a missing history means), and `Executor.NativeEvidence` how a file
+proves an end. The items of a record come from the harness's driver in the
+coding worker (`FermixCoding.Driver`), which the harness's module names, so a
+turn's live view, its history and a tail are made in one place
+(`Executor.HistoryRecord`).
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no
@@ -1664,8 +1671,8 @@ hold thousands of items and tens of megabytes. Only a thread from before Codex
 kept items, which says so itself, is read in whole turns.
 
 What a step changed is read from the agent's own record of it, never from the
-working file: `FermixCoding.Change` turns Claude Code's patch and Codex's into
-one form, for the live view and for history. A step carries the totals and the
+working file: its driver turns that into the one form of
+`FermixCoding.Change`, for the live view and for history. A step carries the totals and the
 first lines; history adds a handle to each file it shows only in part, which
 opens as a diff like a file of the Changes list (`Executor.History.change/4`).
 The lines of a file Code never lists (`FermixCoding.FileName`, the one rule for
@@ -1885,7 +1892,7 @@ session's holder as it is, so it is not offered a turn it would refuse.
 Whether another app wrote to a session in the last minute is read against
 the store's clock (`MachineStore`'s `:clock`), never SQLite's. A Claude Code
 session's time is the newest dated record's at the end of its transcript
-(`Transcript`), or the file's own where that end holds none, since Claude
+(`ClaudeTranscript`), or the file's own where that end holds none, since Claude
 Code also writes undated records as it opens and closes one. The file's own
 time says whose write a look saw (`Inventory`). A look that finds a session
 no later than the last one did makes no recap due.

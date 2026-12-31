@@ -5,6 +5,10 @@ defmodule FermixTestSupport.PaperHarness do
   in the tree knows its name. It lists no sessions of its own: the ones Code has of it
   are those Fermix started. `FermixTestSupport.PencilHarness` is one that lists its own.
 
+  A session of it is a sheet: one file of records, a line each, in a folder of its own.
+  A place in one is a line, which no other harness's place is, and its words for how a
+  turn stands are `folding`, `folded`, `unfolded` and `torn`.
+
   `config/test.exs` puts it on the list of known harnesses
   (`FermixCore.Coding.Harnesses`), so every check and label meets it. A listing
   shows it only to a test that asks, with `harnesses: [..., #{inspect(__MODULE__)}]`.
@@ -12,7 +16,18 @@ defmodule FermixTestSupport.PaperHarness do
 
   @behaviour FermixCore.Coding.Harness
 
+  alias FermixCore.Coding.Executor.HistoryPage
+  alias FermixCore.Coding.Executor.HistoryRecord
   alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Store.Segments
+  alias FermixCore.Harness.Identity
+
+  @ends %{
+    "folding" => :running,
+    "folded" => "completed",
+    "unfolded" => "interrupted",
+    "torn" => "failed"
+  }
 
   @impl true
   def name, do: "paper"
@@ -74,4 +89,97 @@ defmodule FermixTestSupport.PaperHarness do
       expires: nil
     }
   end
+
+  @impl true
+  def driver, do: FermixTestSupport.PaperDriver
+
+  @doc "The file of the session `id`, in the folder of sheets that `opts` name."
+  @spec sheet(String.t(), keyword()) :: Path.t()
+  def sheet(id, opts) when is_binary(id) and is_list(opts) do
+    dir = opts[:dir] || Path.join(Identity.profile_dir(name(), opts), "sheets")
+    Path.join(dir, id <> ".sheet")
+  end
+
+  @impl true
+  def page(session, from, limit, opts) do
+    with {:ok, rows, _size} <- rows(session, opts),
+         {:ok, line, left} <- place(from, length(rows)) do
+      back = rows |> Enum.take(line) |> Enum.with_index(1) |> Enum.reverse()
+      filled(back, session, {HistoryPage.new(), left}, limit)
+    end
+  end
+
+  defp place(nil, lines), do: {:ok, lines, nil}
+  defp place(%{"line" => line, "left" => left}, lines) when line <= lines, do: {:ok, line, left}
+  defp place(_another, _lines), do: {:error, :stale_page}
+
+  defp filled([], _session, {page, _left}, _limit), do: {:ok, page, nil}
+
+  defp filled([{row, line} | back], session, {page, left}, limit) do
+    items = shown(session, row, line)
+    items = if left, do: Enum.take(items, left), else: items
+
+    case HistoryPage.take(page, items, nil, limit) do
+      {0, page} -> filled(back, session, {page, nil}, limit)
+      {left, page} -> {:ok, page, %{line: line, left: left}}
+    end
+  end
+
+  defp shown(session, row, line) do
+    session
+    |> HistoryRecord.items(row, ["line", line])
+    |> HistoryPage.in_turn(Segments.reference(session.task_id, row["turn"]))
+  end
+
+  @impl true
+  def anchor(session, opts) do
+    with {:ok, rows, size} <- rows(session, opts),
+         do: {:ok, {size, length(rows)}, sheet(session.native_id, opts), nil}
+  end
+
+  @impl true
+  def since(session, {_size, read}, opts) do
+    with {:ok, rows, size} <- rows(session, opts) do
+      new = rows |> Enum.with_index(1) |> Enum.drop(read)
+
+      {:ok, Enum.flat_map(new, fn {row, line} -> shown(session, row, line) end),
+       {size, length(rows)}}
+    end
+  end
+
+  @impl true
+  def record(session, ["line", line], opts) do
+    with {:ok, rows, _size} <- rows(session, opts),
+         do: if(row = Enum.at(rows, line - 1), do: {:ok, row}, else: {:error, :stale_page})
+  end
+
+  def record(_session, _place, _opts), do: {:error, :stale_page}
+
+  @impl true
+  def evidence(session, turn, opts) do
+    with {:ok, rows, _size} <- rows(session, opts), do: told(Enum.reverse(rows), turn)
+  end
+
+  # The last word on that turn, or on the newest.
+  defp told(rows, turn) do
+    ends = for %{"type" => word, "turn" => ran} <- rows, end_of = @ends[word], do: {ran, end_of}
+
+    case Enum.find(ends, fn {ran, _} -> turn in [nil, ran] end) do
+      {ran, outcome} -> {:ok, %{native_turn: ran, outcome: outcome}}
+      nil -> {:error, :unverified_turn}
+    end
+  end
+
+  defp rows(%{native_id: id}, opts) when is_binary(id) do
+    case File.read(sheet(id, opts)) do
+      {:ok, text} ->
+        rows = text |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+        {:ok, rows, byte_size(text)}
+
+      {:error, :enoent} ->
+        {:error, :unwritten}
+    end
+  end
+
+  defp rows(_session, _opts), do: {:error, :unwritten}
 end

@@ -5,9 +5,9 @@ defmodule FermixCore.Coding.JournalTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.ClaudeSource
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.NativeOutcomes
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Sync
@@ -500,7 +500,7 @@ defmodule FermixCore.Coding.JournalTest do
     {source, open} = claude_turn(ctx)
     assert {:ok, %{holder: "idle", revision: ended}} = open.()
     path = claude_transcript(ctx, began)
-    assert {:ok, %{native_turn: nil}} = Transcript.header(path)
+    assert {:ok, %{native_turn: nil}} = ClaudeTranscript.header(path)
     scan = &ClaudeSource.entry(path, source, &1, [])
 
     # What Fermix's own process wrote as it ended moves nothing.

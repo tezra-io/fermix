@@ -3,9 +3,9 @@ defmodule FermixCoding.Claude do
   @behaviour FermixCoding.Driver
   import FermixCoding.Claude.SessionTools, only: [message?: 2, offered?: 4]
   alias FermixCoding.Claude.Approvals
+  alias FermixCoding.Claude.Items
   alias FermixCoding.Claude.SessionTools
   alias FermixCoding.Driver
-  alias FermixCoding.Items
   alias FermixCoding.Wire
 
   # The Messages API's bounds for one picture: 10 MB once Base64-encoded
@@ -54,6 +54,12 @@ defmodule FermixCoding.Claude do
   @spec image_limits() :: map()
   def image_limits,
     do: %{bytes: @image_bytes, side: @image_side, total: @images_bytes, animation: true}
+
+  @impl true
+  def items(row, audience, place \\ %{}), do: Items.items(row, audience, place)
+
+  @impl true
+  def step(row, dir), do: Items.step(row, dir)
 
   @impl true
   def inline_picture_bytes, do: @image_bytes
@@ -577,7 +583,7 @@ defmodule FermixCoding.Claude do
   # one projection, so the live item is the item history gives.
   def native(s, %{"type" => "assistant", "message" => %{"content" => items}} = m)
       when is_list(items) and length(items) <= 256 do
-    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    shown = items(Items.row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
     next = %{started(s, shown) | failure: kept(s.failure, m), unopened: false}
     {:ok, next, Enum.map(shown, &live/1)}
   end
@@ -586,7 +592,7 @@ defmodule FermixCoding.Claude do
   # works and never through Fermix. Claude Code answers one that came while it
   # waited in a further turn, as it does an unread steer.
   def native(s, %{"type" => "user", "origin" => %{"kind" => "peer"}} = m) do
-    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    shown = items(Items.row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
     opens? = shown != [] and is_binary(m["uuid"]) and opening?(s)
     {next, opened} = if opens?, do: turned(s, m["uuid"]), else: {s, []}
     {:ok, next, opened ++ Enum.map(shown, &live/1)}
@@ -599,7 +605,7 @@ defmodule FermixCoding.Claude do
       when is_list(items) and length(items) <= 256 do
     ids = for %{"type" => "tool_result", "tool_use_id" => id} <- items, do: id
     {next, closed} = steps_ended(s, ids)
-    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    shown = items(Items.row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
     background? = match?(%{"status" => "async_launched"}, m["tool_use_result"])
     answered = if background?, do: next, else: %{next | agents: Map.drop(next.agents, ids)}
     {:ok, answered, closed ++ Enum.map(shown, &live/1)}
@@ -614,12 +620,12 @@ defmodule FermixCoding.Claude do
         "event" => %{"delta" => %{"type" => "text_delta", "text" => text}}
       })
       when is_binary(text) do
-    {shown, _cut} = Items.whole(text)
+    {shown, _cut} = FermixCoding.Items.whole(text)
     {:ok, s, [Driver.item("reply", %{"phase" => "delta", "text" => shown})]}
   end
 
   def native(s, %{"type" => "system", "subtype" => "compact_boundary"} = m) do
-    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    shown = items(Items.row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
     {:ok, s, Enum.map(shown, &live/1)}
   end
 

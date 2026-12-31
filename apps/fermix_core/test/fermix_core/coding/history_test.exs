@@ -1,9 +1,10 @@
 defmodule FermixCore.Coding.HistoryTest do
   use ExUnit.Case, async: true
   alias FermixCoding.AttachedFiles
-  alias FermixCoding.Items
+  alias FermixCoding.Claude
+  alias FermixCoding.Codex
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.History
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodexReaders
@@ -33,12 +34,12 @@ defmodule FermixCore.Coding.HistoryTest do
 
   test "raw reasoning never enters a projection and a public summary is desktop detail only" do
     item = %{"type" => "reasoning", "content" => [@secret], "summary" => ["Checking constraints"]}
-    assert Items.codex(item, :phone) == []
-    assert [%{kind: "summary", text: "Checking constraints"}] = Items.codex(item, :desktop)
-    refute inspect(Items.codex(item, :desktop)) =~ @secret
+    assert Codex.items(item, :phone) == []
+    assert [%{kind: "summary", text: "Checking constraints"}] = Codex.items(item, :desktop)
+    refute inspect(Codex.items(item, :desktop)) =~ @secret
 
     assert [%{kind: "reply", text: "Answer"}] =
-             Items.codex(%{"type" => "agentMessage", "text" => "Answer"}, :phone)
+             Codex.items(%{"type" => "agentMessage", "text" => "Answer"}, :phone)
 
     command = %{
       "type" => "commandExecution",
@@ -47,8 +48,8 @@ defmodule FermixCore.Coding.HistoryTest do
       "command" => "mix test"
     }
 
-    refute inspect(Items.codex(command, :phone)) =~ @secret
-    assert [%{kind: "command", status: "completed"}] = Items.codex(command, :phone)
+    refute inspect(Codex.items(command, :phone)) =~ @secret
+    assert [%{kind: "command", status: "completed"}] = Codex.items(command, :phone)
 
     for {native, shown} <- [
           {"inProgress", "running"},
@@ -57,11 +58,11 @@ defmodule FermixCore.Coding.HistoryTest do
           {"canceled", "stopped"},
           {"interrupted", "stopped"}
         ] do
-      assert [%{status: ^shown}] = Items.codex(%{command | "status" => native}, :phone)
+      assert [%{status: ^shown}] = Codex.items(%{command | "status" => native}, :phone)
     end
 
     for native <- [nil, "succeeded", 7] do
-      assert [item] = Items.codex(%{command | "status" => native}, :phone)
+      assert [item] = Codex.items(%{command | "status" => native}, :phone)
       refute Map.has_key?(item, :status)
     end
   end
@@ -69,7 +70,7 @@ defmodule FermixCore.Coding.HistoryTest do
   test "a Codex command reads as Codex shows it only when its shell wrapper is exact" do
     shown = fn text ->
       item = %{"type" => "commandExecution", "status" => "completed", "command" => text}
-      [%{command: command}] = Items.codex(item, :desktop)
+      [%{command: command}] = Codex.items(item, :desktop)
       command
     end
 
@@ -148,7 +149,7 @@ defmodule FermixCore.Coding.HistoryTest do
     end
 
     for client <- [:phone, :desktop] do
-      assert Items.claude(row.(%{"error" => "authentication_failed"}, words), client) ==
+      assert Claude.items(row.(%{"error" => "authentication_failed"}, words), client) ==
                [
                  %{
                    kind: "warning",
@@ -159,9 +160,9 @@ defmodule FermixCore.Coding.HistoryTest do
                ]
 
       assert [%{failure: "rate_limited", vendor_message: "Rate limited"}] =
-               Items.claude(row.(%{"error" => "rate_limit"}, "Rate\nlimited"), client)
+               Claude.items(row.(%{"error" => "rate_limit"}, "Rate\nlimited"), client)
 
-      assert Items.claude(row.(%{}, " "), client) == [%{kind: "warning", status: "failed"}]
+      assert Claude.items(row.(%{}, " "), client) == [%{kind: "warning", status: "failed"}]
     end
   end
 
@@ -178,7 +179,7 @@ defmodule FermixCore.Coding.HistoryTest do
     words = "Failed to authenticate: OAuth session expired and could not be refreshed"
 
     for client <- [:phone, :desktop] do
-      assert [%{item_id: id} = item] = Items.claude(row, client)
+      assert [%{item_id: id} = item] = Claude.items(row, client)
       assert is_binary(id)
 
       assert Map.delete(item, :item_id) ==
@@ -196,7 +197,7 @@ defmodule FermixCore.Coding.HistoryTest do
     edit = use.("Edit", %{"file_path" => "/project/src/tip.ex", "old_string" => @secret})
     notebook = use.("NotebookEdit", %{"notebook_path" => "/project/a.ipynb"})
 
-    assert Items.claude(bash, :desktop) == [
+    assert Claude.items(bash, :desktop) == [
              %{
                kind: "command",
                name: "Bash",
@@ -207,7 +208,7 @@ defmodule FermixCore.Coding.HistoryTest do
              }
            ]
 
-    assert Items.claude(edit, :desktop) == [
+    assert Claude.items(edit, :desktop) == [
              %{
                kind: "files",
                name: "Edit",
@@ -219,14 +220,14 @@ defmodule FermixCore.Coding.HistoryTest do
              }
            ]
 
-    assert [%{files: ["a.ipynb"], count: 1}] = Items.claude(notebook, :desktop)
+    assert [%{files: ["a.ipynb"], count: 1}] = Claude.items(notebook, :desktop)
 
     for {row, name, extra} <- [
           {bash, "Bash", []},
           {edit, "Edit", [:count]},
           {notebook, "NotebookEdit", [:count]}
         ] do
-      assert [%{name: ^name} = phone] = Items.claude(row, :phone)
+      assert [%{name: ^name} = phone] = Claude.items(row, :phone)
 
       assert Map.keys(phone) |> Enum.sort() ==
                Enum.sort([:category, :item_id, :kind, :name] ++ extra)
@@ -256,11 +257,11 @@ defmodule FermixCore.Coding.HistoryTest do
       "message" => %{"content" => [call]}
     }
 
-    assert [first] = Items.claude(start, :desktop)
+    assert [first] = Claude.items(start, :desktop)
     assert %{kind: "subagent", item_id: "a1", role: "Explore", category: "subagent"} = first
     assert %{summary: "Find the parser", started_at: 1_797_568_176} = first
     refute Map.has_key?(first, :status)
-    assert [phone] = Items.claude(start, :phone)
+    assert [phone] = Claude.items(start, :phone)
     refute Map.has_key?(phone, :summary) or inspect(phone) =~ @secret
 
     answer = fn result ->
@@ -274,7 +275,7 @@ defmodule FermixCore.Coding.HistoryTest do
       }
     end
 
-    assert [] = Items.claude(answer.(%{"status" => "async_launched", "agentId" => "a0"}), :phone)
+    assert [] = Claude.items(answer.(%{"status" => "async_launched", "agentId" => "a0"}), :phone)
 
     waited = %{
       "status" => "completed",
@@ -283,7 +284,7 @@ defmodule FermixCore.Coding.HistoryTest do
       "totalToolUseCount" => 5
     }
 
-    assert [ended] = Items.claude(answer.(waited), :phone)
+    assert [ended] = Claude.items(answer.(waited), :phone)
 
     assert ended == %{
              kind: "subagent",
@@ -312,7 +313,7 @@ defmodule FermixCore.Coding.HistoryTest do
                ended_at: 1_797_568_260
              }
            ] =
-             Items.claude(row.(report("a0123456789abcdef", "a1", "killed", 4)), :desktop)
+             Claude.items(row.(report("a0123456789abcdef", "a1", "killed", 4)), :desktop)
 
     queued = %{
       "type" => "attachment",
@@ -325,7 +326,7 @@ defmodule FermixCore.Coding.HistoryTest do
     }
 
     assert [%{kind: "subagent", item_id: "a1", status: "completed", calls: 2}] =
-             Items.claude(queued, :phone)
+             Claude.items(queued, :phone)
 
     bare =
       String.replace(
@@ -334,12 +335,12 @@ defmodule FermixCore.Coding.HistoryTest do
         ""
       )
 
-    assert [%{status: "stopped"} = unknown] = Items.claude(row.(bare), :phone)
+    assert [%{status: "stopped"} = unknown] = Claude.items(row.(bare), :phone)
     refute Map.has_key?(unknown, :calls)
-    assert [] = Items.claude(row.(report("b0123456789abcdef", "a1", "completed", 2)), :phone)
+    assert [] = Claude.items(row.(report("b0123456789abcdef", "a1", "completed", 2)), :phone)
 
     assert [] =
-             Items.claude(
+             Claude.items(
                row.(
                  String.replace(
                    report("a0123456789abcdef", "a1", "completed", 2),
@@ -366,15 +367,15 @@ defmodule FermixCore.Coding.HistoryTest do
     id = FermixCoding.Codex.helper_id("child-1")
 
     assert [%{kind: "subagent", item_id: ^id, role: "count", started_at: 1_797_568_449} = first] =
-             Items.codex(activity.("started"), :desktop)
+             Codex.items(activity.("started"), :desktop)
 
     refute Map.has_key?(first, :status) or inspect(first) =~ "child-1"
 
     assert [%{item_id: ^id, status: "completed", ended_at: 1_797_568_449}] =
-             Items.codex(activity.("completed"), :phone)
+             Codex.items(activity.("completed"), :phone)
 
-    assert [%{item_id: ^id, status: "stopped"}] = Items.codex(activity.("interrupted"), :phone)
-    assert [] = Items.codex(activity.("interacted"), :phone)
+    assert [%{item_id: ^id, status: "stopped"}] = Codex.items(activity.("interrupted"), :phone)
+    assert [] = Codex.items(activity.("interacted"), :phone)
   end
 
   test "a Claude helper's history is its own transcript, and its cursor reads on only there",
@@ -574,13 +575,13 @@ defmodule FermixCore.Coding.HistoryTest do
 
     for client <- [:phone, :desktop] do
       assert [%{kind: "files", item_id: "call-edit"}, %{kind: "command", item_id: "call-test"}] =
-               Items.claude(asked.([edit, test]), client)
+               Claude.items(asked.([edit, test]), client)
 
       assert [
                %{kind: "tool_result", item_id: "call-edit", status: "completed"},
                %{kind: "tool_result", item_id: "call-test", status: "failed"}
              ] =
-               Items.claude(
+               Claude.items(
                  answered.([result.("call-edit", false), result.("call-test", true)]),
                  client
                )
@@ -589,13 +590,13 @@ defmodule FermixCore.Coding.HistoryTest do
     edge = String.duplicate("x", 128)
 
     for id <- [nil, "", 7, edge <> "x"], client <- [:phone, :desktop] do
-      assert [step] = Items.claude(asked.([call.(id, "Bash", %{})]), client)
-      assert [reply] = Items.claude(answered.([result.(id, false)]), client)
+      assert [step] = Claude.items(asked.([call.(id, "Bash", %{})]), client)
+      assert [reply] = Claude.items(answered.([result.(id, false)]), client)
       refute Map.has_key?(step, :item_id) or Map.has_key?(reply, :item_id)
     end
 
-    assert [%{item_id: ^edge}] = Items.claude(asked.([call.(edge, "Bash", %{})]), :phone)
-    assert [%{item_id: ^edge}] = Items.claude(answered.([result.(edge, false)]), :phone)
+    assert [%{item_id: ^edge}] = Claude.items(asked.([call.(edge, "Bash", %{})]), :phone)
+    assert [%{item_id: ^edge}] = Claude.items(answered.([result.(edge, false)]), :phone)
   end
 
   # The keys are Claude Code's own, as 2.1.319 to 2.1.358 write them. Its kind
@@ -645,15 +646,15 @@ defmodule FermixCore.Coding.HistoryTest do
         ],
         client <- [:phone, :desktop] do
       assert [%{kind: "tool_result", item_id: "b1", status: ^status}] =
-               Items.claude(row.(true, said), client)
+               Claude.items(row.(true, said), client)
     end
 
     ran = %{"permissionDecision" => %{"decision" => "accept", "source" => "user_temporary"}}
-    assert [%{status: "completed"}] = Items.claude(row.(false, ran), :phone)
+    assert [%{status: "completed"}] = Claude.items(row.(false, ran), :phone)
 
     # A Codex message answers no Claude call.
     %{"message" => %{"content" => blocks}} = row.(true, %{})
-    assert [] = Items.codex(%{"type" => "userMessage", "content" => blocks}, :desktop)
+    assert [] = Codex.items(%{"type" => "userMessage", "content" => blocks}, :desktop)
   end
 
   # Whole lines, shaped as a terminal's Claude Code records them. A step that a
@@ -665,7 +666,7 @@ defmodule FermixCore.Coding.HistoryTest do
     for client <- [:phone, :desktop] do
       said =
         for %{"type" => "user"} = row <- rows,
-            %{kind: "tool_result", item_id: id, status: status} <- Items.claude(row, client),
+            %{kind: "tool_result", item_id: id, status: status} <- Claude.items(row, client),
             status != "completed",
             into: %{},
             do: {id, status}
@@ -694,32 +695,32 @@ defmodule FermixCore.Coding.HistoryTest do
     bash = use.("Bash", %{"command" => "pytest -q", "description" => "Run the tests"})
 
     assert [%{kind: "command", category: "run", summary: "Run the tests"}] =
-             Items.claude(bash, :desktop, place)
+             Claude.items(bash, :desktop, place)
 
-    for {client, step} <- [phone: Items.claude(bash, :phone, place)] do
+    for {client, step} <- [phone: Claude.items(bash, :phone, place)] do
       assert [%{category: "run"} = shown] = step, "#{client}"
       refute Map.has_key?(shown, :summary)
     end
 
     read = use.("Read", %{"file_path" => "/project/src/tip.py"})
-    assert [%{category: "read", summary: "src/tip.py"}] = Items.claude(read, :desktop, place)
+    assert [%{category: "read", summary: "src/tip.py"}] = Claude.items(read, :desktop, place)
     mcp = use.("mcp__github__list_pulls", %{"state" => "open"})
 
     for client <- [:phone, :desktop] do
-      assert [%{category: "mcp", server: "github"}] = Items.claude(mcp, client, place)
+      assert [%{category: "mcp", server: "github"}] = Claude.items(mcp, client, place)
     end
 
     pulls = %{"type" => "mcpToolCall", "server" => "github", "tool" => "list_pulls"}
 
     assert [%{kind: "tool", category: "mcp", server: "github", summary: "list_pulls"}] =
-             Items.codex(Map.put(pulls, "status", "completed"), :desktop, place)
+             Codex.items(Map.put(pulls, "status", "completed"), :desktop, place)
 
     change = %{"type" => "fileChange", "changes" => [%{"path" => "/project/src/tip.py"}]}
 
     assert [%{kind: "files", category: "edit", summary: "src/tip.py"}] =
-             Items.codex(change, :desktop, place)
+             Codex.items(change, :desktop, place)
 
-    refute inspect(Items.codex(change, :phone, place)) =~ "tip.py"
+    refute inspect(Codex.items(change, :phone, place)) =~ "tip.py"
   end
 
   test "Claude's todo list shows as the turn's checklist right after its call, on every app" do
@@ -749,7 +750,7 @@ defmodule FermixCore.Coding.HistoryTest do
                    %{"text" => "Run the tests", "state" => "pending"}
                  ]
                }
-             ] = Items.claude(row, client)
+             ] = Claude.items(row, client)
     end
   end
 
@@ -763,15 +764,15 @@ defmodule FermixCore.Coding.HistoryTest do
     for marker <- ["[Request interrupted by user]", "[Request interrupted by user for tool use]"],
         row <- [said.(marker), said.([block.(marker)])],
         client <- [:phone, :desktop] do
-      assert Items.claude(row, client) == []
+      assert Claude.items(row, client) == []
     end
 
     kept = said.([block.("[Request interrupted by user] and then go on")])
 
     assert [%{kind: "user", text: "[Request interrupted by user] and then go on"}] =
-             Items.claude(kept, :phone)
+             Claude.items(kept, :phone)
 
-    assert [%{kind: "user", text: "[draft]"}] = Items.claude(said.("[draft]"), :desktop)
+    assert [%{kind: "user", text: "[draft]"}] = Claude.items(said.("[draft]"), :desktop)
   end
 
   test "Claude items keep opaque turn attribution across pages and changing speakers", ctx do
@@ -817,17 +818,17 @@ defmodule FermixCore.Coding.HistoryTest do
 
     line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
     File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
-    assert {:ok, %{model: "claude-test"}} = Transcript.header(ctx.task.source_path)
+    assert {:ok, %{model: "claude-test"}} = ClaudeTranscript.header(ctx.task.source_path)
     decoded = &Jason.decode!(Jason.encode!(&1))
 
     for client <- [:phone, :desktop] do
       assert {:ok, %{items: [%{kind: "user"}, %{kind: "reply"}]}} =
                History.page(ctx.task, client, %{}, ctx.opts)
 
-      assert Items.claude(decoded.(said.("<synthetic>", %{})), client) == []
+      assert Claude.items(decoded.(said.("<synthetic>", %{})), client) == []
       failed = decoded.(said.("<synthetic>", %{isApiErrorMessage: true}))
-      assert [%{kind: "warning", status: "failed"}] = Items.claude(failed, client)
-      assert [%{kind: "reply"}] = Items.claude(decoded.(said.("synthetic", %{})), client)
+      assert [%{kind: "warning", status: "failed"}] = Claude.items(failed, client)
+      assert [%{kind: "reply"}] = Claude.items(decoded.(said.("synthetic", %{})), client)
     end
   end
 
@@ -861,9 +862,9 @@ defmodule FermixCore.Coding.HistoryTest do
       assert asked.turn_ref == working.turn_ref and working.turn_ref == answer.turn_ref
     end
 
-    assert {:ok, %{native_turn: "user-1"}} = Transcript.header(ctx.task.source_path)
+    assert {:ok, %{native_turn: "user-1"}} = ClaudeTranscript.header(ctx.task.source_path)
 
-    refute Transcript.prompt?(%{
+    refute ClaudeTranscript.prompt?(%{
              "type" => "user",
              "isCompactSummary" => true,
              "message" => %{"content" => summary}
@@ -890,12 +891,15 @@ defmodule FermixCore.Coding.HistoryTest do
     assert %{kind: "user", text: "This one"} = shown
     assert asked.turn_ref == answer.turn_ref
     assert shown.turn_ref == seen.turn_ref and shown.turn_ref != answer.turn_ref
-    assert {:ok, %{native_turn: "user-2"}} = Transcript.header(ctx.task.source_path)
+    assert {:ok, %{native_turn: "user-2"}} = ClaudeTranscript.header(ctx.task.source_path)
 
     only = %{"type" => "user", "message" => %{"content" => [%{"type" => "image"}]}}
-    refute Transcript.prompt?(only)
+    refute ClaudeTranscript.prompt?(only)
     reply = %{"type" => "tool_result", "tool_use_id" => "call"}
-    refute Transcript.prompt?(put_in(only, ["message", "content"], [%{"type" => "image"}, reply]))
+
+    refute ClaudeTranscript.prompt?(
+             put_in(only, ["message", "content"], [%{"type" => "image"}, reply])
+           )
   end
 
   test "a helper's report is not the owner's, and Claude's answer to it stays in the owner's turn",
@@ -929,7 +933,7 @@ defmodule FermixCore.Coding.HistoryTest do
     assert Enum.count(items, &(&1.kind == "user")) == 1
     assert items |> Enum.map(& &1.turn_ref) |> Enum.uniq() |> length() == 1
     refute inspect(items) =~ "task-notification"
-    assert {:ok, %{native_turn: "user-1"}} = Transcript.header(ctx.task.source_path)
+    assert {:ok, %{native_turn: "user-1"}} = ClaudeTranscript.header(ctx.task.source_path)
   end
 
   test "the owner's message shows its files as chips, never the block or path Fermix added",
@@ -1468,7 +1472,7 @@ defmodule FermixCore.Coding.HistoryTest do
     }
 
     assert [%{kind: "user", text: "Check these", attachments: chips}] =
-             Items.codex(message, :desktop, %{copies: copies})
+             Codex.items(message, :desktop, %{copies: copies})
 
     picture = %{kind: "picture"}
     assert chips == [picture, picture, picture, %{kind: "file", name: "notes.txt"}]
@@ -1790,18 +1794,18 @@ defmodule FermixCore.Coding.HistoryTest do
     call = %{"type" => "tool_use", "id" => "call-1", "name" => "Bash", "input" => %{}}
     text = %{"type" => "text", "text" => "Looking"}
     row = %{"uuid" => "row-1", "type" => "assistant", "message" => %{"content" => [text, call]}}
-    items = Items.claude(row, :desktop)
+    items = Claude.items(row, :desktop)
     assert [%{kind: "reply", item_id: reply}, %{kind: "command", item_id: "call-1"}] = items
     assert byte_size(reply) == 43
     refute reply =~ "row-1"
-    assert Items.claude(row, :desktop) == items
-    assert Enum.map(Items.claude(row, :phone), & &1.item_id) == [reply, "call-1"]
-    refute hd(Items.claude(%{row | "uuid" => "row-2"}, :desktop)).item_id == reply
+    assert Claude.items(row, :desktop) == items
+    assert Enum.map(Claude.items(row, :phone), & &1.item_id) == [reply, "call-1"]
+    refute hd(Claude.items(%{row | "uuid" => "row-2"}, :desktop)).item_id == reply
 
     thinking = %{"type" => "reasoning", "id" => "rs_1", "summary" => ["One", "Two"]}
-    assert [%{item_id: "rs_1"}, %{item_id: "rs_1:1"}] = Items.codex(thinking, :desktop)
+    assert [%{item_id: "rs_1"}, %{item_id: "rs_1:1"}] = Codex.items(thinking, :desktop)
     reply = %{"type" => "agentMessage", "id" => "msg_1", "text" => "Done"}
-    assert [%{item_id: "msg_1"}] = Items.codex(reply, :phone)
+    assert [%{item_id: "msg_1"}] = Codex.items(reply, :phone)
   end
 
   test "a tail starts after the last whole line, in the turn of the last prompt, and reads on as history does",

@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.Executor.ClaudeRecord do
   again, so nothing is held between two. Rows come in the record's order. A line that is
   no JSON object is left out.
   """
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.LineReader
-  alias FermixCore.Coding.Executor.Transcript
 
   @newest_bytes 1_048_576
   # As long as a line that `LineReader` reads whole can be.
@@ -15,7 +15,7 @@ defmodule FermixCore.Coding.Executor.ClaudeRecord do
   # What one read goes on by: 8 MiB. The next read takes what is left.
   @windows 16
   # How far back a row is looked for, as far as the prompt that opened a turn is
-  # (`Transcript.turn_before/4`): one result can hold a picture of several MiB.
+  # (`ClaudeTranscript.turn_before/4`): one result can hold a picture of several MiB.
   @named_bytes 67_108_864
 
   @type place :: {LineReader.place(), :line | :long}
@@ -130,7 +130,7 @@ defmodule FermixCore.Coding.Executor.ClaudeRecord do
   def turn(path, {at, _state}, session)
       when is_binary(path) and is_integer(at) and is_binary(session) do
     opened(path, fn fd, _size ->
-      with {:ok, turn} <- Transcript.turn_before(fd, at, session, false), do: {:ok, turn.id}
+      with {:ok, turn} <- ClaudeTranscript.turn_before(fd, at, session, false), do: {:ok, turn.id}
     end)
   end
 

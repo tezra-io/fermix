@@ -3,7 +3,6 @@ defmodule FermixCoding.ClaudeTest do
   alias FermixCoding.Claude
   alias FermixCoding.Claude.Approvals
   alias FermixCoding.Driver
-  alias FermixCoding.Items
 
   # What a session's CLI is told as it comes to rest, and before the next
   # message of one that rested.
@@ -2192,7 +2191,7 @@ defmodule FermixCoding.ClaudeTest do
       midway = %{"type" => "attachment", "uuid" => Driver.uuid(), "attachment" => read}
 
       for row <- [Map.put(opened, "message", frame["message"]), midway] do
-        assert [%{item_id: item}] = Items.claude(row, :desktop)
+        assert [%{item_id: item}] = Claude.items(row, :desktop)
         assert shown["item_id"] == item
       end
     end

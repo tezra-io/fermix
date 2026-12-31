@@ -35,6 +35,10 @@ defmodule FermixCore.Coding.Harness do
     * A store asks from inside its own writer, for a name, so a harness module
       never calls a store. What it finds that is to be kept, it answers, or gives to
       a function it was handed (`t:keep/0`).
+    * A session's records are in the harness's own form, and its driver alone reads
+      one (`c:driver/0`). The harness's module finds them: those of a page, those a
+      tail has yet to read and the one a handle names. The items an app reads are
+      made of each in one place (`FermixCore.Coding.Executor.HistoryRecord`).
     * A harness need not list sessions. One that does has `c:source/0` and `c:scan/3`,
       and one whose sessions are files has `c:folders/1`, `c:files/2` and
       `c:refresh/3` too. Without them its part of the list is the sessions Fermix
@@ -133,11 +137,15 @@ defmodule FermixCore.Coding.Harness do
       `:program` started the session by itself, for one run that is over as its
       process is. A `:helper` is one the harness started for another session, and is
       none of the owner's without that one. A word that is not here says nothing.
+    * `followed`: from which of those places a running turn can be followed to its end,
+      where the owner asks to hear of it: `c:evidence/3` can prove that it runs, and
+      later how it ended.
   """
   @type source :: %{
           time_trusted: boolean(),
           starts_program: boolean(),
-          origins: %{String.t() => :terminal | :editor | :program | :helper}
+          origins: %{String.t() => :terminal | :editor | :program | :helper},
+          followed: [String.t()]
         }
 
   @typedoc """
@@ -159,6 +167,33 @@ defmodule FermixCore.Coding.Harness do
           holds: (map(), read_at :: integer() ->
                     {:ok, [String.t()]} | {:error, :older_list | term()})
         }
+
+  @typedoc """
+  The session whose history is read: the fields its row in the store has, and who reads.
+
+    * `audience`: the app, a phone or a desktop.
+    * `helper`: the ID of the helper whose own history it is, nil for the session's.
+    * `reference` and `copies`: what an app's handles are made with, and the folder
+      Fermix copies a message's files into (`FermixCore.Coding.Executor.HistoryRecord`).
+  """
+  @type session :: map()
+
+  @typedoc """
+  A place in a session's history to read on from, in the harness's own form. An app gets
+  it back sealed, as a page's cursor, and JSON has it meanwhile: its keys are strings then.
+  """
+  @type place :: map()
+
+  @typedoc """
+  Where a tail reads on from: how far the file it watches was read, and what else the
+  harness needs to know there.
+  """
+  @type position :: {non_neg_integer(), term()}
+
+  @typedoc """
+  How a turn ended, or that it runs: in Fermix's words, whatever the harness has for it.
+  """
+  @type evidence :: %{native_turn: String.t(), outcome: :running | String.t()}
 
   @doc """
   What is it called in the store and in every message? It is kept with each
@@ -244,6 +279,50 @@ defmodule FermixCore.Coding.Harness do
   """
   @callback refresh(source :: map(), [{Path.t(), mark :: String.t()}], opts :: keyword()) ::
               {:ok, [map()]} | {:error, term()}
+
+  @doc """
+  Which driver speaks with it, and reads what it recorded? A module of the coding worker
+  (`FermixCoding.Driver`), which the engine has too.
+  """
+  @callback driver() :: module()
+
+  @doc """
+  What stands on the page of a session's history that ends at `from`, nil for the newest?
+  The page has as many items as it holds, `limit` at most (`FermixCore.Coding.Executor.HistoryPage`),
+  and beside it is where the next one ends, nil once the history starts. `opts[:read]` is
+  what `c:anchor/2` read, for the page after it. `:unwritten` says that nothing of the
+  session is written yet, and `:stale_page` that the place is no longer there.
+  """
+  @callback page(session(), from :: place() | nil, limit :: pos_integer(), opts :: keyword()) ::
+              {:ok, page :: map(), place() | nil}
+              | {:error, :unwritten | :stale_page | term()}
+
+  @doc """
+  Where does a session's history end now, and which file grows as more is written? With
+  it comes what was read to find that, which the page after it need not read again, nil
+  for nothing.
+  """
+  @callback anchor(session(), opts :: keyword()) ::
+              {:ok, position(), file :: Path.t(), read :: term()} | {:error, term()}
+
+  @doc """
+  What did it write after `position`? The items in the order they ran, each as a page
+  shows it, and the position after them.
+  """
+  @callback since(session(), position(), opts :: keyword()) ::
+              {:ok, [map()], position()} | {:error, term()}
+
+  @doc "Which record stands at `place`, where a page named one, and does it still?"
+  @callback record(session(), place :: term(), opts :: keyword()) ::
+              {:ok, map()} | {:error, term()}
+
+  @doc """
+  How did this turn of a session end, or its newest where `turn` is nil? Only what the
+  harness itself recorded proves an end (`FermixCore.Coding.Executor.NativeEvidence`): one
+  it cannot prove is an error, never a guess.
+  """
+  @callback evidence(session :: map(), turn :: String.t() | nil, opts :: keyword()) ::
+              {:ok, evidence()} | {:error, term()}
 
   @optional_callbacks login: 2,
                       terminal_login: 0,

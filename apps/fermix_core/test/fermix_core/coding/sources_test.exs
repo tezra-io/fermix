@@ -2,10 +2,10 @@ defmodule FermixCore.Coding.SourcesTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.ClaudeSource
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Sources
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
@@ -84,9 +84,9 @@ defmodule FermixCore.Coding.SourcesTest do
 
   test "a partial transcript is pending, and one with no title offers its first prompt's", ctx do
     File.write!(ctx.transcript, "{\"type\":\"us")
-    assert {:error, :partial} = Transcript.header(ctx.transcript)
+    assert {:error, :partial} = ClaudeTranscript.header(ctx.transcript)
     File.write!(ctx.transcript, user(ctx))
-    assert {:ok, %{title: nil, native_id: @id} = header} = Transcript.header(ctx.transcript)
+    assert {:ok, %{title: nil, native_id: @id} = header} = ClaudeTranscript.header(ctx.transcript)
     assert header.prompt_title == "entire private prompt"
 
     File.write!(
@@ -95,7 +95,7 @@ defmodule FermixCore.Coding.SourcesTest do
       [:append]
     )
 
-    assert {:ok, %{title: "Check retries"} = named} = Transcript.header(ctx.transcript)
+    assert {:ok, %{title: "Check retries"} = named} = ClaudeTranscript.header(ctx.transcript)
     refute inspect(named) =~ "private prompt"
     # One transcript the computer cannot read yet leaves the page whole.
     other = String.replace(ctx.transcript, @id, "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a09")
@@ -119,13 +119,13 @@ defmodule FermixCore.Coding.SourcesTest do
     later = List.duplicate(reply.(moved, String.duplicate("b", 1_000)), 100)
 
     File.write!(ctx.transcript, [queued, opened, reply.(ctx.project, "On it"), later])
-    assert {:ok, %{cwd: cwd, read_bytes: n}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{cwd: cwd, read_bytes: n}} = ClaudeTranscript.header(ctx.transcript)
     assert cwd == ctx.project
     assert n < File.stat!(ctx.transcript).size + 131_072
 
     # Nothing after the picture says where the session opened yet.
     File.write!(ctx.transcript, [queued, opened])
-    assert {:error, :partial} = Transcript.header(ctx.transcript)
+    assert {:error, :partial} = ClaudeTranscript.header(ctx.transcript)
   end
 
   test "a scan whose Claude Code live list fails still lists the sessions and says why", ctx do
@@ -207,7 +207,7 @@ defmodule FermixCore.Coding.SourcesTest do
   defp written(ctx, rows) do
     base = %{"sessionId" => @id, "cwd" => ctx.project}
     File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(Map.merge(base, &1)), "\n"]))
-    assert {:ok, header} = Transcript.header(ctx.transcript)
+    assert {:ok, header} = ClaudeTranscript.header(ctx.transcript)
     header
   end
 
@@ -316,16 +316,16 @@ defmodule FermixCore.Coding.SourcesTest do
     ]
 
     File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
-    assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_turn: "second"}} = ClaudeTranscript.header(ctx.transcript)
 
     # A command is a turn once Claude answers it.
     command = %{"message" => %{"content" => "<command-name>/shelf</command-name>"}}
     command = user |> Map.put("uuid", "command") |> Map.merge(command)
     File.write!(ctx.transcript, [Jason.encode!(command), "\n"], [:append])
-    assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_turn: "second"}} = ClaudeTranscript.header(ctx.transcript)
     answer = Map.merge(user, %{"type" => "assistant", "uuid" => "answer"})
     File.write!(ctx.transcript, [Jason.encode!(answer), "\n"], [:append])
-    assert {:ok, %{native_turn: "command"}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_turn: "command"}} = ClaudeTranscript.header(ctx.transcript)
   end
 
   # Claude Code writes undated records, and touches the file, when a session
@@ -341,7 +341,7 @@ defmodule FermixCore.Coding.SourcesTest do
     header = fn rows, at ->
       File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
       File.touch!(ctx.transcript, at)
-      assert {:ok, row} = Transcript.header(ctx.transcript)
+      assert {:ok, row} = ClaudeTranscript.header(ctx.transcript)
       {row.updated_at, row.written_at}
     end
 
@@ -374,7 +374,7 @@ defmodule FermixCore.Coding.SourcesTest do
     time = fn rows ->
       File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
       File.touch!(ctx.transcript, at + 900)
-      assert {:ok, %{updated_at: time}} = Transcript.header(ctx.transcript)
+      assert {:ok, %{updated_at: time}} = ClaudeTranscript.header(ctx.transcript)
       time - at
     end
 
@@ -430,12 +430,12 @@ defmodule FermixCore.Coding.SourcesTest do
     write = &File.write!(ctx.transcript, Enum.map(&1, fn row -> [Jason.encode!(row), "\n"] end))
 
     write.(prompts ++ [reply, title])
-    assert {:ok, %{native_turn: nil, title: "Apples"}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_turn: nil, title: "Apples"}} = ClaudeTranscript.header(ctx.transcript)
     # The end is inside one record.
     write.(prompts ++ [reply])
-    assert {:ok, %{native_turn: nil}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_turn: nil}} = ClaudeTranscript.header(ctx.transcript)
     write.(prompts ++ [reply, Map.put(user, "uuid", "third")])
-    assert {:ok, %{native_turn: "third"}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_turn: "third"}} = ClaudeTranscript.header(ctx.transcript)
   end
 
   test "a Claude header names the model that answered the newest turn, none until one has", ctx do
@@ -470,22 +470,22 @@ defmodule FermixCore.Coding.SourcesTest do
 
     for rows <- [[user, reply], [user, reply, title]] do
       File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
-      assert {:ok, %{updated_at: at, written_at: at}} = Transcript.header(ctx.transcript)
+      assert {:ok, %{updated_at: at, written_at: at}} = ClaudeTranscript.header(ctx.transcript)
     end
 
     File.write!(ctx.transcript, Enum.map([user, reply, user], &[Jason.encode!(&1), "\n"]))
-    assert {:ok, %{updated_at: 1_772_600_767}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{updated_at: 1_772_600_767}} = ClaudeTranscript.header(ctx.transcript)
   end
 
   test "only native file identity is trusted and title reads stay bounded", ctx do
     File.write!(ctx.transcript, user(ctx) <> String.duplicate("x", 2_000_000) <> "\n")
-    assert {:ok, %{native_id: @id, read_bytes: n}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{native_id: @id, read_bytes: n}} = ClaudeTranscript.header(ctx.transcript)
     assert n <= 131_072
     File.write!(ctx.transcript, String.replace(user(ctx), @id, "different"))
-    assert {:error, :session_mismatch} = Transcript.header(ctx.transcript)
+    assert {:error, :session_mismatch} = ClaudeTranscript.header(ctx.transcript)
     link = ctx.transcript <> ".link"
     File.ln_s!(ctx.transcript, link)
-    assert {:error, _} = Transcript.header(link)
+    assert {:error, _} = ClaudeTranscript.header(link)
   end
 
   test "Codex covers every source kind and both archive states", ctx do
@@ -893,8 +893,8 @@ defmodule FermixCore.Coding.SourcesTest do
 
     session = :trace.session_create(:sources_headers_read, self(), [])
     on_exit(fn -> :trace.session_destroy(session) end)
-    Code.ensure_loaded!(Transcript)
-    assert :trace.function(session, {Transcript, :header, 1}, true, [:local]) == 1
+    Code.ensure_loaded!(ClaudeTranscript)
+    assert :trace.function(session, {ClaudeTranscript, :header, 1}, true, [:local]) == 1
     assert :trace.process(session, reader, true, [:call]) == 1
     send(reader, :scan)
     assert_receive {:scanned, result}, 10_000
@@ -906,7 +906,7 @@ defmodule FermixCore.Coding.SourcesTest do
 
   defp headers(acc) do
     receive do
-      {:trace, _, :call, {Transcript, :header, [path]}} -> headers([path | acc])
+      {:trace, _, :call, {ClaudeTranscript, :header, [path]}} -> headers([path | acc])
     after
       0 -> Enum.reverse(acc)
     end

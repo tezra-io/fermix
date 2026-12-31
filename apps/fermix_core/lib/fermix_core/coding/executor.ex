@@ -511,7 +511,7 @@ defmodule FermixCore.Coding.Executor do
   # New items of a session reach the app on coding_live while it has the
   # session open. Without a tail, the app reads history again instead. What
   # the tail read to start is for the page read after it.
-  defp tailed(scope, %{agent: agent} = task) when agent in ["claude", "codex"] do
+  defp tailed(scope, task) do
     with {:ok, context} <- Reference.context(scope, task),
          {:ok, read} <- Tail.open(scope, task, history_opts(scope, context)) do
       {true, read}
@@ -521,8 +521,6 @@ defmodule FermixCore.Coding.Executor do
         {false, nil}
     end
   end
-
-  defp tailed(_scope, _task), do: {false, nil}
 
   # The newest page of a session follows its tail; any other keeps the tail.
   defp followed(scope, task, request, opts) do

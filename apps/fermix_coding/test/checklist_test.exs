@@ -1,6 +1,8 @@
 defmodule FermixCoding.ChecklistTest do
   use ExUnit.Case, async: true
-  alias FermixCoding.Checklist
+
+  alias FermixCoding.Claude
+  alias FermixCoding.Codex
 
   test "Claude's todos and Codex's turn plan become one checklist with the same states" do
     todos = [
@@ -22,15 +24,15 @@ defmodule FermixCoding.ChecklistTest do
     ]
 
     expected = {:ok, %{"item_id" => "checklist", "steps" => steps, "count" => 3}}
-    assert Checklist.claude(%{"todos" => todos}) == expected
-    assert Checklist.codex(plan) == expected
+    assert Claude.Items.checklist(%{"todos" => todos}) == expected
+    assert Codex.Items.checklist(plan) == expected
   end
 
   test "a cleared list is an empty checklist, and anything else is none" do
-    assert {:ok, %{"steps" => [], "count" => 0}} = Checklist.claude(%{"todos" => []})
-    assert Checklist.claude(%{"todos" => "soon"}) == :none
-    assert Checklist.claude(nil) == :none
-    assert Checklist.codex(%{"step" => "x"}) == :none
+    assert {:ok, %{"steps" => [], "count" => 0}} = Claude.Items.checklist(%{"todos" => []})
+    assert Claude.Items.checklist(%{"todos" => "soon"}) == :none
+    assert Claude.Items.checklist(nil) == :none
+    assert Codex.Items.checklist(%{"step" => "x"}) == :none
   end
 
   test "a long list keeps its first forty steps and counts them all, each step cut short" do
@@ -38,7 +40,7 @@ defmodule FermixCoding.ChecklistTest do
       for i <- 1..55,
           do: %{"content" => "Step #{i} " <> String.duplicate("é", 200), "status" => "pending"}
 
-    assert {:ok, %{"steps" => steps, "count" => 55}} = Checklist.claude(%{"todos" => todos})
+    assert {:ok, %{"steps" => steps, "count" => 55}} = Claude.Items.checklist(%{"todos" => todos})
     assert length(steps) == 40
     assert Enum.all?(steps, &(byte_size(&1["text"]) <= 160 and String.valid?(&1["text"])))
   end
@@ -52,6 +54,6 @@ defmodule FermixCoding.ChecklistTest do
     ]
 
     assert {:ok, %{"steps" => [%{"text" => "Review", "state" => "pending"}], "count" => 1}} =
-             Checklist.claude(%{"todos" => todos})
+             Claude.Items.checklist(%{"todos" => todos})
   end
 end

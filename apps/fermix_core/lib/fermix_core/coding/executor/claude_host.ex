@@ -11,10 +11,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCoding.Claude
   alias FermixCoding.Driver
   alias FermixCore.Coding.Executor.ClaudeFlags
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.SessionNote
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
 
@@ -218,7 +218,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp step(name, {:error, reason}), do: {:error, {name, reason}}
 
   defp unworked(%{native_id: id} = t, exe, opts) do
-    with {:ok, _} <- Transcript.resolve(t, opts),
+    with {:ok, _} <- ClaudeTranscript.resolve(t, opts),
          {:ok, entries} <- agents(exe, opts) do
       if live(entries)[id] == :working, do: {:error, :external_writer}, else: :ok
     else

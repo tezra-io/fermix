@@ -1,4 +1,4 @@
-defmodule FermixCoding.OwnerWords do
+defmodule FermixCoding.Claude.OwnerWords do
   @moduledoc """
   What the owner typed, in a message as Claude Code records it. Claude Code
   writes a command and what it printed into its transcript in the owner's

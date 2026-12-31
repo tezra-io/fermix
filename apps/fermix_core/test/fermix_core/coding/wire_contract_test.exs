@@ -5,7 +5,6 @@ defmodule FermixCore.Coding.WireContractTest do
 
   alias FermixCoding.Claude
   alias FermixCoding.Codex
-  alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
@@ -789,7 +788,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
     for audience <- [:phone, :desktop],
         item <- native,
-        shown <- Items.codex(item, audience, %{dir: "/project", copies: "/copies"}) do
+        shown <- Codex.items(item, audience, %{dir: "/project", copies: "/copies"}) do
       assert errors(wire(Map.put(shown, :turn_ref, "t1")), "coding_item") == [], inspect(shown)
     end
 

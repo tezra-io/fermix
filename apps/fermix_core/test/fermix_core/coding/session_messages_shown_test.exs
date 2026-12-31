@@ -5,11 +5,13 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
   and never with what Fermix or Claude Code wrote around it for the agent.
   """
   use ExUnit.Case, async: true
+  alias FermixCoding.Claude
+  alias FermixCoding.Codex
   alias FermixCoding.Items
   alias FermixCoding.SessionMessage
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.NativeEvidence
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Store.Segments
   alias FermixTestSupport.SafeRm
 
@@ -84,7 +86,7 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
     for text <- [wrapped(), "<system-reminder>Invented</system-reminder>\n" <> wrapped()],
         content <- [text, [%{"type" => "text", "text" => text}]],
         client <- [:desktop, :phone] do
-      assert [item] = Items.claude(asked("u1", content), client)
+      assert [item] = Claude.items(asked("u1", content), client)
       assert Map.delete(item, :item_id) == shown
     end
 
@@ -95,7 +97,7 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
     }
 
     for client <- [:desktop, :phone],
-        do: assert(Items.codex(codex, client) == [Map.put(shown, :item_id, "m1")])
+        do: assert(Codex.items(codex, client) == [Map.put(shown, :item_id, "m1")])
 
     assert Items.message(wrapped(), []) == shown
     assert Items.message("Use `sent_at` now.", []) == %{kind: "user", text: "Use `sent_at` now."}
@@ -112,7 +114,7 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
   test "a message with no words still says who sent it, and a long one says it was cut" do
     empty = SessionMessage.wrap(@sender, "")
     assert Items.message(empty, []) == %{kind: "user", text: "", from: @from}
-    assert [%{text: "", from: @from}] = Items.claude(asked("u1", empty), :phone)
+    assert [%{text: "", from: @from}] = Claude.items(asked("u1", empty), :phone)
 
     long = SessionMessage.wrap(@sender, String.duplicate("p", 300_000))
     assert %{truncated: true, from: @from, text: "p" <> _ = text} = Items.message(long, [])
@@ -121,50 +123,50 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
 
   test "a message Claude Code carried itself shows as the other session's, by its name" do
     for client <- [:desktop, :phone] do
-      assert [item] = Items.claude(peer("p1"), client)
+      assert [item] = Claude.items(peer("p1"), client)
       assert Map.delete(item, :item_id) == %{kind: "user", text: "Pears?", from: @peer}
 
       absorbed = queued("p2", "wrapped", %{"isMeta" => true, "origin" => peer("p2")["origin"]})
-      assert [read] = Items.claude(absorbed, client)
+      assert [read] = Claude.items(absorbed, client)
       assert Map.delete(read, :item_id) == %{kind: "user", text: "Pears?", from: @peer}
     end
 
     # Claude Code's stream names a message by itself, so what the agent read
     # while it worked is not named by the row that says so.
     read = %{"origin" => peer("p2")["origin"], "source_uuid" => "p1"}
-    assert [%{item_id: id}] = Items.claude(queued("p3", "wrapped", read), :desktop)
-    assert [%{item_id: ^id}] = Items.claude(peer("p1"), :desktop)
-    refute match?([%{item_id: ^id}], Items.claude(peer("p3"), :desktop))
+    assert [%{item_id: id}] = Claude.items(queued("p3", "wrapped", read), :desktop)
+    assert [%{item_id: ^id}] = Claude.items(peer("p1"), :desktop)
+    refute match?([%{item_id: ^id}], Claude.items(peer("p3"), :desktop))
 
     for name <- [nil, "", " \n", 7] do
-      assert [%{from: from}] = Items.claude(peer("p1", %{"name" => name}), :desktop)
+      assert [%{from: from}] = Claude.items(peer("p1", %{"name" => name}), :desktop)
       assert from == %{@peer | title: "Claude Code"}
     end
 
     broad = String.duplicate("n", 400)
-    assert [%{from: from}] = Items.claude(peer("p1", %{"name" => "Pear\n " <> broad}), :desktop)
+    assert [%{from: from}] = Claude.items(peer("p1", %{"name" => "Pear\n " <> broad}), :desktop)
     assert from.title == String.slice("Pear " <> broad, 0, 200)
   end
 
   test "a message of Claude Code's own with nothing to read shows nothing and opens nothing" do
     for origin <- [%{"body" => nil}, %{"body" => ""}, %{"kind" => "invented"}] do
-      assert Items.claude(peer("p1", origin), :desktop) == []
-      refute Transcript.prompt?(peer("p1", origin))
+      assert Claude.items(peer("p1", origin), :desktop) == []
+      refute ClaudeTranscript.prompt?(peer("p1", origin))
     end
 
     aside = Map.put(peer("p1"), "isSidechain", true)
-    assert Items.claude(aside, :desktop) == []
-    refute Transcript.prompt?(aside)
+    assert Claude.items(aside, :desktop) == []
+    refute ClaudeTranscript.prompt?(aside)
   end
 
   test "what the agent read while it worked shows in that turn, but for what nobody said" do
     assert [%{kind: "user", text: "And the tests"} = steer] =
-             Items.claude(human("q1", "And the tests"), :desktop)
+             Claude.items(human("q1", "And the tests"), :desktop)
 
     refute Map.has_key?(steer, :from)
     blocks = [%{"type" => "text", "text" => wrapped()}]
-    assert [%{text: @words, from: @from}] = Items.claude(human("q1", blocks), :phone)
-    assert [%{text: "Typed"}] = Items.claude(queued("q1", "Typed", %{}), :phone)
+    assert [%{text: @words, from: @from}] = Claude.items(human("q1", blocks), :phone)
+    assert [%{text: "Typed"}] = Claude.items(queued("q1", "Typed", %{}), :phone)
 
     for fields <- [
           %{"isMeta" => true},
@@ -172,10 +174,10 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
           %{"origin" => %{"kind" => "invented"}},
           %{"origin" => %{"kind" => "task-notification"}}
         ] do
-      assert Items.claude(queued("q1", "Not said", fields), :desktop) == []
+      assert Claude.items(queued("q1", "Not said", fields), :desktop) == []
     end
 
-    assert Items.claude(Map.put(human("q1", "Aside"), "isSidechain", true), :desktop) == []
+    assert Claude.items(Map.put(human("q1", "Aside"), "isSidechain", true), :desktop) == []
   end
 
   test "history gives each message its turn: its own when it started one, else the running one",
@@ -241,7 +243,7 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
           {peer("p1"), "Pears?"}
         ] do
       save(ctx, [first, said("a1", "Done.")])
-      assert {:ok, header} = Transcript.header(ctx.task.source_path)
+      assert {:ok, header} = ClaudeTranscript.header(ctx.task.source_path)
       assert header.prompt_title == title
       assert header.native_turn == first["uuid"]
     end

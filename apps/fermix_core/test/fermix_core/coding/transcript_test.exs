@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.TranscriptTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.RawFile
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
@@ -22,7 +22,10 @@ defmodule FermixCore.Coding.TranscriptTest do
     path = Path.join(List.last(rest), @id <> ".jsonl")
     said = %{type: "user", sessionId: @id, cwd: home, message: %{content: "Count the crates"}}
     File.write!(path, Jason.encode!(said) <> "\n")
-    find = fn -> Transcript.resolve(%{native_id: @id, cwd: home}, claude_config_dir: home) end
+
+    find = fn ->
+      ClaudeTranscript.resolve(%{native_id: @id, cwd: home}, claude_config_dir: home)
+    end
 
     {:ok, real} = PathPolicy.resolve_links(path)
     assert find.() == {:ok, real}
@@ -118,15 +121,15 @@ defmodule FermixCore.Coding.TranscriptTest do
       size = byte_size(IO.iodata_to_binary(lines))
       assert {:ok, {_, ^turn}} = before(fd, size, @id)
       decoded = lines |> Enum.reverse() |> Enum.map(&Jason.decode!/1)
-      assert Transcript.latest_turn(decoded) == turn
+      assert ClaudeTranscript.latest_turn(decoded) == turn
     end
 
     # A place between a command and its answer: the row after it says which.
     lines = [prompt, reply, command.("c1"), reply]
     fd = opened(ctx.path, lines)
     at = Enum.at(places(lines), 3)
-    assert {:ok, %{id: "c1"}} = Transcript.turn_before(fd, at, @id, true)
-    assert {:ok, %{id: "u1", asked: asked}} = Transcript.turn_before(fd, at, @id, false)
+    assert {:ok, %{id: "c1"}} = ClaudeTranscript.turn_before(fd, at, @id, true)
+    assert {:ok, %{id: "u1", asked: asked}} = ClaudeTranscript.turn_before(fd, at, @id, false)
     assert {start, ^at, _line} = asked
     assert start == Enum.at(places(lines), 2)
   end
@@ -148,14 +151,14 @@ defmodule FermixCore.Coding.TranscriptTest do
 
   test "a row's model is the one that wrote it, never Claude Code's own replies'" do
     row = &%{"type" => "assistant", "message" => %{"model" => &1, "content" => []}}
-    assert Transcript.model([row.("meadow-5-2"), row.("meadow-4-9")]) == "meadow-5-2"
-    assert Transcript.model([row.("<synthetic>"), row.("meadow-4-9")]) == "meadow-4-9"
-    assert Transcript.model([%{"type" => "user", "message" => %{"content" => "Go"}}]) == nil
+    assert ClaudeTranscript.model([row.("meadow-5-2"), row.("meadow-4-9")]) == "meadow-5-2"
+    assert ClaudeTranscript.model([row.("<synthetic>"), row.("meadow-4-9")]) == "meadow-4-9"
+    assert ClaudeTranscript.model([%{"type" => "user", "message" => %{"content" => "Go"}}]) == nil
   end
 
   # The turn a place is in, as the end of a transcript has it.
   defp before(fd, at, id) do
-    {:ok, turn} = Transcript.turn_before(fd, at, id, false)
+    {:ok, turn} = ClaudeTranscript.turn_before(fd, at, id, false)
     {:ok, {turn.from, turn.id}}
   end
 

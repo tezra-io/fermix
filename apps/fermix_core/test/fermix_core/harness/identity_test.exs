@@ -3,8 +3,8 @@ defmodule FermixCore.Harness.IdentityTest do
   # so these tests mutate it and restore it (env_test.exs idiom).
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Harness.Identity
 
@@ -119,7 +119,7 @@ defmodule FermixCore.Harness.IdentityTest do
           codex_home: unset
         ]
 
-        assert %{dir: "/env/claude/projects"} = Transcript.source(opts)
+        assert %{dir: "/env/claude/projects"} = ClaudeTranscript.source(opts)
         assert %{dir: "/env/codex"} = Watcher.source(%{vendor: "codex"}, opts)
         assert {:ok, plan} = Native.plan("claude", "/bin/false", [], opts)
         assert plan.env["CLAUDE_CONFIG_DIR"] == "/env/claude"
@@ -128,7 +128,7 @@ defmodule FermixCore.Harness.IdentityTest do
 
     test "the default profile resolves file paths without inventing a keychain override" do
       opts = [home: "/fixture", user: "test", path: "/bin"]
-      assert %{dir: "/fixture/.claude/projects"} = Transcript.source(opts)
+      assert %{dir: "/fixture/.claude/projects"} = ClaudeTranscript.source(opts)
       assert %{dir: "/fixture/.codex"} = Watcher.source(%{vendor: "codex"}, opts)
       assert {:ok, plan} = Native.plan("claude", "/bin/false", [], opts)
       refute Map.has_key?(plan.env, "CLAUDE_CONFIG_DIR")

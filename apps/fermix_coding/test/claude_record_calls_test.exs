@@ -1,7 +1,7 @@
 defmodule FermixCoding.ClaudeRecordCallsTest do
   use ExUnit.Case, async: true
+  alias FermixCoding.Claude
   alias FermixCoding.Claude.RecordCalls
-  alias FermixCoding.Items
 
   # One line for each case, named by the ID of the call it is about
   # (`fixtures/README.md`).
@@ -477,7 +477,7 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
       }
 
       row = Map.merge(line(@declined), marks)
-      assert [%{kind: "tool_result", status: status}] = Items.claude(row, :phone)
+      assert [%{kind: "tool_result", status: status}] = Claude.items(row, :phone)
       said = said_of(row, @declined)
       assert {marks, said == :declined} == {marks, status == "declined"}
       stopped? = said in [:stopped_before_run, :stopped_during_run]

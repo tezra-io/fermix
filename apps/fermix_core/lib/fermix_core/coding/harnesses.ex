@@ -83,6 +83,18 @@ defmodule FermixCore.Coding.Harnesses do
     end
   end
 
+  @doc """
+  Whether a turn that runs in a session from `word` can be followed to its end, by the
+  harness of that name (`t:FermixCore.Coding.Harness.source/0`).
+  """
+  @spec followed?(term(), String.t() | nil) :: boolean()
+  def followed?(name, word) do
+    case source(name) do
+      %{followed: words} -> word in words
+      nil -> false
+    end
+  end
+
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()
   def label(name), do: fetch!(name).label()

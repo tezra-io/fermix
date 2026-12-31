@@ -1,17 +1,16 @@
 defmodule FermixCoding.Change do
   @moduledoc """
-  What an edit changed, in one form from Claude Code's record of it and from
-  Codex's. The live view and history both read it here, so a step shows the
-  same lines in both: `shown/1` is what the step carries, `diff/1` a file's
-  whole change.
+  What an edit changed, in one form whichever harness recorded it: each driver
+  reads its own record into `t:t/0`. The live view and history both take it from
+  there, so a step shows the same lines in both: `shown/1` is what the step
+  carries, `diff/1` a file's whole change.
 
   The lines of a file Code never shows are dropped as the record is read
   (`FermixCoding.FileName`), so nothing past this module can send them. A file
   outside the session's folder shows its lines under its own name alone.
-  Neither agent records the lines of
-  a file its shell commands changed, or of an edit that did not end well.
+  No harness was seen to record the lines of a file its shell commands changed,
+  or of an edit that did not end well.
   """
-  alias FermixCoding.Codex
   alias FermixCoding.FileName
   alias FermixCoding.Text
 
@@ -39,55 +38,14 @@ defmodule FermixCoding.Change do
           hunks: [hunk()] | nil
         }
 
-  @doc "The file a row of Claude Code's changed, `[]` for a row that is no edit's good end."
-  @spec claude(map(), String.t() | nil) :: [t()]
-  def claude(
-        %{
-          "toolUseResult" => %{"filePath" => path, "structuredPatch" => patch} = made,
-          "message" => %{"content" => [%{"type" => "tool_result"} = result]}
-        },
-        dir
-      )
-      when is_binary(path) and path != "" and is_list(patch) do
-    cond do
-      result["is_error"] == true -> []
-      made["type"] == "create" -> [file("added", path, nil, added(made["content"]), dir)]
-      true -> [file("modified", path, nil, structured(patch), dir)]
-    end
-  end
-
-  def claude(row, _dir) when is_map(row), do: []
-
-  @doc "The files a Codex item changed, `[]` for one that is no edit's good end."
-  @spec codex(map(), String.t() | nil) :: [t()]
-  def codex(%{"type" => "fileChange", "changes" => changes} = item, dir) when is_list(changes) do
-    if Codex.step_status(item["status"]) == "completed",
-      do: for(one <- changes, patch?(one), do: patched(one, dir)),
-      else: []
-  end
-
-  def codex(item, _dir) when is_map(item), do: []
-
-  defp patch?(%{"path" => path, "diff" => diff}),
-    do: is_binary(path) and path != "" and is_binary(diff)
-
-  defp patch?(_), do: false
-
-  # Codex gives a new file, and a deleted one, as its text rather than a diff.
-  defp patched(%{"kind" => %{"type" => "add"}, "path" => path, "diff" => text}, dir),
-    do: file("added", path, nil, added(text), dir)
-
-  defp patched(%{"kind" => %{"type" => "delete"}, "path" => path, "diff" => text}, dir),
-    do: file("deleted", path, nil, whole(text, "-", %{old: 1, new: 0}), dir)
-
-  defp patched(%{"kind" => %{"move_path" => to}, "path" => path, "diff" => diff}, dir)
-       when is_binary(to),
-       do: file("renamed", to, path, unified(String.split(diff, "\n")), dir)
-
-  defp patched(%{"path" => path, "diff" => diff}, dir),
-    do: file("modified", path, nil, unified(String.split(diff, "\n")), dir)
-
-  defp file(change, path, from, hunks, dir) do
+  @doc """
+  One file an edit changed: how, its path and where it was before that, nil where it was
+  nowhere else, and its hunks, nil for a record this module cannot read. A driver makes it
+  from its harness's own record of the edit (`c:FermixCoding.Driver.step/2`).
+  """
+  @spec file(String.t(), String.t(), String.t() | nil, [hunk()] | nil, String.t() | nil) :: t()
+  def file(change, path, from, hunks, dir)
+      when is_binary(change) and is_binary(path) and path != "" do
     withheld = not Enum.all?([path, from || path], &FileName.shown?(&1, dir))
     text? = is_list(hunks) and Enum.all?(hunks, fn hunk -> Enum.all?(hunk.lines, &line?/1) end)
 
@@ -110,7 +68,13 @@ defmodule FermixCoding.Change do
   defp count(hunks, mark),
     do: hunks |> Enum.flat_map(& &1.lines) |> Enum.count(&String.starts_with?(&1, mark))
 
-  defp added(text), do: whole(text, "+", %{old: 0, new: 1})
+  @doc "The hunks of a new file, from its text."
+  @spec added(term()) :: [hunk()] | nil
+  def added(text), do: whole(text, "+", %{old: 0, new: 1})
+
+  @doc "The hunks of a deleted file, from its text."
+  @spec removed(term()) :: [hunk()] | nil
+  def removed(text), do: whole(text, "-", %{old: 1, new: 0})
 
   # A file's every line under one mark, as a diff against no file has them.
   defp whole("", _mark, _at), do: []
@@ -130,31 +94,27 @@ defmodule FermixCoding.Change do
 
   defp whole(_unknown, _mark, _at), do: nil
 
-  defp structured(patch) do
-    hunks =
-      for %{"oldStart" => old, "newStart" => new, "lines" => lines} <- patch,
-          is_integer(old) and is_integer(new) and is_list(lines),
-          do: %{old: old, new: new, lines: lines}
+  @doc """
+  The hunks of a unified diff. What stands outside of one, such as where a moved file went,
+  is no line of the file: no line of a hunk starts as those words do.
+  """
+  @spec unified(String.t()) :: [hunk()]
+  def unified(diff) when is_binary(diff), do: diff |> String.split("\n") |> hunks()
 
-    if length(hunks) == length(patch), do: hunks
-  end
+  defp hunks([]), do: []
 
-  # Codex writes where a moved file went after its diff: no line of a hunk
-  # starts as those words do.
-  defp unified([]), do: []
-
-  defp unified([head | rest]) do
+  defp hunks([head | rest]) do
     {lines, rest} = Enum.split_while(rest, &String.starts_with?(&1, @marks))
 
     case Regex.run(@hunk, head) do
       [_, old, new] ->
         [
           %{old: String.to_integer(old), new: String.to_integer(new), lines: lines}
-          | unified(rest)
+          | hunks(rest)
         ]
 
       nil ->
-        unified(rest)
+        hunks(rest)
     end
   end
 

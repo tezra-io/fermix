@@ -3,6 +3,8 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCoding.Claude
+  alias FermixCoding.Codex
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Attachments
   alias FermixTestSupport.AttachmentFixtures, as: Fixtures
@@ -222,14 +224,14 @@ defmodule FermixCore.Coding.AttachmentsTest do
         "message" => %{"content" => images ++ [%{"type" => "text", "text" => sent.text}]}
       }
 
-      assert [said] = Items.claude(row, :desktop, %{copies: ctx.copies})
+      assert [said] = Claude.items(row, :desktop, %{copies: ctx.copies})
       live = Items.message(text, Attachments.shown(taken))
       assert live == Map.delete(said, :item_id)
 
       content = for _ <- images, do: %{"type" => "localImage", "path" => "a.png"}
       words = %{"type" => "text", "text" => sent.text}
       item = %{"type" => "userMessage", "id" => "u-1", "content" => content ++ [words]}
-      assert [said] = Items.codex(item, :desktop, %{copies: ctx.copies})
+      assert [said] = Codex.items(item, :desktop, %{copies: ctx.copies})
       assert live == Map.delete(said, :item_id)
     end
   end

@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
@@ -17,7 +18,6 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
@@ -344,7 +344,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp current(s, %{agent: "claude"} = task, %{turn_ref: ref} = loaded) do
     opts = Options.vendor_opts(s)
 
-    with {:ok, path} <- Transcript.resolve(task, opts),
+    with {:ok, path} <- ClaudeTranscript.resolve(task, opts),
          {:ok, %{native_turn: id}} <- NativeEvidence.read(%{task | source_path: path}, nil, opts),
          ^ref <- Segments.reference(task.task_id, id) do
       loaded

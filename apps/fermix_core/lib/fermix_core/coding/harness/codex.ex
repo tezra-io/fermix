@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Harness.Codex do
   @behaviour FermixCore.Coding.Harness
 
   alias FermixCore.Coding.Executor.CodexAccount
+  alias FermixCore.Coding.Executor.CodexEvidence
+  alias FermixCore.Coding.Executor.CodexHistory
   alias FermixCore.Coding.Executor.CodexLogin
   alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Harness.Config
@@ -87,7 +89,8 @@ defmodule FermixCore.Coding.Harness.Codex do
         "subAgentCompact" => :helper,
         "subAgentThreadSpawn" => :helper,
         "subAgentOther" => :helper
-      }
+      },
+      followed: ["cli", "vscode", "appServer", "exec"]
     }
   end
 
@@ -102,4 +105,22 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   @impl true
   def refresh(source, files, opts), do: CodexSource.changes(source, files, opts)
+
+  @impl true
+  def driver, do: FermixCoding.Codex
+
+  @impl true
+  def page(session, from, limit, opts), do: CodexHistory.page(session, from, limit, opts)
+
+  @impl true
+  def anchor(session, opts), do: CodexHistory.anchor(session, opts)
+
+  @impl true
+  def since(session, position, opts), do: CodexHistory.since(session, position, opts)
+
+  @impl true
+  def record(session, place, opts), do: CodexHistory.record(session, place, opts)
+
+  @impl true
+  def evidence(session, turn, opts), do: CodexEvidence.read(session, turn, opts)
 end

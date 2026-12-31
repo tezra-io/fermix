@@ -1,7 +1,8 @@
 defmodule FermixCoding.OwnerWordsTest do
   use ExUnit.Case, async: true
-  alias FermixCoding.Items
-  alias FermixCoding.OwnerWords
+  alias FermixCoding.Claude
+  alias FermixCoding.Claude.OwnerWords
+  alias FermixCoding.Codex
 
   test "a command reads as the owner typed it, whatever the order of its parts" do
     for {recorded, typed} <- [
@@ -74,10 +75,10 @@ defmodule FermixCoding.OwnerWordsTest do
 
     for client <- [:phone, :desktop] do
       assert [%{kind: "user", text: "/orchard north", item_id: _}] =
-               Items.claude(row.(command), client)
+               Claude.items(row.(command), client)
 
       assert [%{kind: "user", text: "Count them"}] =
-               Items.claude(
+               Claude.items(
                  row.([block.("<ide_selection>a</ide_selection>"), block.("Count them")]),
                  client
                )
@@ -86,11 +87,11 @@ defmodule FermixCoding.OwnerWordsTest do
             "<local-command-stdout>Twelve</local-command-stdout>",
             [block.("<ide_opened_file>notes.txt</ide_opened_file>")]
           ],
-          do: assert(Items.claude(row.(hidden), client) == [])
+          do: assert(Claude.items(row.(hidden), client) == [])
     end
 
     # Codex records the owner's message as it was sent.
     sent = %{"type" => "userMessage", "id" => "u1", "content" => [block.(command)]}
-    assert [%{text: ^command}] = Items.codex(sent, :desktop)
+    assert [%{text: ^command}] = Codex.items(sent, :desktop)
   end
 end

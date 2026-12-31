@@ -2,6 +2,8 @@ defmodule FermixCoding.ChangeTest do
   @moduledoc "What a step changed, in one form from both agents' own records."
   use ExUnit.Case, async: true
   alias FermixCoding.Change
+  alias FermixCoding.Claude
+  alias FermixCoding.Codex
 
   @dir "/work/orders"
 
@@ -273,28 +275,32 @@ defmodule FermixCoding.ChangeTest do
         "changes" => [change("a.txt", "add", "a\n")]
       }
 
-      assert Change.codex(item, @dir) == []
+      assert Codex.Items.changes(item, @dir) == []
     end
 
     failed = row("a.txt", [hunk(1, 1, ["+a"])])
 
-    assert Change.claude(
+    assert Claude.Items.changes(
              put_in(failed, ["message", "content", Access.at(0), "is_error"], true),
              @dir
            ) == []
 
-    assert Change.claude(%{failed | "toolUseResult" => "Error: no such file"}, @dir) == []
-    assert Change.claude(%{failed | "toolUseResult" => %{"stdout" => "ok"}}, @dir) == []
-    assert Change.claude(%{"type" => "assistant"}, @dir) == []
-    assert Change.codex(%{"type" => "commandExecution"}, @dir) == []
+    assert Claude.Items.changes(%{failed | "toolUseResult" => "Error: no such file"}, @dir) == []
+    assert Claude.Items.changes(%{failed | "toolUseResult" => %{"stdout" => "ok"}}, @dir) == []
+    assert Claude.Items.changes(%{"type" => "assistant"}, @dir) == []
+    assert Codex.Items.changes(%{"type" => "commandExecution"}, @dir) == []
     assert Change.shown([]) == nil
   end
 
   defp claude(name, patch) when is_list(patch),
-    do: Change.claude(row(name, patch), @dir)
+    do: Claude.Items.changes(row(name, patch), @dir)
 
   defp claude(name, %{} = result),
-    do: Change.claude(row(name, []) |> Map.update!("toolUseResult", &Map.merge(&1, result)), @dir)
+    do:
+      Claude.Items.changes(
+        row(name, []) |> Map.update!("toolUseResult", &Map.merge(&1, result)),
+        @dir
+      )
 
   defp row(name, patch) do
     %{
@@ -308,7 +314,10 @@ defmodule FermixCoding.ChangeTest do
 
   defp codex(changes),
     do:
-      Change.codex(%{"type" => "fileChange", "status" => "completed", "changes" => changes}, @dir)
+      Codex.Items.changes(
+        %{"type" => "fileChange", "status" => "completed", "changes" => changes},
+        @dir
+      )
 
   defp update(name, diff),
     do: change(name, "update", diff) |> put_in(["kind", "move_path"], nil)

@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Harness.Claude do
   @behaviour FermixCore.Coding.Harness
 
   alias FermixCore.Coding.Executor.ClaudeAccount
+  alias FermixCore.Coding.Executor.ClaudeEvidence
+  alias FermixCore.Coding.Executor.ClaudeHistory
   alias FermixCore.Coding.Executor.ClaudeSource
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
@@ -87,14 +89,15 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def terminal_login, do: ["auth", "login"]
 
-  # A session's time is that of the last record a turn wrote (`Transcript`). `claude -p`
+  # A session's time is that of the last record a turn wrote (`ClaudeTranscript`). `claude -p`
   # and the SDK are a program's.
   @impl true
   def source do
     %{
       time_trusted: true,
       starts_program: false,
-      origins: %{"cli" => :terminal, "ide" => :editor, "automation" => :program}
+      origins: %{"cli" => :terminal, "ide" => :editor, "automation" => :program},
+      followed: ["cli", "ide"]
     }
   end
 
@@ -109,4 +112,22 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @impl true
   def refresh(source, files, opts), do: ClaudeSource.refresh(source, files, opts)
+
+  @impl true
+  def driver, do: FermixCoding.Claude
+
+  @impl true
+  def page(session, from, limit, opts), do: ClaudeHistory.page(session, from, limit, opts)
+
+  @impl true
+  def anchor(session, opts), do: ClaudeHistory.anchor(session, opts)
+
+  @impl true
+  def since(session, position, opts), do: ClaudeHistory.since(session, position, opts)
+
+  @impl true
+  def record(session, place, opts), do: ClaudeHistory.record(session, place, opts)
+
+  @impl true
+  def evidence(session, turn, opts), do: ClaudeEvidence.read(session, turn, opts)
 end

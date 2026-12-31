@@ -92,7 +92,7 @@ defmodule FermixCoding.Claude.Approvals do
 
   # The step a request gates. The main agent's call is its own step, whose
   # item carries the call's ID when one of 1 to 128 bytes
-  # (`FermixCoding.Items`). A helper's steps never come on the live view, so
+  # (`FermixCoding.Claude.Items`). A helper's steps never come on the live view, so
   # a call a helper made names the helper's step: the main agent's call
   # that started it, traced up through the helpers it started in turn, at
   # most eight. A helper the live view does not follow names none.
@@ -509,7 +509,7 @@ defmodule FermixCoding.Claude.Approvals do
     do: {:ok, Map.put(allow(input), "updatedPermissions", [rule])}
 
   # Said to be a person's own, so Claude Code records the step as refused by
-  # one and not by a rule or a stop (`FermixCoding.Items`).
+  # one and not by a rule or a stop (`FermixCoding.Claude.Items`).
   defp reply(_, kind, _) when kind in [:deny, :stop] do
     {:ok,
      %{

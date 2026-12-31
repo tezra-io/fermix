@@ -6,7 +6,7 @@ defmodule FermixCoding.FileName do
   file system is never asked.
   """
 
-  @excluded ~w(node_modules _build .git .ssh .env .aws .claude .codex credentials.json id_rsa id_ed25519 auth.json)
+  @excluded ~w(node_modules _build .git .ssh .env .aws credentials.json id_rsa id_ed25519 auth.json)
   @sensitive ~w(.pem .p12 .pfx .der .key .kdbx .sqlite .db .mobileprovision)
 
   @doc """

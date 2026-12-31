@@ -7,13 +7,13 @@ defmodule FermixCore.Coding.Executor.CodexSource do
   """
   require Logger
 
+  alias FermixCore.Coding.Executor.CodexEvidence
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.NativeEvidence
+  alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Title
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harness
 
@@ -123,7 +123,7 @@ defmodule FermixCore.Coding.Executor.CodexSource do
 
     if String.starts_with?(name, "rollout-") and byte_size(name) >= 50 do
       suffix = binary_part(name, byte_size(name) - 42, 42)
-      if Transcript.name?(suffix), do: Path.rootname(suffix)
+      if SessionFile.name?(suffix), do: Path.rootname(suffix)
     end
   end
 
@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Executor.CodexSource do
     with {:ok, actual} <- Watcher.check(source, path),
          {:ok, %{type: :regular} = stat} <- File.lstat(actual, time: :posix) do
       id = entry.native_turn || marker(entry.native_id, actual, stat)
-      Map.merge(entry, %{source_path: path, stamp: Transcript.stamp(stat), native_turn: id})
+      Map.merge(entry, %{source_path: path, stamp: SessionFile.stamp(stat), native_turn: id})
     else
       _ -> entry
     end
@@ -263,7 +263,7 @@ defmodule FermixCore.Coding.Executor.CodexSource do
   defp stamped(entry, _, _), do: entry
 
   defp marker(id, path, stat) do
-    if rollout_id(path) == id, do: NativeEvidence.codex_marker(path, stat)
+    if rollout_id(path) == id, do: CodexEvidence.marker(path, stat)
   end
 
   defp label(value) when is_binary(value) and value != "", do: String.slice(value, 0, 160)

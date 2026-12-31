@@ -1,13 +1,12 @@
 defmodule FermixCore.Coding.Executor.Tail do
   @moduledoc """
-  New items of a Claude or Codex session, for one connection of an app that
+  New items of a session, for one connection of an app that
   has it open in Code while Fermix runs no turn on it: what another app such as a
-  terminal writes there. It starts at the end of the session's file (a
-  Claude transcript, a Codex rollout) when the app opens the session, and
-  each second the file has grown it reads on, shaping every item as that
-  app's history page does, under the same item ID and turn. A Claude tail
-  reads the lines added; a Codex tail reads the items written after the
-  last one it read. `coding_live` serves them. While Fermix
+  terminal writes there. It starts at the end of the file its harness names
+  (`c:FermixCore.Coding.Harness.anchor/2`) when the app opens the session, and
+  each second the file has grown it asks the harness for what came since, every
+  item shaped as that app's history page has it, under the same item ID and
+  turn. `coding_live` serves them. While Fermix
   runs a turn there, that turn's own view serves the session; once it ends
   the tail starts again after the file's end. Close, or ten minutes
   without a read from that app, ends it. A read runs in a process of its
@@ -33,18 +32,14 @@ defmodule FermixCore.Coding.Executor.Tail do
 
   @doc """
   Start the app's tail on this session, or keep the one it has. `opts` are
-  the history options: the vendor's, `reference` and `copies`. What was read
+  the history options: the harness's, `reference` and `copies`. What was read
   to find where the tail starts (`t:History.read/0`) is for the history page
   read after it, nil when nothing was.
   """
   @spec open(map(), map(), keyword()) :: {:ok, History.read() | nil} | {:error, term()}
-  def open(scope, %{agent: agent, task_id: id} = task, opts)
-      when agent in ["claude", "codex"] and is_binary(id) and is_list(opts) do
+  def open(scope, %{task_id: id} = task, opts) when is_binary(id) and is_list(opts) do
     with :none <- resume(scope, task, opts), do: start(scope, task, opts)
   end
-
-  def open(scope, task, opts) when is_map(scope) and is_map(task) and is_list(opts),
-    do: {:error, :unsupported}
 
   @doc """
   The app reads the session's newest page, which keeps its tail. A tail that

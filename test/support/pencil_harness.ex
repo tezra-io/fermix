@@ -8,7 +8,9 @@ defmodule FermixTestSupport.PencilHarness do
   It is a module of its own, and not an option of Paper's, because whether a harness
   lists sessions is whether it has the callback, and because a store asks for a
   harness by its name alone. The sessions it lists are the ones its caller's options
-  hold (`:pencil_sessions`), so nothing is kept between two tests.
+  hold (`:pencil_sessions`), so nothing is kept between two tests, and so is the turn that
+  runs in one (`:pencil_turn`). It gives no history: that is what a harness does whose
+  records Fermix cannot read.
   """
 
   @behaviour FermixCore.Coding.Harness
@@ -60,7 +62,8 @@ defmodule FermixTestSupport.PencilHarness do
         "easel" => :editor,
         "robot" => :program,
         "margin" => :helper
-      }
+      },
+      followed: ["desk"]
     }
   end
 
@@ -68,5 +71,28 @@ defmodule FermixTestSupport.PencilHarness do
   def scan(_source, keep, opts) do
     sessions = Keyword.fetch!(opts, :pencil_sessions)
     keep.pages.(fn nil -> {:ok, sessions, nil} end, nil)
+  end
+
+  @impl true
+  def driver, do: FermixTestSupport.PaperDriver
+
+  @impl true
+  def page(_session, _from, _limit, _opts), do: {:error, :history_unavailable}
+
+  @impl true
+  def anchor(_session, _opts), do: {:error, :history_unavailable}
+
+  @impl true
+  def since(_session, _position, _opts), do: {:error, :history_unavailable}
+
+  @impl true
+  def record(_session, _place, _opts), do: {:error, :stale_page}
+
+  @impl true
+  def evidence(_session, _turn, opts) do
+    case opts[:pencil_turn] do
+      nil -> {:error, :unverified_turn}
+      turn -> {:ok, %{native_turn: turn, outcome: :running}}
+    end
   end
 end

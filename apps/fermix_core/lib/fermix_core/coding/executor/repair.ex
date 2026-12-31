@@ -10,8 +10,8 @@ defmodule FermixCore.Coding.Executor.Repair do
   require Logger
 
   alias FermixCore.Coding.Executor.Discovery
+  alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Sources
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
@@ -60,7 +60,7 @@ defmodule FermixCore.Coding.Executor.Repair do
   defp changed_files(files, marks) do
     for path <- files,
         {:ok, %{type: :regular} = stat} <- [File.lstat(path, time: :posix)],
-        stamp = Transcript.stamp(stat),
+        stamp = SessionFile.stamp(stat),
         marks[path] != stamp,
         do: {path, stamp}
   end

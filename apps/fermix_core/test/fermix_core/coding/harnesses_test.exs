@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.HarnessesTest do
   use ExUnit.Case, async: true
 
+  alias FermixCoding.Driver
+  alias FermixCoding.FileName
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
   alias FermixTestSupport.PaperHarness
@@ -96,6 +98,26 @@ defmodule FermixCore.Coding.HarnessesTest do
 
         assert Enum.uniq(Map.values(origins)) -- [:terminal, :editor, :program, :helper] == [],
                name
+      end
+    end
+
+    # Nothing else in the tree says which module of the coding worker reads its records.
+    test "names the driver that reads its records" do
+      asked = Driver.behaviour_info(:callbacks)
+      assert {:items, 3} in asked and {:step, 2} in asked
+
+      for harness <- Harnesses.all() do
+        driver = harness.driver()
+        assert Code.ensure_loaded?(driver), inspect(driver)
+        assert Enum.all?(asked, fn {name, arity} -> function_exported?(driver, name, arity) end)
+      end
+    end
+
+    # Code shows no file a harness keeps of itself, a project's own included.
+    test "keeps its files where Code shows none" do
+      for harness <- Harnesses.all() do
+        %{folder: folder} = harness.profile()
+        refute FileName.visible?(Path.join(folder, "notes.md")), folder
       end
     end
 

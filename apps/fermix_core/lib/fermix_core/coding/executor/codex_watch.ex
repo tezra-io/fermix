@@ -23,8 +23,8 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
   alias FermixCore.Coding.Executor.CodexHolds
   alias FermixCore.Coding.Executor.CodexReader
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Shown
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
 
@@ -189,7 +189,7 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
     do: %{mark: mark, turn: turn, working: working, failed: nil, again: nil}
 
   defp stamp(path) do
-    with {:ok, stat} <- File.lstat(path, time: :posix), do: Transcript.stamp(stat)
+    with {:ok, stat} <- File.lstat(path, time: :posix), do: SessionFile.stamp(stat)
   end
 
   defp thread(_id, mark, %{mark: mark, again: nil} = same, _deps), do: {:ok, same}

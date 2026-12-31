@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
@@ -15,7 +16,6 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.SessionDoor
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
@@ -155,7 +155,7 @@ defmodule FermixCore.Coding.Executor.Options do
   # Claude Code resumes a session from its transcript: with none this computer
   # can confirm, nothing starts. Codex confirms a thread as it resumes it.
   defp resumable(s, %{agent: "claude", native_id: id} = t) when is_binary(id) do
-    case Transcript.resolve(t, vendor_opts(s)) do
+    case ClaudeTranscript.resolve(t, vendor_opts(s)) do
       {:ok, _path} -> :ok
       {:error, _reason} -> {:error, :resume_unconfirmed}
     end

@@ -174,7 +174,7 @@ defmodule FermixCoding.Claude.RecordCalls do
   defp blocks(%{"message" => %{"content" => blocks}}) when is_list(blocks), do: blocks
   defp blocks(_row), do: []
 
-  # In the order `FermixCoding.Items` reads the same marks in, so that history says
+  # In the order `FermixCoding.Claude.Items` reads the same marks in, so that history says
   # `declined` of a call where this does. A stop and a No have one kind,
   # `user-rejected`, which is not read: a stop says when it came, and a No that a
   # person gave it, or in an older record that the owner refused, with no reason. A

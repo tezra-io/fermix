@@ -19,8 +19,8 @@ defmodule FermixCore.Coding.Executor.ClaudeFlags do
   does not tell. The file is read from its end, back to the newest turn's
   request and its shape, 64 MiB at most.
   """
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.LineReader
-  alias FermixCore.Coding.Executor.Transcript
 
   @bytes 67_108_864
   # The session's own turns, in a terminal and driven. Claude Code's helpers
@@ -31,7 +31,7 @@ defmodule FermixCore.Coding.Executor.ClaudeFlags do
   @spec last(map(), keyword()) :: {:ok, :on | :off} | {:error, atom()}
   def last(%{native_id: id, cwd: cwd} = session, opts)
       when is_binary(id) and is_binary(cwd) and is_list(opts) do
-    with {:ok, path} <- Transcript.resolve(session, opts),
+    with {:ok, path} <- ClaudeTranscript.resolve(session, opts),
          {:ok, %{type: :regular, size: size}} <- File.lstat(path),
          {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
       try do

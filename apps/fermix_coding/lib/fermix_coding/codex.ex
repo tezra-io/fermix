@@ -1,11 +1,10 @@
 defmodule FermixCoding.Codex do
   @moduledoc "One app-server connection. No user input until the engine commits the returned native thread id."
   @behaviour FermixCoding.Driver
-  alias FermixCoding.Checklist
   alias FermixCoding.Codex.Approvals
   alias FermixCoding.Codex.Door
+  alias FermixCoding.Codex.Items
   alias FermixCoding.Driver
-  alias FermixCoding.Items
   alias FermixCoding.Wire
 
   @access %{"readOnly" => "read-only", "workspaceWrite" => "workspace-write"}
@@ -107,6 +106,12 @@ defmodule FermixCoding.Codex do
       _ -> command
     end
   end
+
+  @impl true
+  def items(item, audience, place \\ %{}), do: Items.items(item, audience, place)
+
+  @impl true
+  def step(item, dir), do: Items.step(item, dir)
 
   # Codex reads a local picture from its path.
   @impl true
@@ -582,7 +587,7 @@ defmodule FermixCoding.Codex do
   end
 
   defp notification(s, "turn/plan/updated", %{"plan" => plan}) do
-    case Checklist.codex(plan) do
+    case Items.checklist(plan) do
       {:ok, fields} -> {:ok, s, [Driver.item("checklist", Map.put(fields, "phase", "final"))]}
       :none -> {:ok, s, []}
     end
@@ -658,14 +663,14 @@ defmodule FermixCoding.Codex do
   # the calls the helper makes, which history does not keep.
   defp helper(s, {:started, thread, _}, item)
        when not is_map_key(s.helpers, thread) and map_size(s.helpers) < 64 do
-    [start] = Items.codex(item, :desktop, %{dir: s.cwd})
+    [start] = items(item, :desktop, %{dir: s.cwd})
     facts = %{item_id: start.item_id, calls: 0}
     {:ok, put_in(s.helpers[thread], facts), [running(Map.merge(start, facts))]}
   end
 
   defp helper(s, {:ended, thread, _}, item) when is_map_key(s.helpers, thread) do
     {facts, helpers} = Map.pop(s.helpers, thread)
-    ended = for shown <- Items.codex(item, :desktop, %{dir: s.cwd}), do: Map.merge(shown, facts)
+    ended = for shown <- items(item, :desktop, %{dir: s.cwd}), do: Map.merge(shown, facts)
 
     {:ok, %{s | helpers: helpers},
      Enum.map(ended, &Driver.projected(Map.put(&1, :phase, "final")))}
@@ -686,7 +691,7 @@ defmodule FermixCoding.Codex do
         {item, _} -> item
       end
 
-    {shown, _cut} = Items.whole(text)
+    {shown, _cut} = FermixCoding.Items.whole(text)
     {:ok, s, [Driver.item(kind, %{"item_id" => id, "text" => shown, "phase" => "delta"})]}
   end
 
@@ -754,7 +759,7 @@ defmodule FermixCoding.Codex do
   defp project(item, method, dir) do
     phase = if method == "item/completed", do: "final", else: "started"
 
-    for shown <- Items.codex(item, :desktop, %{dir: dir}),
+    for shown <- items(item, :desktop, %{dir: dir}),
         do: Driver.projected(Map.put(shown, :phase, phase))
   end
 end

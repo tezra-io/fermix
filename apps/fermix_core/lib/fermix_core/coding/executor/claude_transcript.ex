@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Executor.Transcript do
+defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   @moduledoc """
   Bounded Claude transcript headers. A transcript of up to 128 KiB is read
   whole, a longer one as its first and last 64 KiB, which are independent
@@ -11,10 +11,11 @@ defmodule FermixCore.Coding.Executor.Transcript do
   opened in the last window (`opens/2`): a turn that wrote more than that hides
   its own prompt, and then none is named, never an earlier one.
   """
+  alias FermixCoding.Claude.Items
   alias FermixCoding.Claude.PeerMessage
-  alias FermixCoding.Items
   alias FermixCoding.SessionMessage
   alias FermixCore.Coding.Executor.LineReader
+  alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Sandbox.PathPolicy
@@ -22,13 +23,10 @@ defmodule FermixCore.Coding.Executor.Transcript do
   # How far past the first window the folder is looked for, in windows: 32 MiB,
   # more than the pictures of one message.
   @opening_windows 512
-  @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
   # How far back the prompt that opened a turn is looked for: a turn longer
   # than 64 MiB is one in hundreds of the longest sessions'.
   @turn_bytes 67_108_864
   @helper_meta ~r/\Aagent-(a[0-9a-f]{16})\.meta\.json\z/
-  @spec name?(String.t()) :: boolean()
-  def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
 
   @doc "Resolve an exact native session during the window before discovery has stored its path."
   @spec resolve(map(), keyword()) :: {:ok, String.t()} | {:error, atom()}
@@ -36,7 +34,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
       when is_binary(id) and is_binary(cwd) and is_list(opts) do
     source = source(opts)
 
-    with true <- name?(id <> ".jsonl"),
+    with true <- SessionFile.name?(id <> ".jsonl"),
          {:ok, path} <- location(source, task[:source_path], id),
          {:ok, physical} <- Watcher.check(source, path),
          {:ok, %{native_id: ^id, cwd: recorded}} <- header(physical),
@@ -78,7 +76,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
     source = source(opts)
     name = id <> ".jsonl"
 
-    with true <- name?(name),
+    with true <- SessionFile.name?(name),
          {:ok, dirs} when length(dirs) <= 2048 <- projects(source.dir) do
       Enum.all?(dirs, &missing?(Path.join([source.dir, &1, name])))
     else
@@ -101,7 +99,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
 
   @spec header(String.t()) :: {:ok, map()} | {:error, term()}
   def header(path) when is_binary(path) do
-    with true <- name?(Path.basename(path)),
+    with true <- SessionFile.name?(Path.basename(path)),
          {:ok, %{type: :regular} = stat} <- File.lstat(path, time: :posix),
          {:ok, fd} <- :file.open(path, [:read, :binary, :raw]) do
       try do
@@ -415,7 +413,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
          prompt_title: if(is_nil(title), do: first_prompt(opening)),
          source_path: path,
          model: model(last),
-         stamp: stamp(stat),
+         stamp: SessionFile.stamp(stat),
          source: origin(rows)
        }}
     else
@@ -518,7 +516,4 @@ defmodule FermixCore.Coding.Executor.Transcript do
       _ -> "cli"
     end
   end
-
-  @spec stamp(File.Stat.t()) :: String.t()
-  def stamp(%File.Stat{} = stat), do: "#{stat.inode}:#{stat.size}:#{stat.mtime}"
 end

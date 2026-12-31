@@ -64,12 +64,12 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   alias FermixCoding.Claude.RecordCalls
   alias FermixCore.Coding.Executor.ClaudeRecord
   alias FermixCore.Coding.Executor.ClaudeTerminalPlugin
+  alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.TerminalDoorRouter
   alias FermixCore.Coding.Executor.TerminalDoorTransport
   alias FermixCore.Coding.Executor.TerminalRequests
-  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
@@ -196,9 +196,9 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   end
 
   defp recorded(run) do
-    source = Transcript.source(run.opts)
+    source = ClaudeTranscript.source(run.opts)
 
-    with {:ok, path} <- Transcript.resolve(run.session, run.opts),
+    with {:ok, path} <- ClaudeTranscript.resolve(run.session, run.opts),
          {:named, {:ok, ^path}} <- {:named, Watcher.check(source, run.named)} do
       {:ok, Map.put(run, :path, path)}
     else
@@ -301,7 +301,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   # names, which it reads and judges itself, as any file that changed. The session's next
   # request can then have a card.
   defp look_again(run, :unknown_session) do
-    case Watcher.check(Transcript.source(run.opts), run.named) do
+    case Watcher.check(ClaudeTranscript.source(run.opts), run.named) do
       {:ok, path} -> run.hint.(path)
       :ignore -> :ok
     end

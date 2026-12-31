@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Executor.NativeOutcomes do
   `Harness.MachineStore`.
   """
   alias FermixCore.Coding.Executor.NativeEvidence
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
 
@@ -31,7 +32,7 @@ defmodule FermixCore.Coding.Executor.NativeOutcomes do
   # looks like (`Store.Pages.hold/1`).
   defp selected(t, true, opts) do
     with true <- t.holder == "unknown" or Pages.hold(t) == :external_writer,
-         true <- t.source in ["cli", "vscode", "ide", "appServer", "exec"],
+         true <- Harnesses.followed?(t.agent, t.source),
          {:ok, %{outcome: :running, native_turn: id}} <- NativeEvidence.read(t, nil, opts) do
       {:ok, id}
     else

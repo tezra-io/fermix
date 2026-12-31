@@ -3,7 +3,12 @@ defmodule FermixCoding.Driver do
   Typed duplex driver inside the execution VM. A driver can send a native
   JSON message to its own child or publish a normalized event. No executable,
   path or provider method comes from the control stream.
+
+  A driver also reads what its harness recorded (`c:items/3`, `c:step/2`), and only it
+  does: the engine asks it for a session's history, a tail and one record, so what an
+  item of a turn was while it ran is what history gives.
   """
+  alias FermixCoding.Change
   alias FermixCoding.Wire
 
   @typedoc """
@@ -50,6 +55,25 @@ defmodule FermixCoding.Driver do
   to: events alone, no writes.
   """
   @callback exited(map()) :: reply()
+
+  @typedoc """
+  A step that ended: the ID its item has, all it printed, nil where that is no text or
+  no page shows it, and the files it changed.
+  """
+  @type step :: %{id: String.t(), output: String.t() | nil, changes: [Change.t()]}
+
+  @doc """
+  What does one record of a session show? `record` is one of the harness's own, in the
+  form its history keeps it, and the items are made of the parts in `FermixCoding.Items`.
+  Each has an ID made from its record alone, so the live view, history and a tail give it
+  the same one. `place` says what is known of where the session runs: its folder (`dir`),
+  from which a call names its files, and the folder Fermix copies a message's files into
+  (`copies`).
+  """
+  @callback items(record :: map(), audience :: :phone | :desktop, place :: map()) :: [map()]
+
+  @doc "What did the step that ends with this record do, nil for a record that ends none?"
+  @callback step(record :: map(), dir :: String.t() | nil) :: step() | nil
 
   @spec token() :: String.t()
   def token, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
