@@ -42,7 +42,8 @@
 #                  Sigstore cache that is not a folder (each refused before
 #                  apt runs, the reboot all the same), a failed status
 #                  read, three nights under a move, an ended
-#                  move, a failed restart, an older one never installed back
+#                  move, a computer's work or a backup the reboot waits
+#                  for until it ends, a failed restart, an older one never installed back
 #                  down, none eligible, no home; then the follow run: no
 #                  home, a newer release and the restart but never a reboot,
 #                  a move holding the restart until it ends, a computer's
@@ -1071,6 +1072,18 @@ updates() {
     "a move in an ended phase (committed) defers nothing: the engine restarts and the server reboots"
   check "[ \"\$(deferral_count)\" = none ]" "and the count is cleared"
   rm -f "$FIXTURES/phases"
+  rebooted
+
+  # The engine's first two answers (the release due, the hold) and the one
+  # 15 seconds later, which says it ended.
+  printf '240\n240\n0\n' >"$FIXTURES/hold"
+  : >/run/reboot-required
+  run_apart "$update"
+  check "[ $STATUS -eq 0 ] && night_calls '$home' '$status' '$home' '$home' '$reboot'" \
+    "work on a computer or a backup being made holds the reboot until it ends, within the same night"
+  check "contains $OUT '==> Fermix is running work on a computer or making a backup, so the reboot an update asks for waits until that ends, ten minutes at most'" \
+    "and the night says what it waits for"
+  rm -f "$FIXTURES/hold"
   rebooted
 
   printf '1.2.8\n' >"$FIXTURES/ceiling"

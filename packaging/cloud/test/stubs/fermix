@@ -11,7 +11,7 @@
 # `to` from /etc/fermix-test/moved-to (no marker without it), its
 # update_ceiling (the eligible release) from /etc/fermix-test/ceiling (1.2.3
 # without it, null when it says none), and its restart_hold's wait_s from
-# /etc/fermix-test/hold (no hold without it).
+# /etc/fermix-test/hold, one line per call as the phases (no hold without it).
 # The release the service runs is kept in $state/running-version: `service
 # install` and `restart` start the installed one (the package's postinst
 # records it in $state/installed-version), and `service status --json` answers
@@ -80,7 +80,9 @@ case "$verb" in
     fi
     hold=null
     if [ -f "$fixtures/hold" ]; then
-      hold="{\"count\": 1, \"reason\": \"computer_work\", \"sentence\": \"Invented work.\", \"wait_s\": $(cat "$fixtures/hold")}"
+      wait_s=$(sed -n "${calls}p" "$fixtures/hold")
+      if [ -z "$wait_s" ]; then wait_s=$(tail -n 1 "$fixtures/hold"); fi
+      hold="{\"count\": 1, \"reason\": \"computer_work\", \"sentence\": \"Invented work.\", \"wait_s\": $wait_s}"
     fi
     printf '{\n  "ok": true,\n  "result": {\n    "move": {\n      "candidate": null,\n      "phase": "%s",\n      "sentence": "%s"\n    },\n    "moved": %s,\n    "restart_hold": %s,\n    "role": "%s",\n    "update_ceiling": %s\n  },\n  "schema_version": 1\n}\n' \
       "${line%%|*}" "${line#*|}" "$moved" "$hold" "$role" "$ceiling"

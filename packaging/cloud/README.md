@@ -231,8 +231,11 @@ runs `--quiet`.
    it is making (until its last target is stored or failed) hold the
    restart too, at most ten minutes in all from the oldest one's start:
    `fermix home status --json`'s `restart_hold.wait_s` above 0 skips it, in
-   one line, and the first run after the engine lets go restarts it; neither
-   holds the night's reboot. The engine that answers is the one still
+   one line, and the first run after the engine lets go restarts it. The
+   night's reboot waits for them too, inside its own run, as a reboot it left
+   out would be a day late: it asks again every 15 seconds, at most ten
+   minutes by root's own clock whatever the engine answers, then restarts
+   what is due and reboots. The engine that answers is the one still
    running, so what holds a restart is what the release before knows. The two
    never run at once: each
    takes an exclusive `flock` on `/run/fermix-update.lock` (root's, 0600; a
@@ -566,7 +569,8 @@ workflow did not sign and a Sigstore cache that is not a folder (each
 refused before `apt-get` runs, the reboot all the same), a failed
 `service status` and a failed `home status` (no restart, the reboot all the
 same), three nights under a move (the reboot waits two, then goes), a move
-in an ended phase, a failed restart (the reboot all the same), an older
+in an ended phase, a computer's work or a backup the reboot waits for until
+it ends, a failed restart (the reboot all the same), an older
 release never installed back down, none eligible, no home yet), then the
 follow run (no home yet: nothing run or said; a newer release installed and
 the engine restarted while a reboot is asked for, which it leaves to the
@@ -599,7 +603,8 @@ table lists, an update without the package's cosign or with a Sigstore
 cache root cannot read refused in its own sentence), first boot's install
 through the same function on the digest alone, the update script each
 release takes (and every way it refuses one), the
-owner's hand update and its gate, the restart work or a backup holds, the
+owner's hand update and its gate, the restart and the night's reboot that
+work or a backup holds (with a stand-in clock), the
 follow run, the lock (with a stand-in `flock` and the night's wait cut to a
 second) and first boot's `--version` hermetically, in CI. What only a
 real server proves: the user manager starting behind the drop-in, the swap

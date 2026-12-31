@@ -845,6 +845,13 @@ DEFERRALS_MAX=2
 # this long, half its unit's 30 minutes, so it keeps the rest to update.
 LOCK_FILE=/run/fermix-update.lock
 LOCK_WAIT_SECONDS=900
+# How long the night's reboot waits for work on a computer or a backup being
+# made (wait_for_work), and how often it asks whether that ended. Root counts
+# it, by its own clock: what the engine account answers never holds a
+# security reboot off for longer. After the longest wait for the lock too, the
+# unit's 30 minutes keep five to update.
+REBOOT_WAIT_SECONDS=600
+REBOOT_POLL_SECONDS=15
 # The release's Always On server script, which each install fetches and
 # checks as it checks the package, then runs to write this script again.
 ALWAYS_ON_FILE=fermix_always_on.sh
@@ -1238,9 +1245,26 @@ record_deferral() {
   mv -f "$DEFERRALS_FILE.incoming" "$DEFERRALS_FILE"
 }
 
+# Before the reboot an update asks for: work on a computer or a backup being
+# made (HOLD is work) is waited for within this run, REBOOT_WAIT_SECONDS at
+# most, as only the night reboots and a reboot it left out would be a day
+# late. HOLD is then what the engine last answered (a move that began
+# meanwhile, or nothing), and nothing once the wait is over.
+wait_for_work() {
+  [ "$HOLD" = work ] || return 0
+  say "Fermix is running work on a computer or making a backup, so the reboot an update asks for waits until that ends, ten minutes at most"
+  deadline=$(($(date +%s) + REBOOT_WAIT_SECONDS))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep "$REBOOT_POLL_SECONDS" 9>&-
+    restart_held || :
+    [ "$HOLD" = work ] || return 0
+  done
+  HOLD=""
+  say "That had not ended after ten minutes, so the reboot waits no longer"
+}
+
 # The reboot an update asks for, unless a move is under way ($1 is move) and
-# has held it off fewer than DEFERRALS_MAX nights in a row. A computer's work
-# and a backup hold the restart, not the night's reboot.
+# has held it off fewer than DEFERRALS_MAX nights in a row.
 reboot_step() {
   sentence="An installed update asks for a reboot ($REBOOT_FLAG), so this server reboots now"
   if [ "$1" = move ]; then
@@ -1259,7 +1283,9 @@ reboot_step() {
 
 # After the update: the restart when the engine is behind, the reboot when an
 # update asks for one. Only the restart rests on the engine's answers; a move
-# defers the reboot a bounded number of nights.
+# defers the reboot a bounded number of nights, and work or a backup the
+# minutes of wait_for_work, which come before the restart, as that would end
+# them too.
 restart_and_reboot() {
   restart=0
   if restart_due; then restart=1; fi
@@ -1269,6 +1295,7 @@ restart_and_reboot() {
     return 0
   fi
   restart_held || :
+  if [ -e "$REBOOT_FLAG" ]; then wait_for_work; fi
   if [ "$restart" -eq 1 ]; then restart_step "$HOLD"; fi
   if [ -e "$REBOOT_FLAG" ]; then
     reboot_step "$HOLD"
@@ -1345,7 +1372,8 @@ FERMIX_UPDATE
 # engine's answers fail): every five minutes (fermix-follow.timer), so the
 # server takes a release within minutes of its apps, and every night at 04:00 UTC
 # (fermix-update.timer), which also reboots when an update asks for it (a
-# move may hold that off two nights in a row, no more). One lock keeps the two
+# move may hold that off two nights in a row, no more; a computer's work or a
+# backup ten minutes of that night). One lock keeps the two
 # from running at once. An apt-get that ran and failed stops the run before
 # both; a release that could not be read, fetched or checked changed nothing,
 # so both are still decided. Every failure says why in the journal, and the

@@ -16,7 +16,8 @@ reboots, and every night at 04:00 UTC, which reboots too. The owner's own
 update (`--release X [--ahead-of-apps]`) passes the same gate: no downgrade,
 only a release the table lists, and only an eligible one unless it says to go
 ahead of the apps. A restart waits for a move, and for work on a computer and
-a backup being made (`restart_hold.wait_s`). The runs never overlap: each
+a backup being made (`restart_hold.wait_s`); the night's reboot waits for the
+same, ten minutes at most by root's clock. The runs never overlap: each
 takes one lock, which a follow run leaves to the run that holds it and the
 night waits for, within a bound.
 
@@ -96,6 +97,15 @@ NIGHT_STOPS_WAITING = (
     "fermix update: Another Fermix update was still running when the nightly update stopped "
     "waiting for it, so nothing is updated, restarted or rebooted tonight; the next night "
     "tries again."
+)
+
+# The sentences the night says while its reboot waits.
+REBOOT_WAITS = (
+    "==> Fermix is running work on a computer or making a backup, so the reboot an update asks "
+    "for waits until that ends, ten minutes at most"
+)
+REBOOT_STOPS_WAITING = (
+    "==> That had not ended after ten minutes, so the reboot waits no longer"
 )
 
 
@@ -697,6 +707,99 @@ class NightlyUpdateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self._calls()[-1], "fermix restart")
 
+    # The reboot an update asks for waits for the same work and backup, inside
+    # the night's own run: only the night reboots, so a reboot it skipped
+    # would wait a whole day.
+    def test_the_night_s_reboot_waits_until_the_work_or_the_backup_ends(self):
+        self._installed("0.17.2")
+        self.reboot_flag.touch()
+        self._eligible("0.17.2", hold_s=240)
+        self._then_after_sleep(3, "0.17.2")
+
+        result = self._night()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._calls(), [
+            "fermix home status --json",
+            "fermix service status --json",
+            "fermix home status --json",
+            *["sleep 15", "fermix home status --json"] * 3,
+            "systemctl reboot",
+        ])
+        self.assertIn(REBOOT_WAITS, result.stdout)
+        self.assertNotIn(REBOOT_STOPS_WAITING, result.stdout)
+        self.assertFalse((self.state / "held-lock").exists())
+
+    def test_the_night_restarts_an_engine_behind_only_after_that_wait(self):
+        self._installed("0.17.2")
+        (self.state / "running-version").write_text("0.17.0", encoding="utf-8")
+        self.reboot_flag.touch()
+        self._eligible("0.17.2", hold_s=240)
+        self._then_after_sleep(1, "0.17.2")
+
+        result = self._night()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self._calls()[-4:],
+            ["sleep 15", "fermix home status --json", "fermix restart", "systemctl reboot"],
+        )
+        self.assertNotIn("at a follow run within", result.stdout)
+
+    # The engine account's answer never holds a security reboot off for
+    # longer: the night counts the ten minutes itself, by the clock, so an
+    # engine slow to answer has no more of them.
+    def test_the_night_s_reboot_waits_ten_minutes_at_most_whatever_the_engine_says(self):
+        for answer_s, sleeps in ((0, 40), (45, 10)):
+            with self.subTest(answer_s=answer_s):
+                self._installed("0.17.2")
+                self.log.write_text("", encoding="utf-8")
+                self.reboot_flag.touch()
+                self._eligible("0.17.2", hold_s=600)
+                (self.state / "answer-takes").write_text(str(answer_s), encoding="utf-8")
+
+                result = self._night()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self._calls().count("sleep 15"), sleeps)
+                self.assertEqual(self._calls()[-1], "systemctl reboot")
+                self.assertIn(REBOOT_STOPS_WAITING, result.stdout)
+
+    def test_a_move_that_begins_during_that_wait_holds_the_reboot_as_a_move_does(self):
+        self._installed("0.17.2")
+        self.reboot_flag.touch()
+        self._eligible("0.17.2", hold_s=240)
+        self._then_after_sleep(1, "0.17.2", phase="streaming")
+
+        result = self._night()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("systemctl reboot", self._calls())
+        self.assertEqual(self.deferrals.read_text(encoding="utf-8"), "1\n")
+
+    def test_an_engine_that_stops_answering_during_that_wait_holds_no_reboot(self):
+        self._installed("0.17.2")
+        self.reboot_flag.touch()
+        self._eligible("0.17.2", hold_s=240)
+        (self.state / "home-status-fails-after-sleep").touch()
+
+        result = self._night()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            self._calls()[-3:], ["sleep 15", "fermix home status --json", "systemctl reboot"]
+        )
+        self.assertIn("the reboot is decided as if no move were under way", result.stderr)
+
+    def test_a_night_with_no_reboot_asked_for_and_a_follow_run_never_wait(self):
+        self._installed("0.17.2")
+        (self.state / "running-version").write_text("0.17.0", encoding="utf-8")
+        self._eligible("0.17.2", hold_s=240)
+        self.assertEqual(self._night().returncode, 0)
+        self.reboot_flag.touch()
+        self.assertEqual(self._follow().returncode, 0)
+        self.assertNotIn("sleep 15", self._calls())
+
     def test_a_follow_run_with_nothing_due_says_nothing(self):
         for installed, eligible in (("0.17.0", "0.17.0"), ("0.18.0", "0.17.2"), ("0.17.0", None)):
             with self.subTest(installed=installed, eligible=eligible):
@@ -996,6 +1099,14 @@ class NightlyUpdateTest(unittest.TestCase):
     def _installed_version(self):
         return (self.state / "installed-version").read_text(encoding="utf-8")
 
+    def _then_after_sleep(self, nth, version, phase=None, hold_s=None):
+        """The engine's `home status --json` from the run's Nth sleep on."""
+        answer = self.state / "home-status.json"
+        now = answer.read_bytes()
+        self._eligible(version, phase=phase, hold_s=hold_s)
+        answer.rename(self.state / f"home-status-after-{nth}")
+        answer.write_bytes(now)
+
     def _eligible(self, version, phase=None, hold_s=None):
         """The engine's `home status --json`: the eligible release
         (`update_ceiling`), a move's phase, and how long a computer's work or
@@ -1219,6 +1330,23 @@ echo "Verified OK" >&2
 cat '{state}/installed-version'
 """)
         self._fake("dpkg", FAKE_DPKG)
+        # The night's clock, which only sleeping and a slow answer move, so no
+        # test waits. The Nth sleep of the test may change the engine's answer
+        # (_then_after_sleep).
+        (self.state / "clock").write_text("1000", encoding="utf-8")
+        self._fake("date", f"""#!/bin/sh
+[ "$*" = "+%s" ] || exit 2
+cat '{state}/clock'
+""")
+        self._fake("sleep", f"""#!/bin/sh
+set -eu
+printf 'sleep %s\\n' "$*" >>'{log}'
+[ ! -e /dev/fd/9 ] || printf 'sleep\\n' >>'{state}/held-lock'
+echo $(($(cat '{state}/clock') + $1)) >'{state}/clock'
+echo x >>'{state}/slept'
+next='{state}/home-status-after-'$(grep -c x '{state}/slept')
+[ ! -f "$next" ] || mv "$next" '{state}/home-status.json'
+""")
         self._fake("id", "#!/bin/sh\necho 0\n")
         self._fake("systemctl", f"#!/bin/sh\nprintf 'systemctl %s\\n' \"$*\" >>'{log}'\n")
         # setpriv --reuid=ACCOUNT --regid=ACCOUNT --init-groups -- COMMAND...:
@@ -1235,6 +1363,10 @@ printf 'fermix %s\\n' "$*" >>'{log}'
 case "$1 $2" in
   "home status")
     [ ! -f '{state}/home-status-fails' ] || exit 1
+    if [ -f '{state}/home-status-fails-after-sleep' ] && [ -f '{state}/slept' ]; then exit 1; fi
+    if [ -f '{state}/answer-takes' ]; then
+      echo $(($(cat '{state}/clock') + $(cat '{state}/answer-takes'))) >'{state}/clock'
+    fi
     cat '{state}/home-status.json'
     ;;
   "service status")

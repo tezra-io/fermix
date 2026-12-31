@@ -2590,8 +2590,10 @@ the installed one (not while `fermix home status` shows a pending move
 phase, nor when either read fails), so the server runs the release it
 installed within minutes. Only the night runs `systemctl reboot` when
 `/run/reboot-required` exists, which a move may defer at most two nights
-in a row (a root-owned count under `/var/lib/fermix-update`); a follow
-run never reboots. Each run stops before the restart and the reboot when
+in a row (a root-owned count under `/var/lib/fermix-update`) and work on a
+computer or a backup being made at most ten minutes of that night, by
+root's own clock; a follow run never reboots. Each run stops before the
+restart and the reboot when
 `apt-get` ran and failed (a release the table or a check refused changed
 nothing, so both are still decided), and both take an exclusive `flock`
 on `/run/fermix-update.lock` first: a follow run that finds it held
@@ -2648,7 +2650,7 @@ Tailscale auth key reaches `tailscale up` the same way, as a 0600 file under
 `/run` removed right after it. A failed
 update leaves the running engine as it was, two updates never install at
 once, and nothing the engine account answers holds a security reboot off
-for more than two nights.
+for more than two nights, or a night's by more than ten minutes.
 
 `Accessories` (M91) is the endpoint for a paired physical accessory (the
 StackChan robot first) on the Mac's USB cable. Core holds the wire and its

@@ -277,8 +277,9 @@ reminders, coding runs, meetings and calls as they were.
   work and a backup being made (ten minutes at most in all, from the oldest
   one's start; a backup holds no restart the owner asks for), and a status
   that cannot be read; the reboot waits at most two nights in a row for a
-  move and then happens all the same, and waits for neither work nor a
-  backup. The two runs never install at once (one lock: a
+  move and then happens all the same, and at most ten minutes, that same
+  night, for a computer's work or a backup being made. The two runs never
+  install at once (one lock: a
   five-minute run leaves the update to one already running, the night waits
   for it). Each run says what it did in `journalctl -u fermix-follow` or
   `journalctl -u fermix-update` (a five-minute run with nothing due says
