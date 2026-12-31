@@ -39,7 +39,7 @@
 (* and 30 s between attempts are "the next attempt has not run yet".       *)
 (*                                                                         *)
 (* Not modelled:                                                           *)
-(*  - DeviceRegistry.revoke_requests/1 (device_registry.ex:205) queues    *)
+(*  - DeviceRegistry.revoke_requests/1 (device_registry.ex:203) queues    *)
 (*    grant and notice withdrawal at the Code home writer. That dispatch *)
 (*    reaches its own revision ledger even while discovery is down. It    *)
 (*    neither advances a chat cursor nor changes a chat acknowledgement.  *)
@@ -85,7 +85,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,push_row,phones_served,pass_over_push,launch_push,default_push_launcher,notify_timeline_row,after_push,advance_push_cursor,push_notify,maybe_push_delivered,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,push_request_reply,broadcast,emit,emit_after_commit @ 9ab7f38f788b
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ 90059bc4f79c
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ 3ddeda796c99
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ e31ec355e2c4
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ 38a8b2afe8fc
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/router.ex#socket_options @ c961dba4f2d3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/iroh/bridge_connection.ex#handle_info,arm_idle,stop_session,finish,terminate @ a04ac00c19ea
@@ -451,8 +451,8 @@ Boot ==
 \* 150 s (Session.idle_timeout_ms, session.ex:330): the WebSocket's through
 \* Bandit's timeout (router.ex:53-60), the iroh bridge connection's through
 \* its own timer (bridge_connection.ex:108, :233-241). Session.terminate
-\* (session.ex:637-648), which both carriers call, and the registry's :DOWN
-\* (device_registry.ex:335) drop the entry, and its acked cursor with it.
+\* (session.ex:635-646), which both carriers call, and the registry's :DOWN
+\* (device_registry.ex:348) drop the entry, and its acked cursor with it.
 \* Only a frozen app leaves its socket to this timeout.
 IdleTimeout(d) ==
     /\ daemon = "up" /\ reg[d] = "open" /\ app[d] = "frozen"
@@ -462,9 +462,9 @@ IdleTimeout(d) ==
     /\ UNCHANGED <<durable, daemon, pushTask, platform, app, have, unannounced,
                    noted, observers, budgets>>
 
-\* dispatch_event "ack" (session.ex:1853-1856) records it on the registry
+\* dispatch_event "ack" (session.ex:1855-1858) records it on the registry
 \* entry (DeviceRegistry.ack, a cast, device_registry.ex:122-128,
-\* :331-332): from the entry's own socket only, and only forward. The
+\* :344-345): from the entry's own socket only, and only forward. The
 \* app's send and the daemon's handling are one step: an ack lost on the
 \* way is an ack sent late, and the app may ack at any moment here.
 AckArrives(d) ==
@@ -478,8 +478,8 @@ AckArrives(d) ==
 (* The phone's app (another repository; M51 sections 8.2, 10 and 12.5) *)
 
 \* The app's reconnect loop: hello, hello_ack, then the rows it lacks.
-\* Attaching replaces any older entry (device_registry.ex:221-231,
-\* :404-432), and a new entry starts with no acked cursor.
+\* Attaching replaces any older entry (device_registry.ex:234-244,
+\* :427-455), and a new entry starts with no acked cursor.
 Connect(d) ==
     /\ Running(d) /\ reg[d] = "none" /\ daemon = "up"
     /\ reg' = [reg EXCEPT ![d] = "open"]
