@@ -1,0 +1,136 @@
+defmodule FermixCore.Coding.ThirdHarnessContractTest do
+  @moduledoc """
+  What an app is told of a harness that came after the two every released app can send, and
+  what it can do with it. An app says in its hello whether it can start a session of any
+  harness it is told of (`agents_v` in the companion's `PROTOCOL.md`).
+  """
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harness
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixTestSupport.CodeProjects
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.PaperHarness
+  alias FermixTestSupport.ThirdHarness
+  alias FermixTestSupport.WireSchema
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @schema Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
+          |> File.read!()
+          |> Jason.decode!()
+
+  @phone %{device: "phone", client: :phone, role: :primary, caller: :independent, owner: "main"}
+
+  # A turn starts its own process and reads its folder: a busy machine takes seconds for each.
+  @turn_ms 20_000
+
+  setup do
+    c = CodeProjects.start!()
+    runtime = CodingDriver.options(worker: start_supervised!({WorkerManager, name: nil}))
+    passive = fn v, _ -> %{vendor: v, state: :login_found, ready: false, recovery: :host} end
+    known = [Harness.Codex, Harness.Claude, PaperHarness]
+    more = [harnesses: known, passive: passive, total_memory_bytes: 64 * 1024 ** 3]
+    opts = c.opts |> Keyword.merge(runtime) |> Keyword.merge(more)
+    {:ok, _} = Registry.register(opts[:registry], {:index, c.s.home, c.s.owner}, :phone)
+    %{c: c, opts: opts}
+  end
+
+  describe "an app that can start a session of any harness" do
+    test "is told of each by the name to show, and of the home's own default", ctx do
+      {s, hello} = opened(ctx, every_harness: true, default_agent: "paper")
+
+      assert told(hello) ==
+               [{"codex", "Codex"}, {"claude", "Claude Code"}, {"paper", "Paper Harness"}]
+
+      assert hello.default_agent == "paper"
+      assert {:ok, _scope, frame} = Service.targets(s)
+      assert told(frame) == told(hello)
+      assert asked(s) == ~w(claude codex paper)
+    end
+
+    test "starts one of the third", ctx do
+      {s, _hello} = opened(ctx, every_harness: true)
+      assert %{"agent" => "paper", "last_result" => "completed"} = row!(s, start!(ctx, s))
+    end
+  end
+
+  describe "an app that says nothing of the harnesses it can start" do
+    test "is told of the two every app knows, wherever a harness is told", ctx do
+      {s, hello} = opened(ctx, [])
+      assert told(hello) == [{"codex", "Codex"}, {"claude", "Claude Code"}]
+      assert {:ok, _scope, frame} = Service.targets(s)
+      assert told(frame) == told(hello)
+      assert asked(s) == ~w(claude codex)
+    end
+
+    # It could not send that name, and one that starts on the default would wait for good.
+    test "is given no default it is not told of", ctx do
+      assert {_, %{default_agent: nil}} = opened(ctx, default_agent: "paper")
+      assert {_, %{default_agent: "claude"}} = opened(ctx, default_agent: "claude")
+      assert {_, %{default_agent: nil}} = opened(ctx, default_agent: nil)
+    end
+
+    test "still lists and reads a session of the third, by its name", ctx do
+      {owner, _hello} = opened(ctx, every_harness: true)
+      id = start!(ctx, owner)
+      {s, _hello} = opened(ctx, [])
+      assert row!(s, id)["agent"] == "paper"
+      assert {:ok, view} = Service.call(s, request(s, "open", %{"task_id" => id}))
+      assert view["agent"] == "paper"
+      assert errors(view, "coding_open_result") == []
+    end
+  end
+
+  # What the home says to an app that connects, as `open` is given it, and its scope.
+  defp opened(ctx, more) do
+    assert {:ok, s, hello} = Service.open(@phone, Keyword.merge(ctx.opts, more))
+    frame = Map.merge(hello, %{type: "coding_hello", primary_epoch: 1})
+    assert errors(Protocol.wire(frame), "coding_hello") == []
+    {s, hello}
+  end
+
+  defp told(%{targets: [%{agents: agents}]}), do: Enum.map(agents, &{&1.vendor, &1.label})
+
+  # The harnesses a Continue and a refresh say the computer has.
+  defp asked(s) do
+    assert {:ok, first} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    assert errors(first, "coding_continue_result") == []
+    assert {:ok, again} = Service.call(s, request(s, "refresh"))
+    assert errors(again, "coding_refresh_result") == []
+
+    assert [names, names] =
+             for(view <- [first, again], do: Enum.map(view["agents"], & &1["vendor"]))
+
+    names
+  end
+
+  defp start!(ctx, s) do
+    sheet = [%{type: "sheet", id: "s-1", by: "folder-2"}, %{type: "folding", turn: "f-1"}]
+
+    said =
+      Enum.map_join(sheet ++ [%{type: "folded"}], "\n", &"printf '%s\\n' '#{Jason.encode!(&1)}'")
+
+    s = ThirdHarness.computer(s, s.opts[:os_home], said, worker: s.opts[:worker])
+    check = request(s, "check", %{"agent" => "paper"})
+    assert {:ok, %{"vendor" => "paper", "ready" => true} = ready} = Service.call(s, check)
+    assert errors(ready, "coding_check_result") == []
+
+    fields = %{"intent" => "start", "agent" => "paper", "folder_id" => ctx.c.folder}
+    menus = ThirdHarness.options!(s, fields)
+    turn = Map.merge(fields, %{"expected_rev" => 0, "text" => "Fold a crane"})
+    asked = request(s, "turn", ThirdHarness.chosen(turn, menus))
+    assert {:ok, %{"task_id" => id}} = Service.call(s, asked)
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    id
+  end
+
+  defp row!(s, id) do
+    assert {:ok, %{"rows" => rows} = page} = Service.call(s, request(s, "list"))
+    assert errors(page, "coding_list_result") == []
+    assert %{} = Enum.find(rows, &(&1["task_id"] == id))
+  end
+
+  defp errors(value, name), do: WireSchema.errors(value, WireSchema.ref(name), @schema)
+end

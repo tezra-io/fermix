@@ -28,6 +28,8 @@ defmodule FermixCore.Harness.Config do
   `Coding.Executor.ClaudeTerminalSwitch` alone) are this computer's own, in its
   `machine.toml` (`Setup.MachineFile`), which no move or backup carries; every
   other key, the default agent among them, is the home's, in `config.toml`.
+  But for `approved` each is a harness's own, and it says which it has
+  (`c:FermixCore.Coding.Harness.settings/0`).
   Application environment holds both under one key, and
   `machine_keyword/1` and `home_keyword/1` split it back for the two files. But
   for `claude_terminal_requests`, which no reader here has: the switch's file is
@@ -39,6 +41,7 @@ defmodule FermixCore.Harness.Config do
   named once (`retired_notices/2`) and never written back.
   """
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Vendors
   alias FermixCore.Setup.SettingsGeneration
 
@@ -59,10 +62,9 @@ defmodule FermixCore.Harness.Config do
   @default_artifact_retention_days 30
   @default_delivery_max_attempts 20
   @default_delivery_max_age_hours 24
-  @default_codex_home nil
-  @default_claude_config_dir nil
 
-  @config_keys [
+  # Every key but the harnesses' own (`Harnesses.settings/0`).
+  @shared_keys [
     :enabled,
     :approved,
     :default_vendor,
@@ -77,14 +79,8 @@ defmodule FermixCore.Harness.Config do
     :min_free_gb,
     :artifact_retention_days,
     :delivery_max_attempts,
-    :delivery_max_age_hours,
-    :codex_home,
-    :claude_config_dir,
-    :claude_terminal_requests
+    :delivery_max_age_hours
   ]
-
-  # This computer's own keys, in machine.toml; every other is the home's.
-  @machine_keys [:approved, :codex_home, :claude_config_dir, :claude_terminal_requests]
 
   # Keys an earlier engine wrote, by the file that holds them, each with the
   # sentence that names it.
@@ -120,14 +116,14 @@ defmodule FermixCore.Harness.Config do
 
   @doc "Canonical list of the `[fermix_core.harness]` keys a build reads."
   @spec config_keys() :: [atom()]
-  def config_keys, do: @config_keys
+  def config_keys, do: @shared_keys ++ Keyword.keys(Harnesses.settings())
 
   @doc """
   The keys `config.toml`'s table may hold: the ones a build reads, and the
   retired ones. The config store rejects any other at the parse boundary.
   """
   @spec accepted_keys() :: [atom()]
-  def accepted_keys, do: @config_keys ++ retired_keys("config.toml")
+  def accepted_keys, do: config_keys() ++ retired_keys("config.toml")
 
   @doc """
   The guard on the section's values (`Setup.ConfigStore.settings_guards/0`):
@@ -147,7 +143,14 @@ defmodule FermixCore.Harness.Config do
 
   @doc "The keys that are this computer's own, in its `machine.toml`, in the order it writes them."
   @spec machine_keys() :: [atom(), ...]
-  def machine_keys, do: @machine_keys
+  def machine_keys, do: [:approved | Keyword.keys(Harnesses.settings())]
+
+  @doc """
+  The keys that a harness's own process writes in the machine file, and nothing else: that
+  file is the one copy of what each says.
+  """
+  @spec switch_keys() :: [atom()]
+  def switch_keys, do: for({key, :switch} <- Harnesses.settings(), do: key)
 
   @doc """
   This computer's keys of a block (`normalize/1`'s shape), as its machine file
@@ -156,7 +159,7 @@ defmodule FermixCore.Harness.Config do
   """
   @spec machine_keyword(t()) :: t()
   def machine_keyword(block) when is_list(block) do
-    for key <- @machine_keys, key == :approved or Keyword.has_key?(block, key) do
+    for key <- machine_keys(), key == :approved or Keyword.has_key?(block, key) do
       {key, Keyword.get(block, key, @default_approved)}
     end
   end
@@ -173,7 +176,7 @@ defmodule FermixCore.Harness.Config do
 
   @doc "The home's keys of a block (`normalize/1`'s shape), as `config.toml` holds them."
   @spec home_keyword(t()) :: t()
-  def home_keyword(block) when is_list(block), do: Keyword.drop(block, @machine_keys)
+  def home_keyword(block) when is_list(block), do: Keyword.drop(block, machine_keys())
 
   @doc """
   Checks the machine file's own `[fermix_core.harness]` (`table`, decoded, nil
@@ -185,18 +188,19 @@ defmodule FermixCore.Harness.Config do
   def machine_file!(nil), do: :ok
 
   def machine_file!(table) when is_map(table) do
-    allowed = Enum.map(@machine_keys ++ retired_keys("machine.toml"), &Atom.to_string/1)
+    allowed = Enum.map(machine_keys() ++ retired_keys("machine.toml"), &Atom.to_string/1)
 
     case table |> Map.keys() |> Enum.map(&to_string/1) |> Enum.reject(&(&1 in allowed)) do
       [] ->
         :ok
 
       unknown ->
+        {keys, [last]} = Enum.split(machine_keys(), -1)
+
         raise ArgumentError,
               "machine.toml [fermix_core.harness] has unknown key(s): " <>
                 "#{unknown |> Enum.sort() |> Enum.join(", ")}. It takes this computer's " <>
-                "approved, codex_home, claude_config_dir and claude_terminal_requests; " <>
-                "the rest are in config.toml."
+                "#{Enum.join(keys, ", ")} and #{last}; the rest are in config.toml."
     end
   end
 
@@ -216,7 +220,7 @@ defmodule FermixCore.Harness.Config do
   def normalize(nil), do: []
 
   def normalize(config) when is_map(config) or is_list(config) do
-    Enum.reduce(@config_keys, [], fn key, acc ->
+    Enum.reduce(config_keys(), [], fn key, acc ->
       put_if_present(acc, key, normalize_value(key, lookup(config, Atom.to_string(key), key)))
     end)
   end
@@ -304,31 +308,28 @@ defmodule FermixCore.Harness.Config do
     Keyword.get(config, :delivery_max_age_hours, @default_delivery_max_age_hours)
   end
 
-  @spec codex_home(t()) :: String.t() | nil
-  def codex_home(config \\ Application.get_env(:fermix_core, :harness, [])) do
-    Keyword.get(config, :codex_home, @default_codex_home)
-  end
-
-  @spec claude_config_dir(t()) :: String.t() | nil
-  def claude_config_dir(config \\ Application.get_env(:fermix_core, :harness, [])) do
-    Keyword.get(config, :claude_config_dir, @default_claude_config_dir)
-  end
+  @doc "What the settings say of `key`, a harness's own (`Harnesses.settings/0`), nil for nothing."
+  @spec own(atom(), t()) :: String.t() | boolean() | nil
+  def own(key, config \\ Application.get_env(:fermix_core, :harness, [])) when is_atom(key),
+    do: Keyword.get(config, key)
 
   defp normalize_value(_key, nil), do: nil
   defp normalize_value(:enabled, value), do: normalize_enabled(value)
   defp normalize_value(:approved, value), do: normalize_approved(value)
   defp normalize_value(:default_vendor, value), do: normalize_default_vendor(value)
-  defp normalize_value(:codex_home, value), do: normalize_path(:codex_home, value)
-  defp normalize_value(:claude_config_dir, value), do: normalize_path(:claude_config_dir, value)
-
-  defp normalize_value(:claude_terminal_requests, value),
-    do: normalize_claude_terminal_requests(value)
 
   defp normalize_value(key, value) when key in @non_negative_int_keys,
     do: normalize_non_negative_int(key, value)
 
   defp normalize_value(key, value) when key in @positive_int_keys,
     do: normalize_positive_int(key, value)
+
+  defp normalize_value(key, value) do
+    case Keyword.fetch!(Harnesses.settings(), key) do
+      :folder -> normalize_path(key, value)
+      :switch -> normalize_switch(key, value)
+    end
+  end
 
   defp normalize_enabled(value) when is_boolean(value), do: value
 
@@ -344,12 +345,11 @@ defmodule FermixCore.Harness.Config do
           "invalid harness.approved #{inspect(value)}; expected boolean true or false"
   end
 
-  defp normalize_claude_terminal_requests(value) when is_boolean(value), do: value
+  defp normalize_switch(_key, value) when is_boolean(value), do: value
 
-  defp normalize_claude_terminal_requests(value) do
+  defp normalize_switch(key, value) do
     raise ArgumentError,
-          "invalid harness.claude_terminal_requests #{inspect(value)}; " <>
-            "expected boolean true or false"
+          "invalid harness.#{key} #{inspect(value)}; expected boolean true or false"
   end
 
   # The one vendor list (`Vendors.vendors/0`), which the settings registry
@@ -362,7 +362,8 @@ defmodule FermixCore.Harness.Config do
       else:
         raise(
           ArgumentError,
-          "invalid harness.default_vendor #{inspect(value)}; expected \"codex\" or \"claude\""
+          "invalid harness.default_vendor #{inspect(value)}; expected " <>
+            Enum.map_join(Vendors.vendors(), " or ", &inspect/1)
         )
   end
 

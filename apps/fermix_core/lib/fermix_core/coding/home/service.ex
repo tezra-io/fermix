@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.Coding.Home.AppHarnesses
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Coding.Home.Follow
@@ -24,7 +25,6 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Computers.Capabilities.Coding
-  alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
   alias FermixCore.Home.ComputerName
@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Home.Service do
       {routes, linked, unavailable} = Route.targets(scope)
 
       view = %{
-        targets: local ++ Enum.reverse(linked),
+        targets: Enum.map(local ++ Enum.reverse(linked), &AppHarnesses.target(&1, scope)),
         unavailable: errors ++ Enum.reverse(unavailable)
       }
 
@@ -274,7 +274,7 @@ defmodule FermixCore.Coding.Home.Service do
           expires_at: scope.expires_at,
           preference: preference,
           dictation: Dictation.capability(scope.opts),
-          default_agent: Config.default_vendor()
+          default_agent: AppHarnesses.default(scope)
         })
 
       hello =
@@ -317,8 +317,9 @@ defmodule FermixCore.Coding.Home.Service do
          {:ok, scope} <- Route.select(scope, request["executor_id"], authority(request["type"])),
          :ok <- target(scope, request),
          :ok <- authorized(scope, request["type"]),
-         :ok <- Attachments.admit(scope, request) do
-      Requests.once(scope, request, &perform(&1, request))
+         :ok <- Attachments.admit(scope, request),
+         {:ok, view} <- Requests.once(scope, request, &perform(&1, request)) do
+      {:ok, AppHarnesses.answer(view, scope)}
     end
   end
 

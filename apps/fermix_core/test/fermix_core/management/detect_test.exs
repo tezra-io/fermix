@@ -1,9 +1,13 @@
 defmodule FermixCore.Management.DetectTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Harness
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Management.Detect
   alias FermixCore.Management.Router
+  alias FermixTestSupport.PaperHarness
+  alias FermixTestSupport.WireSchema
 
   defp probes do
     [
@@ -291,6 +295,117 @@ defmodule FermixCore.Management.DetectTest do
 
     account = FermixTestSupport.WireSchema.ref("codingAccount")
     assert FermixTestSupport.WireSchema.errors(hd(wire["agents"]), account, schema) == []
+  end
+
+  # The three lists of harness names are open: the harness list is the check, not the schema.
+  describe "a harness beyond the first two" do
+    setup do
+      detected =
+        for {name, version, auth} <- [
+              {"claude", "2.1.1", :authenticated},
+              {"codex", "0.100.0", :unverified},
+              {"paper", "3.1.4", :unverified}
+            ],
+            into: %{},
+            do: {name, %{vendor: name, available?: true, version: version, auth: auth}}
+
+      check = fn vendor, _opts ->
+        %{
+          vendor: vendor,
+          state: :ready,
+          ready: true,
+          version: "3.1.4",
+          billing: :subscription,
+          recovery: :host,
+          checked_at: 123
+        }
+      end
+
+      options = [
+        harnesses: [Harness.Codex, Harness.Claude, PaperHarness],
+        probes: Keyword.put(probes(), :harness_vendors, fn -> detected end),
+        sign_in: [
+          path: Path.join(System.tmp_dir!(), "fermix-absent-#{System.unique_integer()}.db")
+        ],
+        coding: [check: check, total_memory_bytes: 8_589_934_592, executor_id: "studio"]
+      ]
+
+      schema =
+        Application.app_dir(:fermix_core, "priv/management/protocol.schema.json")
+        |> File.read!()
+        |> Jason.decode!()
+
+      %{options: options, schema: schema}
+    end
+
+    test "is checked by its name and answered as the contract and its golden have it", ctx do
+      ask = golden("requests", "coding_agents_check_harness")["frame"]
+      assert errors(ask["params"], "coding_agents_check_params", ctx.schema) == []
+
+      request = %{
+        request_id: ask["request_id"],
+        protocol_version: ask["protocol_version"],
+        method: ask["method"],
+        params: ask["params"]
+      }
+
+      assert {:ok, answer} = Router.route(request, operation_opts: ctx.options)
+      told = golden("success", "coding_agents_check_harness")["response"]
+      assert told["request_id"] == ask["request_id"]
+      assert answer |> Jason.encode!() |> Jason.decode!() == told["result"]
+
+      assert %{"coding" => coding, "results" => [%{"vendors" => rows}]} = told["result"]
+      assert Enum.map(rows, & &1["vendor"]) == ~w(claude codex paper)
+      assert errors(coding, "codingStatus", ctx.schema) == []
+      all = for %{"vendor" => name} <- rows, do: Map.put(hd(coding["agents"]), "vendor", name)
+      assert errors(%{coding | "agents" => all}, "codingStatus", ctx.schema) == []
+      named = %{"vendors" => Enum.map(rows, & &1["vendor"])}
+      assert errors(named, "coding_agents_check_params", ctx.schema) == []
+      vendors = get_in(ctx.schema, ["$defs", "detectResult", "properties", "vendors"])
+      assert WireSchema.errors(rows, vendors, ctx.schema) == []
+    end
+
+    test "is looked for on this computer where nothing answers for it", ctx do
+      gone = fn _name -> nil end
+      harnesses = ctx.options[:harnesses]
+      found = Vendors.detect_all(harnesses: harnesses, find_executable: gone, home: "/nowhere")
+      assert found |> Map.keys() |> Enum.sort() == ~w(claude codex paper)
+      assert Vendors.detect_all(find_executable: gone) |> Map.keys() == ~w(claude codex)
+    end
+
+    test "has a plain name of at most 32 letters, and each is asked for once", ctx do
+      for bad <- ["", "Paper", "paper harness", "../paper", "1paper", String.duplicate("a", 33)] do
+        refute errors(%{"vendors" => [bad]}, "coding_agents_check_params", ctx.schema) == []
+        row = %{"vendor" => bad, "installed" => true, "version" => nil, "auth" => "absent"}
+        refute errors(row, "harnessVendor", ctx.schema) == []
+      end
+
+      twice = %{"vendors" => ["paper", "paper"]}
+      refute errors(twice, "coding_agents_check_params", ctx.schema) == []
+    end
+
+    test "is not one this computer offers: its name is refused, whatever the schema takes",
+         ctx do
+      request = %{
+        request_id: "check",
+        protocol_version: 2,
+        method: "coding_agents.check",
+        params: %{"vendors" => ["paper"]}
+      }
+
+      assert {:error, :invalid_params, %{"field" => "vendors"}} =
+               Router.route(request, operation_opts: Keyword.delete(ctx.options, :harnesses))
+    end
+
+    defp errors(value, name, schema), do: WireSchema.errors(value, WireSchema.ref(name), schema)
+
+    defp golden(file, name) do
+      Application.app_dir(:fermix_core, "priv/management/fixtures/#{file}.jsonl")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.find(&(&1["name"] == name)) || flunk("there is no golden #{name}")
+    end
   end
 
   describe "check_agents/2" do

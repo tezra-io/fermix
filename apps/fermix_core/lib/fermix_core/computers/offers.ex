@@ -35,7 +35,10 @@ defmodule FermixCore.Computers.Offers do
       and the first #{32} are sent, so one odd folder never stops the rest
       of what it offers;
     * `home`, when present beside `roots`, the folder a path's `~` stands
-      for on this computer, one absolute path as a root is.
+      for on this computer, one absolute path as a root is;
+    * `agents`, when present (the `coding` offer: the harnesses its detail has
+      no room for, `Coding.Executor.Link`), 1 to #{32} of `{vendor, state}`,
+      each `^[a-z][a-z0-9_]{0,31}$` and each `vendor` named once.
 
   An id this engine has no module for is kept as it came: a newer computer
   may offer more, and the home lists only what it was told.
@@ -54,6 +57,7 @@ defmodule FermixCore.Computers.Offers do
   @max_input_methods 8
   @max_roots 32
   @max_root_bytes 1024
+  @max_agents 32
   @states %{"on" => :on, "off" => :off, "unavailable" => :unavailable}
   # Every offer a computer makes, in the order it lists them. What reaches
   # the server from a computer (calls, attachments, a robot, notifications)
@@ -78,8 +82,12 @@ defmodule FermixCore.Computers.Offers do
           required(:detail) => String.t() | nil,
           optional(:helper) => %{actions: [String.t()], input_methods: [String.t()]},
           optional(:roots) => [String.t(), ...],
-          optional(:home) => String.t()
+          optional(:home) => String.t(),
+          optional(:agents) => [agent(), ...]
         }
+
+  @typedoc "A harness of an offer's `agents`, and what a look at it found."
+  @type agent :: %{vendor: String.t(), state: String.t()}
 
   @doc "The most offers one computer sends."
   @spec max_offers() :: pos_integer()
@@ -245,7 +253,13 @@ defmodule FermixCore.Computers.Offers do
     |> put_some("helper", helper_wire(Map.get(offer, :helper)))
     |> put_some("roots", Map.get(offer, :roots))
     |> put_some("home", Map.get(offer, :home))
+    |> put_some("agents", agents_wire(Map.get(offer, :agents)))
   end
+
+  defp agents_wire(nil), do: nil
+
+  defp agents_wire(agents),
+    do: for(%{vendor: name, state: state} <- agents, do: %{"vendor" => name, "state" => state})
 
   defp helper_wire(%{actions: actions, input_methods: methods}),
     do: %{"actions" => actions, "input_methods" => methods}
@@ -294,11 +308,11 @@ defmodule FermixCore.Computers.Offers do
          {:ok, detail} <- detail(Map.get(item, "detail")),
          {:ok, helper} <- helper(Map.get(item, "helper")),
          {:ok, roots} <- roots(Map.get(item, "roots")),
-         {:ok, home} <- home(Map.get(item, "home")) do
+         {:ok, home} <- home(Map.get(item, "home")),
+         {:ok, agents} <- agents(Map.get(item, "agents")) do
+      more = [helper: helper, roots: roots, home: home, agents: agents]
       offer = %{id: id, state: state, sentence: sentence, detail: detail}
-
-      {:ok,
-       offer |> put_some(:helper, helper) |> put_some(:roots, roots) |> put_some(:home, home)}
+      {:ok, Enum.reduce(more, offer, fn {key, value}, offer -> put_some(offer, key, value) end)}
     end
   end
 
@@ -337,6 +351,20 @@ defmodule FermixCore.Computers.Offers do
       else:
         {:error,
          "its home is not an absolute path of 1 to #{@max_root_bytes} bytes of printable text"}
+  end
+
+  defp agents(nil), do: {:ok, nil}
+
+  defp agents(list) do
+    agents = for %{"vendor" => name, "state" => state} <- List.wrap(list), do: {name, state}
+    {vendors, states} = Enum.unzip(agents)
+
+    if is_list(list) and length(agents) == length(list) and names?(vendors, 1, @max_agents) and
+         names?(states, 1, @max_agents) and vendors == Enum.uniq(vendors),
+       do: {:ok, for({name, state} <- agents, do: %{vendor: name, state: state})},
+       else:
+         {:error,
+          "its agents are not 1 to #{@max_agents} harnesses, each named once with its state"}
   end
 
   defp names?(list, min, max) when is_list(list),

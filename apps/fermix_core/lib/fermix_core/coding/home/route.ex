@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Home.Route do
   """
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Link
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
@@ -86,15 +87,15 @@ defmodule FermixCore.Coding.Home.Route do
 
   defp advertised(computer) do
     case Enum.find(computer.offers, &(&1.id == "coding")) do
-      %{state: :on, detail: info} -> parse(info)
+      %{state: :on, detail: info} = offer -> parse(info, Map.get(offer, :agents, []))
       %{state: :off} -> {:error, :link_denied}
       %{state: :unavailable} -> {:error, :executor_unavailable}
       nil -> {:error, :unsupported}
     end
   end
 
-  defp parse(detail) do
-    case Link.parse(detail) do
+  defp parse(detail, agents) do
+    case Link.parse(detail, agents) do
       {:ok, _} = ok -> ok
       :invalid -> {:error, :unsupported}
     end
@@ -231,6 +232,7 @@ defmodule FermixCore.Coding.Home.Route do
       "request" => req
     }
 
+    args = Map.merge(args, knows(Map.get(peer, :offers, [])))
     op = Coding.operation(req["type"])
 
     opts =
@@ -245,6 +247,15 @@ defmodule FermixCore.Coding.Home.Route do
 
   def call(scope, req) when is_map(scope) and is_map(req) do
     with {:ok, view} <- Coding.local(scope, req), do: {:ok, Protocol.wire(view)}
+  end
+
+  # A computer that offers a harness beside the first two is told which ones this home
+  # knows (`Executor.Link`). Any other is not: an older one refuses a request with a word
+  # it does not know.
+  defp knows(offers) do
+    if Enum.any?(offers, &match?(%{id: "coding", agents: [_ | _]}, &1)),
+      do: %{"knows" => Enum.map(Harnesses.all(), & &1.name())},
+      else: %{}
   end
 
   defp result({:error, %Outcome{computer: other}}, device, _)
@@ -271,8 +282,9 @@ defmodule FermixCore.Coding.Home.Route do
        )
        when is_integer(rev), do: {:error, {:stale_revision, rev}}
 
-  defp result({:ok, %Outcome{computer: device, result: %{"error" => code}}}, device, _)
-       when is_binary(code) and byte_size(code) <= 64, do: {:error, {:linked, code}}
+  defp result({:ok, %Outcome{computer: device, result: %{"error" => code} = refused}}, device, _)
+       when is_binary(code) and byte_size(code) <= 64,
+       do: {:error, Protocol.linked(code, refused["message"])}
 
   defp result(_, _, _), do: {:error, :executor_unavailable}
 end

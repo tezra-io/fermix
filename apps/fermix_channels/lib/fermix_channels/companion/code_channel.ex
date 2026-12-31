@@ -40,14 +40,13 @@ defmodule FermixChannels.Companion.CodeChannel do
       when is_integer(version) do
     if Protocol.offered?(caps, :companion, version) and Protocol.available?(state.coding_opts) and
          state.move_in_progress.() == :none do
-      offer = %{"version" => Protocol.version()}
+      taken =
+        for key <- ~w(notices_v agents_v),
+            caps["coding"][key] == 1,
+            into: %{"version" => Protocol.version()},
+            do: {key, 1}
 
-      offer =
-        if get_in(caps, ["coding", "notices_v"]) == 1,
-          do: Map.put(offer, "notices_v", 1),
-          else: offer
-
-      Map.put(hello, "caps", %{"coding" => offer})
+      Map.put(hello, "caps", %{"coding" => taken})
     else
       hello
     end
@@ -55,16 +54,24 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   def advertise(hello, _, _, _) when is_map(hello), do: hello
 
-  @spec open(map(), pos_integer(), pos_integer(), term()) :: {:ok, map()} | {:error, term()}
-  def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, notices)
-      when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) do
+  @doc """
+  Open the scope for the app whose hello is `asked`: with alerts where it has `notices_v`,
+  and with every harness there is where its `agents_v` says it can start a session of any
+  (`Home.Service`).
+  """
+  @spec open(map(), pos_integer(), pos_integer(), map()) :: {:ok, map()} | {:error, term()}
+  def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, asked)
+      when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) and
+             is_map(asked) do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
-    opts = state.coding_opts |> Keyword.put(:epoch, epoch) |> attachments(state)
+    every = asked["agents_v"] == 1
+    opts = Keyword.merge(state.coding_opts, epoch: epoch, every_harness: every)
+    opts = attachments(opts, state)
 
     # A computer that comes or goes while the hello is made is looked at after.
     with true <- Protocol.available?(opts),
          {:ok, _} <- Registry.register(registry(state), :code_targets, nil),
-         {:ok, pairing} <- pairing(state, notices),
+         {:ok, pairing} <- pairing(state, asked["notices_v"]),
          {:ok, scope, hello} <-
            Service.open(identity, Keyword.put(opts, :notice_pairing, pairing)),
          hello = if(pairing, do: Map.put(hello, :notices_v, 1), else: hello),

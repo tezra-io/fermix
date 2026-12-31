@@ -47,7 +47,7 @@ defmodule FermixCore.Coding.Harness.Codex do
       folder: @folder,
       folder_env: "CODEX_HOME",
       folder_option: :codex_home,
-      folder_set: Config.codex_home(),
+      folder_set: Config.own(:codex_home),
       sessions: nil,
       live: nil,
       sign_in_file: @sign_in_file,
@@ -56,6 +56,9 @@ defmodule FermixCore.Coding.Harness.Codex do
         [{:folder, "config.toml"}] ++ machine ++ [{:preferences, "com.openai.codex.plist"}]
     }
   end
+
+  @impl true
+  def settings, do: [codex_home: :folder]
 
   defp machine(file), do: {:system, Path.join("etc/codex", file)}
 

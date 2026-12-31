@@ -1019,6 +1019,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Requests
@@ -1026,6 +1027,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 3]
@@ -1183,7 +1185,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     continued = send!(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
     checkout(project)
-    %{s: s, hello: hello, continued: continued, project: project, db: db}
+    %{s: s, hello: hello, continued: continued, project: project, db: db, who: who, opts: opts}
   end
 
   defp errors(value, name), do: WireSchema.errors(value, WireSchema.ref(name), @schema)
@@ -1361,6 +1363,26 @@ defmodule FermixCore.Coding.WireRepliesTest do
     held(targets, "coding_targets", "coding_targets")
     unheard = %{"available" => false, "reason" => "transcription_unavailable"}
     assert errors(%{frame | "dictation" => unheard}, "coding_hello") == []
+  end
+
+  test "a hello that names a third harness holds to its schema and its golden", ctx do
+    three = [Harness.Codex, Harness.Claude, PaperHarness]
+    more = [harnesses: three, every_harness: true, default_agent: "paper"]
+    who = Map.delete(ctx.who, :pairing)
+    assert {:ok, _scope, hello} = Service.open(%{who | device: "tablet"}, ctx.opts ++ more)
+    frame = Protocol.wire(Map.merge(hello, %{type: "coding_hello", primary_epoch: 3}))
+    path = Path.join(@priv, "fixtures/coding_harnesses.jsonl")
+    golden = path |> File.stream!() |> Enum.map(&Jason.decode!/1) |> List.last()
+    for hello <- [frame, golden], do: assert(errors(hello, "coding_hello") == [])
+    assert canonical(frame) == canonical(golden)
+
+    # Which harnesses there are is the home's to say, and each has a name to show.
+    agent = &put_in(frame, ["targets", Access.at(0), "agents", Access.at(2)], &1)
+    [_, _, paper] = hd(frame["targets"])["agents"]
+    assert errors(agent.(%{paper | "vendor" => "a_later_one"}), "coding_hello") == []
+    refute errors(agent.(%{paper | "vendor" => "A later one"}), "coding_hello") == []
+    refute errors(agent.(Map.delete(paper, "label")), "coding_hello") == []
+    refute errors(agent.(%{paper | "label" => ""}), "coding_hello") == []
   end
 
   # The replies every app decodes on the way to a running turn and its Stop.

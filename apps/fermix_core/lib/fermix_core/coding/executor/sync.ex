@@ -121,7 +121,7 @@ defmodule FermixCore.Coding.Executor.Sync do
            MachineStore.operation({:recaps, {:projects, s, projects}}, server: s.store),
          {:ok, listener} <- Listener.open(s),
          {:ok, rev} <- index_rev(s),
-         {:ok, events} <- journal(s, {:pending, s.home}),
+         {:ok, events} <- pending(s),
          :ok <- joined(events, cursor) do
       answer(s, listener, events, cursor, {req["index_rev"], rev})
     end
@@ -136,7 +136,7 @@ defmodule FermixCore.Coding.Executor.Sync do
     if watching = s.opts[:watching], do: watching.(cursor)
 
     with {:ok, signals} <- Listener.take(listener, [], false, @wait_ms),
-         {:ok, events} <- journal(s, {:pending, s.home}),
+         {:ok, events} <- pending(s),
          do: told(s, events, signals, rev)
   end
 
@@ -159,6 +159,11 @@ defmodule FermixCore.Coding.Executor.Sync do
   defp more(s, %{seq: last}), do: journal(s, {:waiting, s.home, last})
 
   defp index_rev(s), do: MachineStore.operation({:catalog, :index_revision}, server: s.store)
+
+  # A home that says which harnesses it knows, or is known to know the first two alone, is
+  # told of no other's changes (`Executor.Link`).
+  defp pending(%{knows: names} = s), do: journal(s, {:pending, s.home, names})
+  defp pending(s), do: journal(s, {:pending, s.home})
 
   defp journal(s, op), do: MachineStore.operation({:journal, op}, server: s.store)
 end

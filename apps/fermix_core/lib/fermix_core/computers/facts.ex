@@ -36,6 +36,7 @@ defmodule FermixCore.Computers.Facts do
   alias FermixCore.BuildInfo
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.ComputerHistory
+  alias FermixCore.Computers.Offers
   alias FermixCore.ComputerUse.Reach
   alias FermixCore.ComputerUse.SidecarInstaller
   alias FermixCore.Sandbox.Config, as: SandboxConfig
@@ -48,6 +49,7 @@ defmodule FermixCore.Computers.Facts do
   @type t :: %{
           optional(:total_memory_bytes) => pos_integer(),
           optional(:coding) => String.t() | nil,
+          optional(:coding_agents) => [Offers.agent()],
           optional(:code_session_limit) => pos_integer(),
           optional(:code_capacity_error) => :code_capacity_unavailable,
           required(:os) => :macos | :linux | :other,

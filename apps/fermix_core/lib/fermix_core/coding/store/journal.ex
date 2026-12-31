@@ -92,10 +92,19 @@ defmodule FermixCore.Coding.Store.Journal do
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:pending, home}) when is_binary(home) do
-    sql = "SELECT #{@columns} FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?"
+    with {:ok, events} <- first(conn, home), do: {:ok, page(events)}
+  end
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]),
-         do: {:ok, rows |> Enum.map(&event/1) |> page()}
+  # The same page for a linked home that knows the harnesses `names` alone. It takes each
+  # change in its number's turn and would refuse one of another harness, and with it every
+  # change after. So such a change is kept from then on as the end of a session that home
+  # has nothing of, which changes nothing there.
+  def execute(conn, {:pending, home, names}) when is_binary(home) and is_list(names) do
+    DB.in_transaction(conn, fn ->
+      with {:ok, events} <- first(conn, home),
+           {:ok, events} <- withheld(conn, events, names),
+           do: {:ok, page(events)}
+    end)
   end
 
   # Whether any change waits after `seq`, which is the end of a page or 0.
@@ -115,6 +124,49 @@ defmodule FermixCore.Coding.Store.Journal do
   end
 
   def execute(_conn, _op), do: {:error, :invalid_change}
+
+  defp first(conn, home) do
+    sql = "SELECT #{@columns} FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]),
+         do: {:ok, Enum.map(rows, &event/1)}
+  end
+
+  defp withheld(conn, events, names) do
+    events
+    |> Enum.reduce_while({:ok, []}, fn event, {:ok, kept} ->
+      case withhold(conn, event, names) do
+        {:ok, event} -> {:cont, {:ok, [event | kept]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> then(fn result -> with {:ok, kept} <- result, do: {:ok, Enum.reverse(kept)} end)
+  end
+
+  defp withhold(conn, event, names) do
+    if names?(event, names), do: {:ok, event}, else: blank(conn, event)
+  end
+
+  defp names?(%{kind: kind, subject: "login." <> name}, names)
+       when kind in ~w(login login_cleared),
+       do: name in names
+
+  defp names?(%{agent: agent}, names), do: is_nil(agent) or agent in names
+
+  # Its subject is the change it was, so that no two are one change.
+  defp blank(conn, e) do
+    blank = %{e | kind: "forgotten", subject: e.event_id, outcome: nil}
+    blank = %{blank | agent: nil, at: nil, recap: nil}
+    blank = %{blank | event_id: id(blank)}
+
+    sql = """
+    UPDATE coding_changes SET event_id=?,kind=?,subject=?,outcome=NULL,agent=NULL,at=NULL,
+      recap=NULL WHERE home=? AND seq=?
+    """
+
+    params = [blank.event_id, blank.kind, blank.subject, e.home, e.seq]
+    with :ok <- DB.execute(conn, sql, params), do: {:ok, blank}
+  end
 
   defp page(events) do
     {page, _bytes} =
@@ -140,15 +192,15 @@ defmodule FermixCore.Coding.Store.Journal do
   end
 
   defp identify(conn, e, :ok) do
-    id = e |> Map.drop([:seq, :event_id]) |> Protocol.digest()
     sql = "UPDATE coding_changes SET event_id=? WHERE home=? AND seq=?"
 
-    case DB.execute(conn, sql, [id, e.home, e.seq]) do
+    case DB.execute(conn, sql, [id(e), e.home, e.seq]) do
       :ok -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, reason}}
     end
   end
 
+  defp id(e), do: e |> Map.drop([:seq, :event_id]) |> Protocol.digest()
   defp event(row), do: Map.new(Enum.zip(@keys, row))
 
   # The primary advances only across a contiguous committed page. Its last

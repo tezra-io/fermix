@@ -15,6 +15,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   import FermixCore.StoreSql, only: [execute: 3, query_all: 3]
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.StoreFloor
@@ -120,7 +121,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {39, 0, &Schema.denied_calls/0},
     {40, 0, &Schema.held_recaps/0},
     {41, 0, &Schema.newest_lists/0},
-    {42, 0, &Schema.steered_turns/0}
+    {42, 0, &Schema.steered_turns/0},
+    {43, 0, &Schema.any_mark/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])
@@ -128,7 +130,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
 
   @schema_sql """
   CREATE TABLE IF NOT EXISTS coding_agent_marks (
-    vendor TEXT PRIMARY KEY CHECK (vendor IN ('codex','claude')),
+    vendor TEXT PRIMARY KEY,
     marked_at TEXT NOT NULL,
     run_id TEXT NOT NULL,
     sign_in_file TEXT,
@@ -222,13 +224,16 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     end
   end
 
-  @doc "Every mark, keyed by agent."
+  @doc """
+  Every mark, keyed by harness. One a newer engine left of a harness this one does not
+  have says nothing of those it has.
+  """
   @spec marks(term()) :: {:ok, %{String.t() => map()}} | {:error, term()}
   def marks(conn) do
     sql = "SELECT vendor, marked_at, run_id, sign_in_file, file_stat FROM coding_agent_marks"
 
     with {:ok, rows} <- query_all(conn, sql, []) do
-      collect(rows, %{})
+      rows |> Enum.filter(fn [vendor | _] -> Harnesses.member?(vendor) end) |> collect(%{})
     end
   end
 

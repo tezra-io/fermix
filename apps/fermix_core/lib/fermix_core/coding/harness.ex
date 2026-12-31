@@ -565,6 +565,15 @@ defmodule FermixCore.Coding.Harness do
   @callback terminal_children() :: [Supervisor.child_spec() | {module(), term()} | module(), ...]
 
   @doc """
+  Which settings of `[fermix_core.harness]` are this harness's own, by their keys? Each is this
+  computer's, in its `machine.toml` (`FermixCore.Harness.Config`). A `:folder` is where the owner
+  keeps its files, when they moved them. A `:switch` is turned on and off by a process of the
+  harness's alone, which writes it in that file itself, so nothing else here stores it or says
+  how it stands.
+  """
+  @callback settings() :: [{atom(), :folder | :switch}, ...]
+
+  @doc """
   Which files of a project does its program run or obey as it starts, without asking? They are
   reviewed when they change (`FermixCore.Harness.VendorConfig`). None where it reads none.
   """
@@ -645,6 +654,7 @@ defmodule FermixCore.Coding.Harness do
                       image_limits: 0,
                       aside: 2,
                       terminal_children: 0,
+                      settings: 0,
                       rule_files: 0,
                       title_from: 0
 end

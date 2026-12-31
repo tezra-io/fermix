@@ -12,6 +12,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   alias FermixCore.Coding.Protocol
 
   @fields ~w(home actor stream client device peer_id project_grant request)
+  @most_known 32
   # The requests that may ask the coding CLI for its account and settings.
   @asking Protocol.subset!(
             ~w(coding_continue coding_check coding_refresh coding_options coding_permission
@@ -78,8 +79,10 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   @impl true
   def validate(op, %{"request" => %{"type" => type} = req} = args) when is_binary(type) do
-    if map_size(args) == length(@fields) and valid?(args) and valid_operation?(op, req) and
-         operation(type) == op, do: :ok, else: invalid()
+    sent = Map.delete(args, "knows")
+
+    if map_size(sent) == length(@fields) and valid?(sent) and knows?(args["knows"]) and
+         valid_operation?(op, req) and operation(type) == op, do: :ok, else: invalid()
   end
 
   def validate(_op, _args), do: invalid()
@@ -96,6 +99,14 @@ defmodule FermixCore.Computers.Capabilities.Coding do
         is_binary(args[k]) and byte_size(args[k]) in 1..128
       end)
   end
+
+  # The harnesses its home knows, which one that knows the first two alone leaves out.
+  defp knows?(nil), do: true
+
+  defp knows?(names),
+    do:
+      is_list(names) and length(names) in 1..@most_known and
+        Enum.all?(names, &(is_binary(&1) and byte_size(&1) in 1..32))
 
   defp invalid, do: {:error, "This Code request is invalid."}
 
@@ -119,6 +130,10 @@ defmodule FermixCore.Computers.Capabilities.Coding do
     else
       {:error, {:stale_revision, rev}} ->
         {:ok, %{"error" => "stale_revision", "revision" => rev}, nil}
+
+      # What its home says of it turns on the harness, so it goes along (`Protocol.linked/2`).
+      {:error, {:held_elsewhere, said}} ->
+        {:ok, %{"error" => "held_elsewhere", "message" => said}, nil}
 
       {:error, reason} ->
         {:ok, %{"error" => Protocol.error(nil, reason).code}, nil}

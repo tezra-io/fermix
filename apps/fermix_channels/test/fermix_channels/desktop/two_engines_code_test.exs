@@ -11,6 +11,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Recaps
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Home.Route
@@ -25,6 +26,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
 
   setup context do
@@ -65,7 +67,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     watching = fn cursor -> send(parent, {:following, cursor, self()}) end
 
     linked =
-      [watching: watching, check: check, index: index, store: target] ++ common ++ driver
+      [watching: watching, check: check, index: index, store: target] ++
+        Map.get(context, :there, []) ++ common ++ driver
 
     e = TwoEngines.start!(switches: [:coding], coding: linked)
 
@@ -219,6 +222,32 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   end
 
   defp older("2." <> rest), do: "1." <> rest
+
+  @tag there: [harnesses: [Harness.Codex, Harness.Claude, PaperHarness]]
+  test "a harness beside the first two crosses the link, and is asked for by its name", ctx do
+    opts = Keyword.put(ctx.opts, :every_harness, true)
+    assert {:ok, scope, %{targets: [vm, mac]}} = Service.open(ctx.identity, opts)
+    assert Enum.map(vm.agents, & &1.vendor) == ~w(codex claude)
+
+    assert Enum.map(mac.agents, &{&1.vendor, &1.label, &1.state}) == [
+             {"codex", "Codex", :missing},
+             {"claude", "Claude Code", :missing},
+             {"paper", "Paper Harness", :missing}
+           ]
+
+    place = %{
+      "coding_v" => 2,
+      "binding_revision" => mac.binding_revision,
+      "executor_id" => mac.executor_id
+    }
+
+    consent = %{"expected_rev" => 0, "action_window" => scope.window, "request_id" => "first"}
+    first = place |> Map.merge(consent) |> Map.put("type", "coding_continue")
+    assert {:ok, %{"agents" => agents}} = Service.call(scope, first)
+    assert Enum.map(agents, & &1["vendor"]) == ~w(claude codex paper)
+    ask = Map.merge(place, %{"type" => "coding_check", "agent" => "paper", "request_id" => "c"})
+    assert {:ok, %{"vendor" => "paper", "state" => "ready"}} = Service.call(scope, ask)
+  end
 
   test "a long Code answer crosses the link packed, and is read whole", ctx do
     {scope, read, _source} = paired(ctx)

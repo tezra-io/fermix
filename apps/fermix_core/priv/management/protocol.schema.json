@@ -2769,12 +2769,17 @@
     "detectTarget": {
       "enum": ["existing_primary", "claude_code", "codex_cli", "ollama", "harness_vendors", "meetbot", "local_stt"]
     },
+    "harnessName": {
+      "description": "A harness by its name. The list is open: which harnesses there are is what the engine says, never this schema.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
     "harnessVendor": {
       "type": "object",
       "required": ["vendor", "installed", "version", "auth"],
       "additionalProperties": false,
       "properties": {
-        "vendor": { "enum": ["claude", "codex"] },
+        "vendor": { "$ref": "#/$defs/harnessName" },
         "installed": { "type": "boolean" },
         "version": { "type": ["string", "null"], "maxLength": 512 },
         "auth": { "enum": ["authenticated", "unverified", "absent"] },
@@ -2792,14 +2797,10 @@
         "signed_in": { "type": ["boolean", "null"] },
         "available": { "type": "boolean" },
         "vendors": {
+          "description": "At most one row for each harness.",
           "type": "array",
-          "maxItems": 2,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/harnessVendor" },
-          "allOf": [
-            { "contains": { "properties": { "vendor": { "const": "claude" } } }, "minContains": 0, "maxContains": 1 },
-            { "contains": { "properties": { "vendor": { "const": "codex" } } }, "minContains": 0, "maxContains": 1 }
-          ]
+          "items": { "$ref": "#/$defs/harnessVendor" }
         },
         "guidance": { "type": ["string", "null"], "maxLength": 512 }
       },
@@ -2832,7 +2833,7 @@
       "additionalProperties": false,
       "required": ["vendor","state","ready","recovery","checked_at"],
       "properties": {
-        "vendor": { "enum": ["claude","codex"] },
+        "vendor": { "$ref": "#/$defs/harnessName" },
         "ready": { "type": "boolean" },
         "state": { "enum": ["ready","unverified","missing","login_found","missing_login","signed_out","expiring","expired","quota","offline","forbidden","not_permitted","unsupported_cli","worker_unavailable"] },
         "recovery": { "enum": ["device_code","host",null] },
@@ -2854,7 +2855,7 @@
         "code_session_limit": { "type": "integer","minimum": 1 },
         "code_capacity_error": { "const": "code_capacity_unavailable" },
         "installation": { "const": "host" },
-        "agents": { "type": "array","minItems": 1,"maxItems": 2,"items": { "$ref": "#/$defs/codingAccount" } }
+        "agents": { "type": "array","minItems": 1,"items": { "$ref": "#/$defs/codingAccount" } }
       }
     },
     "coding_agents_check_params": {
@@ -2866,9 +2867,8 @@
         "vendors": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 2,
           "uniqueItems": true,
-          "items": { "enum": ["claude", "codex"] }
+          "items": { "$ref": "#/$defs/harnessName" }
         }
       }
     },

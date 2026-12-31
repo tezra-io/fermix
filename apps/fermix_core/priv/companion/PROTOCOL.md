@@ -1967,7 +1967,8 @@ daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cpr_
 Both apps use the same companion 8 scope and Code revision 2, negotiated
 separately from the chat and list vocabularies. On the normal desktop
 `client_hello` offer `caps.coding.version = 2` and optionally
-`caps.coding.notices_v = 1`. A primary that can serve Code echoes the
+`caps.coding.notices_v = 1` and `caps.coding.agents_v = 1` (*The harnesses an
+app is told of*). A primary that can serve Code echoes the
 supported selection on `server_hello`. A phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
 the client keeps its existing channels and sends no Code operations.
@@ -2004,8 +2005,8 @@ the primary epoch, an expiring action window, the default agent and the
 targets. Only a home on Always On includes `always_on_executor_id`.
 It also carries `unavailable`, each computer Code cannot reach now with its
 `reason`, the saved `preference`, `dictation` and `coding_v`; `default_agent`
-is null when no default agent is set. Its shape is `coding_hello` in
-`coding.schema.json`.
+is null when no default agent is set, and when the one that is set is a harness
+this app is not told of. Its shape is `coding_hello` in `coding.schema.json`.
 A desktop app finds the computer it runs on as the target that says
 `this_computer: true`. No other target has the field, and a phone gets none.
 An `unavailable` entry is a computer that is still there. Match it with one
@@ -2481,6 +2482,24 @@ approval reviewer, is neither a row nor a child. Each child comes once,
 and the page's `next_cursor` names the last child listed, so a change to
 the session does not end the paging. Do not create sidebar sessions from
 these rows.
+
+### The harnesses an app is told of
+
+A harness goes by an open name, `^[a-z][a-z0-9_]{0,31}$`. The schema lists none:
+a target's `agents` say which ones that computer has. Each entry
+has a `label` beside its `vendor`, the name to show, so an app shows a harness it
+has never heard of. A home older than the field sends none, and names only
+`codex` and `claude`.
+
+`agents_v = 1` says that this app can start a session of any harness it is told
+of, with the fields the answer to `coding_options` asks for. It is offered and
+echoed as `notices_v` is, under `caps.coding`, and repeated as `agents_v = 1` on
+the `client_hello` of the Code stream. An app that does not say so is told of
+`codex` and `claude` alone: in the `agents` of `coding_hello` and
+`coding_targets`, in those of `coding_continue_result` and
+`coding_refresh_result`, and in `default_agent`. Nothing else is held back from
+it: the sessions, alerts and recaps of every harness reach every app, each with
+its `agent`. See `fixtures/coding_harnesses.jsonl`.
 
 ### List changes
 

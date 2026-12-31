@@ -100,6 +100,51 @@ defmodule FermixCore.Computers.OffersTest do
       assert {:ok, [^offer]} = Offers.decode(payload)
     end
 
+    # A harness beside the two its detail has a digit for (`Coding.Executor.Link`).
+    test "Code carries the harnesses its detail has no room for, and names each once" do
+      agents = [%{vendor: "paper", state: "login_found"}, %{vendor: "pencil", state: "missing"}]
+      facts = @mac |> Facts.read() |> Map.merge(%{coding: "2.studio.1.21", coding_agents: agents})
+      [offer] = Offers.compute([FermixCore.Computers.Offers.Coding], @all_on, facts)
+
+      assert %{id: "coding", state: :on, detail: "2.studio.1.21", agents: ^agents} = offer
+      assert {:ok, payload, _rev} = Offers.encode([offer])
+      assert {:ok, [^offer]} = Offers.decode(payload)
+
+      # A home from before this field reads the same offer without it.
+      assert %{"offers" => [sent]} = Jason.decode!(payload)
+
+      plain =
+        Offers.compute([FermixCore.Computers.Offers.Coding], @all_on, %{facts | coding_agents: []})
+
+      assert {:ok, payload, _rev} = Offers.encode(plain)
+
+      assert %{"offers" => [Map.delete(sent, "agents")]} ==
+               Map.delete(Jason.decode!(payload), "v")
+
+      twice = %{sent | "agents" => [hd(sent["agents"]), hd(sent["agents"])]}
+
+      long = %{
+        sent
+        | "agents" => for(n <- 1..33, do: %{"vendor" => "h#{n}", "state" => "missing"})
+      }
+
+      unnamed = %{sent | "agents" => [%{"vendor" => "Paper Harness", "state" => "missing"}]}
+      stateless = %{sent | "agents" => [%{"vendor" => "paper"}]}
+
+      for wrong <- [
+            twice,
+            long,
+            unnamed,
+            stateless,
+            %{sent | "agents" => []},
+            %{sent | "agents" => 7}
+          ] do
+        payload = Jason.encode!(%{"v" => 1, "offers" => [wrong]})
+        assert {:error, {:invalid_offers, why}} = Offers.decode(payload)
+        assert why =~ "its agents are not"
+      end
+    end
+
     test "a screen whose helper said nothing yet carries no helper" do
       facts = Facts.read(Keyword.merge(@mac, screen: %{actions: [], input_methods: []}))
       [offer] = Offers.compute([FermixCore.Computers.Offers.ComputerUse], @all_on, facts)

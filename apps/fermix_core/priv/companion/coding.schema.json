@@ -686,10 +686,7 @@
           "type": "string"
         },
         "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
         },
         "activity": {
           "$ref": "#/$defs/coding_activity"
@@ -998,10 +995,7 @@
           "type": "string"
         },
         "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
         },
         "kind": {
           "enum": [
@@ -2925,10 +2919,7 @@
           ]
         },
         "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
         },
         "status": {
           "enum": [
@@ -3136,10 +3127,7 @@
           "type": "integer"
         },
         "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
         },
         "activity": {
           "$ref": "#/$defs/coding_activity"
@@ -3751,15 +3739,19 @@
       "additionalProperties": false,
       "required": [
         "vendor",
+        "label",
         "state",
         "ready"
       ],
       "properties": {
         "vendor": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
+        },
+        "label": {
+          "description": "The name to show for the harness.",
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 64
         },
         "state": {
           "enum": [
@@ -4036,10 +4028,7 @@
         "default_agent": {
           "anyOf": [
             {
-              "enum": [
-                "claude",
-                "codex"
-              ]
+              "$ref": "#/$defs/agent"
             },
             {
               "enum": [
@@ -4187,10 +4176,7 @@
                 ]
               },
               "agent": {
-                "enum": [
-                  "claude",
-                  "codex"
-                ]
+                "$ref": "#/$defs/agent"
               },
               "source": {
                 "type": "string",
@@ -4297,10 +4283,7 @@
               "minimum": 1
             },
             "agent": {
-              "enum": [
-                "claude",
-                "codex"
-              ]
+              "$ref": "#/$defs/agent"
             },
             "folder_id": {
               "type": "string",
@@ -4684,10 +4667,7 @@
           "minLength": 1
         },
         "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
         },
         "folder_id": {
           "type": "string",
@@ -6110,10 +6090,7 @@
       ],
       "properties": {
         "vendor": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
+          "$ref": "#/$defs/agent"
         },
         "state": {
           "$ref": "#/$defs/coding_agent_state"
@@ -7104,10 +7081,9 @@
       "x-max-bytes": 49152
     },
     "agent": {
-      "enum": [
-        "codex",
-        "claude"
-      ]
+      "description": "A harness by its name. The list is open: which harnesses there are is what a computer's targets say, never this schema.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
     }
   },
   "oneOf": [

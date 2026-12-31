@@ -78,7 +78,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   @spec save(keyword(), keyword()) ::
           {:ok, map() | {:said, [String.t()]}} | {:error, {:invalid_value, String.t()} | term()}
   def save(answers, opts) when is_list(answers) and is_list(opts) do
-    case Keyword.pop(answers, :claude_terminal_requests) do
+    case Keyword.pop(answers, TerminalRequests.key()) do
       {nil, approval} -> Wizard.save_answers(Wizard.report().wizard, approval)
       {on?, []} -> TerminalRequests.save(on?, machine(opts), opts)
       {_on?, _approval} -> {:error, {:invalid_value, TerminalRequests.alone_sentence()}}

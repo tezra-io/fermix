@@ -172,12 +172,13 @@ defmodule FermixCore.Management.Detect do
   # failed to sign in, and on a computer whose home is on a server, whose
   # agents these are.
   defp row("harness_vendors", opts) do
-    detections = source(opts, :harness_vendors, &harness_detections/0)
+    detections = source(opts, :harness_vendors, fn -> harness_detections(opts) end)
     marks = sign_in_marks(opts)
     machine = source(opts, :machine, fn -> SignIn.machine_word(sign_in_opts(opts)) end)
 
     vendors =
-      Vendors.vendors()
+      opts
+      |> Harnesses.names()
       |> Enum.sort()
       |> Enum.map(&vendor_row(Map.fetch!(detections, &1), marks))
 
@@ -277,10 +278,10 @@ defmodule FermixCore.Management.Detect do
   defp codex_cli_signed_in?,
     do: Vendors.codex_chatgpt_signed_in?(Path.join(System.user_home!(), ".codex/auth.json"))
 
-  defp harness_detections do
+  defp harness_detections(opts) do
     detector =
       Application.get_env(:fermix_core, :harness_vendor_detector, fn ->
-        Vendors.detect_all(version_timeout_ms: 2_000)
+        Vendors.detect_all([version_timeout_ms: 2_000] ++ Keyword.take(opts, [:harnesses]))
       end)
 
     detector.()

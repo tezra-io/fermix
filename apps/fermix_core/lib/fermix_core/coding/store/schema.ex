@@ -680,6 +680,30 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec steered_turns() :: String.t()
   def steered_turns, do: "ALTER TABLE coding_turns ADD COLUMN steer INTEGER NOT NULL DEFAULT 1;"
 
+  @doc """
+  The marks of signed-out harnesses (`Harness.SignIn`) without a list of its own of which
+  harnesses there are: `Coding.Harnesses` alone says so. An older engine writes its two as
+  before.
+  """
+  @spec any_mark() :: String.t()
+  def any_mark do
+    """
+    CREATE TEMP TABLE coding_kept_marks AS
+      SELECT vendor, marked_at, run_id, sign_in_file, file_stat FROM coding_agent_marks;
+    DROP TABLE coding_agent_marks;
+    CREATE TABLE coding_agent_marks (
+      vendor TEXT PRIMARY KEY,
+      marked_at TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      sign_in_file TEXT,
+      file_stat TEXT
+    );
+    INSERT INTO coding_agent_marks(vendor, marked_at, run_id, sign_in_file, file_stat)
+      SELECT vendor, marked_at, run_id, sign_in_file, file_stat FROM coding_kept_marks;
+    DROP TABLE temp.coding_kept_marks;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

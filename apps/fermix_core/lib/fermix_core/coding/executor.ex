@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.ObservedPolicy
@@ -403,9 +404,9 @@ defmodule FermixCore.Coding.Executor do
     Map.merge(Capacity.facts(bytes), %{agents: agents, executor_id: scope.executor_id})
   end
 
-  # Every harness of this computer, in the order of their names: the order a
-  # refresh has always told them in, and not the one of the computer's offer.
-  defp offered(scope), do: scope.opts |> Harnesses.names() |> Enum.sort()
+  # Every harness of this computer that the home knows, in the order of their names: the
+  # order a refresh has always told them in, and not the one of the computer's offer.
+  defp offered(scope), do: scope |> Link.known(Harnesses.names(scope.opts)) |> Enum.sort()
 
   # Each agent is asked in a process of its own, which takes in what that agent
   # answers, so neither waits for the other or loses to its fault. The reply

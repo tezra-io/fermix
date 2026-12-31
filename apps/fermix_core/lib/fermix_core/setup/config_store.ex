@@ -928,7 +928,7 @@ defmodule FermixCore.Setup.ConfigStore do
          mcp = mcp_document(contents),
          {_home_only, dropped} = MachineFile.strip(contents),
          {:ok, persisted} <- persisted_snapshot(snapshot, opts),
-         persisted = with_terminal_requests(persisted, machine),
+         persisted = with_harness_switches(persisted, machine),
          :ok <- File.mkdir_p(fermix_home()),
          :ok <- ensure_workspace(),
          :ok <-
@@ -946,18 +946,19 @@ defmodule FermixCore.Setup.ConfigStore do
     end
   end
 
-  # Whether a terminal's Claude Code asks Fermix for an approval too is its
-  # switch's alone to write (`Coding.Executor.ClaudeTerminalSwitch`), and a
-  # snapshot may be older than the switch's last write: a save writes back what
+  # A harness's switch, such as whether a terminal's Claude Code asks Fermix for an
+  # approval too, is its own process's alone to write (`HarnessConfig.switch_keys/0`),
+  # and a snapshot may be older than that process's last write: a save writes back what
   # the file it replaces says.
-  defp with_terminal_requests(persisted, machine) do
-    stored =
-      machine
-      |> known_table("machine.toml")
-      |> get_in(["fermix_core", "harness", "claude_terminal_requests"])
+  defp with_harness_switches(persisted, machine) do
+    table = known_table(machine, "machine.toml")
 
     harness =
-      persisted |> core_section(:harness) |> put_or_delete(:claude_terminal_requests, stored)
+      for key <- HarnessConfig.switch_keys(), reduce: core_section(persisted, :harness) do
+        block ->
+          stored = get_in(table, ["fermix_core", "harness", Atom.to_string(key)])
+          put_or_delete(block, key, stored)
+      end
 
     put_core(persisted, :harness, harness)
   end
@@ -2021,10 +2022,10 @@ defmodule FermixCore.Setup.ConfigStore do
   # Replace (not merge): the harness section has no compile-time baseline, so the
   # persisted keyword — already fully normalized by persistable_snapshot — is the
   # complete intended state (same rationale as routing/computer_use). But for a
-  # terminal's requests: a snapshot says what it was built on, so only the file
-  # says whether they are on (`with_terminal_requests/2`).
+  # harness's switch: a snapshot says what it was built on, so only the file
+  # says whether it is on (`with_harness_switches/2`).
   defp apply_harness_config(harness_config) do
-    applied = Keyword.delete(harness_config, :claude_terminal_requests)
+    applied = Keyword.drop(harness_config, HarnessConfig.switch_keys())
     Application.put_env(:fermix_core, :harness, applied)
     unless HarnessConfig.enabled?(harness_config), do: CodingService.disable()
     :ok

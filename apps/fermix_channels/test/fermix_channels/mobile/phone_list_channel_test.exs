@@ -182,6 +182,22 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     refute inspect(response) =~ "noise_pk"
   end
 
+  test "a phone that can start a session of any harness is told so back, and no other is", ctx do
+    code_ready!(ctx)
+
+    for {more, taken} <- [{%{"agents_v" => 1}, %{"agents_v" => 1}}, {%{}, %{}}] do
+      asked = Map.put(more, "version", 2)
+
+      {_driver, _client, ack} =
+        ready_phone_with_ack!(ctx,
+          hello_ack_builder: nil,
+          test_hello_fields: %{"caps" => %{"coding" => asked}}
+        )
+
+      assert ack["caps"]["coding"] == Map.put(taken, "version", 2)
+    end
+  end
+
   test "one explicitly negotiated Code channel runs beside the unchanged list channel", ctx do
     code_ready!(ctx)
 

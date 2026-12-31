@@ -1671,6 +1671,19 @@ a session and the requests of its terminals are each one optional callback, and 
 one Code refuses the rename or the file, tells a project how the session stands and asks
 for no recap, and starts nothing. Every harness says which files of a project it reads as
 it starts, and `Harness.VendorConfig` watches them all, whichever harness runs.
+Which settings of `[fermix_core.harness]` are its own it says too
+(`c:Harness.settings/0`), and `Harness.Config`, `Setup.MachineFile` and a save read them
+from there.
+
+An app, a home and a linked computer from before a harness came know the first two by
+name (`Harnesses.first/0`), so another is offered to one that says it knows more. An app
+says so in its hello (`agents_v`). Without that `Home.AppHarnesses` leaves the others out
+wherever a computer's harnesses are listed and names none as the default; sessions, alerts
+and recaps of any harness go to every app. A linked computer keeps the form an older home
+reads for the first two and offers the others beside it, and a home that reads those says
+with its requests which harnesses it knows (`Executor.Link`). A home that does not is told
+no change of another (`Store.Journal`): it would refuse one, and with it every change after.
+
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no

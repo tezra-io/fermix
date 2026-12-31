@@ -51,6 +51,7 @@ defmodule FermixCore.Setup.RestartState do
 
   use GenServer
 
+  alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.SecretPaths
   alias FermixCore.Setup.SecretWriteLog
@@ -91,18 +92,12 @@ defmodule FermixCore.Setup.RestartState do
   # cue tree starts at boot (its switch and the door's port), but its sources
   # are reconciled when the settings are applied, the screen is read at every
   # accept and filter call and its decision model at every filter call, and its
-  # mandates and their switch are read at every mandate call. Terminal
-  # requests (`harness.claude_terminal_requests`) are stored by the process that
-  # has just turned them on or off (`Coding.Executor.ClaudeTerminalSwitch`), in
-  # `machine.toml` alone, so `restart/1` never sees them change: they stand here
-  # for `boot_bound?/1`, which their row asks. The rest of the coding section is
-  # read at boot.
+  # mandates and their switch are read at every mandate call.
   @live_parts [
     sandbox: [[:env]],
     channels: [[:mobile, :enabled], [:mobile, :iroh], [:accessories, :enabled]],
     routing: [[:filter_provider], [:filter_model], [:filter_reasoning_effort]],
-    cues: [[:screen], [:decision_provider], [:mandates_enabled], [:sources], [:mandates]],
-    harness: [[:claude_terminal_requests]]
+    cues: [[:screen], [:decision_provider], [:mandates_enabled], [:sources], [:mandates]]
   ]
   @wrong_shape_sentence "The settings file could not be read: a value in it is not the shape Fermix expects."
   @external_change_section "settings_file"
@@ -146,6 +141,11 @@ defmodule FermixCore.Setup.RestartState do
     |> Enum.any?(fn path -> Enum.take(parts, length(path)) == path end)
   end
 
+  # A coding harness's switch, as whether a terminal's requests come here too, is stored by
+  # the process that has just turned it on or off, in `machine.toml` alone. So `restart/1`
+  # never sees one change: they are here for `boot_bound?/1`, which their row asks. The rest
+  # of that section is read at boot.
+  defp live_paths(:harness), do: Enum.map(HarnessConfig.switch_keys(), &[&1])
   defp live_paths(section), do: Keyword.get(@live_parts, section, [])
 
   @doc """

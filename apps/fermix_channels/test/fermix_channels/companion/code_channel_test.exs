@@ -13,6 +13,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.TerminalRequests
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Service
@@ -24,6 +25,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
@@ -128,6 +130,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       always_on?: false,
       enabled?: fn -> ctx[:off] != true end
     ]
+
+    coding = coding ++ Map.get(ctx, :coding, [])
 
     # A linked computer answers nothing, at once or when the test lets it.
     invoke = fn _, _, _, _, _, _ ->
@@ -572,6 +576,35 @@ defmodule FermixChannels.Companion.CodeChannelTest do
            } = send_request(ctx, msg)
 
     refute_received {:scan, _}
+  end
+
+  for {said, more, taken} <- [
+        {"it can start a session of any harness", %{agents_v: 1}, %{"agents_v" => 1}},
+        {"nothing of the harnesses it can start", %{}, %{}},
+        {"it in words this home does not read", %{agents_v: 2}, %{}}
+      ] do
+    test "an app that says #{said} is told what was taken of it", ctx do
+      caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
+      ack = send_request(ctx, %{type: "client_hello", protocol_version: 8, caps: caps})
+      assert ack["caps"]["coding"] == Map.put(unquote(Macro.escape(taken)), "version", 2)
+    end
+  end
+
+  # A computer that has a third harness, and a home whose owner chose it.
+  @third [harnesses: [Harness.Codex, Harness.Claude, PaperHarness], default_agent: "paper"]
+  for {said, more, names, default} <- [
+        {"can start a session of any harness", %{agents_v: 1}, ~w(codex claude paper), "paper"},
+        {"says nothing of the harnesses it can start", %{}, ~w(codex claude), nil}
+      ] do
+    @tag coding: @third
+    test "a Code stream of an app that #{said} names #{length(names)}", ctx do
+      hello = %{type: "client_hello", scope: "code", protocol_version: 8, coding_v: 2}
+      hello = Map.merge(hello, unquote(Macro.escape(more)))
+      assert %{"targets" => [%{"agents" => agents}]} = said = send_request(ctx, hello)
+      assert WireSchema.errors(said, WireSchema.ref("coding_hello"), @schema) == []
+      assert Enum.map(agents, & &1["vendor"]) == unquote(names)
+      assert said["default_agent"] == unquote(default)
+    end
   end
 
   for {flag, payload} <- [

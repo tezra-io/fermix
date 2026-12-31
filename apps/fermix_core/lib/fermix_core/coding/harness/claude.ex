@@ -58,7 +58,7 @@ defmodule FermixCore.Coding.Harness.Claude do
       folder: @folder,
       folder_env: "CLAUDE_CONFIG_DIR",
       folder_option: :claude_config_dir,
-      folder_set: Config.claude_config_dir(),
+      folder_set: Config.own(:claude_config_dir),
       sessions: "projects",
       live: "sessions",
       sign_in_file: @sign_in_file,
@@ -69,6 +69,9 @@ defmodule FermixCore.Coding.Harness.Claude do
           [{:preferences, "com.anthropic.claudecode.plist"}]
     }
   end
+
+  @impl true
+  def settings, do: [claude_config_dir: :folder, claude_terminal_requests: :switch]
 
   defp managed(at) do
     [

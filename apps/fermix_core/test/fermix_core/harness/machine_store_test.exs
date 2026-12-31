@@ -36,7 +36,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..42)
+      assert versions(ctx.path) == Enum.to_list(1..43)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -47,7 +47,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..42)
+      assert versions(ctx.path) == Enum.to_list(1..43)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -167,7 +167,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
         :ok = Sqlite3.close(conn)
       end
 
-      assert versions(ctx.path) == Enum.to_list(1..42)
+      assert versions(ctx.path) == Enum.to_list(1..43)
     end
 
     # Migration 36 says of a hold whether it lets no one else write, which every
@@ -324,6 +324,55 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert :ok = MachineStore.delete_mark("codex", server: store)
       assert {:ok, %{"claude" => _claude}} = MachineStore.marks(server: store)
       assert map_size(elem(MachineStore.marks(server: store), 1)) == 1
+    end
+
+    # Migration 43: the table had a list of its own of which harnesses there are.
+    test "a store that took marks of two harnesses alone keeps them, and takes a third's", ctx do
+      child = {MachineStore, name: nil, path: ctx.path, open?: true}
+      store = start_supervised!(child)
+
+      for v <- ~w(codex claude),
+          do: :ok = MachineStore.put_mark(v, mark("hr_" <> v), server: store)
+
+      assert {:ok, marked} = MachineStore.marks(server: store)
+      :ok = stop_supervised(MachineStore)
+      paper = "INSERT INTO coding_agent_marks(vendor,marked_at,run_id) VALUES('paper','t','r');"
+
+      assert :ok =
+               raw(ctx.path, """
+               ALTER TABLE coding_agent_marks RENAME TO marks_now;
+               CREATE TABLE coding_agent_marks (
+                 vendor TEXT PRIMARY KEY CHECK (vendor IN ('codex','claude')),
+                 marked_at TEXT NOT NULL, run_id TEXT NOT NULL, sign_in_file TEXT, file_stat TEXT);
+               INSERT INTO coding_agent_marks SELECT * FROM marks_now;
+               DROP TABLE marks_now;
+               DELETE FROM schema_migrations WHERE version=43;
+               """)
+
+      assert {:error, "CHECK constraint failed" <> _} = raw(ctx.path, paper)
+
+      store = start_supervised!(child)
+      assert MachineStore.marks(server: store) == {:ok, marked}
+      assert :ok = MachineStore.put_mark("paper", mark("hr_0c1d2e3f4a5b"), server: store)
+      assert {:ok, marks} = MachineStore.marks(server: store)
+      assert Map.delete(marks, "paper") == marked
+      assert %{vendor: "paper", run_id: "hr_0c1d2e3f4a5b"} = marks["paper"]
+      assert :ok = MachineStore.delete_marks_at(ctx.path, ["paper"])
+      assert MachineStore.marks_at(ctx.path) == {:ok, marked}
+    end
+
+    # A newer engine that had the home can leave one.
+    test "only a known harness is marked, and another's mark is read past", ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      assert :ok = MachineStore.put_mark("codex", mark("hr_0a1b2c3d4e5f"), server: store)
+      cursor = mark("hr_1234abcd5678")
+      assert_raise ArgumentError, fn -> MachineStore.put_mark("cursor", cursor, server: store) end
+
+      left = "INSERT INTO coding_agent_marks(vendor,marked_at,run_id) VALUES('cursor','t','r')"
+      assert :ok = raw(ctx.path, left)
+      assert {:ok, %{"codex" => _} = marks} = MachineStore.marks(server: store)
+      assert map_size(marks) == 1
+      assert MachineStore.marks_at(ctx.path) == {:ok, marks}
     end
 
     test "another engine reads the marks on a read-only connection of its own", ctx do

@@ -15,13 +15,15 @@ defmodule FermixCore.Computers.Offer do
   of the shell), `{:on, detail, more}` for an offer that also carries what
   the server's tool for it follows (`more`: `computer_use`'s `helper`, its
   actions and input methods; `files`' `roots`, the folders files and
-  commands reach here, M97 §6.4), `{:off, sentence}` (switched off on this
+  commands reach here, M97 §6.4; `coding`'s `agents`, the harnesses its
+  detail has no room for), `{:off, sentence}` (switched off on this
   computer, or never switched on) or `{:unavailable, sentence}` (it cannot
   work here, in the engine's words). Every sentence obeys
   `Management.Copy`'s rules.
   """
 
   alias FermixCore.Computers.Facts
+  alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Switches
 
   @typedoc "An offer's state on this computer."
@@ -33,7 +35,8 @@ defmodule FermixCore.Computers.Offer do
   @typedoc "What an offer that is on carries beyond its detail."
   @type more :: %{
           optional(:helper) => %{actions: [String.t()], input_methods: [String.t()]},
-          optional(:roots) => [String.t(), ...]
+          optional(:roots) => [String.t(), ...],
+          optional(:agents) => [Offers.agent(), ...]
         }
 
   @doc "The offer's id."

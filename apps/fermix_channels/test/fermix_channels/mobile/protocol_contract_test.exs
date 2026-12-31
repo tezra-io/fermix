@@ -14,6 +14,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   alias FermixChannels.Mobile.Router
   alias FermixChannels.Mobile.Session
   alias FermixCore.Coding.Deflate
+  alias FermixCore.Coding.Executor.Link, as: CodingLink
   alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Offers.Files, as: FilesOffer
   alias FermixCore.Computers.Origin
@@ -32,6 +33,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   @server_binary_fixtures Path.join(@priv_dir, "fixtures/server_binary_frames.jsonl")
   @pairing_links Path.join(@priv_dir, "fixtures/pairing_links.jsonl")
   @packed_line Path.join(@priv_dir, "fixtures/coding_packed_line.json")
+  @coding_offer Path.join(@priv_dir, "fixtures/coding_offer.json")
   @coding_schema_path Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
   @companion_schema_path Application.app_dir(:fermix_core, "priv/companion/protocol.schema.json")
   @attestation_roots Path.join(@priv_dir, "attestation_roots.json")
@@ -2049,6 +2051,31 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
           "coding_packed_line.json"
         ],
         do: assert(section =~ word, word)
+  end
+
+  test "a computer's further harnesses travel beside its Code detail, as the documented row says",
+       %{schema: schema, protocol: protocol} do
+    payload = File.read!(@coding_offer)
+    assert {:ok, [%{id: "coding", detail: detail, agents: more}]} = Offers.decode(payload)
+    assert byte_size(detail) <= 64
+    assert {:ok, %{agents: agents}} = CodingLink.parse(detail, more)
+    assert Enum.map(agents, & &1.vendor) == ~w(codex claude paper)
+    assert protocol =~ "| `agents?` |"
+
+    description = get_in(schema, ~w($defs offers description))
+    for word <- ["agents?", "{vendor, state}"], do: assert(description =~ word, word)
+    [_before, section] = String.split(protocol, "### Linked execution", parts: 2)
+    [section, _after] = String.split(section, "\n### ", parts: 2)
+    for word <- ~w(`agents` `knows` coding_offer.json), do: assert(section =~ word, word)
+  end
+
+  test "a phone's word that it can start a session of any harness is 1 and nothing else",
+       %{schema: schema, protocol: protocol} do
+    coding = &%{"commands" => [], "max_media_bytes" => 1, "coding" => &1}
+    errors = &WireSchema.errors(coding.(&1), WireSchema.ref("caps"), schema)
+    assert errors.(%{"version" => 2, "notices_v" => 1, "agents_v" => 1}) == []
+    refute errors.(%{"version" => 2, "agents_v" => 2}) == []
+    assert protocol =~ "`agents_v = 1` alongside `version = 2`"
   end
 
   test "every chunked run in the binary fixtures reassembles within its bound" do

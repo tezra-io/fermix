@@ -1,0 +1,520 @@
+defmodule FermixCore.Coding.ThirdHarnessLinkTest do
+  @moduledoc """
+  A linked computer that has a harness beside the first two, and what its home hears of it.
+  Both ends are the real ones, with JSON between them as on the link, but for the home that
+  still runs engine 0.23.0 (`Released`).
+  """
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Link
+  alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Harness
+  alias FermixCore.Coding.Home.Route
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Computers.Capabilities.Coding
+  alias FermixCore.Computers.Facts
+  alias FermixCore.Computers.Offers
+  alias FermixCore.Computers.Outcome
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Home.DesktopLink
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.PaperHarness
+  alias FermixTestSupport.SafeRm
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @device "6f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
+  @phone %{device: "phone", client: :phone, role: :primary, caller: :independent, owner: "main"}
+
+  defmodule Released do
+    @moduledoc """
+    The home's side of a Code link as engine 0.23.0 shipped it: what it reads of an offer
+    (`Computers.Offers`, `Executor.Link`), what it sends with a request (`Home.Route`), and
+    which changes it takes in (`Home.Sync`, `Memory.Repo.CodingNotices`). Each check is that
+    engine's own, so none may be brought up to date with this one's.
+    """
+    alias FermixCore.Coding.Protocol
+
+    @fields ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at recap)a
+    @most 9_007_199_254_740_991
+
+    def offers(payload) do
+      %{"v" => 1, "offers" => items} = Jason.decode!(payload)
+
+      for %{"id" => id, "state" => state} = item <- items do
+        detail = Map.get(item, "detail")
+        true = is_nil(detail) or byte_size(detail) in 1..64
+        known = Map.new(~w(sentence helper roots home), &{&1, Map.get(item, &1)})
+        Map.merge(known, %{"id" => id, "state" => state, "detail" => detail})
+      end
+    end
+
+    def target(offers) do
+      %{"state" => "on", "detail" => data} = Enum.find(offers, &(&1["id"] == "coding"))
+      form = ~r/\A2\.(ex_[a-f0-9]{32})\.([1-9][0-9]{0,14})\.([012])([012])\z/
+
+      case Regex.run(form, data) do
+        [_, id, rev, a, b] ->
+          agents = for {v, code} <- [{"codex", a}, {"claude", b}], do: {v, state(code)}
+          %{executor_id: id, binding_revision: String.to_integer(rev), agents: agents}
+
+        _ ->
+          :unsupported
+      end
+    end
+
+    defp state(code),
+      do: Map.fetch!(%{"0" => :missing, "1" => :unverified, "2" => :login_found}, code)
+
+    def args(home, peer, req) do
+      sent = %{"home" => home, "actor" => "a", "stream" => "s", "device" => "phone"}
+
+      Map.merge(sent, %{
+        "peer_id" => peer,
+        "client" => "phone",
+        "project_grant" => nil,
+        "request" => req
+      })
+    end
+
+    # `taken` is the number of the last change the home holds, and what it holds of them.
+    def commit({last, kept}, home, events) do
+      Enum.reduce_while(events, {:ok, {last, kept}}, fn e, {:ok, {last, kept}} ->
+        change = Map.new(@fields, &{&1, e[Atom.to_string(&1)]})
+        digest = Protocol.digest(Map.drop(change, [:seq, :event_id]))
+
+        with true <- change.home == home and change.event_id == digest and valid_event?(change),
+             true <- change.seq == last + 1 || {:change_gap, last + 1},
+             {:ok, kept} <- apply_change(change, kept) do
+          {:cont, {:ok, {change.seq, kept}}}
+        else
+          false -> {:halt, {:error, :invalid_change}}
+          {:change_gap, _} = gap -> {:halt, {:error, gap}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+    end
+
+    defp valid_event?(e) do
+      e.seq in 1..@most and e.revision in 1..@most and
+        e.kind in ~w(request resolved result forgotten login login_cleared recap) and
+        (e.kind in ~w(forgotten recap) or is_binary(e.turn_id)) and
+        Enum.all?([e.task_id, e.subject], &is_binary/1) and
+        (e.kind not in ~w(result request login recap) or
+           (e.agent in ~w(codex claude) and e.at in 0..@most))
+    end
+
+    defp apply_change(%{kind: "result", outcome: outcome} = e, kept)
+         when outcome in ~w(completed interrupted failed unknown),
+         do: {:ok, kept ++ [{"result", e.task_id}]}
+
+    defp apply_change(%{kind: kind, subject: subject} = e, kept)
+         when kind in ~w(login login_cleared) and subject in ~w(login.codex login.claude),
+         do: {:ok, kept ++ [{kind, e.task_id}]}
+
+    defp apply_change(%{kind: kind} = e, kept) when kind in ~w(recap request),
+      do: {:ok, kept ++ [{kind, e.task_id}]}
+
+    # They end what the home has of that session or question, which is nothing here.
+    defp apply_change(%{kind: kind, task_id: id}, kept) when kind in ~w(forgotten resolved),
+      do: {:ok, Enum.reject(kept, &match?({_, ^id}, &1))}
+
+    defp apply_change(_event, _kept), do: {:error, :invalid_change}
+  end
+
+  setup do
+    root = SafeRm.make_tmp_dir!("third-harness-link")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    store = CodingStore.start!()
+    :ok = linked(root)
+    tasks = start_supervised!(Task.Supervisor)
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         enabled?: fn -> true end,
+         watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end}
+      )
+
+    found = fn v, _ -> %{vendor: v, state: :login_found, ready: false, recovery: :host} end
+    check = fn v, _ -> %{vendor: v, state: :ready, ready: true, account_id: "account"} end
+
+    coding = [
+      store: store,
+      index: index,
+      task_supervisor: tasks,
+      harnesses: [Harness.Codex, Harness.Claude, PaperHarness],
+      passive: found,
+      check: check,
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      agent_facts: start_supervised!({AgentFacts, name: nil}),
+      vendor_opts: [
+        home: root,
+        codex_home: root,
+        claude_config_dir: root,
+        find_executable: fn _ -> nil end
+      ],
+      enabled?: fn -> true end,
+      total_memory_bytes: 8_589_934_592
+    ]
+
+    more = [registry: registry!(:there)] ++ CodingDriver.listening()
+    %{root: root, store: store, clients: registry!(:here), coding: coding ++ more}
+  end
+
+  # Whom one end tells of a change.
+  defp registry!(end_of_link) do
+    name = :"third_harness_#{end_of_link}_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: name}, id: end_of_link)
+    name
+  end
+
+  describe "a home of this engine" do
+    setup ctx, do: %{home: home!(ctx)}
+
+    test "is told of a linked computer's third harness, and knows it by its name", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      assert %{agents: agents, name: "Studio"} = List.last(hello.targets)
+
+      assert Enum.map(agents, &{&1.vendor, &1.label, &1.state, &1.ready}) == [
+               {"codex", "Codex", :login_found, false},
+               {"claude", "Claude Code", :login_found, false},
+               {"paper", "Paper Harness", :login_found, false}
+             ]
+
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert Enum.map(checked, & &1["vendor"]) == ~w(claude codex paper)
+    end
+
+    test "tells it to an app that knows the first two only as those two", ctx do
+      {s, hello} = opened(ctx, [])
+      assert Enum.map(List.last(hello.targets).agents, & &1.vendor) == ~w(codex claude)
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert Enum.map(checked, & &1["vendor"]) == ~w(claude codex)
+    end
+
+    test "takes in the changes of its sessions", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+      say(ctx, s.home, changes())
+      assert {:ok, there} = Route.select(s, List.last(hello.targets).executor_id)
+      assert {:ok, 7, _rev, false} = Sync.follow(there, nil)
+      assert {:ok, 0, _rev, false} = Sync.follow(there, nil)
+
+      asked = %{"executor_id" => there.executor_id, "binding_revision" => there.binding_revision}
+      assert {:ok, %{"entries" => entries}} = Service.call(s, request(s, "inbox", asked))
+      told = for %{"task_id" => id, "agent" => agent} <- entries, do: {id, agent}
+
+      assert Enum.sort(told) == [
+               {"c1", "claude"},
+               {"p1", "paper"},
+               {"p2", "paper"},
+               {"x1", "codex"}
+             ]
+    end
+
+    # A computer's words are its own: the home takes one it would say itself, and no other.
+    test "says of a session that no copy can be made of what its computer says", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      closed = "This session is open in a terminal. Close it there to continue here. "
+
+      assert {:error, why} = sent(there, "paper")
+      assert %{code: "held_elsewhere", message: ^closed <> _} = Protocol.error("r", why)
+      assert {:error, why} = sent(there, "claude")
+      assert %{code: "held_elsewhere", message: fork} = Protocol.error("r", why)
+      assert fork =~ "Fork it, or close it there"
+
+      for {answer, message} <- [
+            {%{"error" => "held_elsewhere"}, fork},
+            {%{"error" => "held_elsewhere", "message" => "Run this on your computer."}, fork},
+            {%{"error" => "held_elsewhere", "message" => %{"text" => closed}}, fork}
+          ] do
+        told = %Outcome{status: :ok, computer: @device, result: answer}
+        opts = Keyword.put(there.opts, :invoke, fn _, _, _, _, _, _ -> {:ok, told} end)
+        assert {:error, why} = Route.call(%{there | opts: opts}, turn(there, "t", 1))
+        assert %{code: "held_elsewhere", message: ^message} = Protocol.error("r", why)
+      end
+    end
+
+    # An older computer refuses a request with a field it does not know.
+    test "says which harnesses it knows only to a computer that offers more than the two", ctx do
+      ctx = put_in(ctx.coding[:harnesses], [Harness.Codex, Harness.Claude])
+      {s, hello} = opened(ctx, every_harness: true)
+      assert Enum.map(List.last(hello.targets).agents, & &1.vendor) == ~w(codex claude)
+      continue!(s, hello)
+      assert_received {:asked, args}
+      assert Enum.sort(Map.keys(args)) == Enum.sort(Map.keys(Released.args("h", "p", %{})))
+    end
+  end
+
+  # What a home says of them comes over the link, so it is held to its form.
+  test "a request whose word on the harnesses its home knows is no list of names is refused" do
+    type = "coding_refresh"
+    bound = %{"type" => type, "executor_id" => "studio", "binding_revision" => 1}
+    args = Released.args("home", @device, Map.merge(asked(type), bound))
+    op = Coding.operation(type)
+    many = for n <- 1..33, do: "h#{n}"
+
+    for known <- [["codex"], ~w(codex claude paper), Enum.take(many, 32)],
+        do: assert(Coding.validate(op, Map.put(args, "knows", known)) == :ok)
+
+    for odd <- ["codex", %{}, [], [7], [""], [String.duplicate("h", 33)], many],
+        do: assert({:error, _} = Coding.validate(op, Map.put(args, "knows", odd)))
+  end
+
+  describe "a home that runs the released engine" do
+    test "reads the same offer as from a computer without the third, and lists the two", ctx do
+      two = put_in(ctx.coding[:harnesses], [Harness.Codex, Harness.Claude])
+      detail = fn ctx -> ctx |> payload() |> Released.offers() |> coding() end
+      assert detail.(ctx) == detail.(two)
+
+      assert %{agents: agents} = ctx |> payload() |> Released.offers() |> Released.target()
+      assert agents == [{"codex", :login_found}, {"claude", :login_found}]
+    end
+
+    test "links to it, and is told of no third where it asks what the computer has", ctx do
+      assert %{"agents" => agents, "continued" => true} = released!(ctx, "coding_continue")
+      assert Enum.map(agents, & &1["vendor"]) == ~w(claude codex)
+      assert %{"agents" => agents} = released!(ctx, "coding_refresh")
+      assert Enum.map(agents, & &1["vendor"]) == ~w(claude codex)
+    end
+
+    # It holds the page's first refused change, and every later one behind it, for good.
+    test "takes in every change of the two, and is sent none that it would refuse", ctx do
+      released!(ctx, "coding_continue")
+      say(ctx, "home", changes())
+      assert {:ok, {7, kept} = held} = drained(ctx, {0, []})
+      assert kept == [{"result", "x1"}, {"result", "c1"}]
+
+      say(ctx, "home", [result("p3", "paper"), result("x2", "codex")])
+      assert {:ok, {9, kept}} = drained(ctx, held)
+      assert kept == [{"result", "x1"}, {"result", "c1"}, {"result", "x2"}]
+    end
+  end
+
+  # The scope `s` bound to that computer, with a session of each harness on it that another
+  # app has open at its prompt.
+  defp listed!(ctx, s, target) do
+    assert {:ok, there} = Route.select(s, target.executor_id)
+    machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
+    assert {:ok, sources} = machine.(:sources)
+
+    for %{vendor: vendor} = source <- sources, vendor != "codex" do
+      folder = %{folder_id: "folder", project_id: "project", cwd: ctx.root}
+      assert {:ok, [_]} = machine.({:folders, source, [folder]})
+
+      found =
+        Map.merge(folder, %{native_id: vendor, title: vendor, agent: vendor, root: ctx.root})
+
+      found = Map.merge(found, %{source: "desk", holder: "idle", updated_at: 1, archived: false})
+      assert {:ok, 1} = machine.({:delta, source, [found]})
+      held = {%{vendor => :quiet}, System.os_time(:second)}
+      assert :ok = Shown.take(source, held, ctx.store, nil)
+    end
+
+    assert {:ok, _} = machine.({:grant, hd(sources), "folder", 1})
+    there
+  end
+
+  defp sent(there, vendor) do
+    assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
+    assert %{} = row = Enum.find(rows, &(&1["title"] == vendor))
+    Route.call(there, turn(there, row["task_id"], row["revision"]))
+  end
+
+  defp turn(there, task, rev) do
+    fields = %{"intent" => "continue", "task_id" => task, "expected_rev" => rev}
+    request(there, "turn", Map.put(fields, "text", "Fold a crane"))
+  end
+
+  # What the computer's sessions did, in order: two of the harnesses are later than the two,
+  # and one's sign-in was found missing and found again at one revision.
+  defp changes do
+    login = %{result("p1", "paper") | kind: "login", subject: "login.paper", outcome: nil}
+
+    [
+      result("x1", "codex"),
+      %{result("p1", "paper") | kind: "request", subject: "decision", outcome: nil},
+      login,
+      %{login | kind: "login_cleared", agent: nil, at: nil},
+      %{recap("d1") | agent: "pencil"},
+      result("p2", "paper"),
+      result("c1", "claude")
+    ]
+  end
+
+  defp result(task, agent) do
+    %{
+      kind: "result",
+      task_id: task,
+      turn_id: "turn-" <> task,
+      subject: "result",
+      revision: 3,
+      outcome: "completed",
+      agent: agent,
+      at: 1_750_000_000
+    }
+  end
+
+  defp recap(task) do
+    said = Jason.encode!(%{title: "A drawing", project_id: "studies", drops: 0})
+    change = %{result(task, "codex") | kind: "recap", turn_id: nil, subject: "recap"}
+    Map.put(change, :recap, said)
+  end
+
+  defp say(%{store: store}, home, changes) do
+    %{path: path} = :sys.get_state(store)
+    {:ok, conn} = Exqlite.Sqlite3.open(path, mode: :readwrite)
+
+    try do
+      for change <- changes do
+        change = Map.merge(change, %{home: home, owner: "main"})
+        assert {:ok, _} = Journal.append(conn, change)
+      end
+    after
+      :ok = Exqlite.Sqlite3.close(conn)
+    end
+  end
+
+  # --- the computer -------------------------------------------------------------
+
+  defp linked(root) do
+    relay = %{"url" => "https://relay.example.invalid", "quic_port" => 7842}
+
+    primary = %{
+      name: "north-box",
+      gateway_pk: <<7::256>>,
+      node_id: String.duplicate("a", 64),
+      relays: [relay],
+      relays_rev: String.duplicate("b", 16)
+    }
+
+    DesktopLink.write(root, %{device_id: @device, key: :file, primary: primary, epoch: 5})
+  end
+
+  defp switches, do: [enabled: true, reviewed: true, coding: true]
+
+  # What it sends of its offers.
+  defp payload(ctx) do
+    facts =
+      Facts.read(
+        os: :macos,
+        arch: "arm64",
+        landlock: :not_asked,
+        helpers: %{},
+        roots: [],
+        home: "/h"
+      )
+
+    facts = Map.merge(facts, Link.facts(ctx.root, switches(), ctx.coding))
+    offers = Offers.compute([Offers.module(:coding)], switches(), facts)
+    assert {:ok, payload, _rev} = Offers.encode(offers)
+    payload
+  end
+
+  defp coding(offers), do: Enum.find(offers, &(&1["id"] == "coding"))
+
+  # A request of its home, as the link brings it, and the answer as it takes it back.
+  defp ran(ctx, op, args) do
+    context = %{origin: :code, turn: nil, home: ctx.root, epoch: 5, coding: ctx.coding}
+    context = Map.put(context, :live_switches, &switches/0)
+
+    case Coding.run(op, json(args), nil, context) do
+      {:ok, view, nil} -> json(view)
+      {:refused, _, sentence} -> flunk(sentence)
+    end
+  end
+
+  defp json(value), do: value |> Jason.encode!() |> Jason.decode!()
+
+  # --- the home -----------------------------------------------------------------
+
+  defp home!(ctx) do
+    path = Path.join(ctx.root, "home.db")
+
+    child =
+      {Repo, name: nil, enabled: true, coding_store: CodingStore.start!(), database_path: path}
+
+    start_supervised!(child)
+  end
+
+  defp opened(ctx, more) do
+    assert {:ok, offers} = Offers.decode(payload(ctx))
+    studio = %{device_id: @device, name: "Studio", connected: true, offers: offers}
+    test = self()
+
+    invoke = fn %{device_id: device}, Coding, op, args, _actor, _opts ->
+      send(test, {:asked, args})
+      {:ok, %Outcome{status: :ok, computer: device, result: ran(ctx, op, args)}}
+    end
+
+    opts = [
+      repo: ctx.home,
+      registry: ctx.clients,
+      enabled?: fn -> true end,
+      passive: ctx.coding[:passive],
+      computers: fn -> {:ok, [studio]} end,
+      invoke: invoke,
+      computer_name: "Garden VM",
+      always_on?: false,
+      epoch: 5
+    ]
+
+    assert {:ok, s, hello} = Service.open(@phone, Keyword.merge(opts, more))
+    {s, hello}
+  end
+
+  defp continue!(s, hello) do
+    target = hello.targets |> List.last() |> Map.take([:executor_id, :binding_revision]) |> json()
+    ask = request(s, "continue", Map.put(target, "expected_rev", 0))
+    assert {:ok, view} = Service.call(s, ask)
+    view
+  end
+
+  # What the released home asks for, and the page it is given.
+  defp released!(ctx, type, fields \\ %{}) do
+    %{executor_id: id, binding_revision: rev} =
+      ctx |> payload() |> Released.offers() |> Released.target()
+
+    bound = %{"type" => type, "executor_id" => id, "binding_revision" => rev}
+    req = if type == "coding_watch", do: bound, else: Map.merge(bound, asked(type))
+    op = Coding.operation(type)
+    answer = ran(ctx, op, Released.args("home", @device, Map.merge(req, fields)))
+    assert %{"result" => view} = answer
+    view
+  end
+
+  defp asked(type) do
+    ask = %{"coding_v" => 2, "request_id" => "r_" <> type}
+
+    if type == "coding_continue",
+      do: Map.merge(ask, %{"action_window" => "w1", "expected_rev" => 0}),
+      else: ask
+  end
+
+  # Watches and acknowledges until the computer has nothing more, as its `Home.Sync` does.
+  defp drained(ctx, {last, _kept} = held) do
+    watch = %{"after_seq" => last, "recaps" => %{}}
+    %{"events" => events, "more" => more} = released!(ctx, "coding_watch", watch)
+
+    with {:ok, held} <- Released.commit(held, "home", events) do
+      %{"seq" => seq, "event_id" => id} = List.last(events)
+      ack = %{"through" => seq, "event_id" => id}
+      assert %{"through" => ^seq} = released!(ctx, "coding_watch", ack)
+      if more, do: drained(ctx, held), else: {:ok, held}
+    end
+  end
+end

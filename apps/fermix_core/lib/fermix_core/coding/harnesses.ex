@@ -21,6 +21,9 @@ defmodule FermixCore.Coding.Harnesses do
   # that takes it. Every other is Fermix's own to do, whatever the harness.
   @some_can %{"fork" => :fork}
 
+  # All there were when the first app, the first home and the first linked computer shipped.
+  @first ~w(codex claude)
+
   @shipped [Harness.Codex, Harness.Claude]
   @known @shipped ++ Application.compile_env(:fermix_core, :test_harnesses, [])
 
@@ -29,9 +32,26 @@ defmodule FermixCore.Coding.Harnesses do
   def names(opts \\ []) when is_list(opts),
     do: opts |> Keyword.get(:harnesses, @shipped) |> Enum.map(& &1.name())
 
+  @doc """
+  The harnesses that an app, a home or a linked computer knows which says nothing of any
+  other. One that knows more says so: an app in its hello (`Home.Service`), a home and a
+  computer over their link (`Executor.Link`), whose offer has these two in this order.
+  """
+  @spec first() :: [String.t(), ...]
+  def first, do: @first
+
   @doc "Every known harness's module, for a rule that holds for them all."
   @spec all() :: [module(), ...]
   def all, do: @known
+
+  @doc "The settings that are a known harness's own (`c:FermixCore.Coding.Harness.settings/0`)."
+  @spec settings() :: [{atom(), :folder | :switch}]
+  def settings do
+    for harness <- @known,
+        can?(harness.name(), :settings),
+        setting <- harness.settings(),
+        do: setting
+  end
 
   @doc "The harness of that name, or `:error` for anything that is not one's name."
   @spec fetch(term()) :: {:ok, module()} | :error

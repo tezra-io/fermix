@@ -643,7 +643,7 @@ defmodule FermixChannels.Companion.Connection do
          :none <- state.move_in_progress.(),
          {:ok, epoch} <- state.primary_epoch.(),
          true <- is_nil(payload["primary_epoch"]) or payload["primary_epoch"] <= epoch,
-         {:ok, ready} <- CodeChannel.open(state, served, epoch, payload["notices_v"]) do
+         {:ok, ready} <- CodeChannel.open(state, served, epoch, payload) do
       {:cont, ready}
     else
       _ -> refuse({:invalid_field, "scope"}, state)

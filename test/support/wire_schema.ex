@@ -153,6 +153,10 @@ defmodule FermixTestSupport.WireSchema do
     keys |> Enum.reject(&Map.has_key?(value, &1)) |> Enum.map(&"missing #{&1}")
   end
 
+  defp value_errors({"uniqueItems", true}, value) when is_list(value) do
+    if Enum.uniq(value) == value, do: [], else: ["the same item twice"]
+  end
+
   defp value_errors({"enum", allowed}, value) do
     if value in allowed, do: [], else: ["#{inspect(value)} outside enum"]
   end
@@ -205,7 +209,7 @@ defmodule FermixTestSupport.WireSchema do
   # A keyword that does not apply to this value's type passes it; one outside
   # the vocabulary is refused.
   defp inapplicable({keyword, _constraint})
-       when keyword in ~w(required properties items minItems maxItems minLength maxLength
+       when keyword in ~w(required properties items minItems maxItems uniqueItems minLength maxLength
                           pattern minimum maximum x-max-bytes),
        do: []
 
@@ -223,4 +227,5 @@ defmodule FermixTestSupport.WireSchema do
   defp type?(value, "integer"), do: is_integer(value)
   defp type?(value, "number"), do: is_number(value)
   defp type?(value, "boolean"), do: is_boolean(value)
+  defp type?(value, "null"), do: is_nil(value)
 end

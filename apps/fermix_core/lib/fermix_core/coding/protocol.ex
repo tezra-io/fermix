@@ -582,6 +582,15 @@ defmodule FermixCore.Coding.Protocol do
   def failure_message(code, agent) when is_binary(agent), do: failure_message(code)
 
   @doc """
+  The reason for `error/2` when a linked computer refused a request with `code` and `said`,
+  its sentence or nil. Only a sentence that is Fermix's own here too is taken from it: for
+  any other the code speaks.
+  """
+  @spec linked(String.t(), term()) :: {:linked, String.t()} | {:held_elsewhere, String.t()}
+  def linked("held_elsewhere", @closed_elsewhere = said), do: {:held_elsewhere, said}
+  def linked(code, _said) when is_binary(code), do: {:linked, code}
+
+  @doc """
   A `coding_error` is Fermix's own: it never reflects a filesystem path,
   native diagnostic or untrusted linked error. The type is Fermix's, the
   words are the vendor's: a provider's own words for a turn's failure reach

@@ -15,12 +15,14 @@ defmodule FermixCore.Computers.Offers.Coding do
   def state(switches, %{os: os} = facts) when is_list(switches) do
     with true <- os in systems(),
          {:on, detail} <- Offers.switched(switches, id(), facts, Map.get(facts, :coding)) do
-      if is_binary(detail),
-        do: {:on, detail},
-        else: {:unavailable, "Code is unavailable on this computer."}
+      on(detail, Map.get(facts, :coding_agents, []))
     else
       false -> {:unavailable, Offers.no_system_sentence()}
       {:off, _} = off -> off
     end
   end
+
+  defp on(nil, _agents), do: {:unavailable, "Code is unavailable on this computer."}
+  defp on(detail, []), do: {:on, detail}
+  defp on(detail, agents), do: {:on, detail, %{agents: agents}}
 end

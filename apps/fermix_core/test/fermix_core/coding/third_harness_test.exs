@@ -110,7 +110,7 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
     test "Check again takes its name, and names it when none is named" do
       test = self()
       absent = &%{vendor: &1, available?: false, version: nil, auth: :absent}
-      found = Map.new(~w(codex claude), &{&1, absent.(&1)})
+      found = Map.new(~w(codex claude paper), &{&1, absent.(&1)})
 
       probes = [
         harness_vendors: fn -> send(test, :probed) && found end,

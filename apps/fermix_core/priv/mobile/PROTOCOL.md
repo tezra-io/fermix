@@ -12,6 +12,7 @@ vendors this directory pinned by checksum; it does not hand-copy event shapes.
 | `fixtures/client_events.jsonl`, `fixtures/server_events.jsonl` | one golden header per event, and more for the shapes that matter |
 | `fixtures/client_binary_frames.jsonl`, `fixtures/server_binary_frames.jsonl` | frames with a raw tail, as `{header, bytes_b64}`, including one whole `event_part` run and whole chunked runs (see *Chunked payloads*) |
 | `fixtures/coding_packed_line.json` | one packed Code line: its frame's `header`, its `bytes_b64` and the `line` they unpack to (see *Packed lines*) |
+| `fixtures/coding_offer.json` | the payload of `offers` from a computer that has a harness beside the two its Code `detail` tells (see *Linked execution*) |
 | `fixtures/pairing_links.jsonl` | a pairing link and its decoded fields, as the daemon builds it |
 | `noise_vectors.json`, `push_vectors.json` | the Noise handshakes and the push encryption, byte for byte |
 | `webpush_vectors.json` | the sealing of an Android phone's push, byte for byte: the Web Push standard's own example (RFC 8291) and one Fermix message with the phone's private key so an app can open it (see *Android, through Fermix's push relay*) |
@@ -1834,6 +1835,7 @@ computer's record; a phone sends none of it.
 | `helper?` | what the offer's helper offers, which the primary's tool for it follows (`computer_use`: what this computer's screen helper says it does): `{actions, input_methods}`, 1 to 64 action names and 0 to 8 input methods, each `^[a-z][a-z0-9_]{0,31}$`; absent while the helper has said nothing, and from a computer older than it, which the primary reads as the actions every helper has |
 | `roots?` | the folders files and commands reach on this computer (`files`, while on: its sandbox's roots in its mode, the workspace and the folders allowed there), which the primary tells the model and names when it refuses a path outside them: 1 to 32 absolute paths, each 1 to 1,024 bytes of UTF-8 with no control character; a folder the wire cannot carry is left out by the computer, and only the first 32 are sent; absent from a computer older than it, which the primary reads as folders it was not told |
 | `home?` | beside `roots`, the folder a path's `~` stands for on this computer (its account's home, which every file and command tool resolves `~` and `~/…` against there): one absolute path, as a root is; the primary says a folder under it from `~`, with the computer's name, so the account's name stays out of what the model reads; absent from a computer older than it, whose folders are said whole |
+| `agents?` | the harnesses the computer has beside the two its `detail` has a digit for (`coding`, while on; see *Linked execution*): 1 to 32 of `{vendor, state}`, both `^[a-z][a-z0-9_]{0,31}$`, each `vendor` named once; absent from a computer that has no other, and from one older than it |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2500,10 +2502,22 @@ means unverified, and two means login files were found. Confirm readiness
 on the selected computer before Send. Use a fresh authenticated link after
 a move. A disabled offer carries no executor or login detail.
 
+The `detail` says no more than those two: a home that reads another shape
+finds no Code there. A computer that has a further harness names it in the
+offer's `agents`, with `missing`, `unverified` or `login_found` as its `state`
+(`fixtures/coding_offer.json`). A home that knows no such field passes over it
+and lists the two. A home lists of the others those it knows by name, and reads
+a `state` it does not know as `unverified`.
+
 Only a negotiated first-party Code request uses the non-turn origin
 `code` with capability `coding`. The invocation carries the home reference,
 peer ID, authenticated device and actor, client class and closed Code
-request. The executor verifies the home epoch, link, revision and local
+request. To a computer whose offer has `agents` it also carries `knows`, the
+names of the harnesses this home knows; any other computer would refuse the
+word. Where a request has none, the computer takes its home to know `codex` and
+`claude` alone, says nothing of another when asked which harnesses it has, and
+sends a change of another's session as one of kind `forgotten`, so that the
+home takes in each number in its turn. The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
 `answer`, `cancel` and `watch` act on that same executor. Dropping an
@@ -2527,6 +2541,14 @@ Once the primary answered the app's Code hello with a `coding_hello` whose
 from the first that says so. Before that, and to an engine that answers
 otherwise, neither field is sent. The app's own socket never carries a packed
 line.
+
+### The harnesses a phone can start
+
+A phone that can start a session of any harness the Code hello names includes
+`agents_v = 1` alongside `version = 2` under `caps.coding`, reads the negotiated
+value on `hello_ack`, and repeats `agents_v = 1` on the Code companion hello.
+Without it that hello names `codex` and `claude` alone (companion `PROTOCOL.md`,
+*The harnesses an app is told of*).
 
 ### Code alerts
 

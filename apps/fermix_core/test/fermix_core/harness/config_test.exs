@@ -3,6 +3,7 @@ defmodule FermixCore.Harness.ConfigTest do
   # config so nothing touches Application env.
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Config, as: HarnessConfig
 
   describe "normalize/1" do
@@ -212,6 +213,40 @@ defmodule FermixCore.Harness.ConfigTest do
     end
   end
 
+  # A machine file and `config.toml` are written in this order, so it is part of what they are.
+  describe "the settings that are a harness's own" do
+    test "come from the harnesses, after this computer's approval" do
+      own = [codex_home: :folder, claude_config_dir: :folder, claude_terminal_requests: :switch]
+      assert Harnesses.settings() == own
+      assert HarnessConfig.machine_keys() == [:approved | Keyword.keys(own)]
+      assert Enum.take(HarnessConfig.config_keys(), -3) == Keyword.keys(own)
+      assert HarnessConfig.switch_keys() == [:claude_terminal_requests]
+    end
+
+    test "are read by what each holds, and named where a file has another" do
+      read = &HarnessConfig.normalize/1
+      assert read.(%{"codex_home" => " /pots "}) == [codex_home: "/pots"]
+      assert read.(%{"claude_terminal_requests" => false}) == [claude_terminal_requests: false]
+
+      refused = fn key, value, expected ->
+        message = "invalid harness.#{key} #{inspect(value)}; expected #{expected}"
+        assert_raise ArgumentError, message, fn -> read.(%{key => value}) end
+      end
+
+      refused.("claude_terminal_requests", "on", "boolean true or false")
+      refused.("claude_config_dir", 7, "a string path")
+      refused.("default_vendor", "cursor", ~s("codex" or "claude"))
+
+      message =
+        "machine.toml [fermix_core.harness] has unknown key(s): lantern, wick. It takes this " <>
+          "computer's approved, codex_home, claude_config_dir and claude_terminal_requests; " <>
+          "the rest are in config.toml."
+
+      table = %{"wick" => 1, "lantern" => 2, "codex_home" => "/pots"}
+      assert_raise ArgumentError, message, fn -> HarnessConfig.machine_file!(table) end
+    end
+  end
+
   describe "config_keys/0" do
     test "lists every design §13 key exactly once" do
       keys = HarnessConfig.config_keys()
@@ -259,8 +294,8 @@ defmodule FermixCore.Harness.ConfigTest do
       assert HarnessConfig.artifact_retention_days([]) == 30
       assert HarnessConfig.delivery_max_attempts([]) == 20
       assert HarnessConfig.delivery_max_age_hours([]) == 24
-      assert HarnessConfig.codex_home([]) == nil
-      assert HarnessConfig.claude_config_dir([]) == nil
+      assert HarnessConfig.own(:codex_home, []) == nil
+      assert HarnessConfig.own(:claude_config_dir, []) == nil
     end
 
     test "each reader returns the configured value when present" do

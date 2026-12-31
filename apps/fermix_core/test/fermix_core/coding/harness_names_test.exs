@@ -29,9 +29,9 @@ defmodule FermixCore.Coding.HarnessNamesTest do
 
   # The most specific first: a file counts in the first area it is under.
   @budgets [
-    {@core <> "coding/", 5},
-    {@core <> "harness/", 17},
-    {"apps/fermix_core/lib/", 34},
+    {@core <> "coding/", 0},
+    {@core <> "harness/", 0},
+    {"apps/fermix_core/lib/", 9},
     {"apps/fermix_coding/lib/", 0},
     {"apps/fermix_channels/lib/", 0},
     {"apps/fermix_web/lib/", 20}
@@ -58,6 +58,8 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @executor <> "claude_terminal_supervisor.ex",
       @executor <> "claude_terminal_switch.ex",
       @executor <> "claude_transcript.ex",
+      # The row of its own switch (`ClaudeTerminalSwitch`), and what there is to say of it.
+      @core <> "management/settings/terminal_requests.ex",
       @worker <> "claude.ex",
       @worker <> "claude/"
     ],
@@ -118,7 +120,11 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     # Which programs the run tools start once, the models Codex offers one of them, and
     # the ChatGPT sign-in that a model provider takes over. The rest of the file finds
     # any harness's program, folder and files.
-    (@core <> "harness/vendors.ex") => 13
+    (@core <> "harness/vendors.ex") => 13,
+    # An error code of the contract, for the cloud of Codex's vendor.
+    (@core <> "coding/protocol.ex") => 1,
+    # What two migrations made of the sessions a store had when there were two harnesses.
+    (@core <> "coding/store/schema.ex") => 2
   }
 
   setup_all do

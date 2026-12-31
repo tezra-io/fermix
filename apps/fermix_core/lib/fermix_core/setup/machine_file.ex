@@ -102,19 +102,17 @@ defmodule FermixCore.Setup.MachineFile do
   @tables ~w(sandbox fermix_core.computer_use fermix_channels.accessories fermix_core.computer)
   # Tables an earlier engine kept here that are the home's (`homeward/2`).
   @homeward ~w(fermix_channels.imessage)
-  # The coding agents' keys that are this machine's (`Harness.Config`).
-  @harness_keys for key <- HarnessConfig.machine_keys(),
-                    do: {"fermix_core.harness", Atom.to_string(key)}
   # Every settable browser key is this machine's (`Browser.Config`, D28d).
   @browser_keys for key <- BrowserConfig.config_keys(),
                     do: {"fermix_core.browser", Atom.to_string(key)}
-  # The keys of a home table that are this machine's, as table and key.
-  @keys [
+  # The other keys of a home table that are this machine's, as table and key, but for the
+  # coding harnesses' table: each harness says which are its own, so `keys/0` asks.
+  @fixed_keys [
     {"fermix_core.plugins", "dev_local"},
     {"fermix_core.computer_history", "enabled"},
     {"fermix_core.computer_history", "apps"}
-    | @harness_keys ++ @browser_keys
   ]
+  @harness "fermix_core.harness"
   # The tables whose machine keys an earlier machine file never held, each
   # with the key every machine file this engine writes sets there and that
   # key's value when nothing gives one: a machine file without the table was
@@ -137,7 +135,8 @@ defmodule FermixCore.Setup.MachineFile do
   @header "# This computer's own settings, which stay on it when the home moves. Managed by " <>
             "Fermix:\n# the app, the setup page, fermix setup and fermix settings rewrite this file."
 
-  if Map.values(@sections) -- (@tables ++ Enum.map(@keys, &elem(&1, 0))) != [] do
+  if Map.values(@sections) --
+       [@harness | @tables ++ Enum.map(@fixed_keys ++ @browser_keys, &elem(&1, 0))] != [] do
     raise CompileError,
       description: "machine file: every section names one of its tables, whole or by key"
   end
@@ -181,7 +180,13 @@ defmodule FermixCore.Setup.MachineFile do
         }
   def placement do
     {table, key, _local} = @local_summarizer
-    %{tables: @tables, keys: @keys, copied: [{table, key}]}
+    %{tables: @tables, keys: keys(), copied: [{table, key}]}
+  end
+
+  # In the order they are written.
+  defp keys do
+    harness = for key <- HarnessConfig.machine_keys(), do: {@harness, Atom.to_string(key)}
+    @fixed_keys ++ harness ++ @browser_keys
   end
 
   @doc "The sandbox mode an Always On server's new machine file starts with."
@@ -223,7 +228,7 @@ defmodule FermixCore.Setup.MachineFile do
 
   defp paths do
     Enum.map(@tables, &String.split(&1, ".")) ++
-      Enum.map(@keys, fn {table, key} -> String.split(table, ".") ++ [key] end)
+      Enum.map(keys(), fn {table, key} -> String.split(table, ".") ++ [key] end)
   end
 
   defp fetch_path(document, [key]), do: Map.fetch(document, key)
@@ -266,7 +271,7 @@ defmodule FermixCore.Setup.MachineFile do
   @spec strip(String.t()) :: {String.t(), [String.t()]}
   def strip(text) when is_binary(text) do
     {text, tables} = Enum.reduce(@tables, {text, []}, &strip_table/2)
-    {text, keys} = Enum.reduce(@keys, {text, []}, &strip_key/2)
+    {text, keys} = Enum.reduce(keys(), {text, []}, &strip_key/2)
     keys = Enum.reverse(keys)
     {drop_emptied(text, keys), Enum.reverse(tables) ++ keys}
   end
@@ -274,7 +279,7 @@ defmodule FermixCore.Setup.MachineFile do
   # A home table whose keys here were all this machine's is left as a bare
   # header; it goes too, where no table beneath it holds a key either.
   defp drop_emptied(text, stripped) do
-    for({table, key} <- @keys, "#{table}.#{key}" in stripped, uniq: true, do: table)
+    for({table, key} <- keys(), "#{table}.#{key}" in stripped, uniq: true, do: table)
     |> Enum.reduce(text, fn table, acc ->
       blocks = ConfigText.tables(acc, table)
       if Enum.all?(blocks, &keyless?/1), do: ConfigText.drop_tables(acc, table), else: acc
@@ -337,7 +342,7 @@ defmodule FermixCore.Setup.MachineFile do
   defp ungenerated(config, machine) do
     for {table, _key, _default} <- @markers,
         ConfigText.tables(machine, table) == [],
-        {^table, key} <- @keys,
+        {^table, key} <- keys(),
         {:ok, raw} <- [ConfigText.value(config, table, key)],
         do: {table, key, raw}
   end
@@ -353,7 +358,7 @@ defmodule FermixCore.Setup.MachineFile do
   # ones it owns, then a local summarizer.
   defp machine_values(text) do
     owned =
-      for {table, key} <- @keys,
+      for {table, key} <- keys(),
           {:ok, raw} <- [ConfigText.value(text, table, key)],
           do: {table, key, raw}
 

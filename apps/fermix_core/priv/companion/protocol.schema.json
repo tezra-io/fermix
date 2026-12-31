@@ -325,7 +325,11 @@
           "required": ["version"],
           "properties": {
             "version": { "const": 2 },
-            "notices_v": { "const": 1 }
+            "notices_v": { "const": 1 },
+            "agents_v": {
+              "const": 1,
+              "description": "The app can start a session of any harness the Code hello names, with the fields its coding_options answer asks for (PROTOCOL.md, First-party Code scope). Echoed by a server that takes it; repeated as client_hello.agents_v on the Code stream."
+            }
           }
         }
       }
@@ -338,6 +342,7 @@
         "caps": { "$ref": "#/$defs/coding_capability" },
         "scope": { "const": "code" },
         "notices_v": { "const": 1 },
+        "agents_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

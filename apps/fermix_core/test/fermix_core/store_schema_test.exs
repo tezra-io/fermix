@@ -9,7 +9,8 @@ defmodule FermixCore.StoreSchemaTest do
   with its indexes and triggers as `sqlite_master` holds them.
 
   An older engine reads past a new table with its own indexes and triggers, a
-  plain new index and a new column it may leave out. It misreads a column it
+  plain new index, a new column it may leave out and a CHECK that is gone, which
+  refused none of its writes. It misreads a column it
   uses that is gone or changed; its inserts break on a NOT NULL column with no
   default added to a table it writes; and on a table it already has, its
   writes can break on a narrower constraint, a new unique index or a new
@@ -119,7 +120,7 @@ defmodule FermixCore.StoreSchemaTest do
         Sqlite3.execute(ctx.conn, """
         DROP TABLE coding_agent_marks;
         CREATE TABLE coding_agent_marks (
-          vendor TEXT PRIMARY KEY CHECK (vendor IN ('codex','claude')),
+          vendor TEXT PRIMARY KEY,
           marked_at TEXT NOT NULL,
           lantern TEXT,
           run_id TEXT NOT NULL,
@@ -261,6 +262,17 @@ defmodule FermixCore.StoreSchemaTest do
       assert verdict(ctx.copy, schema(ctx.conn), []) == {:raise_floor, gone}
     end
 
+    test "a CHECK taken away needs only a new copy, and one put in its place the floor" do
+      floors = fn before, now -> verdict(copied(lanterns(before), []), lanterns(now), []) end
+      both = "CHECK (kind IN ('lamp','wick')), size INTEGER CHECK (size > (0 + 1))"
+      assert floors.(both, ", size INTEGER CHECK (size > (0 + 1))") == :write_copy
+      assert floors.(both, ", size INTEGER") == :write_copy
+      asks = {:raise_floor, ["lanterns's CREATE TABLE changed beyond the columns it adds"]}
+      assert floors.(both, "CHECK (kind IN ('lamp')), size INTEGER") == asks
+      assert floors.(both, "UNIQUE, size INTEGER") == asks
+      assert floors.(", size INTEGER", both) == asks
+    end
+
     test "a column retyped asks for the floor" do
       copy = %{"floors" => [], "tables" => %{"marks" => %{"run_id" => "TEXT NOT NULL"}}}
       live = %{"tables" => %{"marks" => [{"run_id", "INTEGER", 1, nil, 0}]}}
@@ -268,6 +280,18 @@ defmodule FermixCore.StoreSchemaTest do
       assert verdict(copy, live, []) ==
                {:raise_floor,
                 ["marks.run_id changed from \"TEXT NOT NULL\" to \"INTEGER NOT NULL\""]}
+    end
+  end
+
+  # A store of one table, whose `kind` column goes on as `rest` says, as `schema/2` reads it.
+  defp lanterns(rest) do
+    {:ok, conn} = Sqlite3.open(":memory:")
+
+    try do
+      :ok = Sqlite3.execute(conn, "CREATE TABLE lanterns (kind TEXT #{rest})")
+      schema(conn)
+    after
+      :ok = Sqlite3.close(conn)
     end
   end
 
@@ -376,9 +400,16 @@ defmodule FermixCore.StoreSchemaTest do
   defp create_changes(_table, sql, sql, []), do: []
 
   defp create_changes(table, was, now, added) do
-    if only_added?(table, was, now, added),
+    if only_added?(table, unchecked(was, now), now, added),
       do: [],
       else: ["#{table}'s CREATE TABLE changed beyond the columns it adds"]
+  end
+
+  # `was` without each CHECK the store's table no longer has, brackets and all.
+  defp unchecked(was, now) do
+    Regex.replace(~r/ CHECK (\((?:[^()]|(?1))*\))/, was, fn check, _brackets ->
+      if String.contains?(now, check), do: check, else: ""
+    end)
   end
 
   # A DROP COLUMN SQLite refuses (a column a constraint names, say) is a change

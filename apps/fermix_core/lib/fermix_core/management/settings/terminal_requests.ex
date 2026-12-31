@@ -24,7 +24,7 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
   alias FermixCore.Coding.Executor.ClaudeTerminalSwitch
   alias FermixCore.Management.Settings.Row
 
-  @key "claude_terminal_requests"
+  @key :claude_terminal_requests
   @label "Show Claude Code's terminal requests in Fermix"
   # What a save waits for the turn, which may take minutes: inside the ten seconds
   # an app waits for its answer. Past it the turn goes on, and the answer says so.
@@ -50,6 +50,10 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
   # Claude Code's own words.
   @typep saying :: {String.t(), advice :: String.t() | nil, words :: String.t() | nil}
 
+  @doc "The setting it is, by which a save names it."
+  @spec key() :: atom()
+  def key, do: @key
+
   @doc """
   The row, on the machine named (`"Mac"`, `"computer"` or `"server"`). `:actor` is
   who asks (`{:desktop, device_id}` for a linked computer), and `:look?` whether this
@@ -62,12 +66,12 @@ defmodule FermixCore.Management.Settings.TerminalRequests do
     place = place(machine, linked?)
     shown = Keyword.get_lazy(opts, :terminal_requests, fn -> ask(opts[:look?] == true) end)
 
-    Row.new(@key, :toggle, @label,
+    Row.new(Atom.to_string(@key), :toggle, @label,
       footer: footer(said(shown, place), linked?, place),
       info: about(place) <> " " <> @more,
       value: match?(%{on?: true}, shown),
       read_only: linked?,
-      restart: Row.restart?([:harness, :claude_terminal_requests])
+      restart: Row.restart?([:harness, @key])
     )
   end
 

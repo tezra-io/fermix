@@ -43,10 +43,10 @@ defmodule FermixCore.Harness.Vendors do
   @spec vendors() :: [String.t()]
   def vendors, do: @vendors
 
-  @doc "Detects every vendor, keyed by tag."
+  @doc "Detects every harness this computer offers (`Harnesses.names/1`), keyed by its name."
   @spec detect_all(keyword()) :: %{optional(String.t()) => detection()}
   def detect_all(opts \\ []) when is_list(opts) do
-    Map.new(@vendors, fn vendor -> {vendor, detect(vendor, opts)} end)
+    Map.new(Harnesses.names(opts), fn vendor -> {vendor, detect(vendor, opts)} end)
   end
 
   @doc "Whether the vendor CLI binary is present on `PATH`."

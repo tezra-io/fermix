@@ -130,7 +130,7 @@ defmodule FermixChannels.Desktop.Offers do
 
   defp compute(state) do
     switches = state.switches.()
-    facts = Map.put(state.facts.(), :coding, Link.detail(state.home, switches, state.coding))
+    facts = Map.merge(state.facts.(), Link.facts(state.home, switches, state.coding))
     Offers.compute(state.modules, switches, facts)
   end
 

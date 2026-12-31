@@ -353,7 +353,7 @@
   },
   "definitions": {
     "coding_agent_marks": {
-      "sql": "CREATE TABLE coding_agent_marks (\n  vendor TEXT PRIMARY KEY CHECK (vendor IN ('codex','claude')),\n  marked_at TEXT NOT NULL,\n  run_id TEXT NOT NULL,\n  sign_in_file TEXT,\n  file_stat TEXT\n)",
+      "sql": "CREATE TABLE coding_agent_marks (\n  vendor TEXT PRIMARY KEY,\n  marked_at TEXT NOT NULL,\n  run_id TEXT NOT NULL,\n  sign_in_file TEXT,\n  file_stat TEXT\n)",
       "indexes": {},
       "triggers": {}
     },
