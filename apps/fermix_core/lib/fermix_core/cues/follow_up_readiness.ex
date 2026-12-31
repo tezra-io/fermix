@@ -6,14 +6,13 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   must be one this computer offers, and a family with its own readiness says
   what is missing in its own words, with where to fix it:
 
-    * **Coding agents** (`codex_run`, `claude_code_run`, `codex_cloud_run`):
+    * **Coding agents** (`codex_run`, `claude_code_run`):
       the harness on and allowed (`[fermix_core.harness] enabled`, `approved`),
       the vendor's program on `PATH`, and signed in: Codex by its sign-in file
       (a refresh token or an API key), while Claude Code's `:unverified` (its
       config dir, with the credentials in the Mac keychain, which Fermix never
       reads) counts as signed in, unless its last run here failed to sign in
-      (`Harness.SignIn`'s mark, M98 D10). Codex cloud also needs
-      `cloud_enabled`.
+      (`Harness.SignIn`'s mark, M98 D10).
     * **Plugins**: a tool no capability carries is looked up in the plugins'
       manifests, and the plugin that declares it is named with its state
       (`Plugins.Status`).
@@ -85,12 +84,8 @@ defmodule FermixCore.Cues.FollowUpReadiness do
     :sandbox_config
   ]
 
-  # Each coding run tool, its vendor and its rail.
-  @coding_tools %{
-    "codex_run" => {"codex", :local},
-    "claude_code_run" => {"claude", :local},
-    "codex_cloud_run" => {"codex", :cloud}
-  }
+  # Each coding run tool and its vendor.
+  @coding_tools %{"codex_run" => "codex", "claude_code_run" => "claude"}
   @vendor_tools %{"codex" => "codex_run", "claude" => "claude_code_run"}
   @vendor_names %{"codex" => "Codex", "claude" => "Claude Code"}
 
@@ -112,8 +107,6 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   @agents_off "Coding harnesses are turned off: turn them on in the coding harnesses settings."
   @agents_not_allowed "Coding harnesses are not allowed on this computer yet: allow them in " <>
                         "the coding harnesses settings."
-  @cloud_off "Codex cloud is off: set `[fermix_core.harness] cloud_enabled = true` in the " <>
-               "settings file, then restart Fermix."
 
   # The most paths the instructions may name; past it the follow-up is refused
   # at setup and held at a trigger, never checked in part.
@@ -227,14 +220,12 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   # whether the tool was loaded: a program installed after Fermix started is
   # loaded at its next start.
   defp coding_gap(tool, opts) do
-    {vendor, rail} = Map.fetch!(@coding_tools, tool)
     config = harness_config(opts)
 
     cond do
       not HarnessConfig.enabled?(config) -> @agents_off
       not HarnessConfig.approved?(config) -> @agents_not_allowed
-      rail == :cloud and not HarnessConfig.cloud_enabled?(config) -> @cloud_off
-      true -> agent_gap(tool, vendor, opts)
+      true -> agent_gap(tool, Map.fetch!(@coding_tools, tool), opts)
     end
   end
 

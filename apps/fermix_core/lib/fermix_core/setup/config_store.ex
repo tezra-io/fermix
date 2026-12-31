@@ -289,7 +289,7 @@ defmodule FermixCore.Setup.ConfigStore do
     snapshot = if new?(home), do: with_new_home(snapshot), else: snapshot
     {snapshot, machine_retired} = with_machine_history(snapshot, machine)
     newer = Enum.reject([home_newer, machine_newer], &is_nil/1)
-    machine_retired = machine_retired ++ HarnessConfig.retired_notices(harness)
+    machine_retired = machine_retired ++ HarnessConfig.retired_notices("machine.toml", harness)
     retired = newer ++ retired ++ machine_retired ++ McpConfig.retired_notices(text(config))
 
     with {:ok, checked} <- platform_checked(snapshot, opts),
@@ -2760,6 +2760,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
     root = Map.get(document, "fermix_core") || %{}
     realtime = Map.get(root, "realtime")
+    harness = Map.get(root, "harness")
 
     core = [
       providers: providers,
@@ -2770,7 +2771,7 @@ defmodule FermixCore.Setup.ConfigStore do
       routing: normalize_routing(get_in(document, ["fermix_core", "routing"])),
       compaction: normalize_compaction(get_in(document, ["fermix_core", "compaction"])),
       network: normalize_network(get_in(document, ["fermix_core", "network"])),
-      harness: normalize_harness(get_in(document, ["fermix_core", "harness"])),
+      harness: normalize_harness(harness),
       browser: normalize_browser(get_in(document, ["fermix_core", "browser"])),
       skill_curation:
         normalize_skill_curation(get_in(document, ["fermix_core", "skill_curation"])),
@@ -2804,6 +2805,7 @@ defmodule FermixCore.Setup.ConfigStore do
      providers_retired ++
        RealtimeConfig.retired_notices(realtime) ++
        retired_transcription(get_in(document, ["fermix_core", "transcription"])) ++
+       HarnessConfig.retired_notices("config.toml", harness) ++
        history_retired ++ tools_retired ++ plugins_retired ++ secrets_retired}
   end
 
@@ -3836,7 +3838,7 @@ defmodule FermixCore.Setup.ConfigStore do
   defp validate_harness_section_keys!(nil), do: :ok
 
   defp validate_harness_section_keys!(config) when is_map(config) or is_list(config) do
-    allowed = MapSet.new(HarnessConfig.config_keys(), &Atom.to_string/1)
+    allowed = MapSet.new(HarnessConfig.accepted_keys(), &Atom.to_string/1)
 
     unknown =
       config

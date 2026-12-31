@@ -193,7 +193,6 @@ defmodule FermixCore.Jobs.CueSurfaceTest do
       harness =
         BuiltinSeeder.harness_modules(
           harness_enabled: true,
-          cloud_enabled: true,
           vendor_available_fn: fn _vendor -> true end
         )
 

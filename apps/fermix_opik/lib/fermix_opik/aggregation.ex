@@ -513,7 +513,7 @@ defmodule FermixOpik.Aggregation do
     {state, [%{trace: trace, spans: []}]}
   end
 
-  # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
+  # A coding-harness run (codex/claude) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its
   # origin turn already closed would otherwise nest into — or resurrect — the

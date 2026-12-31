@@ -34,15 +34,15 @@ idle with an outcome owed --repair--> [terminal write] --ok--> writeback --> ...
 
 The terminal write and the write-back are separate Repo calls. The UPDATE comes
 first; `MemoryWriteback.write` then calls `Repo.upsert_memory` for a completed
-run (`manager.ex:1150`, `memory_writeback.ex:46-52`, `:159`). A crash between
+run (`manager.ex:641`, `memory_writeback.ex:46-52`, `:159`). A crash between
 them, or during the write-back, leaves a terminal pending row and no sender.
 
 **The hand-off lease** (`leased`): the terminal UPDATE also writes
 `next_delivery_at = now + @handoff_lease_ms` (120 s; `terminalize_and_notify/4`,
-`manager.ex:1117-1129`, `:96-108`), and the worker selects only due rows
+`manager.ex:610-629`, `:93-105`), and the worker selects only due rows
 (`repo.ex:8944`). So the row is terminal and leased in one statement, and the
 worker cannot select it until the lease ends. The lease clock starts before
-the terminal write is served (`manager.ex:1118`), so the lease must outlast that write
+the terminal write is served (`manager.ex:618`), so the lease must outlast that write
 and the Manager's own hand-off: the terminal write, at most two write-back Repo
 calls, the inline watchdog (60 s for a text, 15 s for a dispatch), and the
 mark, each Repo call bounded by `GenServer.call`'s 5 s. That is at most 80 s.
@@ -62,7 +62,7 @@ With `SendsDieWithCaller` off, a flying sender instead becomes an orphan that
 may still land (the code before the link).
 
 **Origins** (`Origins`, the hand-off chosen by `hand_off_outcome`,
-`manager.ex:1193-1198`):
+`manager.ex:679-684`):
 - `chat`: a chat origin inside the chain cap. The outcome goes out as a
   continuation dispatch.
 - `text`: a scheduled origin, a depth-capped chain, an owner halt, or no
@@ -78,12 +78,12 @@ may still land (the code before the link).
   `delivery_worker.ex:134-149`; `Delivery.client_owned?/1`, `delivery.ex:62`).
 
 A row the owner cancelled is an owner halt whatever its origin
-(`not_continuable_reason/1`, `manager.ex:1219`): a framework origin gets the
+(`not_continuable_reason/1`, `manager.ex:705`): a framework origin gets the
 inline text, and a client-owned one is dead-lettered as `:owner_halt` with no
-send (`manager.ex:1271-1277`).
+send (`manager.ex:756-762`).
 
 **Not modelled:**
-- admission and its refusals, and the cloud rail;
+- admission and its refusals;
 - the vendor-config tripwire (`Harness.VendorConfig`). Its fingerprint and its
   gate belong to admission. Before each terminal write the Manager asks this
   machine's coding store what the run's checks hold by now and re-fingerprints
@@ -93,9 +93,9 @@ send (`manager.ex:1271-1277`).
   is one more ledger field of that write, and the lease clock starts after it
   (`with_vendor_config_changes/4`);
 - the owner's cancel of a tracked run, and `/stop`, and the rest of the
-  client-owned "no continuation" arm. A client-owned row that is
-  tracking-stopped or depth-capped, or has no dispatcher, is dead-lettered
-  with no send at all (`manager.ex:1208-1213`, `:1219-1224`, `:1271-1277`).
+  client-owned "no continuation" arm. A client-owned row that is depth-capped,
+  or has no dispatcher, is dead-lettered with no send at all
+  (`manager.ex:694-699`, `:705-709`, `:756-762`).
   The cancel of an untracked row is modelled (`OwnerCancelUntracked`);
 - the continuation depth cap itself, a pure per-row rule that ExUnit covers;
 - `delivery_mode` `none` and `local`, which succeed with no channel send
@@ -162,7 +162,7 @@ send (`manager.ex:1271-1277`).
   write can still fail for good.
 - `ReconcileScanCanFail`: the restarted Manager's boot scan
   (`Ledger.active_runs`) returns an error. It is only logged
-  (`manager.ex:1453-1458`, `:1549-1552`), so an active row stays active and
+  (`manager.ex:1024-1045`, `:1054-1057`), so an active row stays active and
   untracked.
 - `LeaseCanLapse`: the lease ends while the Manager is still inside its
   hand-off. A laptop sleep or a wall-clock jump mid-send moves the wall clock
@@ -173,38 +173,38 @@ send (`manager.ex:1271-1277`).
 **Mechanism switches** (`TRUE` is the real code; each is switched off by at
 least one check):
 - `CleanDownDropsOnly`: a `:normal` or `:shutdown` DOWN only drops the monitor
-  (`manager.ex:1095`).
+  (`manager.ex:588`).
 - `IgnoresUntrackedRun`: every way a terminalization ends calls `drop_run`
-  (`manager.ex:1153`, `:1168`, `:1173`, `:1326-1342`), and a report or DOWN for
-  a run no longer tracked is ignored (`:1074-1076`, `:1084-1090`, `:1093-1094`,
-  `:1101-1103`). The spec's `tracked` variable is the Manager's `runs` and
+  (`manager.ex:644`, `:622`, `:659`, `:811-821`), and a report or DOWN for
+  a run no longer tracked is ignored (`:565-567`, `:577-583`, `:586-587`,
+  `:594-596`). The spec's `tracked` variable is the Manager's `runs` and
   `run_monitors` entry. It is `TRUE` at start and `FALSE` after a crash, because
-  the restarted Manager begins with empty maps (`manager.ex:1629-1630`).
+  the restarted Manager begins with empty maps (`manager.ex:1122-1123`).
 - `GuardedTerminalUpdate`: the terminal UPDATE only matches an active row
-  (`repo.ex:8812-8818`), and `:already_terminal` is dropped (`manager.ex:1122`,
-  `:1164-1169`).
+  (`repo.ex:8812-8818`), and `:already_terminal` is dropped (`manager.ex:622`,
+  `:655-660`).
 - `RestForOne`: a Manager crash also restarts the `RunSupervisor` and the
   `DeliveryWorker`, killing every live Run first (`supervisor.ex:45-52`).
-- `ReconcilesAtBoot`: the restarted Manager finalizes active local rows as
-  `interrupted` (`manager.ex:254-258`, `:1453-1464`).
+- `ReconcilesAtBoot`: the restarted Manager finalizes active rows as
+  `interrupted` (`manager.ex:211-215`, `:1024-1052`).
 - `CrashDownTerminalizes`: an abnormal DOWN terminalizes the row as
-  `failed/run_crashed` (`manager.ex:1092-1109`).
+  `failed/run_crashed` (`manager.ex:585-602`).
 - `MarksDelivered`: a successful hand-off marks the row `delivered`
-  (`manager.ex:1228`, `:1233-1240`, `:1304`, `:1309-1319`).
+  (`manager.ex:713`, `:718-725`, `:789`, `:794-804`).
 - `ClientDeadLetters`: a failed client-owned dispatch dead-letters the row with
-  its named cause (`manager.ex:1247-1253`, `:1281-1296`).
+  its named cause (`manager.ex:732-738`, `:766-781`).
 - `WorkerDrainsOutbox`: the worker selects terminal rows that are still pending
   (`delivery_worker.ex:113-156`, `repo.ex:8935-8951`).
 - `DeadLetterCap`: the worker dead-letters a row at `MaxAttempts`
   (`delivery_worker.ex:162-174`).
 - `LeasesFirstAttempt`: the terminal write leases the row to the Manager's
-  inline first attempt (`manager.ex:1117-1129`, `:96-108`; see above).
+  inline first attempt (`manager.ex:610-629`, `:93-105`; see above).
 - `SendsDieWithCaller`: a `with_timeout` sender is linked to its caller
   (`channel_send.ex:219-224`), so a caller that dies takes a sender still in
   flight with it.
-- `CancelsStrandedRow`: an owner cancel of an active local row the Manager does
+- `CancelsStrandedRow`: an owner cancel of an active row the Manager does
   not track terminalizes it `cancelled` (`cancel_untracked/3`,
-  `manager.ex:1053-1069`). Off, it is the code before the fix:
+  `manager.ex:547-560`). Off, it is the code before the fix:
   `terminal_cancel_reply/2` answered `:already_terminal` for any row it found.
 - `RepairsWrite`: a terminal write that fails is written again with the
   outcome the run reported, on the Manager's own timer, `MaxRepairs` passes
@@ -287,7 +287,7 @@ lapsing lease it breaks, as witness 33 shows.
 failed terminal writes, failed boot scans and the owner cancelling to check
 01's environment:
 - **A cancel never answers `:already_terminal` for an active row**
-  (`manager.ex:183-191`). This rests on `CancelsStrandedRow` (check 30).
+  (`manager.ex:155-162`). This rests on `CancelsStrandedRow` (check 30).
 - **Only a row whose Run is gone is cancelled that way.** The cancel reads only
   what the Manager can see (idle, run not tracked, row active), so this is
   checked rather than assumed. It rests on `RestForOne` (check 31): without it,
@@ -317,11 +317,11 @@ All three origins are in checks 01 to 16, 29 and 34. The run count is fixed at o
   on the code the spec was written against, and the cause of HARNESS-1. It is
   no longer true: the terminal UPDATE now writes the lease with the status.
   - `admit_attrs` writes neither `delivery_status` nor `next_delivery_at`
-    (`manager.ex:456-486`), so the insert stores `'pending'` and `NULL`
+    (`manager.ex:450-487`), so the insert stores `'pending'` and `NULL`
     (`repo.ex:507-510`, `:7036-7038`).
   - The terminal UPDATE writes the status, the outcome's ledger fields,
     `completed_at` and, since the fix, `next_delivery_at` (`repo.ex:6570-6582`;
-    the fields come from `manager.ex:1103`, `:1328-1385`).
+    the fields come from `manager.ex:618`, `:825-898`).
   - The worker's query takes any non-active row that is `pending` with a
     `NULL` or past `next_delivery_at` (`repo.ex:6700-6712`).
 - **A tick during the inline hand-off sends the outcome twice:** confirmed,
@@ -368,10 +368,10 @@ run `tla/bin/check.py harness_delivery` and open
   - The terminal UPDATE left the row due for the worker (see the first plan
     hypothesis).
   - `post_terminal/5` then runs telemetry, the memory write-back (a second Repo
-    call) and the inline hand-off (`manager.ex:1131-1136`). A text send can
+    call) and the inline hand-off (`manager.ex:639-645`). A text send can
     take up to 60 s (`delivery.ex:52`, `:292-305`), and a dispatch up to 15 s
     (`continuation.ex:55`, `:156-168`). Only then does the Manager mark the row
-    (`manager.ex:1291-1301`).
+    (`manager.ex:794-804`).
   - Meanwhile `run_tick/1` selected the row (`delivery_worker.ex:113-120`), and
     `process_row/3` sends from that snapshot without re-reading the row
     (`:134-140`, through `send_row/3`, `:151-156`). Nothing claims the row
@@ -382,9 +382,9 @@ run `tla/bin/check.py harness_delivery` and open
 - **Fix:** `terminalize_and_notify/4` passes
   `next_delivery_at = now + @handoff_lease_ms` (120 s) to `Ledger.terminalize`,
   so the guarded UPDATE writes the status and the lease in one statement
-  (`manager.ex:1102-1114`, `:90-102`). Every terminal write goes through it:
-  report, crash DOWN, launch failure, scheduled blocks, cloud terminals,
-  reconciliation and the owner's cancel of a stranded row. No Repo, schema or
+  (`manager.ex:610-629`, `:93-105`). Every terminal write goes through it:
+  report, crash DOWN, launch failure, scheduled blocks, reconciliation and
+  the owner's cancel of a stranded row. No Repo, schema or
   worker change. A successful hand-off marks the row delivered and a failed
   client-owned one dead-letters it, so the worker never sees either. A failed
   attempt or a Manager death leaves the row pending, and the worker takes it
@@ -429,14 +429,13 @@ run `tla/bin/check.py harness_delivery` and open
     restarted Manager's boot scan returns an error and is only logged. The row
     stays active and untracked the same way.
 - **Code:**
-  - `after_terminalize_error/4` re-arms only a cloud run. A local run is dropped
-    (`manager.ex:1116-1129`, `:1153-1156`, "has no live poll to re-arm and is
-    dropped").
-  - `reconcile/1` only logs a scan error (`manager.ex:1435-1440`,
-    `:1531-1534`), and the restarted Manager tracks nothing.
+  - `after_terminalize_error/5` drops the run and arms the repair
+    (`manager.ex:631-635`).
+  - `reconcile/1` only logs a scan error (`manager.ex:1024-1045`,
+    `:1054-1057`), and the restarted Manager tracks nothing.
   - The worker never selects an active row (`repo.ex:6708`).
   - Only the next Manager start with a working scan reconciles the row, as
-    `interrupted` (`manager.ex:1442-1446`).
+    `interrupted` (`manager.ex:1049-1052`).
 - **Impact before the fix:**
   - The owner was never told.
   - `list_coding_runs` showed the run as running, yet `cancel_coding_run` on it
@@ -447,20 +446,17 @@ run `tla/bin/check.py harness_delivery` and open
     counts active rows (`repo.ex:6471-6499`). Later runs in that worktree are
     refused `workspace_locked`.
 - **Fix:** an owner cancel of a run absent from the runs map now reads the row
-  (`cancel_untracked/3`, `manager.ex:1038-1054`). An active local row has no live
-  Run: every live local run is tracked in the callback that launches it, and a
+  (`cancel_untracked/3`, `manager.ex:547-560`). An active row has no live
+  Run: every live run is tracked in the callback that launches it, and a
   restart sweeps the Runs first. So the Manager replies `:ok` first (the
   terminal write runs the inline hand-off, which can outlast the caller's 5 s
   call) and then terminalizes the row `cancelled` through
   `terminalize_and_notify/4`, so the lease applies, the locks and capacity slot
-  are released, and `post_terminal` emits the missing `run_error` bookend. An
-  untracked active cloud row answers `{:error, {:vendor_cancel_unsupported,
-  task_url}}`, as a tracked one does; a terminal row answers
-  `:already_terminal`; a read error is returned as itself, no longer mapped to
-  `:not_found`.
-- **Tests:** `manager_test.exs`, describe "cancel": a stranded local row is
-  cancelled (`:ok`, row `cancelled`, the text delivered, `active_runs` empty);
-  an untracked active cloud row answers `vendor_cancel_unsupported`.
+  are released, and `post_terminal` emits the missing `run_error` bookend. A
+  terminal row answers `:already_terminal`; a read error is returned as
+  itself, no longer mapped to `:not_found`.
+- **Tests:** `manager_test.exs`, describe "cancel": a stranded row is cancelled
+  (`:ok`, row `cancelled`, the text delivered, `active_runs` empty).
 - **Residual:** a bounded retry of the failed terminal write was first
   considered and not taken, on the reasoning that the Repo already waits 5 s
   on a busy lock, so an error that surfaces is usually persistent. The M61
@@ -477,7 +473,7 @@ showed them are now `reachable` witnesses.
 ### HARNESS-2: a continuation the Manager could not confirm is followed by a text
 - **Status:** accepted by design. Notification is at-least-once and execution
   at-most-once (design §23.2). The code's claim covers a CONFIRMED dispatch
-  only (`manager.ex:1176-1188`), and that claim holds: check 18,
+  only (`manager.ex:662-674`), and that claim holds: check 18,
   `NoTextAfterConfirmedContinuation`.
 - **Checks:** witnesses 20 and 21 (`Witness_TextAfterUnconfirmedTurn`).
 - **Paths:**
@@ -506,7 +502,7 @@ showed them are now `reachable` witnesses.
 
 ### HARNESS-3: a Manager stop with a report still queued records the finished run as interrupted
 - **Status:** accepted and documented (owner default: accept). The Manager
-  moduledoc (`manager.ex:50-54`) says an interrupted local row may belong to a
+  moduledoc (`manager.ex:58-62`) says an interrupted row may belong to a
   finished run whose report was lost in a restart, and that its result stays
   readable through `get_coding_run`.
 - **Check:** witness 22 (`Witness_ReportLostOnRestart`).
@@ -517,9 +513,9 @@ showed them are now `reachable` witnesses.
      terminalizes it `interrupted`.
 - **Code:**
   - The report is only a message in the Manager's mailbox (`run.ex:659`,
-    `manager.ex:306-308`), and the mailbox dies with the process.
-  - `reconcile_row/2` finalizes every active local row as `interrupted`
-    (`manager.ex:1460-1464`, `:1380-1382`).
+    `manager.ex:240-242`), and the mailbox dies with the process.
+  - `reconcile_row/2` finalizes every active row as `interrupted`
+    (`manager.ex:1049-1052`, `:859-861`).
   - The Manager blocks for up to 60 s in each inline hand-off, so reports can
     queue behind it.
   - Triggers: an orderly shutdown (a daemon restart or upgrade: the supervisor
@@ -538,7 +534,7 @@ showed them are now `reachable` witnesses.
     changes before it redoes anything.
 - **If the owner wants it closed:** make the report durable before it is sent.
   The Run writes its status and ledger fields to `<artifacts_dir>/terminal.json`
-  before it sends its report, and `reconcile_row/2` terminalizes a local row
+  before it sends its report, and `reconcile_row/2` terminalizes a row
   from that file when it exists; an absent or malformed file still means
   `interrupted`. The spec would then split `RunReports` into a file write and a
   send, and `Witness_ReportLostOnRestart` would become a holds check.

@@ -29,8 +29,6 @@ defmodule FermixCore.Harness.ConfigTest do
           "artifact_retention_days" => 14,
           "delivery_max_attempts" => 30,
           "delivery_max_age_hours" => 48,
-          "cloud_poll_seconds" => 60,
-          "cloud_poll_max_minutes" => 45,
           "codex_home" => "/home/op/.codex",
           "claude_config_dir" => "/home/op/.claude"
         })
@@ -49,8 +47,6 @@ defmodule FermixCore.Harness.ConfigTest do
       assert Keyword.get(normalized, :artifact_retention_days) == 14
       assert Keyword.get(normalized, :delivery_max_attempts) == 30
       assert Keyword.get(normalized, :delivery_max_age_hours) == 48
-      assert Keyword.get(normalized, :cloud_poll_seconds) == 60
-      assert Keyword.get(normalized, :cloud_poll_max_minutes) == 45
       assert Keyword.get(normalized, :codex_home) == "/home/op/.codex"
       assert Keyword.get(normalized, :claude_config_dir) == "/home/op/.claude"
     end
@@ -104,20 +100,32 @@ defmodule FermixCore.Harness.ConfigTest do
         table = %{"code_briefs" => kept, "approved" => true}
         assert HarnessConfig.machine_file!(table) == :ok
         assert HarnessConfig.normalize(table) == [approved: true]
-        assert [sentence] = HarnessConfig.retired_notices(table)
+        assert [sentence] = HarnessConfig.retired_notices("machine.toml", table)
         assert sentence =~ "code_briefs is retired"
       end
 
-      assert HarnessConfig.retired_notices(%{"approved" => true}) == []
-      assert HarnessConfig.retired_notices(nil) == []
+      assert HarnessConfig.retired_notices("machine.toml", %{"approved" => true}) == []
+      assert HarnessConfig.retired_notices("machine.toml", nil) == []
     end
 
-    test "cloud_enabled round-trips a boolean and defaults false when unset" do
-      assert HarnessConfig.normalize(cloud_enabled: true)[:cloud_enabled] == true
-      assert HarnessConfig.normalize(%{"cloud_enabled" => false})[:cloud_enabled] == false
-      # Absent → dropped, so the reader default (false) applies.
-      refute Keyword.has_key?(HarnessConfig.normalize(enabled: true), :cloud_enabled)
-      assert HarnessConfig.cloud_enabled?(HarnessConfig.normalize(enabled: true)) == false
+    # The settings of the Codex Cloud tool: `config.toml` may still hold them,
+    # whatever their values, and the machine file never did.
+    test "the retired Codex Cloud keys are read past and named" do
+      for key <- ~w(cloud_enabled cloud_poll_seconds cloud_poll_max_minutes),
+          kept <- [false, true, 60, "yes"] do
+        table = %{key => kept, "enabled" => true}
+        assert HarnessConfig.normalize(table) == [enabled: true]
+        assert [sentence] = HarnessConfig.retired_notices("config.toml", table)
+        assert sentence =~ "#{key} is retired"
+        assert HarnessConfig.retired_notices("machine.toml", table) == []
+
+        assert_raise ArgumentError, ~r/unknown key\(s\): #{key}/, fn ->
+          HarnessConfig.machine_file!(%{key => kept})
+        end
+      end
+
+      assert HarnessConfig.retired_notices("config.toml", %{"code_briefs" => true}) == []
+      assert HarnessConfig.retired_notices("config.toml", nil) == []
     end
 
     test "default_vendor accepts codex/claude as string or atom" do
@@ -150,12 +158,6 @@ defmodule FermixCore.Harness.ConfigTest do
     test "rejects a non-boolean approved and names the key + value" do
       assert_raise ArgumentError, ~r/harness\.approved "yes"/, fn ->
         HarnessConfig.normalize(approved: "yes")
-      end
-    end
-
-    test "rejects a non-boolean cloud_enabled and names the key + value" do
-      assert_raise ArgumentError, ~r/harness\.cloud_enabled "on"/, fn ->
-        HarnessConfig.normalize(cloud_enabled: "on")
       end
     end
 
@@ -218,7 +220,6 @@ defmodule FermixCore.Harness.ConfigTest do
                Enum.sort([
                  :enabled,
                  :approved,
-                 :cloud_enabled,
                  :default_vendor,
                  :max_active,
                  :default_timeout_minutes,
@@ -232,8 +233,6 @@ defmodule FermixCore.Harness.ConfigTest do
                  :artifact_retention_days,
                  :delivery_max_attempts,
                  :delivery_max_age_hours,
-                 :cloud_poll_seconds,
-                 :cloud_poll_max_minutes,
                  :codex_home,
                  :claude_config_dir,
                  :claude_terminal_requests
@@ -247,7 +246,6 @@ defmodule FermixCore.Harness.ConfigTest do
     test "every reader returns its documented default for an empty config" do
       assert HarnessConfig.enabled?([]) == true
       assert HarnessConfig.approved?([]) == false
-      assert HarnessConfig.cloud_enabled?([]) == false
       assert HarnessConfig.default_vendor([]) == nil
       assert HarnessConfig.max_active([]) == 2
       assert HarnessConfig.default_timeout_minutes([]) == 30
@@ -261,8 +259,6 @@ defmodule FermixCore.Harness.ConfigTest do
       assert HarnessConfig.artifact_retention_days([]) == 30
       assert HarnessConfig.delivery_max_attempts([]) == 20
       assert HarnessConfig.delivery_max_age_hours([]) == 24
-      assert HarnessConfig.cloud_poll_seconds([]) == 120
-      assert HarnessConfig.cloud_poll_max_minutes([]) == 90
       assert HarnessConfig.codex_home([]) == nil
       assert HarnessConfig.claude_config_dir([]) == nil
     end
@@ -274,7 +270,7 @@ defmodule FermixCore.Harness.ConfigTest do
       assert HarnessConfig.max_active(config) == 7
       assert HarnessConfig.default_vendor(config) == "claude"
       # Unset keys still fall back to their defaults.
-      assert HarnessConfig.cloud_poll_seconds(config) == 120
+      assert HarnessConfig.delivery_max_age_hours(config) == 24
     end
   end
 end

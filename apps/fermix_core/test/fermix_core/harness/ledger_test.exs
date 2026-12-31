@@ -113,7 +113,7 @@ defmodule FermixCore.Harness.LedgerTest do
   end
 
   # The one-child check runs inside the admit, so two chained launches cannot
-  # both pass it. A run not flagged as the chain's next (a cloud or blocked
+  # both pass it. A run not flagged as the chain's next (a blocked
   # row) is admitted whatever the parent already has.
   test "a sole continuation is refused once its run has a child", %{repo: repo} do
     assert {:ok, parent} = Ledger.admit(base_attrs(), server: repo)
@@ -233,7 +233,7 @@ defmodule FermixCore.Harness.LedgerTest do
     assert only.status == "starting"
   end
 
-  test "admit refuses a non-starting/submitting status", %{repo: repo} do
+  test "admit refuses a status other than starting", %{repo: repo} do
     assert {:error, {:invalid_admit_status, "completed"}} =
              Ledger.admit(base_attrs(%{status: "completed"}), server: repo)
 
@@ -352,52 +352,6 @@ defmodule FermixCore.Harness.LedgerTest do
     assert run.id in Enum.map(due, & &1.id)
   end
 
-  test "mark_polling promotes a submitting cloud run and persists the poll schedule", %{
-    repo: repo
-  } do
-    next = ~U[2026-07-20 15:02:00Z]
-    deadline = ~U[2026-07-20 16:30:00Z]
-
-    assert {:ok, run} = Ledger.admit(cloud_attrs(), server: repo)
-    assert run.status == "submitting"
-
-    assert {:ok, polling} =
-             Ledger.mark_polling(
-               run.id,
-               %{
-                 task_id: "task_i_abc123",
-                 task_url: "https://chatgpt.com/codex/tasks/task_i_abc123",
-                 next_poll_at: next,
-                 poll_deadline: deadline
-               },
-               server: repo
-             )
-
-    assert polling.status == "polling"
-    assert polling.task_id == "task_i_abc123"
-    assert polling.task_url == "https://chatgpt.com/codex/tasks/task_i_abc123"
-    assert DateTime.compare(polling.next_poll_at, next) == :eq
-    assert DateTime.compare(polling.poll_deadline, deadline) == :eq
-
-    # Still active (polling holds its capacity slot); the terminal writer stays
-    # the single terminal authority.
-    assert {:ok, [only]} = Ledger.active_runs(server: repo)
-    assert only.id == run.id
-  end
-
-  test "mark_polling on a terminal row is a guarded no-op (never resurrects it)", %{repo: repo} do
-    assert {:ok, run} = Ledger.admit(cloud_attrs(), server: repo)
-    assert {:ok, _} = Ledger.terminalize(run.id, "blocked", %{reason: "cloud_auth"}, server: repo)
-
-    assert {:ok, reloaded} =
-             Ledger.mark_polling(run.id, %{task_id: "task_i_late"}, server: repo)
-
-    # The guard matched zero rows: status stays terminal, task_id NOT applied.
-    assert reloaded.status == "blocked"
-    assert reloaded.task_id == nil
-    assert {:ok, []} = Ledger.active_runs(server: repo)
-  end
-
   # GAP3-1: the admission fingerprint rides the admitted row, the terminal write
   # records what changed, and an unresolved change stays listed until cleared.
   test "vendor config fingerprint, changes and clearance round-trip", %{repo: repo} do
@@ -456,25 +410,6 @@ defmodule FermixCore.Harness.LedgerTest do
         worktree_root: "/repo",
         lock_roots: ["/repo"],
         artifacts_dir: "/repo/.fermix/artifacts/run",
-        origin_kind: "chat",
-        origin_session_id: "main-1",
-        delivery_mode: "reply"
-      },
-      overrides
-    )
-  end
-
-  defp cloud_attrs(overrides \\ %{}) do
-    Map.merge(
-      %{
-        vendor: "codex_cloud",
-        rail: "cloud",
-        status: "submitting",
-        cwd: "cloud:proj-web",
-        worktree_root: "cloud:proj-web",
-        lock_roots: [],
-        artifacts_dir: "/repo/.fermix/artifacts/cloud-run",
-        resumable: false,
         origin_kind: "chat",
         origin_session_id: "main-1",
         delivery_mode: "reply"

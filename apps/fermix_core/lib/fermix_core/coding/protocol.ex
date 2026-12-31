@@ -541,7 +541,6 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_audio" => "This recording cannot be read. Record it in another format.",
     "already_consumed" => "This result was already used. Start again.",
     "cloud_auth" => "Codex Cloud needs a sign-in on that computer. Sign in there and try again.",
-    "not_cloud" => "This session is not a Codex Cloud task. Refresh the list.",
     "query_too_large" => "This search is too long. Shorten it and try again.",
     "memory_off" => "Memory is off on that computer. Turn it on to save this.",
     "writers_changed" => "Another writer started on this checkout. Check it before restarting."

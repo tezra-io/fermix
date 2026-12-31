@@ -805,7 +805,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       harness = ["fermix_core", "harness"]
       machine_keys = Enum.map(HarnessConfig.machine_keys(), &Atom.to_string/1)
 
-      retired = Enum.map(HarnessConfig.retired_keys(), &Atom.to_string/1)
+      retired = Enum.map(HarnessConfig.retired_keys("machine.toml"), &Atom.to_string/1)
 
       assert machine[harness] == Enum.sort(machine_keys ++ retired)
       assert config[harness] -- machine_keys == config[harness]

@@ -15,8 +15,8 @@ defmodule FermixCore.Harness.Config do
   TOML is the sole source and `Setup.ConfigStore` applies it replace-style.
 
   Numeric bounds fail loud on invalid input. Counters, sizes, and durations that
-  would break the feature at zero (`max_active`, timeouts, byte/size caps, poll
-  intervals, delivery counts) require a positive integer; `max_framing_errors`
+  would break the feature at zero (`max_active`, timeouts, byte/size caps,
+  delivery counts) require a positive integer; `max_framing_errors`
   and `min_free_gb` are non-negative because zero is a coherent setting
   (zero framing tolerance; no free-space floor).
 
@@ -35,8 +35,8 @@ defmodule FermixCore.Harness.Config do
   be older than the switch's last write (`Setup.ConfigStore.save_snapshot/2`).
   The machine file's table always holds `approved`, written even when off:
   it is how a boot knows this computer's keys were taken from `config.toml`.
-  A machine file may still hold `code_briefs`, which is retired: it is read
-  past, named once (`retired_notices/1`) and never written back.
+  A file may still hold a retired key (`retired_keys/1`): it is read past,
+  named once (`retired_notices/2`) and never written back.
   """
 
   alias FermixCore.Harness.Vendors
@@ -46,7 +46,6 @@ defmodule FermixCore.Harness.Config do
 
   @default_enabled true
   @default_approved false
-  @default_cloud_enabled false
   @default_default_vendor nil
   @default_max_active 2
   @default_default_timeout_minutes 30
@@ -60,15 +59,12 @@ defmodule FermixCore.Harness.Config do
   @default_artifact_retention_days 30
   @default_delivery_max_attempts 20
   @default_delivery_max_age_hours 24
-  @default_cloud_poll_seconds 120
-  @default_cloud_poll_max_minutes 90
   @default_codex_home nil
   @default_claude_config_dir nil
 
   @config_keys [
     :enabled,
     :approved,
-    :cloud_enabled,
     :default_vendor,
     :max_active,
     :default_timeout_minutes,
@@ -82,8 +78,6 @@ defmodule FermixCore.Harness.Config do
     :artifact_retention_days,
     :delivery_max_attempts,
     :delivery_max_age_hours,
-    :cloud_poll_seconds,
-    :cloud_poll_max_minutes,
     :codex_home,
     :claude_config_dir,
     :claude_terminal_requests
@@ -92,12 +86,21 @@ defmodule FermixCore.Harness.Config do
   # This computer's own keys, in machine.toml; every other is the home's.
   @machine_keys [:approved, :codex_home, :claude_config_dir, :claude_terminal_requests]
 
-  # Keys an earlier engine wrote in a machine file, each with the sentence
-  # that names it.
+  # Keys an earlier engine wrote, by the file that holds them, each with the
+  # sentence that names it.
   @retired %{
-    code_briefs:
-      "machine.toml [fermix_core.harness] code_briefs is retired: each project keeps its " <>
-        "sessions' recaps, switched off in its menu in the app, so the key is ignored"
+    "machine.toml" => %{
+      code_briefs:
+        "machine.toml [fermix_core.harness] code_briefs is retired: each project keeps its " <>
+          "sessions' recaps, switched off in its menu in the app, so the key is ignored"
+    },
+    "config.toml" =>
+      Map.new([:cloud_enabled, :cloud_poll_seconds, :cloud_poll_max_minutes], fn key ->
+        {key,
+         "config.toml [fermix_core.harness] #{key} is retired: the chat tool that sent a task " <>
+           "to the cloud is removed, so the key is ignored, and the next settings save writes " <>
+           "the file without it."}
+      end)
   }
 
   @non_negative_int_keys [:max_framing_errors, :min_free_gb]
@@ -112,17 +115,19 @@ defmodule FermixCore.Harness.Config do
     :artifact_quota_gb,
     :artifact_retention_days,
     :delivery_max_attempts,
-    :delivery_max_age_hours,
-    :cloud_poll_seconds,
-    :cloud_poll_max_minutes
+    :delivery_max_age_hours
   ]
 
-  @doc """
-  Canonical list of allowed `[fermix_core.harness]` keys, used by the config
-  store to reject typo'd keys at the parse boundary.
-  """
+  @doc "Canonical list of the `[fermix_core.harness]` keys a build reads."
   @spec config_keys() :: [atom()]
   def config_keys, do: @config_keys
+
+  @doc """
+  The keys `config.toml`'s table may hold: the ones a build reads, and the
+  retired ones. The config store rejects any other at the parse boundary.
+  """
+  @spec accepted_keys() :: [atom()]
+  def accepted_keys, do: @config_keys ++ retired_keys("config.toml")
 
   @doc """
   The guard on the section's values (`Setup.ConfigStore.settings_guards/0`):
@@ -180,7 +185,7 @@ defmodule FermixCore.Harness.Config do
   def machine_file!(nil), do: :ok
 
   def machine_file!(table) when is_map(table) do
-    allowed = Enum.map(@machine_keys ++ retired_keys(), &Atom.to_string/1)
+    allowed = Enum.map(@machine_keys ++ retired_keys("machine.toml"), &Atom.to_string/1)
 
     case table |> Map.keys() |> Enum.map(&to_string/1) |> Enum.reject(&(&1 in allowed)) do
       [] ->
@@ -195,16 +200,17 @@ defmodule FermixCore.Harness.Config do
     end
   end
 
-  @doc "The keys a machine file may still hold and no build reads."
-  @spec retired_keys() :: [atom()]
-  def retired_keys, do: Map.keys(@retired)
+  @doc "The keys the settings file `file` may still hold and no build reads."
+  @spec retired_keys(String.t()) :: [atom()]
+  def retired_keys(file) when is_map_key(@retired, file), do: Map.keys(@retired[file])
 
-  @doc "The sentence for each retired key the machine file's own table (`table`, decoded) carries."
-  @spec retired_notices(nil | map()) :: [String.t()]
-  def retired_notices(nil), do: []
+  @doc "The sentence for each retired key that `file`'s own table (`table`, decoded) carries."
+  @spec retired_notices(String.t(), nil | map()) :: [String.t()]
+  def retired_notices(file, nil) when is_map_key(@retired, file), do: []
 
-  def retired_notices(table) when is_map(table),
-    do: for({key, sentence} <- @retired, is_map_key(table, Atom.to_string(key)), do: sentence)
+  def retired_notices(file, table) when is_map_key(@retired, file) and is_map(table) do
+    for {key, sentence} <- @retired[file], is_map_key(table, Atom.to_string(key)), do: sentence
+  end
 
   @spec normalize(nil | map() | keyword()) :: t()
   def normalize(nil), do: []
@@ -231,18 +237,6 @@ defmodule FermixCore.Harness.Config do
   @spec approved?(t()) :: boolean()
   def approved?(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :approved, @default_approved)
-  end
-
-  @doc """
-  Whether the Codex **cloud** rail is on (owner decision 2026-07-23). Defaults
-  `false` — the cloud tools (`codex_cloud_run` / `stop_tracking_coding_run`) do
-  not seed and never advertise or dispatch until this key is set `true`. The
-  cloud lifecycle code stays in the tree; this flag is the single gate that keeps
-  it dormant. Independent of `enabled?/1` (the whole-harness gate).
-  """
-  @spec cloud_enabled?(t()) :: boolean()
-  def cloud_enabled?(config \\ Application.get_env(:fermix_core, :harness, [])) do
-    Keyword.get(config, :cloud_enabled, @default_cloud_enabled)
   end
 
   @spec default_vendor(t()) :: String.t() | nil
@@ -310,16 +304,6 @@ defmodule FermixCore.Harness.Config do
     Keyword.get(config, :delivery_max_age_hours, @default_delivery_max_age_hours)
   end
 
-  @spec cloud_poll_seconds(t()) :: pos_integer()
-  def cloud_poll_seconds(config \\ Application.get_env(:fermix_core, :harness, [])) do
-    Keyword.get(config, :cloud_poll_seconds, @default_cloud_poll_seconds)
-  end
-
-  @spec cloud_poll_max_minutes(t()) :: pos_integer()
-  def cloud_poll_max_minutes(config \\ Application.get_env(:fermix_core, :harness, [])) do
-    Keyword.get(config, :cloud_poll_max_minutes, @default_cloud_poll_max_minutes)
-  end
-
   @spec codex_home(t()) :: String.t() | nil
   def codex_home(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :codex_home, @default_codex_home)
@@ -333,7 +317,6 @@ defmodule FermixCore.Harness.Config do
   defp normalize_value(_key, nil), do: nil
   defp normalize_value(:enabled, value), do: normalize_enabled(value)
   defp normalize_value(:approved, value), do: normalize_approved(value)
-  defp normalize_value(:cloud_enabled, value), do: normalize_cloud_enabled(value)
   defp normalize_value(:default_vendor, value), do: normalize_default_vendor(value)
   defp normalize_value(:codex_home, value), do: normalize_path(:codex_home, value)
   defp normalize_value(:claude_config_dir, value), do: normalize_path(:claude_config_dir, value)
@@ -359,13 +342,6 @@ defmodule FermixCore.Harness.Config do
   defp normalize_approved(value) do
     raise ArgumentError,
           "invalid harness.approved #{inspect(value)}; expected boolean true or false"
-  end
-
-  defp normalize_cloud_enabled(value) when is_boolean(value), do: value
-
-  defp normalize_cloud_enabled(value) do
-    raise ArgumentError,
-          "invalid harness.cloud_enabled #{inspect(value)}; expected boolean true or false"
   end
 
   defp normalize_claude_terminal_requests(value) when is_boolean(value), do: value

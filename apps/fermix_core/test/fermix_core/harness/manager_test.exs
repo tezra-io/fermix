@@ -947,17 +947,6 @@ defmodule FermixCore.Harness.ManagerTest do
       assert {:ok, []} = Ledger.active_runs(server: ctx.repo)
     end
 
-    test "an active cloud row the Manager does not track answers vendor_cancel_unsupported",
-         ctx do
-      cloud_id = seed_submitting_cloud_run(ctx)
-      manager = start_manager(ctx)
-
-      assert {:error, {:vendor_cancel_unsupported, _task_url}} =
-               Manager.cancel(cloud_id, :owner, manager)
-
-      assert {:ok, %{status: "submitting"}} = Ledger.get(cloud_id, server: ctx.repo)
-    end
-
     # A ledger read error is the answer, never a false "no such run". A
     # disabled Repo answers every read `{:error, :disabled}`.
     test "a ledger read error on an untracked run is returned as itself", ctx do
@@ -1230,38 +1219,6 @@ defmodule FermixCore.Harness.ManagerTest do
       assert text =~ "interrupted"
       assert text =~ "Resume:"
       assert text =~ @codex_session
-    end
-
-    test "a submitting cloud row without a task id → blocked/:submission_outcome_unknown", ctx do
-      cloud_id = seed_submitting_cloud_run(ctx)
-
-      manager = start_manager(ctx, timer_enabled: true)
-      _ = :sys.get_state(manager)
-
-      assert row = await_status(ctx.repo, cloud_id, "blocked")
-      assert row.reason == "submission_outcome_unknown"
-
-      assert_receive {:delivered, "123", text}, 5_000
-      assert text =~ "submission_outcome_unknown"
-      assert text =~ "codex cloud list"
-      # Recovery delivery content: the env id (from the `cloud:<env_id>` marker),
-      # the created timestamp, and — with no prompt.md — the honest fallback.
-      assert text =~ "env: proj-web"
-      assert text =~ "created: #{DateTime.to_iso8601(row.created_at)}"
-      assert text =~ "(query snapshot unavailable)"
-    end
-
-    test "the submission-unknown recovery surfaces the snapshotted query when present", ctx do
-      cloud_id = seed_submitting_cloud_run(ctx, query: "reticulate the splines")
-
-      manager = start_manager(ctx, timer_enabled: true)
-      _ = :sys.get_state(manager)
-
-      assert await_status(ctx.repo, cloud_id, "blocked")
-
-      assert_receive {:delivered, "123", text}, 5_000
-      assert text =~ "env: proj-web"
-      assert text =~ "query: reticulate the splines"
     end
   end
 
@@ -1783,42 +1740,6 @@ defmodule FermixCore.Harness.ManagerTest do
           vendor_config: vendor_config
         },
         server: repo
-      )
-
-    id
-  end
-
-  # A cloud `submitting` row uses the `cloud:<env_id>` cwd marker and a real
-  # artifacts dir; passing `query:` snapshots a prompt.md so the recovery delivery
-  # can surface it (its absence is the honest "(query snapshot unavailable)").
-  defp seed_submitting_cloud_run(ctx, opts \\ []) do
-    id = Ledger.generate_id()
-    artifacts_dir = Path.join(ctx.runs_root, id)
-    File.mkdir_p!(artifacts_dir)
-
-    case Keyword.get(opts, :query) do
-      nil -> :ok
-      query -> File.write!(Path.join(artifacts_dir, "prompt.md"), query)
-    end
-
-    {:ok, _row} =
-      Ledger.admit(
-        %{
-          id: id,
-          vendor: "codex_cloud",
-          rail: "cloud",
-          status: "submitting",
-          cwd: "cloud:proj-web",
-          worktree_root: "cloud:proj-web",
-          lock_roots: [],
-          artifacts_dir: artifacts_dir,
-          origin_kind: "chat",
-          origin_session_id: "telegram:123:root",
-          delivery_mode: "channel",
-          platform: "telegram",
-          destination: "123"
-        },
-        server: ctx.repo
       )
 
     id

@@ -24,7 +24,7 @@ defmodule FermixCore.Harness.Manager do
     * **Terminalization (`report_terminal`).** `Harness.Run` never writes the
       terminal ledger row — it reports to this process, which is the single
       terminal writer: `Ledger.terminalize` (the P0 `:already_terminal` guard is
-      the idempotence backstop; a local run's write also carries any change to
+      the idempotence backstop; the write also carries any change to
       the vendor config its admission fingerprinted), then
       `run_complete`/`run_error` telemetry, the untrusted-provenance memory
       write-back (completed only), and the outcome
@@ -42,7 +42,7 @@ defmodule FermixCore.Harness.Manager do
       here without a restart, on one bounded schedule (`@repair_waits`). After
       any failed admission the boot path itself (`Ledger.recover_pending/1`)
       closes a claim the home never published (a store that answered too late
-      leaves one, holding the run's folder and slot); a local terminal write
+      leaves one, holding the run's folder and slot); a terminal write
       that failed is written again with the outcome the run reported. What is
       still not written after the last try is logged once and left to the next
       start's reconciliation. A pass that finds nothing to repair logs
@@ -51,14 +51,12 @@ defmodule FermixCore.Harness.Manager do
     * **Monitoring.** An abnormal `Harness.Run` DOWN with a still-active row →
       `failed/:run_crashed` + delivery, exactly mirroring the scheduler's monitor
       map + `:normal`/`:shutdown` drop-only handling.
-    * **Boot reconciliation (`handle_continue`).** Non-terminal local rows are
+    * **Boot reconciliation (`handle_continue`).** Non-terminal rows are
       finalized `interrupted` with resume guidance in the delivery, then a bounded
       artifact GC runs, sign-in marks whose sign-in file changed while the engine
       was down are deleted (`SignIn.check_all/1`), and the daily GC timer is
-      armed. Cloud submissions with no confirmed task ID become unknown.
-      Known tasks resume status checks without resubmitting the prompt.
-      An interrupted local row usually belongs to a run that died with
-      the daemon, but it can belong to a run that finished and whose report was
+      armed. An interrupted row usually belongs to a run that died with the
+      daemon, but it can belong to a run that finished and whose report was
       still queued in this process's mailbox when a restart took it (the report
       is a message, not a durable write). That run's result stays readable: its
       `result.txt` is untouched and `get_coding_run` returns it.
@@ -70,40 +68,28 @@ defmodule FermixCore.Harness.Manager do
 
   require Logger
 
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
-  alias FermixCore.Harness.Adapters.CodexCloud
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Consent
   alias FermixCore.Harness.Continuation
   alias FermixCore.Harness.Delivery
-  alias FermixCore.Harness.Env
-  alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Ledger
-  alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.MemoryWriteback
   alias FermixCore.Harness.Run
   alias FermixCore.Harness.RunSupervisor
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Telemetry
   alias FermixCore.Harness.VendorConfig
-  alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
   @start_call_timeout_ms 60_000
   @default_gc_interval_ms 86_400_000
 
-  # Cloud submit/status commands are short supervised buffered runs (§5.3); their
-  # wall-clock is bounded well under the GenServer call timeout so a hung vendor
-  # command can never wedge the manager past the deadline.
-  @cloud_submit_timeout_ms 45_000
-  @cloud_status_timeout_ms 30_000
   # Matches `DeliveryWorker`'s ceiling for the same column.
   @delivery_error_max 500
-  @cloud_prompt_file "prompt.md"
   # The hand-off lease (§9.1): the terminal write sets `next_delivery_at` this far
   # ahead, so the DeliveryWorker, which selects only due rows, skips the row while
   # the Manager's inline first attempt runs. That holds while the wall clock runs
@@ -120,6 +106,10 @@ defmodule FermixCore.Harness.Manager do
   # The repair's waits: about four minutes in all, past the coding tree's 60 s
   # restart cooldown (`Coding.Executor.RestartGuard`), then it gives up for this boot.
   @repair_waits [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]
+
+  # The statuses of a row that has not ended. A row an earlier engine wrote for
+  # a Codex Cloud task holds one of the last two.
+  @active_statuses ~w(starting running submitting polling)
 
   @type run_id :: String.t()
   @type request :: %{
@@ -163,55 +153,18 @@ defmodule FermixCore.Harness.Manager do
   end
 
   @doc """
-  Admits and submits a Codex cloud run, returning its id once the row is written
-  (whether it is now `polling` or already terminalized `blocked` by a submit
-  failure). The caller waits for the supervised submit while the manager keeps serving, so a param error (`:unknown_param`/`:invalid_param`/`:query_too_large`)
-  returns `{:error, _}` with NO row; a missing binary is the D8 environmental
-  block. `request` carries `%{params, snapshot, origin_session_id, ctx,
-  continuation_depth, continued_from_run_id}` where `params` is the adapter's `%{query, env_id, branch?,
-  attempts?}`.
-  """
-  @spec start_cloud_run(map(), GenServer.server()) :: {:ok, run_id()} | {:error, term()}
-  def start_cloud_run(request, server \\ __MODULE__) when is_map(request) do
-    GenServer.call(
-      server,
-      {:start_cloud_run, normalize_cloud_request(request)},
-      @start_call_timeout_ms
-    )
-  end
-
-  @doc """
-  Abandons tracking of an active cloud run: cancels its poll timer, terminalizes
-  it `blocked/:tracking_stopped`, and delivers the task URL — never claiming the
-  vendor task itself stopped (no cancel exists on that surface). Returns
-  `{:ok, task_url}`. A local run is `{:error, :not_cloud}`; an already-terminal
-  cloud run is `{:error, :already_terminal}`; an unknown id is `{:error, :not_found}`;
-  a ledger read error is `{:error, reason}`.
-  """
-  # The error is `term()` for the reason cancel/3's is: a ledger read error is
-  # the Repo's own reason. The doc above names the reasons this function adds
-  # itself: `:not_found`, `:not_cloud` and `:already_terminal`.
-  @spec stop_tracking(run_id(), GenServer.server()) :: {:ok, String.t() | nil} | {:error, term()}
-  def stop_tracking(run_id, server \\ __MODULE__) when is_binary(run_id) do
-    GenServer.call(server, {:stop_tracking, run_id})
-  end
-
-  @doc """
   Requests owner cancellation of an active run (terminalizes `cancelled`); `:ok`
-  means cancelling. A tracked local run is stopped through its `Harness.Run`. An
-  active local row this process no longer tracks (its terminal write failed, or
+  means cancelling. A tracked run is stopped through its `Harness.Run`. An
+  active row this process no longer tracks (its terminal write failed, or
   the boot scan did) has no live run, and is terminalized `cancelled` right after
-  the reply. A cloud run is `{:error, {:vendor_cancel_unsupported, task_url}}`:
-  the vendor has no cancel. A run that is already terminal is
-  `{:error, :already_terminal}`; an unknown id is `{:error, :not_found}`; a ledger
-  read error is `{:error, reason}`.
+  the reply. A run that is already terminal is `{:error, :already_terminal}`; an
+  unknown id is `{:error, :not_found}`; a ledger read error is `{:error, reason}`.
   """
   # The error is `term()` on purpose. A ledger read error is the Repo's own
   # reason, which no type constrains, and a union that ends in `term()`
   # swallows every reason listed beside it, for dialyzer and for a reader. The
-  # doc above names the reasons this function adds itself: `:not_found`,
-  # `:already_terminal` and `{:vendor_cancel_unsupported, task_url}`; any
-  # other is the ledger's.
+  # doc above names the reasons this function adds itself: `:not_found` and
+  # `:already_terminal`; any other is the ledger's.
   @spec cancel(run_id(), :owner, GenServer.server()) :: :ok | {:error, term()}
   def cancel(run_id, :owner, server \\ __MODULE__) when is_binary(run_id) do
     GenServer.call(server, {:cancel, run_id, :owner})
@@ -228,7 +181,7 @@ defmodule FermixCore.Harness.Manager do
 
   @doc """
   Ledgers a `blocked/<reason>` outcome (with delivery) for a scheduled-origin
-  LOCAL run refused before admission — a `cwd` the sandbox denied
+  run refused before admission — a `cwd` the sandbox denied
   (`:workspace_denied`) or an unapproved coding-agent launch (`:consent_required`,
   design §22). The tool layer checks these, and for a cron origin the owner must
   hear (design §12.1, spec D8); attended chat gets the refusal inline and never
@@ -238,18 +191,6 @@ defmodule FermixCore.Harness.Manager do
   @spec block_scheduled(map(), GenServer.server()) :: :ok
   def block_scheduled(block, server \\ __MODULE__) when is_map(block) do
     GenServer.call(server, {:block_scheduled, block})
-  end
-
-  @doc """
-  Ledgers a `blocked/<reason>` outcome (with delivery) for a scheduled-origin
-  CLOUD run refused before submission — the cloud analogue of `block_scheduled/2`
-  (used by the first-use consent gate, `:consent_required`). `block` carries
-  `%{params: %{env_id: ...}, snapshot, origin_session_id, reason}`; always
-  replies `:ok`.
-  """
-  @spec block_scheduled_cloud(map(), GenServer.server()) :: :ok
-  def block_scheduled_cloud(block, server \\ __MODULE__) when is_map(block) do
-    GenServer.call(server, {:block_scheduled_cloud, block})
   end
 
   @doc """
@@ -279,60 +220,25 @@ defmodule FermixCore.Harness.Manager do
     {:reply, reply, state}
   end
 
-  def handle_call({:start_cloud_run, request}, from, state) do
-    case admit_cloud(Map.put(request, :reply_to, from), state) do
-      {:deferred, next} -> {:noreply, next}
-      {reply, next} -> {:reply, reply, next}
-    end
-  end
-
-  def handle_call({:stop_tracking, run_id}, _from, state) do
-    stop_tracking_call(run_id, state)
-  end
-
   def handle_call({:cancel, run_id, :owner}, from, state) do
     case Map.get(state.runs, run_id) do
-      nil ->
-        cancel_untracked(run_id, from, state)
-
-      %{cloud: true} = info ->
-        {:reply, {:error, {:vendor_cancel_unsupported, info.task_url}}, state}
-
-      run_info ->
-        {:reply, request_cancel(run_info), state}
+      nil -> cancel_untracked(run_id, from, state)
+      run_info -> {:reply, request_cancel(run_info), state}
     end
   end
 
-  # /stop is global but only kills local process groups — a cloud task has no
-  # cancel surface, so `stop_all` skips cloud rows and the reply counts local runs
-  # only (D18). Cloud polling continues; the owner uses `stop_tracking` to abandon it.
   def handle_call(:stop_all, _from, state) do
-    local = Enum.filter(state.runs, fn {_id, info} -> local_info?(info) end)
-    Enum.each(local, fn {_id, info} -> Run.cancel(info.pid, :owner) end)
-    {:reply, %{cancelled: length(local)}, state}
+    Enum.each(state.runs, fn {_id, info} -> Run.cancel(info.pid, :owner) end)
+    {:reply, %{cancelled: map_size(state.runs)}, state}
   end
 
   def handle_call({:block_scheduled, block}, _from, state) do
     {:reply, :ok, ledger_block(block, Map.fetch!(block, :reason), state)}
   end
 
-  def handle_call({:block_scheduled_cloud, block}, _from, state) do
-    {:reply, :ok, ledger_cloud_block(block, Map.fetch!(block, :reason), state)}
-  end
-
   @impl true
   def handle_info({:harness_report_terminal, run_id, status, fields}, state) do
     {:noreply, finalize_reported(state, run_id, status, fields)}
-  end
-
-  def handle_info({ref, result}, state) when is_map_key(state.cloud_commands, ref) do
-    Process.demonitor(ref, [:flush])
-    {:noreply, cloud_result(state, ref, result)}
-  end
-
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
-      when is_map_key(state.cloud_commands, ref) do
-    {:noreply, cloud_result(state, ref, {:error, :worker_lost})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
@@ -347,10 +253,6 @@ defmodule FermixCore.Harness.Manager do
 
   def handle_info(:harness_gc, state) do
     {:noreply, state |> run_gc() |> arm_gc_timer()}
-  end
-
-  def handle_info({:cloud_poll, run_id}, state) do
-    {:noreply, poll_tick(state, run_id)}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -483,7 +385,7 @@ defmodule FermixCore.Harness.Manager do
 
     attrs =
       request
-      |> admit_attrs(plan, run_id, worktree_root, lock_roots, "starting", state)
+      |> admit_attrs(plan, run_id, worktree_root, lock_roots, state)
       |> Map.put(:vendor_config, VendorConfig.fingerprint(lock_roots, plan.cwd))
 
     case admit(attrs, state) do
@@ -527,7 +429,7 @@ defmodule FermixCore.Harness.Manager do
 
   defp ledger_block(request, reason, state) do
     run_id = Ledger.generate_id()
-    attrs = admit_attrs(request, nil, run_id, request.cwd, [], "starting", state)
+    attrs = admit_attrs(request, nil, run_id, request.cwd, [], state)
 
     case admit(attrs, state) do
       {{:ok, _row}, state} -> terminalize_and_notify(state, run_id, block_outcome(reason), nil)
@@ -545,14 +447,14 @@ defmodule FermixCore.Harness.Manager do
 
   # `plan` is `nil` for a `cli_unavailable` block (no plan was produced); the row
   # then carries no lock roots and the request-level `cwd`/vendor.
-  defp admit_attrs(request, plan, run_id, worktree_root, lock_roots, status, state) do
+  defp admit_attrs(request, plan, run_id, worktree_root, lock_roots, state) do
     snapshot = request.snapshot
 
     %{
       id: run_id,
       vendor: request.vendor,
       rail: "local",
-      status: status,
+      status: "starting",
       cwd: plan_cwd(plan, request),
       worktree_root: worktree_root,
       lock_roots: lock_roots,
@@ -607,12 +509,9 @@ defmodule FermixCore.Harness.Manager do
       timeout_minutes: request.timeout_minutes,
       progress: request.progress,
       notice_fn: build_notice_fn(row, state),
-      # The daemon-environment opts reach BOTH rails: the cloud path already read
-      # them off the state, and forwarding them here means one manager option means
-      # one thing everywhere. All three are nil in production — Run resolves them
-      # from the daemon env exactly as before — so this exists to give the local
-      # rail the same test seam the cloud rail has. Without it a local-run test can
-      # only inherit the host's identity, and USER is now a hard requirement.
+      # All three are nil in production, where Run resolves them from the daemon
+      # env. A test names its own, since USER is a hard requirement and it would
+      # otherwise inherit the host's.
       home: state.home,
       path: state.path,
       user: state.user
@@ -628,582 +527,6 @@ defmodule FermixCore.Harness.Manager do
     (request.timeout_minutes || Config.default_timeout_minutes()) * 60_000
   end
 
-  defp local_info?(info), do: not Map.get(info, :cloud, false)
-
-  # --- Cloud admission + submit -------------------------------------------
-
-  # Same admission discipline as local: validate the submit argv first (param
-  # errors return `{:error, _}` with no row, like a local plan error); a missing
-  # binary is the D8 environmental block. Only then insert the `submitting` row and
-  # send the submit to the worker. Poll timers stay in the manager.
-  defp admit_cloud(request, state) do
-    case CodexCloud.submit_argv(request.params, cloud_submit_opts(request, state)) do
-      {:ok, submit} -> admit_cloud_row(request, submit, state)
-      {:error, :cli_unavailable} -> block_or_error_cloud(request, :cli_unavailable, state)
-      {:error, reason} -> {{:error, reason}, state}
-    end
-  end
-
-  defp admit_cloud_row(request, submit, state) do
-    run_id = Ledger.generate_id()
-
-    case admit(cloud_admit_attrs(request, run_id, "submitting", state), state) do
-      {{:ok, row}, state} -> prepare_and_submit(row, submit, request, state)
-      {{:error, reason}, state} -> {{:error, reason}, state}
-    end
-  end
-
-  # Persist lifecycle before work: prepare the artifacts dir, snapshot the query
-  # (so a crash-mid-submit reconciliation can recover it), open the run trace, then
-  # run the submit. The prompt snapshot is best-effort — its failure never blocks
-  # the submit (the reconciliation delivery simply notes the query is unavailable).
-  defp prepare_and_submit(row, submit, request, state) do
-    case Artifacts.prepare(row.id, state.artifacts_opts) do
-      {:ok, %{dir: dir}} ->
-        submit_prepared(row, dir, submit, request, state)
-
-      {:error, reason} ->
-        cloud_terminal_at_admit(
-          row,
-          submit_failed_outcome("artifact_prepare:#{inspect(reason)}"),
-          state
-        )
-    end
-  end
-
-  defp submit_prepared(row, dir, submit, request, state) do
-    _ = Artifacts.snapshot_prompt(dir, cloud_query(request))
-    Telemetry.run_start(row, cloud_query(request), state.cloud_poll_max_ms)
-    run_submit(row, submit, request, state)
-  end
-
-  defp run_submit(row, submit, request, state) do
-    case cloud_built(submit.binary, submit.argv, state) do
-      {:ok, built} ->
-        cmd = {:submit, row, request}
-
-        next =
-          cloud_task(
-            state,
-            row.id,
-            built,
-            cloud_artifacts_dir(row, state),
-            state.cloud_submit_timeout_ms,
-            cmd
-          )
-
-        {:deferred, next}
-
-      {:error, reason} ->
-        submit_result(row, request, state, {:error, reason})
-    end
-  end
-
-  defp submit_result(row, request, state, result) do
-    case result do
-      {:ok, %{exit: code, stdout: out}} ->
-        classify_submit(row, out, code, request, state)
-
-      {:error, {:timeout, _ms}} ->
-        cloud_terminal_at_admit(row, submit_failed_outcome("submit timed out"), state)
-
-      {:error, reason} ->
-        outcome =
-          if WorkerManager.unconfirmed?(result),
-            do: submission_unknown_outcome(row),
-            else: submit_failed_outcome("submit:#{inspect(reason)}")
-
-        cloud_terminal_at_admit(row, outcome, state)
-    end
-  end
-
-  defp classify_submit(row, out, code, request, state) do
-    case CodexCloud.parse_submit(out, code) do
-      {:ok, %{task_id: task_id, task_url: task_url}} ->
-        begin_polling(row, task_id, task_url, request, state)
-
-      {:error, :cloud_auth} ->
-        cloud_terminal_at_admit(row, cloud_auth_outcome(), state)
-
-      {:error, {:command_failed, detail}} ->
-        cloud_terminal_at_admit(row, submit_failed_outcome(detail), state)
-
-      {:error, {:submit_parse, detail}} ->
-        cloud_terminal_at_admit(row, submit_failed_outcome(detail), state)
-    end
-  end
-
-  # A submit-time terminalization: the row exists (`submitting`), so it
-  # is finalized here — the outcome reaches the owner through the same completion
-  # path as any other terminal (continuation for a chat origin, delivery
-  # otherwise), and the tool still receives `{:ok, run_id}`.
-  defp cloud_terminal_at_admit(row, outcome, state) do
-    {{:ok, row.id}, terminalize_and_notify(state, row.id, outcome, nil)}
-  end
-
-  defp begin_polling(row, task_id, task_url, request, state) do
-    now = state.now_fn.()
-    next = DateTime.add(now, state.cloud_poll_ms, :millisecond)
-    deadline = DateTime.add(now, state.cloud_poll_max_ms, :millisecond)
-
-    fields = %{task_id: task_id, task_url: task_url, next_poll_at: next, poll_deadline: deadline}
-
-    case Ledger.mark_polling(row.id, fields, server: state.repo) do
-      {:ok, _row} ->
-        {{:ok, row.id}, arm_polling(state, row, request, task_id, task_url, deadline)}
-
-      # The submit SUCCEEDED — a live vendor task exists (`task_id`/`task_url` in
-      # hand) — but its poll schedule could not be persisted, so tracking cannot
-      # continue. Not `submit_failed` (submit did not fail): terminalize the
-      # tracking-lost outcome carrying the task URL so the delivery still points at
-      # the live task, and never auto-resubmit (§5.3).
-      {:error, reason} ->
-        cloud_terminal_at_admit(
-          row,
-          tracking_lost_outcome(task_id, task_url, "mark_polling:#{inspect(reason)}"),
-          state
-        )
-    end
-  end
-
-  defp arm_polling(state, row, request, task_id, task_url, deadline) do
-    info =
-      cloud_info(row, state, %{
-        task_id: task_id,
-        task_url: task_url,
-        poll_deadline: deadline,
-        find_executable: cloud_find_executable(request.ctx, state)
-      })
-
-    put_and_arm(state, row.id, info, state.cloud_poll_ms)
-  end
-
-  # Environmental block on a cloud submit (missing binary): ledger + deliver for a
-  # scheduled origin (the owner must hear), inline-only refusal for attended chat
-  # (D8) — the local `block_or_error` mirror.
-  defp block_or_error_cloud(%{snapshot: %{origin_kind: "scheduled"}} = request, reason, state) do
-    {{:error, reason}, ledger_cloud_block(request, reason, state)}
-  end
-
-  defp block_or_error_cloud(_request, reason, state), do: {{:error, reason}, state}
-
-  defp ledger_cloud_block(request, reason, state) do
-    run_id = Ledger.generate_id()
-
-    case admit(cloud_admit_attrs(request, run_id, "submitting", state), state) do
-      {{:ok, _row}, state} -> terminalize_and_notify(state, run_id, block_outcome(reason), nil)
-      {{:error, admit_error}, state} -> log_block_unledgered(run_id, reason, admit_error, state)
-    end
-  end
-
-  defp cloud_admit_attrs(request, run_id, status, state) do
-    snapshot = request.snapshot
-    marker = "cloud:" <> Map.fetch!(request.params, :env_id)
-
-    %{
-      id: run_id,
-      vendor: "codex_cloud",
-      rail: "cloud",
-      status: status,
-      cwd: marker,
-      worktree_root: marker,
-      lock_roots: [],
-      artifacts_dir: artifacts_dir_for(run_id, state.artifacts_opts),
-      resumable: false,
-      origin_kind: Map.fetch!(snapshot, :origin_kind),
-      origin_session_id: request.origin_session_id,
-      continuation_depth: Map.get(request, :continuation_depth, 0),
-      continued_from_run_id: Map.get(request, :continued_from_run_id),
-      parent_job_id: Map.get(snapshot, :parent_job_id),
-      delivery_mode: Map.fetch!(snapshot, :delivery_mode),
-      platform: Map.get(snapshot, :platform),
-      destination: Map.get(snapshot, :destination),
-      thread: Map.get(snapshot, :thread),
-      send_opts: Map.get(snapshot, :send_opts),
-      client_origin: Map.get(snapshot, :client_origin)
-    }
-  end
-
-  # --- Cloud polling ------------------------------------------------------
-
-  defp poll_tick(state, run_id) do
-    case Map.get(state.runs, run_id) do
-      %{cloud: true} = info -> run_poll(state, run_id, info)
-      _absent_or_local -> state
-    end
-  end
-
-  defp run_poll(state, run_id, info) do
-    now = state.now_fn.()
-
-    if deadline_passed?(info.poll_deadline, now) do
-      cloud_terminalize(state, run_id, poll_deadline_outcome(), info)
-    else
-      execute_poll(state, run_id, info)
-    end
-  end
-
-  defp execute_poll(state, run_id, info) do
-    with {:ok, binary} <- Vendors.binary("codex", find_executable: info.find_executable),
-         {:ok, cmd} <- cloud_built(binary, ["cloud", "status", info.task_id], state) do
-      cloud_task(
-        state,
-        run_id,
-        cmd,
-        info.artifacts_dir,
-        state.cloud_status_timeout_ms,
-        {:poll, run_id}
-      )
-    else
-      {:error, reason} -> poll_error(state, run_id, info, "status:#{inspect(reason)}")
-    end
-  end
-
-  defp poll_result(state, run_id, info, {:ok, %{exit: code, stdout: out}}),
-    do: apply_status(state, run_id, info, out, code)
-
-  defp poll_result(state, run_id, info, {:error, reason}),
-    do: poll_error(state, run_id, info, "status:#{inspect(reason)}")
-
-  defp apply_status(state, run_id, info, out, code) do
-    case CodexCloud.parse_status(out, code) do
-      {:ok, view} -> apply_disposition(state, run_id, info, view)
-      # D19: the pinned `Not signed in.` diagnostic at poll → immediate blocked.
-      {:error, :cloud_auth} -> cloud_terminalize(state, run_id, cloud_auth_outcome(), info)
-      {:error, {:command_failed, detail}} -> poll_error(state, run_id, info, detail)
-      {:error, {:status_parse, detail}} -> poll_error(state, run_id, info, detail)
-    end
-  end
-
-  defp apply_disposition(state, run_id, info, view) do
-    case CodexCloud.ledger_mapping(view.state) do
-      :nonterminal ->
-        reschedule(state, run_id, info)
-
-      {:terminal, _status, _reason, _note} ->
-        cloud_terminalize(state, run_id, cloud_status_outcome(view), info)
-    end
-  end
-
-  # A poll command/parse error is bounded by the poll deadline (not a separate
-  # budget): count it for observability and re-arm; the next tick's deadline check
-  # ends the run. Never scraped heuristically — an unrecognized status is a parse
-  # failure, not a guessed state (Rule 12).
-  defp poll_error(state, run_id, info, detail) do
-    Logger.debug("harness cloud run #{run_id} poll error: #{detail}")
-    reschedule(state, run_id, %{info | poll_errors: info.poll_errors + 1})
-  end
-
-  defp reschedule(state, run_id, info) do
-    now = state.now_fn.()
-    next = DateTime.add(now, state.cloud_poll_ms, :millisecond)
-
-    _ =
-      Ledger.record_progress(run_id, %{next_poll_at: next, last_event_at: now},
-        server: state.repo
-      )
-
-    put_and_arm(state, run_id, info, state.cloud_poll_ms)
-  end
-
-  defp put_and_arm(state, run_id, info, delay_ms) do
-    timer = Process.send_after(self(), {:cloud_poll, run_id}, max(delay_ms, 0))
-    put_run(state, run_id, %{info | timer: timer})
-  end
-
-  defp cloud_terminalize(state, run_id, outcome, info) do
-    cancel_timer(info.timer)
-    terminalize_and_notify(state, run_id, outcome, info)
-  end
-
-  defp deadline_passed?(nil, _now), do: false
-  defp deadline_passed?(%DateTime{} = deadline, now), do: DateTime.compare(now, deadline) != :lt
-
-  # --- Cloud stop-tracking ------------------------------------------------
-
-  defp stop_tracking_call(run_id, state) do
-    case Map.get(state.runs, run_id) do
-      %{cloud: true} = info ->
-        {:reply, {:ok, info.task_url},
-         cloud_terminalize(state, run_id, tracking_stopped_outcome(), info)}
-
-      %{} = _local ->
-        {:reply, {:error, :not_cloud}, state}
-
-      nil ->
-        stop_tracking_absent(run_id, state)
-    end
-  end
-
-  # A cloud row not in the tracking map is normally terminal (→ `:already_terminal`).
-  # But a boot reconciliation scan failure can leave an ACTIVE cloud row unarmed and
-  # untracked; honor the owner's stop by terminalizing it here (there is no timer to
-  # cancel) and hand back its task URL — never a false "already finished".
-  defp stop_tracking_absent(run_id, state) do
-    case Ledger.get(run_id, server: state.repo) do
-      {:ok, %{rail: "cloud", status: status} = row} when status in ["submitting", "polling"] ->
-        {:reply, {:ok, Map.get(row, :task_url)},
-         terminalize_and_notify(state, run_id, tracking_stopped_outcome(), nil)}
-
-      {:ok, %{rail: "cloud"}} ->
-        {:reply, {:error, :already_terminal}, state}
-
-      {:ok, _local} ->
-        {:reply, {:error, :not_cloud}, state}
-
-      {:error, :not_found} ->
-        {:reply, {:error, :not_found}, state}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
-  end
-
-  # A blocked provider must never occupy the manager's mailbox. The task
-  # owns only this host invocation. Its result is matched to a single ref.
-  defp cloud_task(state, id, built, cwd, ms, command) do
-    repo = state.repo
-    worker = state.worker
-
-    task =
-      Task.Supervisor.async_nolink(FermixCore.TaskSupervisor, fn ->
-        run_cloud_command(id, built, cwd, ms, worker, repo)
-      end)
-
-    put_in(state.cloud_commands[task.ref], command)
-  end
-
-  defp cloud_result(state, ref, result) do
-    {command, pending} = Map.pop(state.cloud_commands, ref)
-    state = %{state | cloud_commands: pending}
-
-    case command do
-      {:submit, row, request} ->
-        {reply, next} = submit_result(row, request, state, result)
-        GenServer.reply(request.reply_to, reply)
-        next
-
-      {:poll, id} ->
-        accept_poll(state, id, result)
-    end
-  end
-
-  defp accept_poll(state, id, result) do
-    case Map.fetch(state.runs, id) do
-      {:ok, info} -> poll_result(state, id, info, result)
-      :error -> state
-    end
-  end
-
-  defp cloud_built(binary, argv, state) do
-    case Env.build(binary, argv, codex_home_env(),
-           home: cloud_home(state),
-           path: cloud_path(state),
-           user: cloud_user(state)
-         ) do
-      {:ok, built} -> {:ok, built}
-      {:error, reason} -> {:error, {:env, reason}}
-    end
-  end
-
-  defp run_cloud_command(id, built, cwd, timeout, worker, repo) do
-    with {:ok, lease} <- Ledger.lease(id, server: repo) do
-      spec =
-        Native.spec(built, %{
-          id: id,
-          source: "cloud",
-          mode: "one_shot",
-          vendor: "codex",
-          lease: lease,
-          cwd: cwd,
-          timeout_ms: timeout,
-          max_output_bytes: 1_048_576
-        })
-
-      result = Native.run(spec, worker: worker)
-      after_cloud(result, lease)
-    end
-  end
-
-  defp after_cloud({:error, :worker_unavailable} = error, _lease), do: error
-
-  defp after_cloud(result, lease) do
-    if WorkerManager.unconfirmed?(result), do: result, else: release_cloud(result, lease)
-  end
-
-  defp release_cloud(result, lease) do
-    case MachineStore.operation({:one_shot, lease.executor_id, {:cloud_idle, lease.holder}},
-           server: lease.store
-         ) do
-      {:ok, :pollable} -> result
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp codex_home_env, do: Identity.vendor_config_env("codex")
-
-  defp cloud_home(state), do: state.home || System.get_env("HOME") || System.user_home!()
-  defp cloud_path(state), do: state.path || System.get_env("PATH") || "/usr/bin:/bin"
-  # One identity resolver for both rails (see `Harness.Run.user/1`): the cloud
-  # submit/status commands are the same vendor CLI reading the same credentials.
-  defp cloud_user(state), do: state.user || Identity.username()
-
-  # --- Cloud outcomes -----------------------------------------------------
-
-  defp cloud_status_outcome(view) do
-    {:terminal, status, reason, note} = CodexCloud.ledger_mapping(view.state)
-    diagnostics = cloud_diagnostics(view, note)
-
-    %{
-      status: status,
-      ledger_fields: reject_nil(%{reason: reason_string(reason), diagnostics_tail: diagnostics}),
-      result_text: nil,
-      error_class: cloud_error_class(status, reason)
-    }
-  end
-
-  defp cloud_diagnostics(view, note) do
-    [vendor_status_summary(view), note]
-    |> Enum.reject(&(&1 in [nil, ""]))
-    |> Enum.join("\n")
-  end
-
-  defp vendor_status_summary(%{raw: raw}) do
-    ["vendor status: #{String.downcase(raw.status)}", diff_summary(raw)]
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.join(" · ")
-  end
-
-  defp diff_summary(%{diff: %{adds: adds, dels: dels, files: files}}) do
-    "+#{adds}/-#{dels} · #{files} file#{plural(files)}"
-  end
-
-  defp diff_summary(%{diff: :none}), do: "no diff"
-  defp diff_summary(_raw), do: ""
-
-  defp plural(1), do: ""
-  defp plural(_n), do: "s"
-
-  defp reason_string(nil), do: nil
-  defp reason_string(reason) when is_atom(reason), do: Atom.to_string(reason)
-
-  defp cloud_error_class("completed", _reason), do: nil
-  defp cloud_error_class(_status, reason), do: reason_string(reason)
-
-  defp poll_deadline_outcome do
-    cloud_block("poll_deadline", "Polling deadline reached with no terminal vendor status.")
-  end
-
-  defp tracking_stopped_outcome do
-    cloud_block(
-      "tracking_stopped",
-      "Stopped tracking this cloud task. The vendor task itself keeps running — check it on ChatGPT."
-    )
-  end
-
-  defp cloud_auth_outcome do
-    cloud_block("cloud_auth", "Not signed in to ChatGPT — run `codex login`, then resubmit.")
-  end
-
-  defp submit_failed_outcome(detail) do
-    cloud_block("submit_failed", detail)
-  end
-
-  defp submission_unknown_outcome(row) do
-    cloud_block("submission_outcome_unknown", submission_unknown_detail(row))
-  end
-
-  # The submit succeeded and created a live vendor task, but its poll schedule
-  # could not be persisted, so tracking cannot continue. The `submission_outcome_
-  # unknown` bucket (§5.3 / §12.1) is the honest terminal for a live cloud task we
-  # can no longer track: carry the known `task_id`/`task_url` so the delivery still
-  # points at the task (the composer renders the URL + `codex cloud diff` hint),
-  # and tell the owner it keeps running and is never auto-resubmitted.
-  defp tracking_lost_outcome(task_id, task_url, detail) do
-    %{
-      status: "blocked",
-      ledger_fields:
-        reject_nil(%{
-          reason: "submission_outcome_unknown",
-          task_id: task_id,
-          task_url: task_url,
-          diagnostics_tail:
-            "The Codex cloud task was created but its poll schedule could not be " <>
-              "persisted (#{detail}), so tracking stopped. The task keeps running — " <>
-              "inspect `codex cloud list`; it is never auto-resubmitted."
-        }),
-      result_text: nil,
-      error_class: "submission_outcome_unknown"
-    }
-  end
-
-  defp cloud_block(reason, diagnostics) do
-    %{
-      status: "blocked",
-      ledger_fields: reject_nil(%{reason: reason, diagnostics_tail: diagnostics}),
-      result_text: nil,
-      error_class: reason
-    }
-  end
-
-  defp submission_unknown_detail(row) do
-    env_id = String.replace_prefix(Map.get(row, :cwd, ""), "cloud:", "")
-
-    "Submission outcome unknown — the daemon restarted mid-submit. " <>
-      "env: #{env_id}. created: #{iso(Map.get(row, :created_at))}. " <>
-      "query: #{reconciled_query(row)}. " <>
-      "Inspect `codex cloud list` to see whether a task was created; this run is never auto-resubmitted."
-  end
-
-  defp reconciled_query(row) do
-    case File.read(Path.join(Map.get(row, :artifacts_dir, ""), @cloud_prompt_file)) do
-      {:ok, query} when query != "" -> String.slice(query, 0, 512)
-      _absent_or_empty -> "(query snapshot unavailable)"
-    end
-  end
-
-  defp iso(%DateTime{} = value), do: DateTime.to_iso8601(value)
-  defp iso(_value), do: "unknown"
-
-  # --- Cloud state helpers ------------------------------------------------
-
-  defp cloud_info(row, state, fields) do
-    %{
-      cloud: true,
-      timer: nil,
-      poll_errors: 0,
-      artifacts_dir: cloud_artifacts_dir(row, state)
-    }
-    |> Map.merge(fields)
-  end
-
-  defp cloud_artifacts_dir(row, state) do
-    Map.get(row, :artifacts_dir) || artifacts_dir_for(row.id, state.artifacts_opts)
-  end
-
-  defp cloud_query(request), do: Map.fetch!(request.params, :query)
-
-  # Both rails read one argv cap: the local rail uses `Config.prompt_argv_max_kb`
-  # via `Harness.Prompt`; the cloud rail passes the same configured value here so a
-  # config change applies to both (no half-applied knob).
-  defp cloud_submit_opts(request, state) do
-    [max_query_bytes: state.cloud_query_max_bytes] ++ cloud_find_executable_opts(request.ctx)
-  end
-
-  defp cloud_find_executable_opts(ctx) do
-    case Map.get(ctx, :find_executable) do
-      fun when is_function(fun, 1) -> [find_executable: fun]
-      _absent -> []
-    end
-  end
-
-  defp cloud_find_executable(ctx, state) do
-    case Map.get(ctx, :find_executable) do
-      fun when is_function(fun, 1) -> fun
-      _absent -> state.default_find_executable
-    end
-  end
-
   # --- Cancel -------------------------------------------------------------
 
   defp request_cancel(run_info) do
@@ -1211,26 +534,22 @@ defmodule FermixCore.Harness.Manager do
     :ok
   end
 
-  # A run this process does not track. Its row is normally terminal, but a local
-  # run whose terminal write failed was dropped (`after_terminalize_error/4`), as
+  # A run this process does not track. Its row is normally terminal, but a
+  # run whose terminal write failed was dropped (`after_terminalize_error/5`), as
   # is every active row a failed boot scan leaves behind: the row still reads
-  # active and holds its locks and capacity slot. Every live local run this
+  # active and holds its locks and capacity slot. Every live run this
   # process starts is tracked in the same callback that launches it, so such a
   # row has no live Run, and the owner's cancel terminalizes it. The reply comes
   # first (`:ok` means "cancelling", as for a tracked run) because the terminal
   # write runs the inline hand-off, which can outlast the caller's call timeout;
-  # it goes through `terminalize_and_notify/4` so the hand-off lease applies. An
-  # untracked active cloud row answers what a tracked one does. Never a false
-  # "already finished", and a ledger read error is returned as itself.
+  # it goes through `terminalize_and_notify/4` so the hand-off lease applies. Never
+  # a false "already finished", and a ledger read error is returned as itself.
   defp cancel_untracked(run_id, from, state) do
     case Ledger.get(run_id, server: state.repo) do
-      {:ok, %{rail: "local", status: status} = row} when status in ["starting", "running"] ->
+      {:ok, %{status: status} = row} when status in @active_statuses ->
         GenServer.reply(from, :ok)
         outcome = with_vendor_config_changes(stranded_cancel_outcome(), run_id, row, state)
         {:noreply, terminalize_and_notify(state, run_id, outcome, nil)}
-
-      {:ok, %{rail: "cloud", status: status} = row} when status in ["submitting", "polling"] ->
-        {:reply, {:error, {:vendor_cancel_unsupported, Map.get(row, :task_url)}}, state}
 
       {:ok, _terminal_row} ->
         {:reply, {:error, :already_terminal}, state}
@@ -1309,18 +628,7 @@ defmodule FermixCore.Harness.Manager do
     DateTime.add(state.now_fn.(), @handoff_lease_ms, :millisecond)
   end
 
-  # A tracked cloud run whose terminal write hit a transient ledger error: the
-  # vendor task is still live, so re-arm the poll (paced by the poll interval,
-  # bounded by `poll_deadline`; a restart also re-arms the persisted row) rather
-  # than drop it — the next tick re-derives the terminal outcome and retries the
-  # write. Never stop polling a live cloud task without a terminal row. A local
-  # run (or a `nil` submit-time run_info) has no live poll: the repair writes
-  # its outcome again.
-  defp after_terminalize_error(state, run_id, _reason, %{cloud: true} = info, _outcome) do
-    Logger.warning("harness cloud run #{run_id} terminalize failed; re-arming poll")
-    put_and_arm(state, run_id, info, state.cloud_poll_ms)
-  end
-
+  # The run is dropped, and the repair writes its outcome again.
   defp after_terminalize_error(state, run_id, reason, run_info, outcome) do
     Logger.error("harness run #{run_id} terminalize failed: #{inspect(reason)}; trying again")
     state |> drop_run(run_id, run_info) |> repair(%{run_id => {outcome, reason}})
@@ -1391,11 +699,10 @@ defmodule FermixCore.Harness.Manager do
   end
 
   # The non-continuation causes, named apart (M29 §17.6(d)) because the operator's
-  # next move differs for each: an owner halt and a stopped tracking are already
-  # known to whoever issued them, a depth cap is the chain's designed stop, and a
-  # scheduled origin never had a conversation to re-enter.
+  # next move differs for each: an owner halt is already known to whoever issued
+  # it, a depth cap is the chain's designed stop, and a scheduled origin never had
+  # a conversation to re-enter.
   defp not_continuable_reason(%{status: "cancelled"}), do: :owner_halt
-  defp not_continuable_reason(%{reason: "tracking_stopped"}), do: :tracking_stopped
 
   defp not_continuable_reason(row) do
     if Continuation.depth_capped?(row), do: :depth_capped, else: :not_continuable
@@ -1505,12 +812,6 @@ defmodule FermixCore.Harness.Manager do
     %{state | runs: Map.delete(state.runs, run_id)}
   end
 
-  # A cloud run holds no OS-process monitor (its liveness is the poll timer, already
-  # cancelled by the terminalizer) — drop it from `runs` alone.
-  defp drop_run(state, run_id, %{cloud: true}) do
-    %{state | runs: Map.delete(state.runs, run_id)}
-  end
-
   defp drop_run(state, run_id, run_info) do
     %{
       state
@@ -1559,11 +860,11 @@ defmodule FermixCore.Harness.Manager do
     %{status: "interrupted", ledger_fields: %{}, result_text: nil, error_class: "interrupted"}
   end
 
-  # GAP3-1: re-fingerprints the directories a local run's admission persisted a
+  # GAP3-1: re-fingerprints the directories a run's admission persisted a
   # fingerprint of. A change rides the terminal write, so every notice
   # composed from the row (inline, retried or continued) names it. `source` is
-  # the tracked run info or, for a run with no live process, its row; a cloud run
-  # and a row admitted before the tripwire carry no fingerprint. What the owner
+  # the tracked run info or, for a run with no live process, its row; a row
+  # admitted before the tripwire carries no fingerprint. What the owner
   # took meanwhile is no change of the run's; where the store cannot say, the
   # whole difference is one, which asks them once more.
   defp with_vendor_config_changes(outcome, id, %{vendor_config: start}, state)
@@ -1743,93 +1044,11 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
-  defp reconcile_row(%{rail: "local", status: status} = row, state)
-       when status in ["starting", "running"] do
+  # No run of an earlier start is still tracked, so every active row ends here,
+  # whichever tool and engine wrote it.
+  defp reconcile_row(row, state) do
     outcome = with_vendor_config_changes(interrupted_outcome(), row.id, row, state)
     terminalize_and_notify(state, row.id, outcome, nil)
-  end
-
-  # A cloud `submitting` row WITHOUT a task id: the daemon may have died after the
-  # remote task was created but before its id persisted. Finalize the unknown
-  # outcome + deliver the recovery guidance; NEVER auto-resubmit (§5.3).
-  defp reconcile_row(%{rail: "cloud", status: "submitting", task_id: nil} = row, state) do
-    terminalize_and_notify(state, row.id, submission_unknown_outcome(row), nil)
-  end
-
-  # A cloud `submitting` row WITH a task id (a crash between persist and status
-  # flip): promote it to polling and re-arm.
-  defp reconcile_row(%{rail: "cloud", status: "submitting", task_id: task_id} = row, state)
-       when is_binary(task_id) do
-    promote_and_arm(state, row)
-  end
-
-  # A cloud `polling` row: re-arm from its persisted `next_poll_at`/`poll_deadline`.
-  defp reconcile_row(%{rail: "cloud", status: "polling"} = row, state) do
-    arm_reconciled_poll(state, row, cloud_info_from_row(row, state))
-  end
-
-  defp reconcile_row(row, state) do
-    Logger.warning(
-      "harness reconciliation found unsupported row #{row.id} " <>
-        "(status=#{row.status} rail=#{row.rail}); left untouched"
-    )
-
-    state
-  end
-
-  defp promote_and_arm(state, row) do
-    now = state.now_fn.()
-
-    fields = %{
-      task_id: row.task_id,
-      task_url: row.task_url,
-      next_poll_at: DateTime.add(now, state.cloud_poll_ms, :millisecond),
-      poll_deadline: row.poll_deadline || DateTime.add(now, state.cloud_poll_max_ms, :millisecond)
-    }
-
-    case Ledger.mark_polling(row.id, fields, server: state.repo) do
-      {:ok, promoted} ->
-        arm_reconciled_poll(state, promoted, cloud_info_from_row(promoted, state))
-
-      # The promote write failed at boot (a transient ledger error). A live vendor
-      # task exists (this row carries its `task_id`), so do NOT leave it active but
-      # unpolled and untracked: terminalize the tracking-lost outcome carrying the
-      # task URL (releasing the capacity slot, making `stop_tracking` honest) and
-      # never auto-resubmit.
-      {:error, reason} ->
-        terminalize_and_notify(
-          state,
-          row.id,
-          tracking_lost_outcome(row.task_id, row.task_url, "mark_polling:#{inspect(reason)}"),
-          nil
-        )
-    end
-  end
-
-  # Past the deadline → blocked immediately; otherwise arm from the persisted
-  # `next_poll_at` (a past-due schedule ticks at once, `max(delay, 0)`).
-  defp arm_reconciled_poll(state, row, info) do
-    now = state.now_fn.()
-
-    if deadline_passed?(info.poll_deadline, now) do
-      cloud_terminalize(state, row.id, poll_deadline_outcome(), info)
-    else
-      put_and_arm(state, row.id, info, poll_delay(row.next_poll_at, now))
-    end
-  end
-
-  defp poll_delay(%DateTime{} = next_poll_at, now),
-    do: DateTime.diff(next_poll_at, now, :millisecond)
-
-  defp poll_delay(_absent, _now), do: 0
-
-  defp cloud_info_from_row(row, state) do
-    cloud_info(row, state, %{
-      task_id: row.task_id,
-      task_url: row.task_url,
-      poll_deadline: row.poll_deadline,
-      find_executable: state.default_find_executable
-    })
   end
 
   defp log_reconcile_scan_error(reason, state) do
@@ -1885,7 +1104,6 @@ defmodule FermixCore.Harness.Manager do
       repo: Keyword.get(opts, :repo, Repo),
       run_supervisor: Keyword.get(opts, :run_supervisor, RunSupervisor),
       worker: Keyword.get(opts, :worker, WorkerManager),
-      cloud_commands: %{},
       artifacts_opts: Keyword.get(opts, :artifacts_opts, []),
       delivery_opts: Keyword.get(opts, :delivery_opts, []),
       # Completion-continuation seam (§23.2): the channels-side dispatcher module,
@@ -1895,19 +1113,6 @@ defmodule FermixCore.Harness.Manager do
       timer_enabled?: Keyword.get(opts, :timer_enabled, true),
       gc_interval_ms: Keyword.get(opts, :gc_interval_ms, @default_gc_interval_ms),
       now_fn: Keyword.get(opts, :now_fn, &DateTime.utc_now/0),
-      # Cloud poll cadence and submit/status wall clocks. Config holds seconds/
-      # minutes; the manager works in ms and takes injectable scales so tests drive
-      # poll cycles without wall-clock waits (the DeliveryWorker seam precedent).
-      cloud_poll_ms: Keyword.get(opts, :cloud_poll_ms, Config.cloud_poll_seconds() * 1_000),
-      cloud_poll_max_ms:
-        Keyword.get(opts, :cloud_poll_max_ms, Config.cloud_poll_max_minutes() * 60_000),
-      cloud_query_max_bytes:
-        Keyword.get(opts, :cloud_query_max_bytes, Config.prompt_argv_max_kb() * 1_024),
-      cloud_submit_timeout_ms:
-        Keyword.get(opts, :cloud_submit_timeout_ms, @cloud_submit_timeout_ms),
-      cloud_status_timeout_ms:
-        Keyword.get(opts, :cloud_status_timeout_ms, @cloud_status_timeout_ms),
-      default_find_executable: Keyword.get(opts, :find_executable, &System.find_executable/1),
       home: Keyword.get(opts, :home),
       path: Keyword.get(opts, :path),
       user: Keyword.get(opts, :user),
@@ -1919,21 +1124,6 @@ defmodule FermixCore.Harness.Manager do
       repair: nil,
       gc_timer: nil
     }
-  end
-
-  defp normalize_cloud_request(request) do
-    %{
-      params: Map.fetch!(request, :params),
-      snapshot: Map.fetch!(request, :snapshot),
-      origin_session_id: Map.fetch!(request, :origin_session_id),
-      ctx: Map.get(request, :ctx, %{}),
-      continuation_depth: Map.get(request, :continuation_depth, 0),
-      continued_from_run_id: Map.get(request, :continued_from_run_id)
-    }
-  end
-
-  defp put_run(state, run_id, run_info) do
-    %{state | runs: Map.put(state.runs, run_id, run_info)}
   end
 
   defp cancel_timer(nil), do: :ok

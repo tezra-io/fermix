@@ -865,8 +865,8 @@ defmodule FermixCore.Memory.Repo do
   # blocks beside the timeline: `harness_runs` rows are read positionally
   # (`SELECT *`), so a new column there would break every row for an engine
   # rolled back to before this one. One row per child; the parent is indexed,
-  # since the gate asks for a run's children. Not unique: a cloud or blocked row
-  # may name the same parent.
+  # since the gate asks for a run's children. Not unique: a blocked row may
+  # name the same parent.
   @harness_continued_from_schema_sql """
   CREATE TABLE IF NOT EXISTS harness_run_continuations (
     run_id TEXT PRIMARY KEY,
@@ -951,7 +951,8 @@ defmodule FermixCore.Memory.Repo do
 
   # Active statuses hold workspace locks and count against `max_active`. The
   # literal is inlined into WHERE clauses only (never interpolated with data),
-  # so it is safe as a SQL fragment.
+  # so it is safe as a SQL fragment. `submitting` and `polling` are those of a row
+  # an earlier engine wrote for a Codex Cloud task.
   @harness_active_status_sql "'starting', 'submitting', 'running', 'polling'"
 
   # Column classes for the dynamic UPDATE set-clause builder. Every settable
@@ -963,8 +964,6 @@ defmodule FermixCore.Memory.Repo do
     :completed_at,
     :delivered_at,
     :next_delivery_at,
-    :next_poll_at,
-    :poll_deadline,
     :vendor_config_cleared_at
   ]
   @harness_run_bool_cols [:resumable, :artifact_truncated]
@@ -981,9 +980,7 @@ defmodule FermixCore.Memory.Repo do
     :diagnostics_tail,
     :delivery_status,
     :delivery_attempts,
-    :last_delivery_error,
-    :task_id,
-    :task_url
+    :last_delivery_error
   ]
 
   @type message_attrs :: %{
@@ -3372,21 +3369,6 @@ defmodule FermixCore.Memory.Repo do
     call({:mark_harness_run_running, id}, opts)
   end
 
-  @doc """
-  Transitions a cloud run `submitting` → `polling` once its task id lands, setting
-  the poll schedule (`task_id`, `task_url`, `next_poll_at`, `poll_deadline`) in the
-  same guarded UPDATE. A terminal or already-`polling` row is left untouched (its
-  current state is returned, the poll fields NOT re-applied); an unknown id is
-  `{:error, :not_found}`. Like `mark_harness_run_running/2`, this is a guarded
-  status writer distinct from the generic update path (which rejects `:status`).
-  """
-  @spec promote_harness_run_polling(String.t(), map(), keyword()) ::
-          {:ok, harness_run_row()} | {:error, :not_found | term()}
-  def promote_harness_run_polling(id, fields, opts \\ [])
-      when is_binary(id) and is_map(fields) do
-    call({:promote_harness_run_polling, id, fields}, opts)
-  end
-
   @spec get_harness_run(String.t(), keyword()) ::
           {:ok, harness_run_row()} | {:error, :not_found | term()}
   def get_harness_run(id, opts \\ []) when is_binary(id) do
@@ -5569,11 +5551,6 @@ defmodule FermixCore.Memory.Repo do
 
   def handle_call({:mark_harness_run_running, id}, _from, state) do
     reply = with_connection(state, &mark_harness_run_running_row(&1, id))
-    {:reply, reply, state}
-  end
-
-  def handle_call({:promote_harness_run_polling, id, fields}, _from, state) do
-    reply = with_connection(state, &promote_harness_run_polling_row(&1, id, fields))
     {:reply, reply, state}
   end
 
@@ -10222,10 +10199,6 @@ defmodule FermixCore.Memory.Repo do
                delivery_attempts,
                next_delivery_at,
                last_delivery_error,
-               task_id,
-               task_url,
-               next_poll_at,
-               poll_deadline,
                created_at,
                started_at,
                first_event_at,
@@ -10236,7 +10209,7 @@ defmodule FermixCore.Memory.Repo do
                client_origin_json,
                vendor_config_json
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              """,
              harness_run_insert_params(run)
            ),
@@ -10319,26 +10292,6 @@ defmodule FermixCore.Memory.Repo do
              conn,
              "UPDATE harness_runs SET status = 'running' WHERE id = ? AND status = 'starting'",
              [id]
-           ) do
-      fetch_harness_run(conn, id)
-    end
-  end
-
-  # `submitting` → `polling` once the task id lands: a single guarded UPDATE
-  # prepending the status assignment (the single-status-writer discipline, like
-  # `mark_harness_run_running_row/2`) and setting the poll schedule in the same
-  # statement. `status` is written only here, in `mark_harness_run_running_row/2`,
-  # and in `terminalize_harness_run_row/4`; the generic update path rejects it. The
-  # row is fetched regardless of the guard so a no-op flip returns the current row.
-  defp promote_harness_run_polling_row(conn, id, fields) do
-    {set_sql, params} = harness_run_set_clause(fields)
-
-    with :ok <-
-           execute(
-             conn,
-             "UPDATE harness_runs SET status = 'polling', #{set_sql} " <>
-               "WHERE id = ? AND status = 'submitting'",
-             params ++ [id]
            ) do
       fetch_harness_run(conn, id)
     end
@@ -10752,10 +10705,6 @@ defmodule FermixCore.Memory.Repo do
       delivery_attempts: non_negative_integer_with_default!(attrs, :delivery_attempts, 0),
       next_delivery_at: optional_timestamp_string(Map.get(attrs, :next_delivery_at)),
       last_delivery_error: optional_string!(attrs, :last_delivery_error),
-      task_id: optional_string!(attrs, :task_id),
-      task_url: optional_string!(attrs, :task_url),
-      next_poll_at: optional_timestamp_string(Map.get(attrs, :next_poll_at)),
-      poll_deadline: optional_timestamp_string(Map.get(attrs, :poll_deadline)),
       created_at: timestamp_string(Map.get(attrs, :created_at, DateTime.utc_now())),
       started_at: optional_timestamp_string(Map.get(attrs, :started_at)),
       first_event_at: optional_timestamp_string(Map.get(attrs, :first_event_at)),
@@ -11121,10 +11070,6 @@ defmodule FermixCore.Memory.Repo do
       run.delivery_attempts,
       run.next_delivery_at,
       run.last_delivery_error,
-      run.task_id,
-      run.task_url,
-      run.next_poll_at,
-      run.poll_deadline,
       run.created_at,
       run.started_at,
       run.first_event_at,

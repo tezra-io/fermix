@@ -25,7 +25,7 @@ defmodule FermixCore.Tools.HarnessAcpAdvertiseTest do
   # The tool list is READ FROM THE SEEDER (`BuiltinSeeder.harness_modules/1`,
   # the same source that decides which harness tools get registered), never
   # spelled out here: the M28 lesson is that a feature-level gate asserted over a
-  # hand-written list drifts the moment an eighth tool is added. With every seam
+  # hand-written list drifts the moment a sixth tool is added. With every seam
   # forced on, `harness_modules/1` returns the whole family.
 
   # Published NIP-19 vector (see nostr/key_test.exs for its derivation) — a test
@@ -72,7 +72,6 @@ defmodule FermixCore.Tools.HarnessAcpAdvertiseTest do
   defp seeded_harness_tools do
     BuiltinSeeder.harness_modules(
       harness_enabled: true,
-      cloud_enabled: true,
       vendor_available_fn: fn _vendor -> true end
     )
   end
@@ -118,7 +117,7 @@ defmodule FermixCore.Tools.HarnessAcpAdvertiseTest do
   end
 
   test "the seeder still registers a harness family to gate", %{tools: tools} do
-    assert length(tools) >= 7
+    assert length(tools) >= 5
   end
 
   test "every harness tool advertises on an acp turn with a posting-capable identity", %{

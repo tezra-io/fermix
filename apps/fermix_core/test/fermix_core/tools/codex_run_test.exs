@@ -6,11 +6,9 @@ defmodule FermixCore.Tools.CodexRunTest do
 
   alias FermixCore.Tools.CancelCodingRun
   alias FermixCore.Tools.ClaudeCodeRun
-  alias FermixCore.Tools.CodexCloudRun
   alias FermixCore.Tools.CodexRun
   alias FermixCore.Tools.GetCodingRun
   alias FermixCore.Tools.ListCodingRuns
-  alias FermixCore.Tools.StopTrackingCodingRun
 
   # A stub `Harness.Manager`: the real `Manager.start_run/2` is pointed at this pid
   # via the `:harness_manager` context seam, so it must answer its GenServer
@@ -500,7 +498,7 @@ defmodule FermixCore.Tools.CodexRunTest do
 
   # §23.4 collapses the harness into two states, and the state is a property of
   # the WHOLE surface: unusable ⇒ nothing harness-shaped is advertised and Fermix
-  # codes with its own tools, silently. Asserting only the run tools let the four
+  # codes with its own tools, silently. Asserting only the run tools let the three
   # manage tools keep advertising with `approved: false` — a wire that offered
   # `get_coding_run` while the prompt (which drops the entire :harness category
   # when unusable) said nothing about the harness at all. Every tool the seeder
@@ -508,11 +506,9 @@ defmodule FermixCore.Tools.CodexRunTest do
   @harness_tools [
     CodexRun,
     ClaudeCodeRun,
-    CodexCloudRun,
     GetCodingRun,
     ListCodingRuns,
-    CancelCodingRun,
-    StopTrackingCodingRun
+    CancelCodingRun
   ]
 
   describe "advertise?/1 with consent withheld" do

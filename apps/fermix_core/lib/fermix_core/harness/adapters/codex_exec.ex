@@ -1,6 +1,6 @@
 defmodule FermixCore.Harness.Adapters.CodexExec do
   @moduledoc """
-  Codex local rail: `codex exec --json` (design §5.1).
+  Codex: `codex exec --json` (design §5.1).
 
   Renders `codex exec --json --skip-git-repo-check -C <cwd> [params] -o <slot>
   <prompt>` — or, when `resume` is set, `codex exec resume <thread_id> --json

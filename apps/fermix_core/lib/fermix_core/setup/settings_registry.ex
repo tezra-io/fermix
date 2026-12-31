@@ -191,7 +191,7 @@ defmodule FermixCore.Setup.SettingsRegistry do
 
   # The keys a home table still accepts in either file and no longer reads.
   defp retired("fermix_core.computer_history"), do: ComputerHistoryConfig.retired_keys()
-  defp retired("fermix_core.harness"), do: HarnessConfig.retired_keys()
+  defp retired("fermix_core.harness"), do: HarnessConfig.retired_keys("machine.toml")
   defp retired(_table), do: []
 
   defp modules do
@@ -200,7 +200,7 @@ defmodule FermixCore.Setup.SettingsRegistry do
       "fermix_core.snapshots" => SnapshotConfig.config_keys(),
       "fermix_core.compaction" => CompactionConfig.config_keys(),
       "fermix_core.network" => Egress.config_keys(),
-      "fermix_core.harness" => HarnessConfig.config_keys() ++ HarnessConfig.machine_keys(),
+      "fermix_core.harness" => HarnessConfig.accepted_keys() ++ HarnessConfig.machine_keys(),
       "fermix_core.browser" => BrowserConfig.config_keys(),
       "fermix_core.skill_curation" => SkillCurationConfig.config_keys(),
       "fermix_core.open_loops" => OpenLoopsConfig.config_keys(),

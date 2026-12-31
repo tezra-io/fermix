@@ -29,7 +29,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   alias FermixCore.Setup.Wizard
 
   @id "harness_machine"
-  @footer "Each tool keeps its own login. Cloud runs are off in this release."
+  @footer "Each tool keeps its own login."
 
   @delegation "Allow coding from chat and jobs"
   @delegation_hint "Chat and approved jobs can start coding harnesses. Your other sessions stay private."

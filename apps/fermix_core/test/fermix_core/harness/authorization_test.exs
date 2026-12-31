@@ -12,11 +12,6 @@ defmodule FermixCore.Harness.AuthorizationTest do
     def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["codex_run", "list_coding_runs"]}}
   end
 
-  defmodule CloudAllowlistedRegistry do
-    def get_job(_id, _opts),
-      do: {:ok, %{allowed_tools: ["codex_cloud_run", "stop_tracking_coding_run"]}}
-  end
-
   defmodule EmptyAllowlistRegistry do
     def get_job(_id, _opts), do: {:ok, %{allowed_tools: []}}
   end
@@ -43,8 +38,7 @@ defmodule FermixCore.Harness.AuthorizationTest do
       ctx = attended_operator()
 
       names =
-        ~w(codex_run claude_code_run list_coding_runs get_coding_run cancel_coding_run
-           codex_cloud_run stop_tracking_coding_run)
+        ~w(codex_run claude_code_run list_coding_runs get_coding_run cancel_coding_run)
 
       for name <- names do
         assert :ok = Authorization.authorize(name, ctx)
@@ -116,22 +110,6 @@ defmodule FermixCore.Harness.AuthorizationTest do
     test "a job allowlisted for a DIFFERENT harness tool is refused for this one" do
       assert {:error, :cron_not_allowlisted} =
                Authorization.authorize("claude_code_run", scheduled(AllowlistedRegistry))
-    end
-
-    test "a job allowlisting the cloud tools authorizes each of them" do
-      assert :ok =
-               Authorization.authorize("codex_cloud_run", scheduled(CloudAllowlistedRegistry))
-
-      assert :ok =
-               Authorization.authorize(
-                 "stop_tracking_coding_run",
-                 scheduled(CloudAllowlistedRegistry)
-               )
-    end
-
-    test "a cloud tool not in the job allowlist is refused :cron_not_allowlisted" do
-      assert {:error, :cron_not_allowlisted} =
-               Authorization.authorize("codex_cloud_run", scheduled(AllowlistedRegistry))
     end
 
     test "a scheduled context missing its job id is refused :missing_job_id" do

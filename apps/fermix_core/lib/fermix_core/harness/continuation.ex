@@ -205,21 +205,9 @@ defmodule FermixCore.Harness.Continuation do
     |> Enum.join("\n")
   end
 
-  # An owner halt never reaches here (`continuable?/1` excludes cancelled and
-  # tracking_stopped), so every non-completed status that does is a run that tried
-  # and failed.
+  # An owner halt never reaches here (`continuable?/1` excludes cancelled), so
+  # every non-completed status that does is a run that tried and failed.
   defp outcome_closing(%{status: "completed"}), do: @closing
-
-  # A cloud terminal usually means "we stopped knowing", not "nothing happened":
-  # `poll_deadline` and `submission_outcome_unknown` leave the vendor task RUNNING,
-  # and it will still produce a diff. Telling the agent to carry out the work itself
-  # would race a live task on the same repo. The cloud body already carries the task
-  # URL and the `codex cloud diff` hint, which is the honest next step. Matching on
-  # the vendor deliberately sweeps in the cloud failures where nothing IS running
-  # (a submit that never landed) — erring toward "go look" is the safe direction,
-  # and the alternative is the per-reason classification this design rejects.
-  defp outcome_closing(%{vendor: "codex_cloud"}), do: @closing
-
   defp outcome_closing(_failed), do: @failed_closing
 
   # The frozen client origin is the single fact that decides this (M29 §17.4) —
@@ -312,17 +300,6 @@ defmodule FermixCore.Harness.Continuation do
   defp excerpt(text) when is_binary(text), do: text |> String.trim() |> bound(@reply_context_max)
   defp excerpt(_absent), do: ""
 
-  # A cloud run's outcome is a vendor task, not a local result file (its
-  # `result_text` is always nil), so the notice carries what `Delivery` composes
-  # for that rail: the vendor status/diff summary, the task URL, and the diff
-  # hint — otherwise a completed cloud run would continue with an empty body.
-  defp outcome(%{vendor: "codex_cloud"} = row, _result_text) do
-    [reason_line(row), Map.get(row, :diagnostics_tail), task_url(row), diff_hint(row)]
-    |> Enum.reject(&(&1 in [nil, ""]))
-    |> Enum.join("\n")
-    |> bound()
-  end
-
   # A completed run speaks through its result text; anything else speaks through
   # its reason + diagnostics so the agent reacts to the real failure rather than a
   # bare status word.
@@ -351,14 +328,6 @@ defmodule FermixCore.Harness.Continuation do
 
   defp reason_line(_row), do: ""
 
-  defp task_url(%{task_url: url}) when is_binary(url) and url != "", do: url
-  defp task_url(_row), do: ""
-
-  defp diff_hint(%{task_id: id}) when is_binary(id) and id != "",
-    do: "Inspect the diff: codex cloud diff #{id}"
-
-  defp diff_hint(_row), do: ""
-
   defp bound(text), do: bound(text, @result_text_max)
 
   defp bound(text, max) when byte_size(text) <= max, do: text
@@ -368,14 +337,12 @@ defmodule FermixCore.Harness.Continuation do
 
   defp chat_origin?(row), do: Map.get(row, :origin_kind) == "chat"
 
-  # An owner halt is not a result. `/stop`, `cancel_coding_run`, and
-  # `stop_tracking_coding_run` each terminalize a run the owner just stopped, so
+  # An owner halt is not a result. `/stop` and `cancel_coding_run` each
+  # terminalize a run the owner just stopped, so
   # re-entering the conversation with "continue the request this run was for"
   # would relaunch the work the kill switch ended. Those outcomes take the plain
   # durable delivery path instead — derived from the row, so it survives a retry.
-  defp result_terminal?(row) do
-    Map.get(row, :status) != "cancelled" and Map.get(row, :reason) != "tracking_stopped"
-  end
+  defp result_terminal?(row), do: Map.get(row, :status) != "cancelled"
 
   defp depth(row) do
     case Map.get(row, :continuation_depth) do

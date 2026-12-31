@@ -68,31 +68,6 @@ defmodule FermixCore.Harness.DeliveryTest do
     )
   end
 
-  defp cloud_row(overrides) do
-    Map.merge(
-      %{
-        id: "hr_00000000cl01",
-        status: "completed",
-        vendor: "codex_cloud",
-        cwd: "cloud:proj-web",
-        worktree_root: "cloud:proj-web",
-        resumable: false,
-        reason: nil,
-        diagnostics_tail: nil,
-        task_id: "task_i_abc123",
-        task_url: "https://chatgpt.com/codex/tasks/task_i_abc123",
-        delivery_mode: "channel",
-        platform: "telegram",
-        destination: "chat-1",
-        thread: nil,
-        send_opts: nil,
-        created_at: ~U[2026-07-20 10:00:00Z],
-        completed_at: ~U[2026-07-20 10:02:14Z]
-      },
-      overrides
-    )
-  end
-
   describe "the frozen origin (`Delivery.FrozenOrigin.resolve/2`) — chat origin" do
     test "derives platform/destination and no thread for a root conversation" do
       ctx = %{conversation_key: {"telegram", "chat-9", :root}}
@@ -426,96 +401,6 @@ defmodule FermixCore.Harness.DeliveryTest do
 
       refute Delivery.compose(inside, "ok") =~ "Automatic follow-up stopped"
       refute Delivery.compose(scheduled, "ok") =~ "Automatic follow-up stopped"
-    end
-  end
-
-  describe "compose/2 — cloud rows" do
-    test "a completed cloud run leads with vendor status + diff line, the URL, and a diff hint" do
-      row = cloud_row(%{diagnostics_tail: "vendor status: ready · +42/-8 · 3 files"})
-
-      message = Delivery.compose(row, nil)
-
-      assert message ==
-               "[run hr_00000000cl01] completed — codex_cloud · cloud:proj-web · 2m14s\n" <>
-                 "vendor status: ready · +42/-8 · 3 files\n" <>
-                 "https://chatgpt.com/codex/tasks/task_i_abc123\n" <>
-                 "Inspect the diff: codex cloud diff task_i_abc123"
-
-      # A cloud run is never resumable, but its body carries no resume/ephemeral
-      # line and no result.txt body — only the vendor status, URL, and diff hint.
-      refute message =~ "Resume:"
-      refute message =~ "Not resumable"
-    end
-
-    test "a blocked/tracking_stopped run carries the URL and never claims the vendor task stopped" do
-      row =
-        cloud_row(%{
-          status: "blocked",
-          reason: "tracking_stopped",
-          diagnostics_tail:
-            "Stopped tracking this cloud task. The vendor task itself keeps running — check it on ChatGPT."
-        })
-
-      message = Delivery.compose(row, nil)
-
-      assert message =~ "[run hr_00000000cl01] blocked — codex_cloud · cloud:proj-web · 2m14s"
-      assert message =~ "reason: tracking_stopped"
-      assert message =~ "keeps running"
-      assert message =~ "https://chatgpt.com/codex/tasks/task_i_abc123"
-      assert message =~ "codex cloud diff task_i_abc123"
-      refute message =~ "Resume:"
-    end
-
-    test "a blocked/poll_deadline run delivers the task URL" do
-      row =
-        cloud_row(%{
-          status: "blocked",
-          reason: "poll_deadline",
-          diagnostics_tail: "Polling deadline reached with no terminal vendor status."
-        })
-
-      message = Delivery.compose(row, nil)
-
-      assert message =~ "reason: poll_deadline"
-      assert message =~ "https://chatgpt.com/codex/tasks/task_i_abc123"
-      assert message =~ "codex cloud diff task_i_abc123"
-    end
-
-    test "a submission-unknown run WITHOUT a task id carries no URL or diff hint" do
-      row =
-        cloud_row(%{
-          status: "blocked",
-          reason: "submission_outcome_unknown",
-          diagnostics_tail:
-            "Submission outcome unknown — the daemon restarted mid-submit. " <>
-              "Inspect `codex cloud list` to see whether a task was created.",
-          task_id: nil,
-          task_url: nil
-        })
-
-      message = Delivery.compose(row, nil)
-
-      assert message =~ "reason: submission_outcome_unknown"
-      assert message =~ "codex cloud list"
-      refute message =~ "https://chatgpt.com/codex/tasks"
-      refute message =~ "codex cloud diff"
-    end
-
-    test "a submission-unknown run WITH a known task (poll schedule lost) still points at the URL" do
-      row =
-        cloud_row(%{
-          status: "blocked",
-          reason: "submission_outcome_unknown",
-          diagnostics_tail:
-            "The Codex cloud task was created but its poll schedule could not be persisted, " <>
-              "so tracking stopped. The task keeps running — inspect `codex cloud list`."
-        })
-
-      message = Delivery.compose(row, nil)
-
-      assert message =~ "reason: submission_outcome_unknown"
-      assert message =~ "https://chatgpt.com/codex/tasks/task_i_abc123"
-      assert message =~ "codex cloud diff task_i_abc123"
     end
   end
 

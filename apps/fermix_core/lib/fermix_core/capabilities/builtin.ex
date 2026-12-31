@@ -169,9 +169,9 @@ defmodule FermixCore.Capabilities.Builtin do
     # gate (attended operator or allowlisted cron) is the real barrier, not the
     # policy class. Only seeded when the harness is enabled AND the vendor CLI is
     # present (BuiltinSeeder), so a disabled daemon never advertises them. The two
-    # local run tools start a vendor CLI on a model-written task with the owner's
+    # run tools start a vendor CLI on a model-written task with the owner's
     # account authority, outside Fermix's sandbox on every platform: unconfined
-    # host commands. `codex_cloud_run` runs remotely and is not one.
+    # host commands.
     "codex_run" => %{
       policy_class: :exec,
       hidden_from_agent?: false,
@@ -188,7 +188,6 @@ defmodule FermixCore.Capabilities.Builtin do
       host_command_confined?: false,
       coding_run?: true
     },
-    "codex_cloud_run" => %{policy_class: :exec, hidden_from_agent?: false, owner_only?: false},
     # Phone calls (M94 §06). A call is an effect outside the machine the model
     # steers: a `start` in a turn that read outside content waits for the
     # owner's confirmation of the brief the tool renders (its module is a
@@ -221,11 +220,6 @@ defmodule FermixCore.Capabilities.Builtin do
     },
     "get_coding_run" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: false},
     "cancel_coding_run" => %{
-      policy_class: :read_write,
-      hidden_from_agent?: false,
-      owner_only?: false
-    },
-    "stop_tracking_coding_run" => %{
       policy_class: :read_write,
       hidden_from_agent?: false,
       owner_only?: false

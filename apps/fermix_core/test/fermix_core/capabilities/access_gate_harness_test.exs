@@ -3,7 +3,6 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
   # CLI on a model-written prompt with the owner's account authority, outside
   # Fermix's sandbox. They are host commands that never run confined, so after
   # outside content the gate holds them on every platform, macOS included.
-  # `codex_cloud_run` runs remotely and is not one.
   #
   # async: false — the harness's first-use consent is read from app env
   # (`:harness approved`), which setup establishes and restores. The manager is
@@ -22,7 +21,6 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.CancelCodingRun
   alias FermixCore.Tools.ClaudeCodeRun
-  alias FermixCore.Tools.CodexCloudRun
   alias FermixCore.Tools.CodexRun
   alias FermixCore.Tools.GetCodingRun
   alias FermixCore.Tools.ListCodingRuns
@@ -219,7 +217,7 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
   defp held_text({:ok, %{success: false, error: text}}), do: text
 
   describe "the run tools are unconfined host commands" do
-    test "codex_run and claude_code_run are marked; codex_cloud_run is not" do
+    test "codex_run and claude_code_run are marked, and no other tool is a coding run" do
       for module <- [CodexRun, ClaudeCodeRun] do
         metadata = Builtin.from_tool_module(module).metadata
         assert metadata.host_command?, inspect(module)
@@ -227,9 +225,7 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
         assert metadata.coding_run?, inspect(module)
       end
 
-      refute Map.get(Builtin.from_tool_module(CodexCloudRun).metadata, :host_command?, false)
-
-      for module <- [CodexCloudRun, ListCodingRuns, Shell] do
+      for module <- [ListCodingRuns, Shell] do
         refute Map.get(Builtin.from_tool_module(module).metadata, :coding_run?, false),
                inspect(module)
       end

@@ -28,12 +28,12 @@ defmodule FermixCore.Coding.HarnessNamesTest do
 
   # The most specific first: a file counts in the first area it is under.
   @budgets [
-    {@core <> "coding/", 306},
+    {@core <> "coding/", 305},
     {@core <> "harness/", 64},
     {"apps/fermix_core/lib/", 40},
     {"apps/fermix_coding/lib/", 104},
     {"apps/fermix_channels/lib/", 0},
-    {"apps/fermix_web/lib/", 21}
+    {"apps/fermix_web/lib/", 20}
   ]
 
   # The boundary itself: a harness's module, and the list.
@@ -73,12 +73,9 @@ defmodule FermixCore.Coding.HarnessNamesTest do
        "apps/fermix_core/lib/fermix/cli/doctor/checks.ex",
        @core <> "capabilities/",
        @core <> "coding/executor/preset.ex",
-       @core <> "coding/store/one_shot.ex",
        @core <> "cues/follow_up_readiness.ex",
        @core <> "harness/adapters/",
-       @core <> "harness/continuation.ex",
        @core <> "harness/delivery.ex",
-       @core <> "harness/manager.ex",
        @core <> "memory/repo.ex",
        @core <> "prompt/runtime_sections.ex",
        @core <> "sandbox/command_capabilities.ex",

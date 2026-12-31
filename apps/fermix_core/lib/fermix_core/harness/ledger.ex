@@ -26,7 +26,7 @@ defmodule FermixCore.Harness.Ledger do
   # this public face accepts, so a caller can never admit an already-terminal
   # run nor "terminalize" a run to another active status (which would leave it
   # holding locks with completed_at set — §12.1).
-  @admit_statuses ~w(starting submitting)
+  @admit_statuses ~w(starting)
   @terminal_statuses ~w(completed failed blocked cancelled interrupted)
 
   @doc """
@@ -309,13 +309,13 @@ defmodule FermixCore.Harness.Ledger do
   @spec mark_running(String.t(), keyword()) :: {:ok, map()} | {:error, :not_found | term()}
   def mark_running(id, opts \\ []) when is_binary(id) and is_list(opts) do
     with {:ok, context} <- Cutover.for_run(id, opts),
-         {:ok, :recorded} <- machine(context, {:progress, id, "running"}) do
+         {:ok, :recorded} <- machine(context, {:running, id}) do
       Repo.mark_harness_run_running(id, opts)
     end
   end
 
   @doc """
-  Records throttled material progress (timestamps, poll schedule). Throttling is
+  Records throttled material progress (timestamps). Throttling is
   the caller's concern; the ledger stays dumb and writes what it is given.
   """
   @spec record_progress(String.t(), map(), keyword()) ::
@@ -323,23 +323,6 @@ defmodule FermixCore.Harness.Ledger do
   def record_progress(id, fields, opts \\ [])
       when is_binary(id) and is_map(fields) and map_size(fields) > 0 and is_list(opts) do
     Repo.update_harness_run(id, fields, opts)
-  end
-
-  @doc """
-  Promotes a cloud run `submitting` → `polling`, persisting the poll schedule
-  (`task_id`, `task_url`, `next_poll_at`, `poll_deadline`) atomically. `polling` is
-  the cloud analogue of `mark_running/2`'s `running`: an active status after
-  admission, written through a guarded transition so the terminal writer stays the
-  single terminal authority.
-  """
-  @spec mark_polling(String.t(), map(), keyword()) ::
-          {:ok, map()} | {:error, :not_found | term()}
-  def mark_polling(id, fields, opts \\ [])
-      when is_binary(id) and is_map(fields) and map_size(fields) > 0 and is_list(opts) do
-    with {:ok, context} <- Cutover.for_run(id, opts),
-         {:ok, :recorded} <- machine(context, {:progress, id, "polling"}) do
-      Repo.promote_harness_run_polling(id, fields, opts)
-    end
   end
 
   @doc """

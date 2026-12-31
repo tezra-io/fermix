@@ -1574,8 +1574,8 @@ output cap, owner death, or shutdown), it signals the whole process group.
 
 ### `FermixCore.Harness`
 
-The coding harness runs Codex (`Adapters.CodexExec`), Claude Code
-(`ClaudeHeadless`), and Codex cloud (`CodexCloud`). The daemon supervises
+The coding harness runs Codex (`Adapters.CodexExec`) and Claude Code
+(`ClaudeHeadless`). The daemon supervises
 `Manager`, `RunSupervisor` and `DeliveryWorker`. `Harness.Ledger` claims
 the home route, reserves the machine and publishes the admitted run before
 the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
@@ -1958,10 +1958,8 @@ and the vendor’s own permissions. Separate VM memory gives no OS isolation.
 Starting it takes longer than most reads it is started for, so once its last
 operation ended it waits five minutes for another before it ends.
 
-The one-shot tools, the two built-in coding command presets, local cloud
-submit and status invocations and vendor probes share this worker. The
-manager keeps cloud polling timers and the remote task ID. A status query
-can start a fresh worker without resubmitting the original request.
+The one-shot tools, the two built-in coding command presets and vendor
+probes share this worker.
 
 The child reports its process group before the engine allows the CLI to
 start. A temporary session owns its command, flow-control window and exit.

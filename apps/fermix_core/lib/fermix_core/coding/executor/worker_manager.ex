@@ -349,7 +349,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
 
   defp validate_scope("interactive", "code", spec), do: interactive(spec)
 
-  defp validate_scope("one_shot", origin, _) when origin in ["chat", "job", "preset", "cloud"],
+  defp validate_scope("one_shot", origin, _) when origin in ["chat", "job", "preset"],
     do: :ok
 
   defp validate_scope(mode, "setup", _) when mode in @setup_modes, do: :ok

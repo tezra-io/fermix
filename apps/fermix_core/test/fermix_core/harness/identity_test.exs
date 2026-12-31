@@ -141,8 +141,8 @@ defmodule FermixCore.Harness.IdentityTest do
     end
 
     test "an unknown vendor gets no overlay" do
-      assert Identity.vendor_config_dir("codex_cloud") == nil
-      assert Identity.vendor_config_env("codex_cloud") == %{}
+      assert Identity.vendor_config_dir("gemini") == nil
+      assert Identity.vendor_config_env("gemini") == %{}
     end
   end
 end

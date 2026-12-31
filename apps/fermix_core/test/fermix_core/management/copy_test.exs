@@ -2338,8 +2338,7 @@ defmodule FermixCore.Management.CopyTest do
     harnesses = [
       [enabled: false],
       [enabled: true, approved: false],
-      [enabled: true, approved: true],
-      [enabled: true, approved: true, cloud_enabled: true]
+      [enabled: true, approved: true]
     ]
 
     statuses = ~w(not_configured needs_auth needs_secret needs_config not_installed ready error)a
@@ -2347,7 +2346,7 @@ defmodule FermixCore.Management.CopyTest do
     coding =
       for harness <- harnesses,
           path <- [[], ["codex", "claude"]],
-          tools <- [["codex_run"], ["claude_code_run"], ["codex_cloud_run"]] do
+          tools <- [["codex_run"], ["claude_code_run"]] do
         follow_up_check(tools, base,
           harness_config: harness,
           vendor_opts: [

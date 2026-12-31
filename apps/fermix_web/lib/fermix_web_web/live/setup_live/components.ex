@@ -2773,9 +2773,6 @@ defmodule FermixWebWeb.SetupLive.Components do
       </div>
 
       <div class="space-y-1 border-t border-base-300 pt-3">
-        <p class="text-xs text-base-content/50" data-harness-cloud-note>
-          Cloud runs (Codex cloud) are off in this release; only local repository runs are available.
-        </p>
         <p class="text-xs text-base-content/50">
           Each CLI keeps its own login; Fermix reads it, never changes it.
         </p>

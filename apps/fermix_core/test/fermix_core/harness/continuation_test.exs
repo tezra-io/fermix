@@ -91,12 +91,6 @@ defmodule FermixCore.Harness.ContinuationTest do
       refute Continuation.continuable?(row(%{status: "cancelled", reason: nil}))
     end
 
-    test "an abandoned cloud run never continues" do
-      refute Continuation.continuable?(
-               row(%{status: "blocked", reason: "tracking_stopped", vendor: "codex_cloud"})
-             )
-    end
-
     test "a genuine failure still continues so the agent can react to it" do
       assert Continuation.continuable?(row(%{status: "failed", reason: "exit_1"}))
       assert Continuation.continuable?(row(%{status: "blocked", reason: "workspace_denied"}))
@@ -222,44 +216,11 @@ defmodule FermixCore.Harness.ContinuationTest do
       end
     end
 
-    # A cloud terminal usually means tracking stopped, not that the task did —
-    # `poll_deadline` leaves it running remotely, so the decision closing (which
-    # sanctions redoing the work) must not appear or the agent races a live task.
-    test "a cloud run never gets the do-it-yourself closing" do
-      text =
-        Continuation.notice_text(
-          row(%{vendor: "codex_cloud", status: "blocked", reason: "poll_deadline"}),
-          nil
-        )
-
-      refute text =~ "carry out the work yourself"
-      assert text =~ "Continue the request this run was for"
-    end
-
     test "a completed run keeps the continue-the-request closing" do
       text = Continuation.notice_text(row(), "All tests pass.")
 
       assert text =~ "Continue the request this run was for"
       refute text =~ "This run produced no work."
-    end
-
-    test "a completed cloud run carries the vendor summary, the task URL, and the diff hint" do
-      text =
-        Continuation.notice_text(
-          row(%{
-            vendor: "codex_cloud",
-            cwd: "cloud:env-123",
-            diagnostics_tail: "vendor status: completed · +12/-3 · 4 files",
-            task_url: "https://chatgpt.com/codex/tasks/task_1",
-            task_id: "task_1"
-          }),
-          nil
-        )
-
-      assert text =~ "codex_cloud · completed · cloud:env-123"
-      assert text =~ "vendor status: completed · +12/-3 · 4 files"
-      assert text =~ "https://chatgpt.com/codex/tasks/task_1"
-      assert text =~ "Inspect the diff: codex cloud diff task_1"
     end
 
     test "an oversized result is truncated with a marker" do
@@ -462,12 +423,6 @@ defmodule FermixCore.Harness.ContinuationTest do
       assert text =~ "check the working tree before redoing anything"
       assert text =~ @request_frame_open
     end
-
-    test "a cloud run on a client-owned origin carries it too" do
-      cloud = %{vendor: "codex_cloud", status: "blocked", reason: "poll_deadline"}
-
-      assert obligation_for(cloud, nil) == obligation_for(%{}, "All tests pass.")
-    end
   end
 
   # Every origin that is not client-owned — every framework-delivered channel, and
@@ -576,8 +531,7 @@ defmodule FermixCore.Harness.ContinuationTest do
   end
 
   # One entry per outcome shape `notice_text/2` can compose: a completed run's
-  # result, a failed run's vendor text, a failed run's diagnostics, and the cloud
-  # rail's task summary.
+  # result, a failed run's vendor text and a failed run's diagnostics.
   defp outcome_shapes do
     [
       %{
@@ -600,22 +554,6 @@ defmodule FermixCore.Harness.ContinuationTest do
         result_text: nil,
         payload: "error: boom",
         closing: "carry out the work yourself"
-      },
-      %{
-        label: "cloud task summary",
-        row:
-          row(%{
-            vendor: "codex_cloud",
-            status: "blocked",
-            reason: "poll_deadline",
-            cwd: "cloud:env-123",
-            diagnostics_tail: "vendor status: running · +12/-3 · 4 files",
-            task_url: "https://chatgpt.com/codex/tasks/task_1",
-            task_id: "task_1"
-          }),
-        result_text: nil,
-        payload: "vendor status: running · +12/-3 · 4 files",
-        closing: "Continue the request this run was for"
       }
     ]
   end

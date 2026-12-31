@@ -141,7 +141,7 @@ defmodule FermixCore.Harness.SignInTest do
       assert MachineStore.marks(server: ctx.store) == {:ok, %{}}
     end
 
-    test "a cloud run touches no mark", ctx do
+    test "an old Codex Cloud row touches no mark", ctx do
       row = %{signed_out_row("codex_cloud") | status: "completed", reason: nil}
       assert :ok = SignIn.record_outcome(row, ctx.opts)
       assert MachineStore.marks(server: ctx.store) == {:ok, %{}}

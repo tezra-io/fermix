@@ -88,19 +88,6 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
       assert {:not_ready, "Codex was installed after Fermix started: restart Fermix to use it."} =
                FollowUpReadiness.check(job(["codex_run"]), opts(ctx))
     end
-
-    test "Codex cloud also needs cloud_enabled", ctx do
-      register!(ctx, "codex_cloud_run")
-
-      assert {:not_ready,
-              "Codex cloud is off: set `[fermix_core.harness] cloud_enabled = true`" <> _} =
-               FollowUpReadiness.check(job(["codex_cloud_run"]), opts(ctx))
-
-      assert FollowUpReadiness.check(
-               job(["codex_cloud_run"]),
-               opts(ctx, harness: [cloud_enabled: true])
-             ) == :ready
-    end
   end
 
   describe "a plugin's tool" do

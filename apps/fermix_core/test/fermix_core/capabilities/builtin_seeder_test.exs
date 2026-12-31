@@ -2,8 +2,10 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
   use ExUnit.Case, async: false
 
   alias Fermix.CLI.Upgrade.Manifest
+  alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.BuiltinSeeder
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Harness.Config, as: HarnessConfig
 
   # The computer-use tool is the only conditionally-seeded built-in that depends on
   # host state (`ComputerUse.ready?/0` = enabled + sidecar installed + permissions).
@@ -14,6 +16,7 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
     prev_home = System.get_env("FERMIX_HOME")
     prev_cu = Application.get_env(:fermix_core, :computer_use)
     prev_plugins = Application.get_env(:fermix_core, :plugins)
+    prev_harness = Application.get_env(:fermix_core, :harness)
 
     home =
       Path.join([
@@ -28,6 +31,7 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
     on_exit(fn ->
       restore_env(:computer_use, prev_cu)
       restore_env(:plugins, prev_plugins)
+      put_or_delete_env(:harness, prev_harness)
 
       case prev_home do
         nil -> System.delete_env("FERMIX_HOME")
@@ -46,6 +50,9 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
 
   defp restore_env(_key, nil), do: :ok
   defp restore_env(key, value), do: Application.put_env(:fermix_core, key, value)
+
+  defp put_or_delete_env(key, nil), do: Application.delete_env(:fermix_core, key)
+  defp put_or_delete_env(key, value), do: Application.put_env(:fermix_core, key, value)
 
   defp seed(registry), do: BuiltinSeeder.start_link(capability_registry: registry)
 
@@ -140,7 +147,6 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
       modules =
         BuiltinSeeder.harness_modules(
           harness_enabled: true,
-          cloud_enabled: false,
           vendor_available_fn: fn
             "codex" -> true
             _ -> false
@@ -152,36 +158,6 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
       assert FermixCore.Tools.ListCodingRuns in modules
       assert FermixCore.Tools.GetCodingRun in modules
       assert FermixCore.Tools.CancelCodingRun in modules
-      # The cloud rail is OFF by default this release — the codex-gated cloud tools
-      # are not seeded even though the codex CLI is present.
-      refute FermixCore.Tools.CodexCloudRun in modules
-      refute FermixCore.Tools.StopTrackingCodingRun in modules
-    end
-
-    test "the cloud tools seed only when cloud_enabled AND the codex CLI is present" do
-      cloud_on =
-        BuiltinSeeder.harness_modules(
-          harness_enabled: true,
-          cloud_enabled: true,
-          vendor_available_fn: fn _vendor -> true end
-        )
-
-      assert FermixCore.Tools.CodexCloudRun in cloud_on
-      assert FermixCore.Tools.StopTrackingCodingRun in cloud_on
-
-      # cloud_enabled but no codex CLI → the codex-gated cloud tools stay absent.
-      claude_only =
-        BuiltinSeeder.harness_modules(
-          harness_enabled: true,
-          cloud_enabled: true,
-          vendor_available_fn: fn
-            "claude" -> true
-            _ -> false
-          end
-        )
-
-      refute FermixCore.Tools.CodexCloudRun in claude_only
-      refute FermixCore.Tools.StopTrackingCodingRun in claude_only
     end
 
     test "claude-only detection seeds claude_code_run plus the shared history tools" do
@@ -197,9 +173,6 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
       assert FermixCore.Tools.ClaudeCodeRun in modules
       refute FermixCore.Tools.CodexRun in modules
       assert FermixCore.Tools.ListCodingRuns in modules
-      # The cloud tools are codex-gated — absent when only claude is present.
-      refute FermixCore.Tools.CodexCloudRun in modules
-      refute FermixCore.Tools.StopTrackingCodingRun in modules
     end
 
     test "both CLIs seed both run tools once each" do
@@ -220,15 +193,76 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
       for module <- [
             FermixCore.Tools.CodexRun,
             FermixCore.Tools.ClaudeCodeRun,
-            FermixCore.Tools.CodexCloudRun,
             FermixCore.Tools.ListCodingRuns,
             FermixCore.Tools.GetCodingRun,
-            FermixCore.Tools.CancelCodingRun,
-            FermixCore.Tools.StopTrackingCodingRun
+            FermixCore.Tools.CancelCodingRun
           ] do
         assert module in coverage
       end
     end
+  end
+
+  # The whole surface, not one list: the classification-coverage list, the seed
+  # a boot makes by itself, and every family a switch, this computer or a vendor
+  # CLI adds, each registered through the seeder's own door. A tool's name and
+  # all the text a model reads of it are checked.
+  describe "every tool the seeder can register" do
+    @codex_cloud ~r/codex[\s_-]*cloud|cloud (run|rail|task)|stop[\s_-]*tracking/i
+
+    test "none runs, follows or names a Codex Cloud task, whatever the switches" do
+      seeds = for {seed, opts} <- every_seed(), do: {seed, registered(opts)}
+
+      assert for({seed, []} <- seeds, do: seed) == []
+
+      assert for({seed, tools} <- seeds, tool <- tools, codex_cloud?(tool), do: {seed, tool.name}) ==
+               []
+    end
+
+    test "no name is still classified as a Codex Cloud tool" do
+      assert Enum.filter(Builtin.classified_names(), &(&1 =~ @codex_cloud)) == []
+    end
+
+    defp every_seed do
+      [
+        {"the coverage list", [tool_modules: BuiltinSeeder.builtin_tool_modules()]},
+        {"a boot's own seed", []},
+        {"an Always On server's own seed", [always_on_server: true]}
+      ] ++ computer_seeds() ++ harness_seeds()
+    end
+
+    defp computer_seeds do
+      for ready? <- [true, false], drives? <- [true, false], ready? or drives? do
+        modules = BuiltinSeeder.computer_use_modules(ready?: ready?, drives_computers?: drives?)
+        {"a screen (here #{ready?}, a computer's #{drives?})", [tool_modules: modules]}
+      end
+    end
+
+    # The settings half goes through the section's own reader, so a file that
+    # holds the retired switch is one of the combinations.
+    defp harness_seeds do
+      for section <- [%{}, %{"cloud_enabled" => true}, %{"cloud_enabled" => false}],
+          vendors <- [["codex"], ["claude"], ["codex", "claude"]] do
+        Application.put_env(:fermix_core, :harness, HarnessConfig.normalize(section))
+
+        modules =
+          BuiltinSeeder.harness_modules(
+            harness_enabled: true,
+            vendor_available_fn: &(&1 in vendors)
+          )
+
+        {"#{inspect(vendors)} with #{inspect(section)}", [tool_modules: modules]}
+      end
+    end
+
+    defp registered(opts) do
+      registry = :"seeder_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry}, id: registry)
+      :ignore = BuiltinSeeder.start_link([capability_registry: registry] ++ opts)
+      CapabilityRegistry.list(registry)
+    end
+
+    defp codex_cloud?(tool),
+      do: inspect(tool, limit: :infinity, printable_limit: :infinity) =~ @codex_cloud
   end
 
   defp install_dev_local_sidecar(home, target) do

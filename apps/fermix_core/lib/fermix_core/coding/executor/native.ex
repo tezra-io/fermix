@@ -108,7 +108,7 @@ defmodule FermixCore.Coding.Executor.Native do
   end
 
   # A caller-specific token avoids receiving another operation's output.
-  # The deadline belongs only to finite probes, presets and cloud requests.
+  # The deadline belongs only to finite probes and presets.
   defp consume(stream, ms, limit) do
     monitor = Process.monitor(stream.host)
 

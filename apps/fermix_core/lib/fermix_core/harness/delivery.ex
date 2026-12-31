@@ -196,32 +196,12 @@ defmodule FermixCore.Harness.Delivery do
     "#{minutes}m#{rest}s"
   end
 
-  # A cloud run's outcome is a vendor task, not a local result file: its message
-  # carries the vendor status/diff summary (persisted as `diagnostics_tail`), the
-  # task URL, and a `codex cloud diff` hint — never a "resume" line (no exec-resume
-  # applies) and never a `result.txt` body.
-  defp body(%{vendor: "codex_cloud"} = row, _result_text, _opts), do: cloud_body(row)
-
   defp body(%{status: "completed"} = _row, result_text, _opts), do: completed_body(result_text)
 
   defp body(row, result_text, opts) when is_map(row), do: failed_body(row, result_text, opts)
 
   defp completed_body(nil), do: ""
   defp completed_body(text) when is_binary(text), do: bound_text(text)
-
-  defp cloud_body(row) do
-    [reason_line(row), diagnostics_line(row), task_url_line(row), diff_hint_line(row)]
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.join("\n")
-  end
-
-  defp task_url_line(%{task_url: url}) when is_binary(url) and url != "", do: url
-  defp task_url_line(_row), do: ""
-
-  defp diff_hint_line(%{task_id: id}) when is_binary(id) and id != "",
-    do: "Inspect the diff: codex cloud diff #{id}"
-
-  defp diff_hint_line(_row), do: ""
 
   # The vendor's own error text is the whole diagnosis when it has one: "reason:
   # exit_1" tells the owner nothing, and the row's stderr tail repeats it beside

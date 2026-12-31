@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Store.OneShot do
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.StoreSql, as: DB
 
+  # The last two are those of a row an earlier engine wrote for a Codex Cloud task.
   @active ~w(starting running submitting polling)
 
   @spec lineage(map()) :: String.t()
@@ -75,40 +76,12 @@ defmodule FermixCore.Coding.Store.OneShot do
     end
   end
 
-  def execute(conn, {:progress, id, status})
-      when is_binary(id) and status in ["running", "polling"] do
-    sql = "UPDATE coding_runs SET status=? WHERE run_id=? AND status IN ('starting','submitting')"
-    with :ok <- DB.execute(conn, sql, [status, id]), do: {:ok, :recorded}
-  end
-
-  def execute(conn, {:cloud_idle, run_id}) when is_binary(run_id) do
-    DB.in_transaction(conn, fn -> rearm_cloud(conn, run_id) end)
+  def execute(conn, {:running, id}) when is_binary(id) do
+    sql = "UPDATE coding_runs SET status='running' WHERE run_id=? AND status='starting'"
+    with :ok <- DB.execute(conn, sql, [id]), do: {:ok, :recorded}
   end
 
   def execute(_conn, _op), do: {:error, :unknown_operation}
-
-  # Polling owns the existing tracking slot between invocations. Clear the
-  # finished CLI's group only once, never a new holder or a cancelled run.
-  defp rearm_cloud(conn, id) do
-    sql = """
-    UPDATE coding_reservations SET process_group=NULL,worker_generation=NULL,state='starting'
-    WHERE holder=? AND source='one_shot' AND state='running'
-    AND EXISTS (SELECT 1 FROM coding_runs WHERE run_id=? AND vendor='codex_cloud')
-    """
-
-    with {:ok, 1} <- DB.execute_changes(conn, sql, [id, id]),
-         :ok <-
-           DB.execute(
-             conn,
-             "UPDATE coding_requests SET phase='reserved' WHERE holder=? AND action='run'",
-             [id]
-           ) do
-      {:ok, :pollable}
-    else
-      {:ok, _} -> {:error, :stale_generation}
-      {:error, reason} -> {:error, reason}
-    end
-  end
 
   # Its settings are the ones it was admitted on (`ConfigReview.eligible/2`).
   defp start(conn, run, claim) do

@@ -408,8 +408,8 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
             do: module.name()
 
       assert Enum.sort(consent) ==
-               ~w(browser cancel_coding_run claude_code_run codex_cloud_run codex_run
-                  get_coding_run list_coding_runs stop_tracking_coding_run)
+               ~w(browser cancel_coding_run claude_code_run codex_run
+                  get_coding_run list_coding_runs)
     end
 
     test "no other tool, nor a name no capability carries", ctx do

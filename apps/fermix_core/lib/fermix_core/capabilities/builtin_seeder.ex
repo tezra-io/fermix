@@ -236,19 +236,9 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
   # `claude`); the history/manage tools seed whenever EITHER CLI is present, since
   # they operate on run history. Availability is snapshotted here: installing a
   # CLI or changing config takes effect on the next daemon restart.
-  @harness_local_run_modules [
+  @harness_run_modules [
     {"codex", FermixCore.Tools.CodexRun},
     {"claude", FermixCore.Tools.ClaudeCodeRun}
-  ]
-  # The cloud run + its stop-tracking manage tool ride the codex CLI (cloud is a
-  # `codex cloud` subcommand + ChatGPT auth), so both seed with the `codex` vendor
-  # — but ONLY when `[fermix_core.harness] cloud_enabled` is true. The cloud rail
-  # is off by default this release: with it off these tools never seed, so they
-  # never advertise or dispatch (the manager cloud lifecycle stays in-tree, simply
-  # never entered). Flip the flag + restart to revive it.
-  @harness_cloud_run_modules [
-    {"codex", FermixCore.Tools.CodexCloudRun},
-    {"codex", FermixCore.Tools.StopTrackingCodingRun}
   ]
   @harness_history_modules [
     FermixCore.Tools.ListCodingRuns,
@@ -257,12 +247,10 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
   ]
   @harness_tool_modules [
     FermixCore.Tools.CodexRun,
-    FermixCore.Tools.CodexCloudRun,
     FermixCore.Tools.ClaudeCodeRun,
     FermixCore.Tools.ListCodingRuns,
     FermixCore.Tools.GetCodingRun,
-    FermixCore.Tools.CancelCodingRun,
-    FermixCore.Tools.StopTrackingCodingRun
+    FermixCore.Tools.CancelCodingRun
   ]
 
   @doc """
@@ -408,10 +396,8 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
   @doc """
   The coding-harness tool modules that would be seeded given the current config
   and vendor detection — `[]` when the harness is disabled or no vendor CLI is
-  present. The cloud run + stop-tracking tools are additionally gated on
-  `cloud_enabled?` (off by default this release). Exposed (with injectable
-  `:harness_enabled`/`:cloud_enabled`/`:vendor_available_fn` seams) so the
-  seeding-gating test stays hermetic.
+  present. Exposed (with injectable `:harness_enabled`/`:vendor_available_fn`
+  seams) so the seeding-gating test stays hermetic.
   """
   @spec harness_modules(keyword()) :: [module()]
   def harness_modules(opts \\ []) when is_list(opts) do
@@ -422,28 +408,13 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
     Keyword.get_lazy(opts, :harness_enabled, &HarnessConfig.enabled?/0)
   end
 
-  defp cloud_enabled?(opts) do
-    Keyword.get_lazy(opts, :cloud_enabled, &HarnessConfig.cloud_enabled?/0)
-  end
-
   defp detected_harness_modules(opts) do
     available? = Keyword.get(opts, :vendor_available_fn, &Vendors.available?/1)
 
     run_modules =
-      opts
-      |> run_module_specs()
-      |> Enum.filter(fn {vendor, _module} -> available?.(vendor) end)
-      |> Enum.map(fn {_vendor, module} -> module end)
+      for {vendor, module} <- @harness_run_modules, available?.(vendor), do: module
 
     run_modules ++ history_modules(run_modules)
-  end
-
-  defp run_module_specs(opts) do
-    if cloud_enabled?(opts) do
-      @harness_local_run_modules ++ @harness_cloud_run_modules
-    else
-      @harness_local_run_modules
-    end
   end
 
   defp history_modules([]), do: []

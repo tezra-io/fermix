@@ -15,7 +15,6 @@
 (*                                                                         *)
 (* Not modelled:                                                           *)
 (* - admission and its refusals (the row starts admitted, the Run started) *)
-(* - the cloud rail (asynchronous submit, polling, stop_tracking)                       *)
 (* - the vendor-config tripwire (Harness.VendorConfig): its fingerprint    *)
 (*   and its gate belong to admission. Before each terminal write the      *)
 (*   Manager asks the machine store what the run's checks hold by now and  *)
@@ -28,9 +27,9 @@
 (*   acknowledgement cannot clear a delivery lease or admit a chat turn.   *)
 (* - the owner's cancel of a TRACKED run, and /stop: for a framework       *)
 (*   origin they only choose the "text" hand-off; for a client-owned       *)
-(*   origin a tracking-stopped or depth-capped row, or one with no         *)
-(*   dispatcher, is dead-lettered with no send at all (manager.ex:1343-1348,*)
-(*   :1354-1359, :1406-1412). The cancel of an UNTRACKED row is modelled   *)
+(*   origin a depth-capped row, or one with no dispatcher, is              *)
+(*   dead-lettered with no send at all (manager.ex:694-699, :705-709,      *)
+(*   :756-762). The cancel of an UNTRACKED row is modelled                 *)
 (*   (OwnerCancelUntracked), including its owner-halt dead letter.         *)
 (* - the continuation depth cap itself (a pure per-row rule; ExUnit)       *)
 (* - delivery_mode "none" and "local", which succeed without a channel     *)
@@ -118,8 +117,8 @@ CONSTANTS
                              \* accepted: with_timeout cannot tell (channel_send.ex:219-240)
     TerminalWriteCanFail,    \* the terminal UPDATE returns an error (SQLite busy, I/O, full)
     ReconcileScanCanFail,    \* the scan of published runs (Ledger.active_runs) fails.
-                             \* Its error leaves the row active (manager.ex:1588-1613,
-                             \* :1704-1707)
+                             \* Its error leaves the row active (manager.ex:1024-1045,
+                             \* :1054-1057)
     LeaseCanLapse,           \* the hand-off lease ends while the Manager is still inside
                              \* its hand-off: a laptop sleep or a wall-clock jump moves the
                              \* wall clock past next_delivery_at while BEAM timers pause
@@ -127,35 +126,35 @@ CONSTANTS
                              \* no longer tracks
     \* Mechanism switches: what the code does about it. TRUE is the real code;
     \* a check switches one off to show a property rests on it.
-    CleanDownDropsOnly,    \* a :normal/:shutdown DOWN only drops the monitor (manager.ex:1230)
-    IgnoresUntrackedRun,   \* every terminalization outcome ends in drop_run (manager.ex:1288,
-                           \* :1303, :1308, :1461-1477), and a report or DOWN for a run no
-                           \* longer tracked is ignored (:1209-1211, :1228-1229, :1236-1238)
+    CleanDownDropsOnly,    \* a :normal/:shutdown DOWN only drops the monitor (manager.ex:588)
+    IgnoresUntrackedRun,   \* every terminalization outcome ends in drop_run (manager.ex:644,
+                           \* :622, :659, :811-821), and a report or DOWN for a run no
+                           \* longer tracked is ignored (:565-567, :586-587, :594-596)
     GuardedTerminalUpdate, \* the terminal UPDATE only matches an active row (repo.ex:10043-10049);
-                           \* :already_terminal is dropped (manager.ex:1257, :1299-1304)
+                           \* :already_terminal is dropped (manager.ex:622, :655-660)
     RestForOne,            \* a Manager crash also restarts RunSupervisor and DeliveryWorker
                            \* (supervisor.ex:45-52), killing every live Run first
     ReconcilesAtBoot,      \* the restarted Manager finalizes active rows interrupted
-                           \* (manager.ex:255-259, :1588-1619)
+                           \* (manager.ex:211-215, :1024-1052)
     CrashDownTerminalizes, \* an abnormal Run DOWN terminalizes failed/run_crashed
-                           \* (manager.ex:1227-1244)
+                           \* (manager.ex:585-602)
     MarksDelivered,        \* a successful hand-off marks the row delivered
-                           \* (manager.ex:1363, :1368-1375, :1439, :1444-1454)
+                           \* (manager.ex:713, :718-725, :789, :794-804)
     ClientDeadLetters,     \* a failed client-owned dispatch dead-letters the row with its
-                           \* named cause (manager.ex:1382-1388, :1416-1431)
+                           \* named cause (manager.ex:732-738, :766-781)
     WorkerDrainsOutbox,    \* the worker selects terminal rows still pending
                            \* (delivery_worker.ex:113-156, repo.ex:10166-10182)
     DeadLetterCap,         \* the worker dead-letters at MaxAttempts (delivery_worker.ex:162-174)
     LeasesFirstAttempt,    \* the terminal write leases the row to the Manager's inline first
                            \* attempt: next_delivery_at = now + @handoff_lease_ms in the same
-                           \* guarded UPDATE (terminalize_and_notify/4, manager.ex:1252-1264,
-                           \* :98-110), and the worker selects only due rows (repo.ex:10175)
+                           \* guarded UPDATE (terminalize_and_notify/4, manager.ex:610-629,
+                           \* :93-105), and the worker selects only due rows (repo.ex:10175)
     SendsDieWithCaller,    \* a with_timeout sender is spawned linked to its caller
                            \* (Process.spawn [:link, :monitor], channel_send.ex:219-224), so a
                            \* caller that dies takes a sender still in flight with it
-    CancelsStrandedRow,    \* an owner cancel of an active local row the Manager does not
+    CancelsStrandedRow,    \* an owner cancel of an active row the Manager does not
                            \* track terminalizes it cancelled (cancel_untracked/3,
-                           \* manager.ex:1188-1204)
+                           \* manager.ex:547-560)
     RepairsWrite,          \* a failed terminal write is written again on the Manager's
                            \* bounded repair schedule (after_terminalize_error/5,
                            \* repair/2, repair_pass/1); off, the code before: a local
@@ -174,7 +173,7 @@ VARIABLES
     mbox,        \* Manager mailbox: the Run's report and DOWN messages, in order
     mpc,         \* Manager: which callback it is in (see MgrStates)
     mgrCrashes,  \* environment bound: Manager crashes so far
-    tracked,     \* Manager state: the run is in its runs / run_monitors maps (manager.ex:469-480)
+    tracked,     \* Manager state: the run is in its runs / run_monitors maps (manager.ex:408-419)
     wpc,         \* DeliveryWorker: "idle" between ticks, "sending" inside send_row,
                  \* "dead_lettering" with a client-owned row selected, its dead
                  \* letter not yet written
@@ -246,15 +245,15 @@ TypeOK ==
 Min(a, b) == IF a < b THEN a ELSE b
 Sat(n)    == Min(n, 2)
 
-\* What the Manager's hand-off sends (hand_off_outcome/3, manager.ex:1328-1333):
+\* What the Manager's hand-off sends (hand_off_outcome/3, manager.ex:679-684):
 \* a chat or client-owned origin dispatches a continuation turn, the rest a
 \* text. A cancelled row is an owner halt and never continues
-\* (not_continuable_reason/1, :1354): a framework origin gets the inline text.
+\* (not_continuable_reason/1, :705): a framework origin gets the inline text.
 MgrKind == IF origin = "text" \/ status = "cancelled" THEN "text" ELSE "turn"
 SenderKind(c) == IF c = "mgr" THEN MgrKind ELSE "text"
 
 \* A client-owned origin's owner halt has no text path: no_continuation/3
-\* dead-letters it as :owner_halt with no send (manager.ex:1406-1412).
+\* dead-letters it as :owner_halt with no send (manager.ex:756-762).
 OwnerHaltDeadLetters == origin = "client" /\ status = "cancelled"
 
 \* With WorkerDeadLettersClient off, the worker sends a client-owned origin a
@@ -279,7 +278,7 @@ Notify(kind) ==
 \* handle_info({:command_host_exit, ...}) -> report_and_stop/3 (run.ex:125-131,
 \* :644-649): send {:harness_report_terminal, ...} to the :manager pid, then
 \* stop :normal, which queues a :normal DOWN behind it (Process.monitor,
-\* manager.ex:470). A report to a dead Manager's pid is dropped.
+\* manager.ex:409). A report to a dead Manager's pid is dropped.
 RunReports ==
     /\ rpc = "running"
     /\ rpc' = "gone"
@@ -289,7 +288,7 @@ RunReports ==
                    sndVars, rowVars, seenVars, ghostVars>>
 
 \* The Run raises before its report: only an abnormal DOWN reaches the
-\* Manager (manager.ex:323-325). After report_and_stop it cannot crash:
+\* Manager (manager.ex:244-246). After report_and_stop it cannot crash:
 \* terminate/2 only closes an already-nil spool (run.ex:169, :720).
 RunCrashes ==
     /\ RunsCanCrash
@@ -312,7 +311,7 @@ RunCrashes ==
 \* unless that layer is switched off.
 Knows == tracked \/ ~IgnoresUntrackedRun
 
-\* terminalize_and_notify/4 (manager.ex:1252-1270) calls Ledger.terminalize
+\* terminalize_and_notify/4 (manager.ex:610-635) calls Ledger.terminalize
 \* (ledger.ex:166-181). A published run resolves the original executor
 \* (cutover.ex:31, coding_sql.ex:350). Only a confirmed machine outcome
 \* reaches project_terminal_run/4 in the home writer (repo.ex:10016).
@@ -340,7 +339,7 @@ OweAfterWrite(repairing) ==
 
 TerminalWrite(st, repairing) ==
     \/ /\ TerminalWriteCanFail /\ fails < MaxWriteFailures
-       \* after_terminalize_error/5 for a local run: log, drop_run and
+       \* after_terminalize_error/5: log, drop_run and
        \* repair/2 (manager.ex). The row stays active.
        /\ fails' = fails + 1
        /\ mpc' = "idle"
@@ -348,7 +347,7 @@ TerminalWrite(st, repairing) ==
        /\ OweAfterFailure(st, repairing)
        /\ UNCHANGED <<status, writes, leased>>
     \/ /\ status = "active" \/ ~GuardedTerminalUpdate
-       \* {:ok, row} -> post_terminal/5 (manager.ex:1256, :1283-1289).
+       \* {:ok, row} -> post_terminal/5 (manager.ex:621, :639-645).
        /\ status' = st
        /\ writes' = Sat(writes + 1)
        /\ leased' = LeasesFirstAttempt
@@ -357,7 +356,7 @@ TerminalWrite(st, repairing) ==
        /\ UNCHANGED <<tracked, fails>>
     \/ /\ status /= "active" /\ GuardedTerminalUpdate
        \* {:error, :already_terminal} -> resolve_after_race: drop, never
-       \* re-deliver or re-continue (manager.ex:1257, :1299-1304).
+       \* re-deliver or re-continue (manager.ex:622, :655-660).
        /\ mpc' = "idle"
        /\ tracked' = FALSE
        /\ OweAfterWrite(repairing)
@@ -369,8 +368,8 @@ MgrKeeps == UNCHANGED <<origin, runVars, mgrCrashes, wkrVars, sndVars, delivery,
                         attempts, lastError, seenVars, clientCause, confirmedTurn, lied>>
 
 \* handle_info({:harness_report_terminal, ...}) -> finalize_reported/4
-\* (manager.ex:309-311, :1208-1217); an untracked run's report is only logged
-\* (log_unknown_report, :1219-1225). "result" stands for every outcome a Run
+\* (manager.ex:240-242, :564-575); an untracked run's report is only logged
+\* (log_unknown_report, :557-563). "result" stands for every outcome a Run
 \* reports, an unconfirmed worker end included: Run.classify_host_result/3
 \* records that one interrupted with the worker's reason, and the write and
 \* hand-off are the same.
@@ -380,9 +379,9 @@ MgrReport ==
     /\ IF Knows THEN TerminalWrite("result", FALSE) ELSE TerminalWriteKeeps
     /\ MgrKeeps
 
-\* handle_info({:DOWN, ...}) -> handle_down/3 (manager.ex:323-325, :1227-1233):
-\* a DOWN for an untracked run finds no monitor (:1228-1229); a :normal or
-\* :shutdown DOWN only drops the monitor (:1230).
+\* handle_info({:DOWN, ...}) -> handle_down/3 (manager.ex:244-246, :585-591):
+\* a DOWN for an untracked run finds no monitor (:586-587); a :normal or
+\* :shutdown DOWN only drops the monitor (:588).
 MgrCleanDown ==
     /\ mpc = "idle" /\ mbox /= <<>> /\ Head(mbox) = "down_normal"
     /\ mbox' = Tail(mbox)
@@ -392,7 +391,7 @@ MgrCleanDown ==
     /\ MgrKeeps
 
 \* An abnormal DOWN -> mark_run_crashed/2 -> terminalize failed/run_crashed
-\* (manager.ex:1231, :1235-1244, :1506-1513).
+\* (manager.ex:589, :593-602, :850-857).
 MgrCrashDown ==
     /\ mpc = "idle" /\ mbox /= <<>> /\ Head(mbox) = "down_crash"
     /\ mbox' = Tail(mbox)
@@ -401,10 +400,10 @@ MgrCrashDown ==
        ELSE TerminalWriteKeeps
     /\ MgrKeeps
 
-\* handle_continue(:reconcile) calls reconcile/1 (manager.ex:258,1588).
+\* handle_continue(:reconcile) calls reconcile/1 (manager.ex:214,1588).
 \* Ledger.active_runs/1 reads the home projection (ledger.ex:206,
 \* repo.ex:10143) even if pending claim recovery failed. An active scan
-\* failure is logged by log_reconcile_scan_error/2 (manager.ex:1704).
+\* failure is logged by log_reconcile_scan_error/2 (manager.ex:1054).
 MgrReconcileScan ==
     /\ mpc = "reconcile"
     /\ \/ mpc' = IF ReconcilesAtBoot /\ status = "active" THEN "reconciling" ELSE "idle"
@@ -413,7 +412,7 @@ MgrReconcileScan ==
                    sndVars, rowVars, seenVars, ghostVars>>
 
 \* reconcile_row/2 for a local starting/running row: terminalize it
-\* interrupted, then the same post_terminal (manager.ex:1615-1619,1283).
+\* interrupted, then the same post_terminal (manager.ex:1049-1052,1283).
 MgrReconcileRow ==
     /\ mpc = "reconciling"
     /\ TerminalWrite("interrupted", FALSE)
@@ -432,7 +431,7 @@ MgrRepair ==
     /\ UNCHANGED mbox
     /\ MgrKeeps
 
-\* The rest of post_terminal/5 (manager.ex:1283-1290): run_complete/run_error
+\* The rest of post_terminal/5 (manager.ex:639-646): run_complete/run_error
 \* telemetry, then MemoryWriteback.write, which for a completed run is a
 \* second Repo call, Repo.upsert_memory (memory_writeback.ex:46-52, :159);
 \* then hand_off_outcome spawns the text send or the continuation dispatch
@@ -440,8 +439,8 @@ MgrRepair ==
 \* FrozenSend.send_text/3, frozen_send.ex:22-46; continuation.ex:142-154)
 \* and waits. The Manager can crash before this step (no sender exists yet).
 \* An owner halt of a client-owned row instead dead-letters it as :owner_halt
-\* with no send: dead_letter/3, one Repo call (manager.ex:1406-1412,
-\* :1416-1431); the write-back skips a row that did not complete
+\* with no send: dead_letter/3, one Repo call (manager.ex:756-762,
+\* :766-781); the write-back skips a row that did not complete
 \* (memory_writeback.ex:46-52), so that is this step's only Repo call.
 MgrWriteback ==
     /\ mpc = "writeback"
@@ -458,18 +457,18 @@ MgrWriteback ==
 
 \* The sender answered :ok. mark_continued/2 or deliver_and_mark/2 then
 \* mark_delivered/2: one Repo call, an unguarded UPDATE by id
-\* (manager.ex:1363, :1368-1375, :1439, :1444-1454; repo.ex:10077-10084).
+\* (manager.ex:713, :718-725, :789, :794-804; repo.ex:10077-10084).
 \* A dispatch that answered :ok is the one the code calls confirmed
-\* (manager.ex:1311-1323).
+\* (manager.ex:662-674).
 MgrHandOffOk ==
     /\ IF MarksDelivered THEN delivery' = "delivered" ELSE UNCHANGED delivery
     /\ confirmedTurn' = (confirmedTurn \/ MgrKind = "turn")
     /\ UNCHANGED <<lastError, clientCause>>
 
 \* The sender answered {:error, _}. A client-owned origin dead-letters with
-\* the named cause (continuation_failed/3 -> dead_letter/3, manager.ex:1382-1388,
-\* :1416-1431, one Repo call); every other origin leaves the row pending for
-\* the worker (manager.ex:1390-1399, :1440, :1456-1459).
+\* the named cause (continuation_failed/3 -> dead_letter/3, manager.ex:732-738,
+\* :766-781, one Repo call); every other origin leaves the row pending for
+\* the worker (manager.ex:740-749, :790, :806-809).
 MgrHandOffError ==
     /\ IF origin = "client"
        THEN /\ clientCause' = TRUE
@@ -480,7 +479,7 @@ MgrHandOffError ==
     /\ UNCHANGED confirmedTurn
 
 \* with_timeout returns, the Manager records the result, then drop_run
-\* (manager.ex:1288, :1461-1477). The watchdog kills a sender that has not
+\* (manager.ex:644, :811-821). The watchdog kills a sender that has not
 \* answered within 60 s (text) or 15 s (dispatch); if the platform had
 \* already accepted, the Manager still sees {:error, :delivery_timeout}.
 MgrResolve ==
@@ -496,9 +495,9 @@ MgrResolve ==
                    status, attempts, leased, seenVars, writes, lied>>
 
 \* handle_call({:cancel, run_id, :owner}) for a run absent from the runs map
-\* -> cancel_untracked/3 (manager.ex:278-281, :1188-1204): Ledger.get, then for
-\* an active local row GenServer.reply(:ok) and terminalize_and_notify/4 with
-\* stranded_cancel_outcome/0 (cancelled, :1536-1538). The read and the write
+\* -> cancel_untracked/3 (manager.ex:223-226, :547-560): Ledger.get, then for
+\* an active row GenServer.reply(:ok) and terminalize_and_notify/4 with
+\* stranded_cancel_outcome/0 (cancelled, :896-898). The read and the write
 \* are two Repo calls in one callback; nothing between them can change an
 \* active row's status, since only this process writes status and the worker
 \* never selects an active row, so they are one step here. A call is served
@@ -535,8 +534,8 @@ NewOrphans(k) ==
 \* it terminates the DeliveryWorker and the RunSupervisor (whose :temporary
 \* Runs die with it, run.ex:77-85, run_supervisor.ex:12, :32-34; nothing in the
 \* harness traps exits), then restarts all three. The new Manager starts with
-\* empty runs and run_monitors maps (manager.ex:1786-1787), and its init
-\* returns {:continue, :reconcile} (manager.ex:249-252), so the supervisor
+\* empty runs and run_monitors maps (manager.ex:1122-1123), and its init
+\* returns {:continue, :reconcile} (manager.ex:205-208), so the supervisor
 \* starts the new worker while reconciliation is still to run. The mailbox
 \* is lost. A with_timeout sender is linked to its caller
 \* (channel_send.ex:219-224), so a sender still in flight dies with the
@@ -560,9 +559,9 @@ MgrCrash ==
 -----------------------------------------------------------------------------
 (* The hand-off lease and the clock *)
 
-\* The wall clock passes next_delivery_at. @handoff_lease_ms (manager.ex:98-110)
+\* The wall clock passes next_delivery_at. @handoff_lease_ms (manager.ex:93-105)
 \* outlasts the longest hand-off. Its clock starts before the terminal write
-\* is served (manager.ex:1253), so the budget is the terminal write (one Repo
+\* is served (manager.ex:618), so the budget is the terminal write (one Repo
 \* call), the write-back (at most two), the inline watchdog
 \* (Delivery.deliver_timeout_ms/0, 60 s, or Continuation.dispatch_timeout_ms/0,
 \* 15 s) and the mark (one), each Repo call bounded by GenServer.call's 5 s:
@@ -754,7 +753,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ARCHITECTURE.md FermixCore.Harness: "Manager is the only writer of terminal
 \* status"; manager.ex:24-27: the single terminal writer, with "the P0
-\* :already_terminal guard" as "the idempotence backstop"; manager.ex:1299-1301:
+\* :already_terminal guard" as "the idempotence backstop"; manager.ex:655-657:
 \* the loser of a terminal race is dropped, "never re-deliver and never
 \* re-continue". Each terminal write starts one hand-off, so this also counts
 \* hand-offs.
@@ -766,12 +765,12 @@ TerminalizedOnce == writes <= 1
 \* an unconfirmed end is modelled as "result" (see MgrReport).
 ReconcileFindsDeadRuns == status = "interrupted" => rpc = "gone"
 
-\* manager.ex:1177-1183 (cancel_untracked/3): an active row missing from the
+\* manager.ex:537-543 (cancel_untracked/3): an active row missing from the
 \* runs map "has no live Run, and the owner's cancel terminalizes it". Only
 \* that cancel writes cancelled here, so a cancelled row's Run must be gone.
 CancelFinalizesDeadRuns == status = "cancelled" => rpc = "gone"
 
-\* manager.ex:184-192 (cancel/3): an owner cancel of an active run is :ok,
+\* manager.ex:155-162 (cancel/3): an owner cancel of an active run is :ok,
 \* and :already_terminal means the run is terminal; cancel_untracked/3:
 \* "Never a false 'already finished'".
 CancelAnswersTruly == ~lied
@@ -788,7 +787,7 @@ NoOrphanedSends == \A k \in Kinds : orphans[k] = 0
 EveryRunEndsTerminal == (rpc = "gone") ~> (status /= "active")
 
 \* delivery_worker.ex:32-35: "the at-least-once / dead-letter guarantee";
-\* manager.ex:1390-1391: "the durable outbox is the at-least-once path".
+\* manager.ex:740-741: "the durable outbox is the at-least-once path".
 OutboxDrains == (status /= "active") ~> (delivery \in {"delivered", "dead_letter"})
 
 \* Proposed rule: the owner hears each outcome once, counting a continuation
@@ -796,7 +795,7 @@ OutboxDrains == (status /= "active") ~> (delivery \in {"delivered", "dead_letter
 \* delivery.ex:21 prefixes every message "[run <id>]" for at-least-once dedup.)
 AtMostOneNotification == texts + turns <= 1
 
-\* manager.ex:1311-1323: on a CONFIRMED dispatch (the dispatcher answered :ok)
+\* manager.ex:662-674: on a CONFIRMED dispatch (the dispatcher answered :ok)
 \* the row is marked delivered, "the agent's turn IS the notification - no
 \* text push, and no double-notify while the lease holds". An unconfirmed
 \* dispatch the gateway accepted is followed by the text by design (see
@@ -805,9 +804,9 @@ AtMostOneNotification == texts + turns <= 1
 \* README), so the checks that assert this rule run with LeaseCanLapse = FALSE.
 NoTextAfterConfirmedContinuation == ~(confirmedTurn /\ texts >= 1)
 
-\* manager.ex:1377-1381: leaving a client-owned row pending "would lose the
+\* manager.ex:727-731: leaving a client-owned row pending "would lose the
 \* real reason: the worker ... can only dead-letter the row as
-\* :handoff_unrecorded"; manager.ex:1414-1415: "the name goes on the row
+\* :handoff_unrecorded"; manager.ex:764-765: "the name goes on the row
 \* (last_delivery_error)".
 NamedCauseKept == (clientCause /\ delivery = "dead_letter") => lastError = "named"
 
@@ -826,13 +825,13 @@ WorkerNeverSendsToClient ==
 Witness_TextResent == texts < 2
 
 \* The designed at-least-once notification after a dispatch the Manager
-\* could not confirm (manager.ex:1311-1323, continuation.ex:135-139, design
+\* could not confirm (manager.ex:662-674, continuation.ex:135-139, design
 \* §23.2): the gateway accepted the continuation, but the Manager saw a
 \* watchdog expiry or died before it read the answer, so the row stayed
 \* pending and the worker's text follows the agent's turn.
 Witness_TextAfterUnconfirmedTurn == ~(turns >= 1 /\ texts >= 1)
 
-\* The documented limitation (manager.ex:50-54): the Run reported its end,
+\* The documented limitation (manager.ex:58-62): the Run reported its end,
 \* but a restart took the report with the Manager's mailbox, so boot
 \* reconciliation records the finished run as interrupted.
 Witness_ReportLostOnRestart == ~(reported /\ status = "interrupted")

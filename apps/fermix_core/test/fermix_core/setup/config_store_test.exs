@@ -2692,7 +2692,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       fermix_core: [
         harness: [
           enabled: true,
-          cloud_enabled: true,
           default_vendor: "codex",
           max_active: 3,
           default_timeout_minutes: 20,
@@ -2724,7 +2723,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     harness = Keyword.get(loaded.fermix_core, :harness, [])
 
     assert Keyword.get(harness, :enabled) == true
-    assert Keyword.get(harness, :cloud_enabled) == true
     assert Keyword.get(harness, :default_vendor) == "codex"
     assert Keyword.get(harness, :max_active) == 3
     assert Keyword.get(harness, :default_timeout_minutes) == 20
@@ -4026,6 +4024,12 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   [fermix_core.plugin_secrets]
   eden = "@keyring"
 
+  [fermix_core.harness]
+  max_active = 3
+  cloud_enabled = true
+  cloud_poll_seconds = 60
+  cloud_poll_max_minutes = 45
+
   [fermix_channels.mobile]
   enabled = true
 
@@ -4052,6 +4056,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     "config.toml [fermix_core.transcription] local_offered is retired",
     ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugins]},
     ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugin_secrets]},
+    "config.toml [fermix_core.harness] cloud_enabled is retired",
+    "config.toml [fermix_core.harness] cloud_poll_seconds is retired",
+    "config.toml [fermix_core.harness] cloud_poll_max_minutes is retired",
     "config.toml [fermix_channels.mobile.fcm] is retired",
     "config.toml [mcp.inbound] is retired"
   ]
@@ -4077,6 +4084,18 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     {"the switch of the coding summaries", "",
      "[fermix_core.harness]\napproved = false\ncode_briefs = true\n",
      "machine.toml [fermix_core.harness] code_briefs is retired"},
+    {"the Codex Cloud switch, on", "[fermix_core.harness]\ncloud_enabled = true\n", "",
+     "config.toml [fermix_core.harness] cloud_enabled is retired: the chat tool that sent a " <>
+       "task to the cloud is removed, so the key is ignored, and the next settings save " <>
+       "writes the file without it."},
+    {"the Codex Cloud switch, off", "[fermix_core.harness]\ncloud_enabled = false\n", "",
+     "config.toml [fermix_core.harness] cloud_enabled is retired"},
+    {"the pace of the Codex Cloud status checks",
+     "[fermix_core.harness]\ncloud_poll_seconds = 60\n", "",
+     "config.toml [fermix_core.harness] cloud_poll_seconds is retired"},
+    {"the limit of the Codex Cloud status checks",
+     "[fermix_core.harness]\ncloud_poll_max_minutes = 45\n", "",
+     "config.toml [fermix_core.harness] cloud_poll_max_minutes is retired"},
     {"the money limit on a voice call",
      "[fermix_core.realtime]\nmax_estimated_cost_cents_per_session = 250\n", "",
      "config.toml [fermix_core.realtime] max_estimated_cost_cents_per_session is retired: " <>
@@ -4124,6 +4143,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
             refute Keyword.has_key?(loaded.fermix_channels[:mobile], :fcm)
             refute Keyword.has_key?(loaded.fermix_core[:computer_history], :sites)
             assert loaded.fermix_core[:transcription] == [backend: "openai"]
+            assert loaded.fermix_core[:harness] == [max_active: 3]
             assert :ok = ConfigStore.apply_mcp_config()
           end
         end)
@@ -4190,6 +4210,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
             "fast =",
             ~s(backend = "openai_codex"),
             "eden",
+            "cloud_",
             "fcm",
             "mcp.inbound",
             "local_offered"
@@ -4200,6 +4221,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       refute config =~ "sites"
       refute machine =~ "sites"
       assert config =~ ~s(enabled = ["github"])
+      assert config =~ "max_active = 3"
 
       {_boot_log, log} = boot_and_say()
       refute log =~ "retired"
@@ -4276,9 +4298,15 @@ defmodule FermixCore.Setup.ConfigStoreTest do
           do: {config, "", ~s{retired plugin(s) ["#{name}"] dropped from}, name}
 
     harness =
-      for key <- HarnessConfig.retired_keys(),
-          machine = "[fermix_core.harness]\napproved = false\n#{key} = true\n",
-          do: {"", machine, "[fermix_core.harness] #{key} is retired", "#{key} ="}
+      for {file, kept} <- [
+            {"config.toml", "enabled = true"},
+            {"machine.toml", "approved = false"}
+          ],
+          key <- HarnessConfig.retired_keys(file) do
+        table = "[fermix_core.harness]\n#{kept}\n#{key} = true\n"
+        {config, machine} = if file == "config.toml", do: {table, ""}, else: {"", table}
+        {config, machine, "#{file} [fermix_core.harness] #{key} is retired", "#{key} ="}
+      end
 
     realtime =
       for key <- RealtimeConfig.retired_keys(),
@@ -5188,7 +5216,12 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     do: Enum.map(ComputerHistoryConfig.retired_keys(), &Atom.to_string/1)
 
   defp retired_setting_keys("fermix_core.harness"),
-    do: Enum.map(HarnessConfig.retired_keys(), &Atom.to_string/1)
+    do:
+      for(
+        file <- ["config.toml", "machine.toml"],
+        key <- HarnessConfig.retired_keys(file),
+        do: Atom.to_string(key)
+      )
 
   defp retired_setting_keys("fermix_core.realtime"),
     do: Enum.map(RealtimeConfig.retired_keys(), &Atom.to_string/1)

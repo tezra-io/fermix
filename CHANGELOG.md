@@ -30,6 +30,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   choice back in setup is no longer read: a home that set it boots, says so once
   in the log, and the next settings save writes the file without it.
 
+### Removed
+
+- **The chat tool that sent a task to Codex Cloud.** It was off unless you set
+  `cloud_enabled`, and it could not work any more: it called a command that the
+  Codex you install today no longer has. A `cloud_enabled`, `cloud_poll_seconds`
+  or `cloud_poll_max_minutes` line left under `[fermix_core.harness]` in
+  `config.toml` is ignored, Fermix names it once when it starts, and the next
+  settings save drops it. Runs it made stay in the list of coding runs, and one
+  still waiting for an answer ends as interrupted.
+
 ### Fixed
 
 - **An upgrade over a slow line no longer goes back to the old version.** With

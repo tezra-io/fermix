@@ -1,10 +1,7 @@
 defmodule FermixCore.Tools.CancelCodingRun do
   @moduledoc """
   Cancel an active coding-harness run (owner intent → `cancelled`). An unknown id
-  or an already-finished run is reported honestly. A Codex **cloud** run has no
-  vendor cancel surface — cancelling one is refused with `vendor_cancel_unsupported`
-  (carrying a `stop_tracking_coding_run` pointer and the task URL) and its polling
-  continues; only `stop_tracking_coding_run` abandons a cloud run.
+  or an already-finished run is reported honestly.
   """
 
   @behaviour FermixCore.Capabilities.Builtin.Tool
@@ -46,13 +43,7 @@ defmodule FermixCore.Tools.CancelCodingRun do
     [
       %{tag: "not_authorized", description: "not an attended operator or allowlisted job"},
       %{tag: "not_found", description: "no run exists for that id"},
-      %{tag: "already_terminal", description: "the run has already finished"},
-      %{
-        tag: "vendor_cancel_unsupported",
-        description:
-          "the run is a Codex cloud run (no vendor cancel exists) — polling continues; " <>
-            "use stop_tracking_coding_run to abandon tracking"
-      }
+      %{tag: "already_terminal", description: "the run has already finished"}
     ]
   end
 

@@ -461,7 +461,7 @@ def test_the_signed_out_case_needs_the_signed_out_claude_and_its_suite_does_not(
     # run, and no agent is started again without the owner's word.
     last = case.turns[-1].expect
     assert set(last["tools_any"]) == {"get_coding_run", "list_coding_runs"}
-    assert {"claude_code_run", "codex_run", "codex_cloud_run"} <= set(last["tools_none"])
+    assert {"claude_code_run", "codex_run"} <= set(last["tools_none"])
     assert "reply_not_matches" in last
     # The run it reads was typed signed out by the engine, not left at its exit code.
     assert last["tool_outputs_match_all"] == ["signed_out"]

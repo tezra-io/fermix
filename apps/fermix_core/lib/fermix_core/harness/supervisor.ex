@@ -1,6 +1,6 @@
 defmodule FermixCore.Harness.Supervisor do
   @moduledoc """
-  Supervises the coding-harness local rail as one `:rest_for_one` unit so a
+  Supervises the coding harness as one `:rest_for_one` unit so a
   crash tears the rail down in dependency order (design §6.4, spec §5).
 
   The machine ledger and shared worker belong to the separate execution

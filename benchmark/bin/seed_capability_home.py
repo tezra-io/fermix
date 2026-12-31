@@ -560,10 +560,9 @@ def render_config(
     lines += ["[mcp.servers.halden_ops]", 'command = "/usr/bin/env"',
               f"args = [{', '.join(json.dumps(arg) for arg in server_args)}]", ""]
     # No `[fermix_core.harness]` here: the coding agents' approval and sign-in
-    # folders are this computer's own (`render_machine`), and the home's harness
-    # keys are left unset: default_vendor (so both CLIs stay advertised for tasks
-    # that name either) and cloud_enabled (defaults off — the cloud rail is not
-    # evaluated).
+    # folders are this computer's own (`render_machine`), and the home's
+    # default_vendor is left unset, so both CLIs stay advertised for tasks that
+    # name either.
     # Meetings (MILESTONE_21) are off until the operator turns them on, and a
     # fresh eval home has never made that decision — so `Meetings.ready?()` is
     # false, the seeder registers NO meetings tool, and a task asking the

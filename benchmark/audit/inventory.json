@@ -253,10 +253,6 @@
       "name": "codex_run",
       "family": "F21"
     },
-    "CodexCloudRun": {
-      "name": "codex_cloud_run",
-      "family": "F21"
-    },
     "ClaudeCodeRun": {
       "name": "claude_code_run",
       "family": "F21"
@@ -275,10 +271,6 @@
     },
     "CancelCodingRun": {
       "name": "cancel_coding_run",
-      "family": "F21"
-    },
-    "StopTrackingCodingRun": {
-      "name": "stop_tracking_coding_run",
       "family": "F21"
     },
     "JoinMeeting": {

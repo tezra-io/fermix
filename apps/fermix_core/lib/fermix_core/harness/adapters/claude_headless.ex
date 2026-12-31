@@ -1,6 +1,6 @@
 defmodule FermixCore.Harness.Adapters.ClaudeHeadless do
   @moduledoc """
-  Claude Code local rail: `claude -p --output-format stream-json` (design §5.2).
+  Claude Code: `claude -p --output-format stream-json` (design §5.2).
 
   Renders `claude -p --output-format stream-json --verbose [params] -- <prompt>`,
   spawned in `<cwd>`. Flag names verified against claude 2.1.216 `claude --help`

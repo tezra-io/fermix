@@ -2055,8 +2055,8 @@ defmodule FermixCore.Tools.JobsTest do
           })
         )
 
-      cloud = BuiltinCapability.from_tool_module(FermixCore.Tools.CodexCloudRun)
-      :ok = CapabilityRegistry.register(registry, %{cloud | executor: stand_in_executor()})
+      cancel = BuiltinCapability.from_tool_module(FermixCore.Tools.CancelCodingRun)
+      :ok = CapabilityRegistry.register(registry, %{cancel | executor: stand_in_executor()})
 
       for name <- ["skill_run", "update_job", "checklist_read"],
           do: register_stand_in(registry, name, :read_only)
@@ -2381,7 +2381,7 @@ defmodule FermixCore.Tools.JobsTest do
              {"commands", ["web_search", "shell"]},
              {"browsing", ["web_search", "browser"]},
              {"valet", ["web_search", "tesla_unlock_doors"]},
-             {"cloud", ["web_search", "codex_cloud_run"]},
+             {"coding", ["web_search", "cancel_coding_run"]},
              {"unknown", ["web_search", "no_such_tool"]},
              {"hidden", ["web_search", "hidden_helper"]},
              {"delegating", ["web_search", "skill_run"]},
@@ -2401,7 +2401,7 @@ defmodule FermixCore.Tools.JobsTest do
             {"browsing", unasked_sign_in},
             {"valet", context},
             {"valet", own_plugin_read},
-            {"cloud", context},
+            {"coding", context},
             {"unknown", context},
             {"hidden", context},
             {"delegating", context},

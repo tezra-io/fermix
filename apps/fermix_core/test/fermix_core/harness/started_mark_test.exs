@@ -3,9 +3,9 @@ defmodule FermixCore.Harness.StartedMarkTest do
   Every short launch of a coding CLI (version, sign-in, settings, rename,
   recap copy, list of sessions) tells the CLI that Fermix started it. Each
   one runs through the real worker, and the mark is read from the CLI's own
-  process. A turn, a one-shot run, a cloud task and a command preset are held
-  to the same beside their own tests: `Coding.ExecutionTest`, `RunTest`,
-  `ManagerCloudTest` and `CommandToolTest`.
+  process. A turn, a one-shot run and a command preset are held
+  to the same beside their own tests: `Coding.ExecutionTest`, `RunTest`
+  and `CommandToolTest`.
   """
   use ExUnit.Case, async: true
 

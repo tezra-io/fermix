@@ -339,9 +339,6 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error({:missing_param, key}), do: "Missing required parameter: #{key}"
   defp format_error({:invalid_param, key}), do: "Invalid parameter: #{key}"
 
-  defp format_error({:invalid_param, :attempts, value}),
-    do: "Invalid parameter: attempts (expected an integer 1-4, got #{inspect(value)})"
-
   defp format_error({:invalid_param, key, value}),
     do: "Invalid parameter: #{key} (got #{inspect(value)})"
 
@@ -515,19 +512,6 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error({:artifact_quota, detail}),
     do: "Coding-harness artifact storage is unavailable: #{inspect(detail)}."
 
-  defp format_error(:query_too_large),
-    do:
-      "The query is too large to submit — cloud runs send it as one argument and cannot spill it to a file."
-
-  defp format_error(:not_cloud),
-    do: "That is not a cloud run — stop_tracking_coding_run only applies to Codex cloud runs."
-
-  defp format_error({:vendor_cancel_unsupported, task_url}),
-    do:
-      "Codex cloud tasks cannot be cancelled from Fermix (the vendor has no cancel surface). " <>
-        "Use stop_tracking_coding_run to stop tracking; the task keeps running on ChatGPT" <>
-        cloud_task_pointer(task_url)
-
   defp format_error(reason), do: inspect(reason)
 
   # Only the two denials a harness path param actually produces. The sandbox's
@@ -543,9 +527,6 @@ defmodule FermixCore.Tools.HarnessSupport do
     do: "#{path} is protected by the sandbox and cannot be opened to a coding run."
 
   defp format_path_reason(reason), do: "path denied by the sandbox — #{inspect(reason)}"
-
-  defp cloud_task_pointer(url) when is_binary(url) and url != "", do: ": #{url}"
-  defp cloud_task_pointer(_url), do: "."
 
   # Each id beside the name Codex shows, so a display name ("Daybreak Blue") finds
   # its id.

@@ -1,6 +1,6 @@
 defmodule FermixCore.Harness.Telemetry do
   @moduledoc """
-  Lifecycle telemetry for coding-harness runs (`codex`/`claude`, local/cloud).
+  Lifecycle telemetry for coding-harness runs (`codex`/`claude`).
 
   A harness run executes a vendor CLI in isolation with its own session, so like
   scheduled jobs its `provider.call`/`tool.exec` spans are only loosely

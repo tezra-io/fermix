@@ -6168,8 +6168,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert html =~ "Coding harnesses"
       assert html =~ "codex 1.0.0 · sign-in found"
       assert html =~ "not installed"
-      # The cloud rail is off this release — a static note, no cloud control.
-      assert html =~ "Cloud runs (Codex cloud) are off in this release"
+      refute html =~ ~r/cloud run|codex cloud/i
     end
 
     # M98 D10: an agent whose last run failed to sign in reads signed out, in
