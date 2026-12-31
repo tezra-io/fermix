@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Store.Journal do
   outcome and a session's recap cross this path. A dropped acknowledgement cannot relaunch a CLI.
   The home drains it through `Coding.Home.Sync`.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.StoreSql, as: DB
@@ -51,12 +52,13 @@ defmodule FermixCore.Coding.Store.Journal do
   defp login(conn, e, %{failure: reason, thread_id: thread}) when reason in @account do
     sql = "SELECT vendor FROM coding_threads WHERE thread_id=? AND task_id=?"
 
-    with {:ok, [[vendor]]} when vendor in ~w(codex claude) <-
-           DB.query_all(conn, sql, [thread, e.task_id]) do
+    with {:ok, [[vendor]]} <- DB.query_all(conn, sql, [thread, e.task_id]),
+         {:ok, _harness} <- Harnesses.fetch(vendor) do
       source = %{home: e.home, owner: e.owner, vendor: vendor}
       LoginStatus.issue(conn, source, e.task_id, e.turn_id)
     else
       {:ok, _} -> {:error, :invalid_thread}
+      :error -> {:error, :invalid_thread}
       {:error, reason} -> {:error, reason}
     end
   end

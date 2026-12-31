@@ -84,6 +84,15 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
   end
 
+  test "a run of any harness on the list starts, and one of an unknown name does not" do
+    worker = start_worker()
+    named = fn id, vendor -> %{command(id) | vendor: vendor} end
+    assert {:ok, %{ref: ref} = run} = WorkerManager.start(named.("sheet", "paper"), worker)
+    assert {:error, :invalid_launch} = WorkerManager.start(named.("pane", "cursor"), worker)
+    assert :ok = WorkerManager.cancel(run)
+    assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+  end
+
   test "worker exits distinguish a verified child cleanup from an unconfirmed session crash" do
     for reason <-
           ~w(input_stalled port_closed invalid_input launch_failed invalid_launch start_failed)a do

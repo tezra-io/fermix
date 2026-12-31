@@ -11,8 +11,8 @@ defmodule FermixCore.Coding.Home.Brief do
   """
   alias FermixCore.Checklists.Render
   alias FermixCore.Clock
+  alias FermixCore.Coding.Harnesses
 
-  @agents %{"claude" => "Claude Code", "codex" => "Codex"}
   @ended %{
     "completed" => "its last turn completed",
     "failed" => "its last turn failed",
@@ -157,7 +157,16 @@ defmodule FermixCore.Coding.Home.Brief do
   end
 
   defp agent(s, now),
-    do: "#{@agents[s.agent]}, project #{quoted(s.label)}, last used #{moment(s.turn_at, now)}"
+    do: "#{harness(s.agent)}, project #{quoted(s.label)}, last used #{moment(s.turn_at, now)}"
+
+  # What the home keeps of a session outlives the harness it was with, so one that
+  # Fermix no longer knows is told without a name.
+  defp harness(name) do
+    case Harnesses.fetch(name) do
+      {:ok, harness} -> harness.label()
+      :error -> nil
+    end
+  end
 
   # The texts of the first rows that fit, at least one, and the row to go on
   # after, nil when nothing follows it.
@@ -181,7 +190,7 @@ defmodule FermixCore.Coding.Home.Brief do
   defp heading(session, now) do
     [
       "session #{reference(session)} #{quoted(session.title)}",
-      @agents[session.agent],
+      harness(session.agent),
       session.computer && "on #{quoted(session.computer)}",
       session.branch && "branch #{quoted(session.branch)}",
       standing(session),

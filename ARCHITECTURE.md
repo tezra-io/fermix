@@ -1629,15 +1629,20 @@ either store process, or a Home or Executor module that reaches one, since
 that call would wait on itself (`:calling_self`). A module that does both
 halves of one job is split in two, one per side, under the same name
 (`Store.ConfigReview` and `Executor.ConfigReview`, `Home.Sync` and
-`Executor.Sync`, and so on). Four modules serve every role and stay at
+`Executor.Sync`, and so on). Six modules serve every role and stay at
 `Coding.*`: `Protocol` (the wire vocabulary: request types from
 `coding.schema.json`, turn outcomes, opaque handles), `Deflate` (a line
-packed for a phone or a linked computer), `Telemetry` and `Recap` (what an
-agent's answer may be, and what is taken out of it).
-`Coding.RoleBoundaryTest` scans the source and holds five
+packed for a phone or a linked computer), `Telemetry`, `Recap` (what an
+agent's answer may be, and what is taken out of it), `Harness` (what Code
+asks a coding harness) and `Harnesses` (the one list of them). Each harness
+is one module, `Coding.Harness.*`, and one line in that list; shared code asks
+it and never compares a name, and `Coding.HarnessNamesTest` counts the lines
+that still do, a count that only goes down.
+`Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
-module; no shared module names a store process or any role module; every
-module sits in its role's folder or is one of the five at the root; the
+module; no shared module names a store process or any role module; no
+harness's module names a store process or a Home or in-store module; every
+module sits in its role's folder or is one of the seven at the root; the
 store processes' own code calls a Home or Executor module only through a
 listed few that reach no store; and every call across the Home and Executor
 split is listed by module, function and store operation. Both lists only

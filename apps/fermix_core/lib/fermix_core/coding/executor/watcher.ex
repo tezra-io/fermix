@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor.Watcher do
   `!limited` when some directories stay unwatched.
   """
   alias FermixCoding.Wire
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Identity
   alias FermixCore.Sandbox.PathPolicy
 
@@ -21,7 +22,8 @@ defmodule FermixCore.Coding.Executor.Watcher do
   def source(s, opts \\ [])
   def source(%{dir: dir} = s, _) when is_binary(dir) and dir != "", do: s
 
-  def source(%{vendor: vendor} = s, opts) when vendor in ["codex", "claude"] and is_list(opts) do
+  def source(%{vendor: vendor} = s, opts) when is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
     profiled(s, Identity.profile_dir(vendor, opts))
   end
 

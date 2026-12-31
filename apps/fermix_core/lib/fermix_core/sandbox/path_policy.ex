@@ -3,13 +3,13 @@ defmodule FermixCore.Sandbox.PathPolicy do
   Path resolution and containment checks for sandbox-owned operations.
   """
 
-  alias FermixCore.Harness.Identity
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.Mode
   alias FermixCore.Setup.ConfigStore
 
   # `.config/fermix` holds a Linux service's env file, where its secrets live.
-  @protected_home_dirs ~w(.ssh .aws .gnupg .docker .kube .codex .anthropic .config/fermix)
+  @protected_home_dirs ~w(.ssh .aws .gnupg .docker .kube .anthropic .config/fermix)
   # Tokens that sit beside ordinary config (and gcloud's `legacy_credentials`
   # folder), protected by name so the config next to them stays reachable. gh's
   # `hosts.yml` is not here: gh cannot start without reading it, and on a Mac
@@ -315,9 +315,11 @@ defmodule FermixCore.Sandbox.PathPolicy do
   def credential_paths(%Config{} = config),
     do: Enum.map(credentials(config.os_home), &link_resolved_path/1)
 
+  # Every known harness keeps its sign-in out of reach, whether or not this
+  # computer offers it.
   defp credentials(os_home) do
     Enum.map(@protected_home_dirs ++ @protected_home_files, &Path.join(os_home, &1)) ++
-      vendor_credential_paths(os_home)
+      Enum.flat_map(Harnesses.all(), & &1.sign_in_stores(os_home))
   end
 
   @doc """
@@ -539,25 +541,4 @@ defmodule FermixCore.Sandbox.PathPolicy do
   end
 
   defp inside_or_equal?(path, root), do: path == root or String.starts_with?(path, root <> "/")
-
-  # Claude Code keeps its OAuth token in `<config dir>/.credentials.json` and its
-  # global state (project trust flags, user MCP servers) in `~/.claude.json`, or
-  # in `<config dir>/.claude.json` once `CLAUDE_CONFIG_DIR` relocates the store.
-  # Only those files: the rest of `~/.claude` is skills, commands and settings an
-  # owner asks the agent to edit. A relocated `CODEX_HOME` is protected whole,
-  # like `~/.codex`. Both resolve through `Harness.Identity`, the same resolver a
-  # coding run uses, so the floor guards the store a run actually reads.
-  defp vendor_credential_paths(os_home) do
-    claude_dirs = [
-      Path.join(os_home, ".claude") | List.wrap(Identity.vendor_config_dir("claude"))
-    ]
-
-    claude_files =
-      for dir <- claude_dirs, file <- [".credentials.json", ".claude.json"] do
-        Path.join(dir, file)
-      end
-
-    [Path.join(os_home, ".claude.json") | claude_files] ++
-      List.wrap(Identity.vendor_config_dir("codex"))
-  end
 end

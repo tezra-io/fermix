@@ -17,6 +17,7 @@ defmodule FermixCore.Coding.Executor.ObservedPolicy do
   alias FermixCoding.Claude
   alias FermixCore.Coding.Executor.LineReader
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Harnesses
 
   @bytes 67_108_864
   # A record of Codex's names its type before what it holds.
@@ -53,7 +54,9 @@ defmodule FermixCore.Coding.Executor.ObservedPolicy do
   def read(_source, %{source_path: nil}), do: {:ok, nil}
 
   def read(%{vendor: vendor, dir: _} = source, %{native_id: id, source_path: path})
-      when vendor in ["codex", "claude"] and is_binary(id) and is_binary(path) do
+      when is_binary(id) and is_binary(path) do
+    _harness = Harnesses.fetch!(vendor)
+
     # Either agent names a session's file after it.
     with true <- String.ends_with?(path, id <> ".jsonl"),
          {:ok, file} <- Watcher.check(source, path),

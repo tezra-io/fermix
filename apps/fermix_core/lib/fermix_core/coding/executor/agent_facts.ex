@@ -33,6 +33,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
 
@@ -52,7 +53,8 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   """
   @spec current(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def current(%{opts: opts} = s, %{agent: agent} = t, vendor_opts)
-      when agent in ["codex", "claude"] and is_list(opts) and is_list(vendor_opts) do
+      when is_list(opts) and is_list(vendor_opts) do
+    _harness = Harnesses.fetch!(agent)
     key = key(s, t, vendor_opts)
     inspect_agent = Keyword.get(opts, :inspect_agent, &Provider.inspect_agent/2)
     task = Map.take(t, [:agent, :folder_id, :root, :cwd, :cli_version])

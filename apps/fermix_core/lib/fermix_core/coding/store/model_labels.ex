@@ -10,10 +10,10 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   so a page read before the list catches up. A name is only shown, so that
   row change keeps the session's revision.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.StoreSql, as: DB
 
-  @agents ~w(codex claude)
   # The most names one agent keeps; the least recently listed go first.
   @kept 1_000
 
@@ -83,8 +83,9 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   @spec save(term(), String.t(), %{String.t() => String.t()}, integer()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def save(conn, agent, labels, now)
-      when agent in @agents and is_map(labels) and map_size(labels) <= @kept and
-             is_integer(now) do
+      when is_map(labels) and map_size(labels) <= @kept and is_integer(now) do
+    _harness = Harnesses.fetch!(agent)
+
     DB.in_transaction(conn, fn ->
       with {:ok, json} <- Jason.encode(labels),
            {:ok, renamed} <- DB.query_all(conn, @renamed, [agent, json]),

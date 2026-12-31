@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Home.Sync do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
@@ -200,8 +201,10 @@ defmodule FermixCore.Coding.Home.Sync do
   end
 
   defp relay(s, %{"kind" => "options", "agent" => agent, "folder" => folder})
-       when agent in ["codex", "claude"] and is_binary(folder) and byte_size(folder) in 1..128 do
-    Activity.announce(s, {:coding_options, s.executor_id, agent, folder})
+       when is_binary(folder) and byte_size(folder) in 1..128 do
+    if Harnesses.member?(agent),
+      do: Activity.announce(s, {:coding_options, s.executor_id, agent, folder}),
+      else: :quiet
   end
 
   defp relay(s, %{"kind" => "index"}), do: Activity.announce(s, {:coding_index, s.executor_id})
@@ -234,7 +237,7 @@ defmodule FermixCore.Coding.Home.Sync do
       (e.kind in ~w(forgotten recap) or is_binary(e.turn_id)) and
       Enum.all?([e.task_id, e.subject], &is_binary/1) and
       (e.kind not in @shown or
-         (e.agent in ~w(codex claude) and e.at in 0..9_007_199_254_740_991))
+         (Harnesses.member?(e.agent) and e.at in 0..9_007_199_254_740_991))
   end
 
   # An app that has the session open can show the owner this change at once,

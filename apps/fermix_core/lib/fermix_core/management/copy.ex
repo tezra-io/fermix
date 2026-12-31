@@ -82,6 +82,7 @@ defmodule FermixCore.Management.Copy do
 
   alias FermixCore.BuildInfo
   alias FermixCore.Clock
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Home.Disk
   alias FermixCore.Management.Accessories
   alias FermixCore.Providers.Descriptor
@@ -189,7 +190,8 @@ defmodule FermixCore.Management.Copy do
 
   # The hand-maintained half, and the only one. Every entry is asserted used by
   # a live string, so a name that leaves the copy leaves this list in the same
-  # change. Provider labels are derived below rather than repeated here.
+  # change. The names of providers and coding harnesses are derived below rather
+  # than repeated here.
   @proper_nouns [
     "Fermix Computer Use",
     "Fermix Messages",
@@ -212,15 +214,12 @@ defmodule FermixCore.Management.Copy do
     # The voice setting, named as the app labels it.
     "Talk to Fermix",
     "Messages",
-    "Claude Code",
     "New York",
     "Los Angeles",
     "Sao Paulo",
     "Fermix",
     "Mac",
     "Doctor",
-    "Claude",
-    "Codex",
     "Grok",
     "Realtime",
     "Providers",
@@ -304,13 +303,13 @@ defmodule FermixCore.Management.Copy do
   @doc """
   The proper nouns and proper phrases the sentence-case rule accepts.
 
-  Provider labels are read from the descriptor registry, so a provider added
-  in Elixir needs no entry here; the rest is the hand-maintained list this
-  module documents.
+  Provider labels are read from the descriptor registry and harness labels from
+  their list, so one added in Elixir needs no entry here; the rest is the
+  hand-maintained list this module documents.
   """
   @spec proper_nouns() :: [String.t()]
   def proper_nouns do
-    (@proper_nouns ++ descriptor_names())
+    (@proper_nouns ++ harness_names() ++ descriptor_names())
     |> Enum.uniq()
     |> Enum.sort_by(&(-String.length(&1)))
   end
@@ -1208,6 +1207,13 @@ defmodule FermixCore.Management.Copy do
 
   defp count(1, unit), do: "1 #{unit}"
   defp count(n, unit), do: "#{n} #{unit}s"
+
+  defp harness_names do
+    for name <- Harnesses.names(),
+        harness = Harnesses.fetch!(name),
+        said <- [harness.label(), harness.short_label()],
+        do: said
+  end
 
   defp descriptor_names do
     Descriptor.all()

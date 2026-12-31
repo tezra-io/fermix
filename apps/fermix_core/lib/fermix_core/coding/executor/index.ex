@@ -20,6 +20,7 @@ defmodule FermixCore.Coding.Executor.Index do
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.Config
@@ -62,16 +63,20 @@ defmodule FermixCore.Coding.Executor.Index do
   @spec not_ready({String.t(), String.t(), String.t()}, atom(), GenServer.server()) ::
           :ok | {:error, term()}
   def not_ready({h, o, vendor} = key, reason, server)
-      when is_binary(h) and is_binary(o) and vendor in ["codex", "claude"],
-      do: GenServer.call(server, {:not_ready, key, reason})
+      when is_binary(h) and is_binary(o) do
+    _harness = Harnesses.fetch!(vendor)
+    GenServer.call(server, {:not_ready, key, reason})
+  end
 
   @spec status(GenServer.server()) :: map()
   def status(server \\ __MODULE__), do: GenServer.call(server, :status)
 
   @doc "The sources of `vendor` watched here, each with the directory its CLI keeps."
   @spec watched(String.t(), GenServer.server()) :: [map()]
-  def watched(vendor, server \\ __MODULE__) when vendor in ["codex", "claude"],
-    do: GenServer.call(server, {:watched, vendor})
+  def watched(vendor, server \\ __MODULE__) do
+    _harness = Harnesses.fetch!(vendor)
+    GenServer.call(server, {:watched, vendor})
+  end
 
   @spec hint(GenServer.server(), map(), String.t()) :: :ok
   def hint(server, s, path) when is_map(s) and is_binary(path),

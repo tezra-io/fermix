@@ -8,6 +8,8 @@ defmodule FermixCore.Coding.Executor.Sync do
   """
   alias FermixCore.Coding.Executor.Listener
   alias FermixCore.Coding.Executor.TerminalCards
+  alias FermixCore.Coding.Harnesses
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
 
@@ -67,9 +69,8 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   defp valid_check?("request", _, m), do: map_size(m) == 6
 
-  defp valid_check?("login", subject, %{"turn_id" => turn})
-       when subject in ~w(login.claude login.codex),
-       do: is_binary(turn) and byte_size(turn) in 1..128
+  defp valid_check?("login", subject, %{"turn_id" => turn}),
+    do: Protocol.login_subject?(subject) and is_binary(turn) and byte_size(turn) in 1..128
 
   defp valid_check?(_, _, _), do: false
 
@@ -95,8 +96,9 @@ defmodule FermixCore.Coding.Executor.Sync do
         "task_id" => task,
         "turn_id" => turn,
         "subject" => "login." <> vendor
-      })
-      when vendor in ~w(codex claude) do
+      }) do
+    _harness = Harnesses.fetch!(vendor)
+
     with {:ok, active} <-
            MachineStore.operation({:login_active, s, vendor, task, turn}, server: s.store),
          do: {:ok, %{"active" => active}}

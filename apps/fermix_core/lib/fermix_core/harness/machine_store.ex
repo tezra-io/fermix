@@ -56,6 +56,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.BootIdentity
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
@@ -85,7 +86,6 @@ defmodule FermixCore.Harness.MachineStore do
   @compiled_env Mix.env()
   @outcomes Protocol.outcome_statuses()
   @file_name "coding.db"
-  @vendors ~w(codex claude)
 
   @type mark :: %{
           vendor: String.t(),
@@ -207,7 +207,8 @@ defmodule FermixCore.Harness.MachineStore do
   """
   @spec put_mark(String.t(), map(), keyword()) :: :ok | {:error, term()}
   def put_mark(vendor, %{marked_at: %DateTime{}, run_id: run_id} = mark, opts \\ [])
-      when vendor in @vendors and is_binary(run_id) and is_list(opts) do
+      when is_binary(run_id) and is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
     file = Map.get(mark, :sign_in_file)
     stat = Map.get(mark, :file_stat)
     true = (is_binary(file) or is_nil(file)) and stat_shape?(stat)
@@ -216,8 +217,10 @@ defmodule FermixCore.Harness.MachineStore do
 
   @doc "Deletes `vendor`'s mark."
   @spec delete_mark(String.t(), keyword()) :: :ok | {:error, term()}
-  def delete_mark(vendor, opts \\ []) when vendor in @vendors and is_list(opts),
-    do: call({:sql, :delete_marks, [[vendor]]}, opts)
+  def delete_mark(vendor, opts \\ []) when is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
+    call({:sql, :delete_marks, [[vendor]]}, opts)
+  end
 
   @doc """
   The marks in the store at `file`, read on a read-only connection of its
@@ -241,7 +244,7 @@ defmodule FermixCore.Harness.MachineStore do
   """
   @spec delete_marks_at(Path.t(), [String.t()]) :: :ok | {:error, term()}
   def delete_marks_at(file, vendors) when is_binary(file) and is_list(vendors) do
-    true = Enum.all?(vendors, &(&1 in @vendors))
+    true = Enum.all?(vendors, &Harnesses.member?/1)
 
     case File.stat(file) do
       {:ok, _stat} -> on_own_connection(file, :readwrite, &Sql.delete_marks(&1, vendors))

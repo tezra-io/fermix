@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor.Native do
   The manager never waits for a CLI reply in its callbacks.
   """
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Env
   alias FermixCore.Harness.Identity
@@ -16,8 +17,8 @@ defmodule FermixCore.Coding.Executor.Native do
   @spec plan(String.t(), String.t(), [String.t()], keyword()) ::
           {:ok, Env.built()} | {:error, term()}
   def plan(vendor, executable, args, opts)
-      when vendor in ["codex", "claude"] and
-             is_binary(executable) and is_list(args) and is_list(opts) do
+      when is_binary(executable) and is_list(args) and is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
     home = Keyword.get_lazy(opts, :home, &System.user_home!/0)
     path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH") end)
     user = Keyword.get_lazy(opts, :user, &Identity.username/0)

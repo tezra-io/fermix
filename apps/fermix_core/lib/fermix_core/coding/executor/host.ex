@@ -12,11 +12,11 @@ defmodule FermixCore.Coding.Executor.Host do
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Vendors
 
-  @agents ~w(codex claude)
   # What the CLI did during a check: it gave no release, an unreadable answer
   # or too much output, exited, refused or left a request unanswered, stopped
   # reading, or could not be started where it was found.
@@ -30,7 +30,9 @@ defmodule FermixCore.Coding.Executor.Host do
   """
   @spec mark(map(), keyword()) :: tuple()
   def mark(%{vendor: v, dir: dir}, opts \\ [])
-      when v in @agents and is_binary(dir) and is_list(opts) do
+      when is_binary(dir) and is_list(opts) do
+    _harness = Harnesses.fetch!(v)
+
     opts =
       if v == "codex",
         do: Keyword.put(opts, :codex_home, dir),
@@ -71,7 +73,9 @@ defmodule FermixCore.Coding.Executor.Host do
   own bound.
   """
   @spec check(String.t(), keyword()) :: map()
-  def check(vendor, opts \\ []) when vendor in @agents and is_list(opts) do
+  def check(vendor, opts \\ []) when is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
+
     result =
       case {Keyword.get(opts, :deployment, :owner), Vendors.binary(vendor, opts)} do
         {:managed, _} -> unavailable(vendor, :not_permitted)
@@ -83,7 +87,9 @@ defmodule FermixCore.Coding.Executor.Host do
   end
 
   @spec passive(String.t(), keyword()) :: map()
-  def passive(vendor, opts \\ []) when vendor in @agents and is_list(opts) do
+  def passive(vendor, opts \\ []) when is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
+
     if Vendors.available?(vendor, opts) do
       case Vendors.auth_state(vendor, opts) do
         :authenticated -> unavailable(vendor, :login_found)

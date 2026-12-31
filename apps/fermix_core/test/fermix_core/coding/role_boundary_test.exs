@@ -13,13 +13,19 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   VM, are listed by module, function and store operation, and the list only
   shrinks.
 
-  Four modules serve all three roles and stay at `Coding.*`:
+  Six modules serve all three roles and stay at `Coding.*`:
   `Coding.Protocol` (the wire vocabulary and its handles),
-  `Coding.Telemetry` (the run events every role emits), `Coding.Deflate` and
+  `Coding.Telemetry` (the run events every role emits), `Coding.Deflate`,
   `Coding.Recap` (what a recap may hold: the executor cleans one by it, and
-  the home checks what a computer sends by it). They name no role module and
-  no store process. `Coding.Executor` itself is the
+  the home checks what a computer sends by it), and `Coding.Harness` and
+  `Coding.Harnesses` (what is asked of a harness, and the list of them). They
+  name no role module and no store process. `Coding.Executor` itself is the
   executor's entry point, which both routes reach.
+
+  `Coding.Harness.*` is one module for each harness. It may reach the executor
+  modules that speak its program's protocol. Every role asks it, an in-store
+  module included, which wants a harness's name, so it names no store process
+  and no home or in-store module.
 
   The store processes' own code runs in their writers too:
   `Harness.MachineStore` and its SQL, `Memory.Repo` and its coding files.
@@ -36,9 +42,16 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   alias FermixTestSupport.TestSourceScan
 
   @coding "apps/fermix_core/lib/fermix_core/coding"
-  @roles ["home", "executor", "store"]
-  @root ["deflate.ex", "executor.ex", "protocol.ex", "recap.ex", "telemetry.ex"]
-  @shared ["deflate.ex", "protocol.ex", "recap.ex", "telemetry.ex"]
+  @roles ["home", "executor", "store", "harness"]
+  @shared [
+    "deflate.ex",
+    "harness.ex",
+    "harnesses.ex",
+    "protocol.ex",
+    "recap.ex",
+    "telemetry.ex"
+  ]
+  @root ["executor.ex" | @shared]
   @store_processes ["FermixCore.Harness.MachineStore", "FermixCore.Memory.Repo"]
   @lib "apps/fermix_core/lib/fermix_core"
   # The store processes' own code, which runs in their writers too:
@@ -286,6 +299,17 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
              "store process:\n" <> Enum.join(found, "\n")
   end
 
+  test "no harness's module names a store process, or a home or in-store module", %{
+    parsed: parsed
+  } do
+    found = report(parsed, &String.starts_with?(&1, "harness/"), ["Home", "Store"])
+
+    assert found == [],
+           "A store asks a harness's module for its name from inside its own writer, where a " <>
+             "call back to that store waits on itself. Answer from what the caller gives:\n" <>
+             Enum.join(found, "\n")
+  end
+
   test "every coding module sits in its role's folder, or is the entry point or shared",
        %{parsed: parsed} do
     misplaced =
@@ -295,7 +319,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
           do: "#{@coding}/#{file}: #{name}"
 
     assert misplaced == [],
-           "A coding module lives in home/, executor/ or store/ under its role's namespace; " <>
+           "A coding module lives in #{Enum.join(@roles, "/, ")}/ under its role's namespace; " <>
              "only #{Enum.join(@root, ", ")} sit at the root:\n" <> Enum.join(misplaced, "\n")
   end
 

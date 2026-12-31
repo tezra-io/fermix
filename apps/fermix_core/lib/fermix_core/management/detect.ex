@@ -37,6 +37,7 @@ defmodule FermixCore.Management.Detect do
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.Challenge
   alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors
@@ -303,8 +304,9 @@ defmodule FermixCore.Management.Detect do
   defp sign_in_opts(opts), do: Keyword.get(opts, :sign_in, [])
 
   defp vendor_row(%{vendor: vendor, available?: installed, version: version, auth: auth}, marks)
-       when vendor in ["claude", "codex"] and is_boolean(installed) and
-              auth in [:authenticated, :unverified, :absent] do
+       when is_boolean(installed) and auth in [:authenticated, :unverified, :absent] do
+    _harness = Harnesses.fetch!(vendor)
+
     %{
       "vendor" => vendor,
       "installed" => installed,

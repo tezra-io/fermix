@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.Executor.Recap do
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.RecapQuestion
   alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Recap
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.Vendors
@@ -74,7 +75,8 @@ defmodule FermixCore.Coding.Executor.Recap do
   """
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
-      when agent in ~w(claude codex) and is_binary(id) and is_list(opts) do
+      when is_binary(id) and is_list(opts) do
+    _harness = Harnesses.fetch!(agent)
     opts = Keyword.put_new(opts, :answer_ms, (Recaps.asking_s() - @around_s) * 1_000)
 
     with :ok <- on_its_model(job),

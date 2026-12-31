@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Protocol do
   nor the mobile hello-less paths (join, enrollment, move) opt into Code.
   """
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Companion.Protocol, as: Companion
   alias FermixCore.Harness.Config
   require Logger
@@ -645,6 +646,11 @@ defmodule FermixCore.Coding.Protocol do
 
   def validate(_request), do: {:error, :unsupported_coding_version}
 
+  @doc "Whether a change's `subject` is the sign-in of a harness: `login.` and its name."
+  @spec login_subject?(term()) :: boolean()
+  def login_subject?("login." <> name), do: Harnesses.member?(name)
+  def login_subject?(_subject), do: false
+
   @doc "A fresh opaque handle: 16 random bytes in lowercase hex."
   @spec id() :: String.t()
   def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -794,7 +800,7 @@ defmodule FermixCore.Coding.Protocol do
   defp valid?({k, n}) when k in ~w(binding_revision source_revision project_revision),
     do: n in 1..9_007_199_254_740_991
 
-  defp valid?({"agent", value}), do: value in ~w(codex claude)
+  defp valid?({"agent", value}), do: Harnesses.member?(value)
   defp valid?({"method", value}), do: value == "browser"
 
   # What a browser was sent back with, as it stands in the address.

@@ -7,6 +7,7 @@ defmodule FermixCore.Management.Router do
   """
 
   alias FermixCore.BuildInfo
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Computers
   alias FermixCore.Computers.Computer
   alias FermixCore.Health
@@ -75,7 +76,6 @@ defmodule FermixCore.Management.Router do
   @secret_clear_params ~w(id)
   @detect_params ~w(targets)
   @coding_agents_check_params ~w(vendors coding_v executor_id)
-  @coding_agents ~w(codex claude)
   @job_id_params ~w(job_id)
   @provider_params ~w(provider)
   @models_params ~w(provider live query cursor limit)
@@ -610,7 +610,7 @@ defmodule FermixCore.Management.Router do
 
   defp coding_agents_check(params, opts) do
     with :ok <- reject_unknown_params(params, @coding_agents_check_params),
-         {:ok, vendors} <- fetch_coding_agents(params) do
+         {:ok, vendors} <- fetch_coding_agents(params, Harnesses.names(operation_opts(opts))) do
       check_on_executor(params, vendors, operation_opts(opts))
     end
   end
@@ -628,13 +628,13 @@ defmodule FermixCore.Management.Router do
 
   # Every agent when none is named; a named list is non-empty, known and
   # without repeats.
-  defp fetch_coding_agents(params) do
+  defp fetch_coding_agents(params, offered) do
     case Map.fetch(params, "vendors") do
       :error ->
-        {:ok, @coding_agents}
+        {:ok, offered}
 
       {:ok, [_ | _] = vendors} ->
-        if Enum.all?(vendors, &(&1 in @coding_agents)) and Enum.uniq(vendors) == vendors,
+        if Enum.all?(vendors, &(&1 in offered)) and Enum.uniq(vendors) == vendors,
           do: {:ok, vendors},
           else: invalid_params("vendors")
 

@@ -27,6 +27,7 @@ defmodule FermixCore.Management.Settings.Tools do
   nobody sits at it (M97 §19.2).
   """
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.ComputerHistory
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.ComputerHistory.Promise
@@ -93,8 +94,6 @@ defmodule FermixCore.Management.Settings.Tools do
     "xai" => :xai_api_key,
     "google" => :google_api_key
   }
-
-  @vendor_labels %{"codex" => "Codex", "claude" => "Claude Code"}
 
   @sandbox_mode_hints %{
     strict: "Reads only what you name",
@@ -347,7 +346,7 @@ defmodule FermixCore.Management.Settings.Tools do
   # pane says why rather than hiding the choice. Detection is `setup.detect`'s
   # job; a descriptor read never shells out.
   defp vendor_options do
-    Enum.map(Vendors.vendors(), &Row.option(&1, Map.fetch!(@vendor_labels, &1)))
+    Enum.map(Vendors.vendors(), &Row.option(&1, Harnesses.label(&1)))
   end
 
   defp search_options do

@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Telemetry do
   session asked for its recap, a terminal's requests turned on or off, and each
   request a terminal makes.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
 
@@ -115,7 +116,9 @@ defmodule FermixCore.Coding.Telemetry do
 
   @spec metadata(map()) :: map()
   def metadata(%{turn_id: id, agent: vendor})
-      when is_binary(id) and vendor in ~w(codex claude) do
+      when is_binary(id) do
+    _harness = Harnesses.fetch!(vendor)
+
     %{
       id: "code_" <> id,
       vendor: vendor,

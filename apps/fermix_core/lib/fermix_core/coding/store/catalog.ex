@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   on its original machine.
   """
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
@@ -338,54 +339,13 @@ defmodule FermixCore.Coding.Store.Catalog do
     DB.in_transaction(conn, fn -> Inventory.vanish(conn, s, gone) end)
   end
 
-  def execute(conn, {:preference, s, v}) when v in ["codex", "claude"] do
-    sql = "SELECT preference,revision FROM coding_permissions WHERE #{@source}"
-
-    case DB.query_all(conn, sql, [s.home, s.owner, v]) do
-      {:ok, []} ->
-        {:ok, {%{}, 0}}
-
-      {:ok, [[value, rev]]} ->
-        with {:ok, fields} <- Jason.decode(value), do: {:ok, {fields, rev}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  def execute(conn, {:preference, s, v}), do: known(v, fn -> preference(conn, s, v) end)
 
   def execute(conn, {:save_preference, s, v, rev, choice})
-      when v in ["codex", "claude"] and is_map(choice) and is_integer(rev) do
-    sql = """
-    INSERT INTO coding_permissions(home,owner,vendor,preference,revision)
-    SELECT ?1,?2,?3,?4,?5+1 WHERE ?5=0 OR EXISTS(
-      SELECT 1 FROM coding_permissions WHERE home=?1 AND owner=?2 AND vendor=?3)
-    ON CONFLICT(home,owner,vendor) DO UPDATE SET preference=excluded.preference,
-      revision=excluded.revision WHERE revision=?5
-    """
+      when is_map(choice) and is_integer(rev),
+      do: known(v, fn -> save_preference(conn, s, v, rev, choice) end)
 
-    with {:ok, encoded} <- Jason.encode(choice) do
-      case DB.execute_changes(conn, sql, [s.home, s.owner, v, encoded, rev]) do
-        {:ok, 1} -> {:ok, %{revision: rev + 1}}
-        {:ok, _} -> {:error, :stale_options}
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      {:error, _} -> {:error, :invalid_permission}
-    end
-  end
-
-  # The source a Send runs under: whatever account the CLI is signed in to.
-  # With none, Code is not set up for the agent here, as opening says too.
-  def execute(conn, {:profile, s, agent}) when agent in ["codex", "claude"] do
-    sql = "SELECT generation,coverage FROM coding_sources WHERE #{@source}"
-
-    case DB.query_all(conn, sql, [s.home, s.owner, agent]) do
-      {:ok, [[_, "missing"]]} -> {:error, :cli_unavailable}
-      {:ok, [[generation, _]]} -> {:ok, generation}
-      {:ok, []} -> {:error, :agent_not_set_up}
-      {:error, reason} -> {:error, reason}
-    end
-  end
+  def execute(conn, {:profile, s, agent}), do: known(agent, fn -> profile(conn, s, agent) end)
 
   def execute(conn, {:folders, s, records}) when is_list(records) and length(records) <= 50 do
     DB.in_transaction(conn, fn -> folders(conn, s, records) end)
@@ -498,6 +458,58 @@ defmodule FermixCore.Coding.Store.Catalog do
     do: DB.in_transaction(conn, fn -> update(conn, s, req, nil) end)
 
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  # What is asked under a name on no list is asked of nothing.
+  defp known(name, run),
+    do: if(Harnesses.member?(name), do: run.(), else: {:error, :invalid_catalog_operation})
+
+  defp preference(conn, s, v) do
+    sql = "SELECT preference,revision FROM coding_permissions WHERE #{@source}"
+
+    case DB.query_all(conn, sql, [s.home, s.owner, v]) do
+      {:ok, []} ->
+        {:ok, {%{}, 0}}
+
+      {:ok, [[value, rev]]} ->
+        with {:ok, fields} <- Jason.decode(value), do: {:ok, {fields, rev}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp save_preference(conn, s, v, rev, choice) do
+    sql = """
+    INSERT INTO coding_permissions(home,owner,vendor,preference,revision)
+    SELECT ?1,?2,?3,?4,?5+1 WHERE ?5=0 OR EXISTS(
+      SELECT 1 FROM coding_permissions WHERE home=?1 AND owner=?2 AND vendor=?3)
+    ON CONFLICT(home,owner,vendor) DO UPDATE SET preference=excluded.preference,
+      revision=excluded.revision WHERE revision=?5
+    """
+
+    with {:ok, encoded} <- Jason.encode(choice) do
+      case DB.execute_changes(conn, sql, [s.home, s.owner, v, encoded, rev]) do
+        {:ok, 1} -> {:ok, %{revision: rev + 1}}
+        {:ok, _} -> {:error, :stale_options}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, _} -> {:error, :invalid_permission}
+    end
+  end
+
+  # The source a Send runs under: whatever account the CLI is signed in to.
+  # With none, Code is not set up for the agent here, as opening says too.
+  defp profile(conn, s, agent) do
+    sql = "SELECT generation,coverage FROM coding_sources WHERE #{@source}"
+
+    case DB.query_all(conn, sql, [s.home, s.owner, agent]) do
+      {:ok, [[_, "missing"]]} -> {:error, :cli_unavailable}
+      {:ok, [[generation, _]]} -> {:ok, generation}
+      {:ok, []} -> {:error, :agent_not_set_up}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp update(conn, s, req, renamed) do
     sql = """

@@ -11,9 +11,9 @@ defmodule FermixCore.Coding.Executor.TerminalCards do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.TerminalRequests
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
 
-  @names %{"claude" => "Claude Code", "codex" => "Codex"}
   @answered {:already_resolved, "This request is no longer waiting for an answer."}
 
   @doc """
@@ -139,7 +139,7 @@ defmodule FermixCore.Coding.Executor.TerminalCards do
 
   # True whether or not the answer was taken, and while a slow call still runs.
   defp unsure(agent),
-    do: "#{Map.fetch!(@names, agent)} has not confirmed your answer yet. Look in the terminal."
+    do: "#{Harnesses.label(agent)} has not confirmed your answer yet. Look in the terminal."
 
   defp holder(scope), do: Keyword.get(scope.opts, :terminal_requests, TerminalRequests)
 end

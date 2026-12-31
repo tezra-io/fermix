@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   alias FermixCoding.Writer
   alias FermixCore.BuildInfo
   alias FermixCore.Coding.Executor.WorkerBoot
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
   alias FermixCore.ProcessGroup
 
@@ -338,9 +339,10 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
            cwd: "/" <> _
          } = spec
        )
-       when is_binary(id) and byte_size(id) in 1..128 and
-              v in ["claude", "codex"] and is_list(args) and is_map(env) do
-    validate_scope(mode, source, spec)
+       when is_binary(id) and byte_size(id) in 1..128 and is_list(args) and is_map(env) do
+    if Harnesses.member?(v),
+      do: validate_scope(mode, source, spec),
+      else: {:error, :invalid_launch}
   end
 
   defp valid_launch(_spec), do: {:error, :invalid_launch}

@@ -64,21 +64,21 @@ defmodule FermixTestSupport.CodingStore do
     :ok
   end
 
-  @doc "Leaves a turn of another session at work in `root`."
-  @spec begin_turn!(pid(), String.t(), String.t()) :: map()
-  def begin_turn!(store, home, root)
+  @doc "Leaves a turn of another session at work in `root`, with Codex unless `agent` says."
+  @spec begin_turn!(pid(), String.t(), String.t(), String.t()) :: map()
+  def begin_turn!(store, home, root, agent \\ "codex")
       when is_pid(store) and is_binary(home) and is_binary(root) do
     machine = &MachineStore.operation(&1, server: store)
-    source = %{home: home, owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
+    source = %{home: home, owner: "owner", vendor: agent, account_id: "a", generation: "p"}
     folder = %{folder_id: "folder", project_id: "project", cwd: root}
     {:ok, :active} = machine.({:catalog, {:activate, source}})
     {:ok, [_]} = machine.({:catalog, {:folders, source, [folder]}})
     {:ok, :approved} = machine.({:catalog, {:grant, source, "folder", 1}})
-    {:ok, {:new, r}} = machine.({:turn, {:begin, turn(home, root)}})
+    {:ok, {:new, r}} = machine.({:turn, {:begin, turn(home, root, agent)}})
     r
   end
 
-  defp turn(home, root) do
+  defp turn(home, root, agent) do
     settings = %{root => %{}}
 
     %{
@@ -99,7 +99,7 @@ defmodule FermixTestSupport.CodingStore do
       folder_revision: 2,
       project_id: "project",
       profile: "p",
-      agent: "codex",
+      agent: agent,
       task_id: "task",
       turn_id: "turn",
       title: "A small task",

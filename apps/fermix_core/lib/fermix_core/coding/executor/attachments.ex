@@ -34,11 +34,11 @@ defmodule FermixCore.Coding.Executor.Attachments do
 
   alias FermixCoding.AttachedFiles
   alias FermixCore.Attachments.GifFrame
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Text
 
   @max_files 8
-  @agents %{"claude" => "Claude", "codex" => "Codex"}
   # The names an agent reads each picture's type from, the first the one a
   # picture named otherwise is given.
   @extensions %{
@@ -357,7 +357,7 @@ defmodule FermixCore.Coding.Executor.Attachments do
       if limits[:total] && total > limits.total,
         do:
           invalid(
-            "These pictures are too large together for #{@agents[agent]}: it takes up to " <>
+            "These pictures are too large together for #{short_label(agent)}: it takes up to " <>
               "#{megabytes(limits.total)} of pictures in one message."
           ),
         else: :ok
@@ -376,7 +376,7 @@ defmodule FermixCore.Coding.Executor.Attachments do
   defp fits_one(%{animated: true} = file, agent, %{animation: false}),
     do:
       invalid(
-        "#{@agents[agent]} cannot take the animation #{label(file)}. Attach a still picture instead."
+        "#{short_label(agent)} cannot take the animation #{label(file)}. Attach a still picture instead."
       )
 
   defp fits_one(file, agent, %{bytes: max}) when file.size > max,
@@ -388,7 +388,10 @@ defmodule FermixCore.Coding.Executor.Attachments do
   defp fits_one(_file, _agent, _limits), do: :ok
 
   defp too_large(file, agent, what),
-    do: invalid("#{capital(label(file))} is too large for #{@agents[agent]}: it takes #{what}.")
+    do:
+      invalid("#{capital(label(file))} is too large for #{short_label(agent)}: it takes #{what}.")
+
+  defp short_label(agent), do: Harnesses.fetch!(agent).short_label()
 
   defp limits("claude"), do: FermixCoding.Claude.image_limits()
   defp limits("codex"), do: FermixCoding.Codex.image_limits()

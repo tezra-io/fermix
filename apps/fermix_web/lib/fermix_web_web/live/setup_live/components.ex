@@ -2,6 +2,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   use FermixWebWeb, :html
 
   alias FermixCore.Auth.Redaction
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.SignIn, as: HarnessSignIn
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ModelCatalog
@@ -2744,7 +2745,7 @@ defmodule FermixWebWeb.SetupLive.Components do
               selected={@harness_setup.default_vendor == vendor.vendor}
               disabled={not vendor.available?}
             >
-              {harness_vendor_label(vendor.vendor)} · {harness_vendor_status(vendor)}
+              {Harnesses.label(vendor.vendor)} · {harness_vendor_status(vendor)}
             </option>
           </select>
           <span class="label pt-1 text-xs text-base-content/60">
@@ -2787,10 +2788,6 @@ defmodule FermixWebWeb.SetupLive.Components do
 
   defp harness_consent_status(_false),
     do: "Off. Fermix starts no coding run from your chats or jobs."
-
-  defp harness_vendor_label("codex"), do: "Codex"
-  defp harness_vendor_label("claude"), do: "Claude Code"
-  defp harness_vendor_label(vendor), do: vendor
 
   defp harness_vendor_status(%{available?: false}), do: "not installed"
 

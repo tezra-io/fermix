@@ -41,14 +41,12 @@ defmodule FermixCore.Harness.SignIn do
 
   require Logger
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
   alias FermixCore.Home.Candidate
   alias FermixCore.Setup.ConfigStore
 
-  @vendors ~w(codex claude)
-  @names %{"codex" => "Codex", "claude" => "Claude Code"}
-  @logins %{"codex" => "codex login", "claude" => "claude"}
   @machines ["this Mac", "this server", "this computer"]
 
   @type state :: :sign_in_found | :not_verified | :not_signed_in | :signed_out
@@ -77,25 +75,28 @@ defmodule FermixCore.Harness.SignIn do
   can expire mid-run, after the agent changed files.
   """
   @spec sentence(String.t(), String.t()) :: String.t()
-  def sentence(vendor, machine) when vendor in @vendors and machine in @machines do
-    name = Map.fetch!(@names, vendor)
+  def sentence(vendor, machine) when machine in @machines do
+    harness = Harnesses.fetch!(vendor)
+    name = harness.label()
 
     "#{name} is signed out on #{machine}, so the run stopped. Sign in to #{name} on " <>
-      "#{machine} (run #{Map.fetch!(@logins, vendor)} in a terminal), then tell me."
+      "#{machine} (run #{harness.login_command()} in a terminal), then tell me."
   end
 
   @doc "The sentence for a marked agent, where its state is shown or a follow-up waits on it."
   @spec marked_sentence(String.t(), String.t()) :: String.t()
-  def marked_sentence(vendor, machine) when vendor in @vendors and machine in @machines do
-    "#{Map.fetch!(@names, vendor)} failed to sign in on its last run on #{machine}. Sign in " <>
-      "again (run #{Map.fetch!(@logins, vendor)} in a terminal); the next run that works " <>
+  def marked_sentence(vendor, machine) when machine in @machines do
+    harness = Harnesses.fetch!(vendor)
+
+    "#{harness.label()} failed to sign in on its last run on #{machine}. Sign in " <>
+      "again (run #{harness.login_command()} in a terminal); the next run that works " <>
       "clears this."
   end
 
   @doc "Every sentence this module can say, for `Management.CopyTest`."
   @spec sentences() :: [String.t()]
   def sentences do
-    for vendor <- @vendors,
+    for vendor <- Harnesses.names(),
         machine <- @machines,
         say <- [&sentence/2, &marked_sentence/2],
         do: say.(vendor, machine)
@@ -106,9 +107,8 @@ defmodule FermixCore.Harness.SignIn do
   `opts[:machine]`, else this one (`machine_word/1`).
   """
   @spec run_note(map(), keyword()) :: String.t()
-  def run_note(%{reason: "signed_out", vendor: vendor}, opts)
-      when vendor in @vendors and is_list(opts),
-      do: sentence(vendor, machine_word(opts))
+  def run_note(%{reason: "signed_out", vendor: vendor}, opts) when is_list(opts),
+    do: if(Harnesses.member?(vendor), do: sentence(vendor, machine_word(opts)), else: "")
 
   def run_note(row, opts) when is_map(row) and is_list(opts), do: ""
 
@@ -155,24 +155,24 @@ defmodule FermixCore.Harness.SignIn do
   A store that cannot keep it is logged, never raised.
   """
   @spec record_outcome(map(), keyword()) :: :ok
-  def record_outcome(%{vendor: vendor, id: run_id} = row, opts)
-      when vendor in @vendors and is_list(opts) do
-    case row do
-      %{reason: "signed_out"} -> mark(vendor, run_id, opts)
-      %{status: "completed"} -> unmark(vendor, "cleared", opts)
-      _other -> :ok
-    end
-  end
+  def record_outcome(%{vendor: vendor, id: _run} = row, opts) when is_list(opts),
+    do: if(Harnesses.member?(vendor), do: outcome(row, opts), else: :ok)
 
   def record_outcome(row, opts) when is_map(row) and is_list(opts), do: :ok
+
+  defp outcome(%{reason: "signed_out"} = row, opts), do: mark(row.vendor, row.id, opts)
+  defp outcome(%{status: "completed"} = row, opts), do: unmark(row.vendor, "cleared", opts)
+  defp outcome(_row, _opts), do: :ok
 
   @doc """
   After Code asked `vendor` itself and it is signed in (`Coding.Executor.Index`): its
   mark is deleted. A store that cannot keep it is logged, never raised.
   """
   @spec checked(String.t(), keyword()) :: :ok
-  def checked(vendor, opts) when vendor in @vendors and is_list(opts),
-    do: unmark(vendor, "cleared", opts)
+  def checked(vendor, opts) when is_list(opts) do
+    _harness = Harnesses.fetch!(vendor)
+    unmark(vendor, "cleared", opts)
+  end
 
   @doc """
   Deletes every mark whose sign-in file changed since it was marked (the
@@ -193,7 +193,7 @@ defmodule FermixCore.Harness.SignIn do
   @doc "The owner's word that `vendors` are signed in again: their marks are deleted."
   @spec clear([String.t()], keyword()) :: :ok | {:error, term()}
   def clear(vendors, opts) when is_list(vendors) and is_list(opts) do
-    true = Enum.all?(vendors, &(&1 in @vendors))
+    true = Enum.all?(vendors, &Harnesses.member?/1)
     MachineStore.delete_marks_at(store_path(opts), vendors)
   end
 

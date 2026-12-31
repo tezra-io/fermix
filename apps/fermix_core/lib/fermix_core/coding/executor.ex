@@ -27,6 +27,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Executor.TerminalCards
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
 
@@ -83,7 +84,6 @@ defmodule FermixCore.Coding.Executor do
     :activity,
     :git
   ]
-  @agents ~w(claude codex)
   # Past every limit an agent's check has of its own (`Host.check/2`).
   @agent_check_ms 90_000
   # What a line keeps for the envelope and the home's own facts about a row.
@@ -91,7 +91,7 @@ defmodule FermixCore.Coding.Executor do
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_continue"}) do
-    with {:ok, agents} <- activate(scope, @agents) do
+    with {:ok, agents} <- activate(scope, offered(scope)) do
       {:ok, Map.put(facts(scope, agents), :continued, true)}
     end
   end
@@ -106,7 +106,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_refresh"}) do
     with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
-         {:ok, agents} <- activate(scope, @agents),
+         {:ok, agents} <- activate(scope, offered(scope)),
          do: {:ok, facts(scope, agents)}
   end
 
@@ -398,6 +398,10 @@ defmodule FermixCore.Coding.Executor do
     bytes = Keyword.get_lazy(scope.opts, :total_memory_bytes, &Capacity.total/0)
     Map.merge(Capacity.facts(bytes), %{agents: agents, executor_id: scope.executor_id})
   end
+
+  # Every harness of this computer, in the order of their names: the order a
+  # refresh has always told them in, and not the one of the computer's offer.
+  defp offered(scope), do: scope.opts |> Harnesses.names() |> Enum.sort()
 
   # Each agent is asked in a process of its own, which takes in what that agent
   # answers, so neither waits for the other or loses to its fault. The reply

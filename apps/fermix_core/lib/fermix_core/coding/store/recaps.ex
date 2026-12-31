@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.Store.Recaps do
   A CLI that can't give recaps is noted with its agent's sources, by what tells
   it from the CLI an update brings.
   """
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Recap
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
@@ -210,13 +211,8 @@ defmodule FermixCore.Coding.Store.Recaps do
     with {:ok, rows} <- DB.query_all(conn, sql, []), do: {:ok, Enum.map(rows, &List.to_tuple/1)}
   end
 
-  def execute(conn, {:unable, agent, cli}, _now)
-      when agent in ~w(claude codex) and is_binary(cli) do
-    sql = "UPDATE coding_sources SET no_recaps=?2 WHERE vendor=?1 AND no_recaps IS NOT ?2"
-
-    with {:ok, n} <- DB.execute_changes(conn, sql, [agent, cli]),
-         do: {:ok, if(n == 0, do: :known, else: :noted)}
-  end
+  def execute(conn, {:unable, agent, cli}, _now) when is_binary(cli),
+    do: if(Harnesses.member?(agent), do: unable(conn, agent, cli), else: {:error, :invalid_recap})
 
   # The session was not asked, for a reason that says nothing of it, such as
   # its agent still at work in its own terminal: the try is given back.
@@ -234,6 +230,13 @@ defmodule FermixCore.Coding.Store.Recaps do
       do: over(conn, job, nil, fn -> answered(conn, job, answer, now) end)
 
   def execute(_conn, _op, _now), do: {:error, :invalid_recap}
+
+  defp unable(conn, agent, cli) do
+    sql = "UPDATE coding_sources SET no_recaps=?2 WHERE vendor=?1 AND no_recaps IS NOT ?2"
+
+    with {:ok, n} <- DB.execute_changes(conn, sql, [agent, cli]),
+         do: {:ok, if(n == 0, do: :known, else: :noted)}
+  end
 
   # A project keeps the time it was first named, until the home stops naming
   # it or names it with another count. What its sessions were owed, and what

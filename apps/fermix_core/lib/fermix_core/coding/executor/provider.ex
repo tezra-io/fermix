@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Provider do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.SessionNote
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Vendors
 
   @model_pages 5
@@ -67,7 +68,9 @@ defmodule FermixCore.Coding.Executor.Provider do
   """
   @spec release(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def release(agent, exe, opts)
-      when agent in ~w(codex claude) and is_binary(exe) and is_list(opts) do
+      when is_binary(exe) and is_list(opts) do
+    _harness = Harnesses.fetch!(agent)
+
     with {:ok, line} <- Vendors.probe_version(agent, exe, opts),
          true <- String.valid?(line),
          [version] <- Regex.run(~r/\b\d{1,5}\.\d{1,5}\.\d{1,5}\b/, line) do

@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.Store.Inventory do
   @moduledoc false
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Messages
@@ -834,8 +835,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   holds nothing to show, which stands in for a name.
   """
   @spec untitled(String.t()) :: String.t()
-  def untitled("codex"), do: "Codex session"
-  def untitled("claude"), do: "Claude Code session"
+  def untitled(vendor), do: Harnesses.label(vendor) <> " session"
 
   defp bool(true), do: 1
   defp bool(_), do: 0

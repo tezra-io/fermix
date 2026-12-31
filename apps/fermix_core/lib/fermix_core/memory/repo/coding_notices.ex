@@ -69,23 +69,11 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     with :ok <- withdraw(conn, id, e, nil), do: insert(conn, id, e, outcome, held)
   end
 
-  defp apply_change(conn, id, %{kind: "login_cleared", subject: subject} = e, _held)
-       when subject in ~w(login.codex login.claude) do
-    sql = """
-    UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch()
-    WHERE home=? AND owner=? AND executor_id=? AND task_id=? AND turn_id=?
-      AND subject=? AND kind='login' AND withdrawn=0
-    """
-
-    DB.execute(conn, sql, [e.home, e.owner, id, e.task_id, e.turn_id, e.subject])
-  end
-
-  defp apply_change(conn, id, %{kind: "login", subject: subject} = e, held)
-       when subject in ~w(login.codex login.claude) do
-    scope = %{home: e.home, owner: e.owner, executor_id: id}
-
-    with {:ok, :withdrawn} <- CodingDelivery.execute(conn, {:withdraw, scope, subject}),
-         do: insert(conn, id, e, "login", held)
+  defp apply_change(conn, id, %{kind: kind, subject: subject} = e, held)
+       when kind in ["login", "login_cleared"] do
+    if Protocol.login_subject?(subject),
+      do: login(conn, id, e, held),
+      else: {:error, :invalid_change}
   end
 
   # Its notices keep their session until they age out, which is how an app
@@ -110,6 +98,23 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     do: withdraw(conn, id, e, e.subject)
 
   defp apply_change(_conn, _id, _event, _held), do: {:error, :invalid_change}
+
+  defp login(conn, id, %{kind: "login_cleared"} = e, _held) do
+    sql = """
+    UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch()
+    WHERE home=? AND owner=? AND executor_id=? AND task_id=? AND turn_id=?
+      AND subject=? AND kind='login' AND withdrawn=0
+    """
+
+    DB.execute(conn, sql, [e.home, e.owner, id, e.task_id, e.turn_id, e.subject])
+  end
+
+  defp login(conn, id, %{kind: "login"} = e, held) do
+    scope = %{home: e.home, owner: e.owner, executor_id: id}
+
+    with {:ok, :withdrawn} <- CodingDelivery.execute(conn, {:withdraw, scope, e.subject}),
+         do: insert(conn, id, e, "login", held)
+  end
 
   defp withdraw(conn, id, e, subject) do
     sql = """

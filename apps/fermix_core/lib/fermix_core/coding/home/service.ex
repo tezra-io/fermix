@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Coding.Home.Follow
@@ -32,7 +33,6 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Setup.ConfigStore
 
   @window_s 86_400
-  @agents ~w(codex claude)
 
   # Picked out of the contract's request types (`Protocol.types/0`), which
   # `Protocol.subset!/1` checks as this module compiles: the requests that
@@ -291,7 +291,7 @@ defmodule FermixCore.Coding.Home.Service do
     passive = Keyword.get(scope.opts, :passive, &Host.passive/2)
 
     agents =
-      for vendor <- @agents do
+      for vendor <- Harnesses.names(scope.opts) do
         passive.(vendor, Keyword.get(scope.opts, :vendor_opts, []))
         |> Challenge.surface(scope.opts)
         |> Map.take([:vendor, :state, :ready, :recovery])

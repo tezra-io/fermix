@@ -31,6 +31,7 @@ defmodule FermixCore.Coding.Executor.Rename do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
@@ -145,7 +146,8 @@ defmodule FermixCore.Coding.Executor.Rename do
   """
   @spec cli(map(), String.t(), keyword()) :: :ok | {:error, term()}
   def cli(%{agent: agent, native_id: id} = task, title, opts)
-      when agent in ~w(claude codex) and is_binary(id) and is_binary(title) and is_list(opts) do
+      when is_binary(id) and is_binary(title) and is_list(opts) do
+    _harness = Harnesses.fetch!(agent)
     started = System.monotonic_time(:millisecond)
 
     with {:ok, exe} <- Vendors.binary(agent, opts),

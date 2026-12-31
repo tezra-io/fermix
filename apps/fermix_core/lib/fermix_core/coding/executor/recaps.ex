@@ -16,13 +16,13 @@ defmodule FermixCore.Coding.Executor.Recaps do
 
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Recap
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
 
-  @agents %{"claude" => "Claude Code", "codex" => "Codex"}
   @every_ms 30_000
   @at_once 2
 
@@ -166,11 +166,13 @@ defmodule FermixCore.Coding.Executor.Recaps do
         :ok
 
       {:ok, :noted} ->
-        Logger.warning("#{@agents[agent]} on this computer can't give recaps until it is updated")
+        Logger.warning(
+          "#{Harnesses.label(agent)} on this computer can't give recaps until it is updated"
+        )
 
       {:error, reason} ->
         Logger.warning(
-          "That #{@agents[agent]} can't give recaps was not kept: #{inspect(reason)}"
+          "That #{Harnesses.label(agent)} can't give recaps was not kept: #{inspect(reason)}"
         )
     end
   end
