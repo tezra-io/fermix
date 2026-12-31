@@ -80,7 +80,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 93ed9761d2cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 4cbc44d641df
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 7e19574b06d9
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 17ad5f853a6b
