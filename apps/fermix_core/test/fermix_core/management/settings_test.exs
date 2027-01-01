@@ -528,7 +528,7 @@ defmodule FermixCore.Management.SettingsTest do
       for {section, key} <- @backend_rows do
         option = local_option(section, key, pinned())
 
-        assert option["label"] == "On your computer"
+        assert option["label"] == "Local TinyASR"
         assert option["disabled"] == false
         assert option["hint"] == nil
       end
@@ -598,10 +598,10 @@ defmodule FermixCore.Management.SettingsTest do
       server = [always_on_server: true] ++ pinned()
 
       assert backend_row("dictation", "dictation_backend", here)["footer"] ==
-               "Speech on your computer is not installed yet."
+               "Local TinyASR is not installed on your computer yet."
 
       assert backend_row("dictation", "dictation_backend", server)["footer"] ==
-               "Speech on your server is not installed yet."
+               "Local TinyASR is not installed on your server yet."
 
       install_fake_speech(home)
       assert backend_row("dictation", "dictation_backend", here)["footer"] == nil
@@ -627,12 +627,12 @@ defmodule FermixCore.Management.SettingsTest do
       row = backend_row("dictation", "speech_language", [always_on_server: false] ++ pinned())
       assert row["label"] == "Speech language"
       assert row["value"] == "en"
-      assert row["footer"] == "Speech on your computer hears only this language."
+      assert row["footer"] == "Local TinyASR hears only this language."
       assert length(row["options"]) == length(Packs.languages())
       assert Row.option("uk", "Ukrainian") in row["options"]
 
       server = backend_row("dictation", "speech_language", [always_on_server: true] ++ pinned())
-      assert server["footer"] == "Speech on your server hears only this language."
+      assert server["footer"] == "Local TinyASR hears only this language."
 
       refute backend_row("dictation", "speech_language", releases: %{})
     end

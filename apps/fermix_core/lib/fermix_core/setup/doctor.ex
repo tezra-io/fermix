@@ -190,9 +190,9 @@ defmodule FermixCore.Setup.Doctor do
   # "cannot be installed here" sentences belong to the installer modules (they
   # own the reason) and are rendered verbatim; these two cover the ordinary
   # "nothing has been installed yet" case.
-  @local_sidecar_remedy "Speech on your computer is not installed. " <>
+  @local_sidecar_remedy "Local TinyASR is not installed. " <>
                           "Install it in Voice settings."
-  @local_pack_remedy "The Speech language's pack for speech on your computer is not " <>
+  @local_pack_remedy "The Speech language's pack for Local TinyASR is not " <>
                        "installed. Install it in Voice settings."
   # The daemon never reads inside the profile; it knows only whether a sign-in
   # finished (a marker `SidecarInstaller` writes) and whether the profile it
@@ -800,7 +800,7 @@ defmodule FermixCore.Setup.Doctor do
         needs_install(:pack_not_installed, @local_pack_remedy)
 
       {:error, {:unknown_language, code}} ->
-        %{status: :error, error: "Speech on your computer has no pack for #{inspect(code)}."}
+        %{status: :error, error: "Local TinyASR has no pack for #{inspect(code)}."}
     end
   end
 

@@ -143,10 +143,10 @@ defmodule FermixCore.Attachments.Manifest do
     do: "it is #{size_mb} MB, over the #{cap_mb} MB transcription limit"
 
   defp sound_failure(reason) when reason in [:sidecar_not_installed, :pack_not_installed],
-    do: "on-device transcription is selected but not installed"
+    do: "Local TinyASR is selected but not installed"
 
   defp sound_failure(:no_release_pinned),
-    do: "on-device transcription is selected but not available on this machine"
+    do: "Local TinyASR is selected but not available on this machine"
 
   defp sound_failure(_reason), do: "the transcription failed"
 

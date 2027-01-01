@@ -128,8 +128,8 @@ defmodule FermixWebWeb.SetupLive do
   @plugin_start_ms 70_000
   @reload_settings_action "Reload settings from disk"
   @settings_reloaded_message "Settings reloaded from the settings file."
-  @local_installing_message "Installing speech on your computer…"
-  @local_ready_message "Speech on your computer is installed and ready."
+  @local_installing_message "Installing Local TinyASR…"
+  @local_ready_message "Local TinyASR is installed and ready."
   @meetbot_installing_message "Downloading the meeting notetaker…"
   @meetbot_browser_installing_message "Downloading the browser the notetaker uses…"
   @meetbot_signin_running_message "A browser window is opening; sign the bot's Google account in there, and it closes when done."
@@ -2770,16 +2770,16 @@ defmodule FermixWebWeb.SetupLive do
   end
 
   defp local_progress_message({:bytes, done, total}),
-    do: "Installing speech on your computer… #{div(done * 100, total)}%"
+    do: "Installing Local TinyASR… #{div(done * 100, total)}%"
 
   defp local_install_error(:no_release_pinned),
     do: LocalSttInstaller.error_message(:no_release_pinned)
 
   defp local_install_error({:unsupported_target, target}),
-    do: "Speech on your computer has no build for this machine (#{target})."
+    do: "Local TinyASR has no build for this machine (#{target})."
 
   defp local_install_error(reason),
-    do: "Speech on your computer could not be installed: #{Redaction.format(reason)}"
+    do: "Local TinyASR could not be installed: #{Redaction.format(reason)}"
 
   defp installing(message), do: %{kind: :info, running?: true, message: message}
   defp done(message), do: %{kind: :info, running?: false, message: message}

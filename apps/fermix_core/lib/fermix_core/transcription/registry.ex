@@ -31,7 +31,7 @@ defmodule FermixCore.Transcription.Registry do
     "openai" => "OpenAI",
     "xai" => "SpaceXAI",
     "deepgram" => "Deepgram",
-    "local" => "On your computer"
+    "local" => "Local TinyASR"
   }
 
   # Curated model ids the setup surface offers per backend, head = the backend's

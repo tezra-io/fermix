@@ -1888,7 +1888,7 @@ defmodule FermixCore.Setup.DoctorTest do
       assert %{status: :needs_install, missing: :sidecar_not_installed, remedy: remedy} =
                Doctor.transcription_report(releases: FermixTestSupport.SttPins.for_this_host())
 
-      assert remedy == "Speech on your computer is not installed. Install it in Voice settings."
+      assert remedy == "Local TinyASR is not installed. Install it in Voice settings."
     end
 
     test "an installed sidecar without the Speech language's pack names the pack", ctx do

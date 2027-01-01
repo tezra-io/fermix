@@ -4122,8 +4122,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
        "max_session_minutes is the one limit on a voice call"},
     {"the switch that offered speech on the computer",
      "[fermix_core.transcription]\nlocal_offered = true\n", "",
-     "config.toml [fermix_core.transcription] local_offered is retired: speech on your " <>
-       "computer is offered wherever this machine has a build"},
+     "config.toml [fermix_core.transcription] local_offered is retired: Local TinyASR " <>
+       "is offered wherever this machine has a build"},
     {"a retired plugin enabled", ~s([fermix_core.plugins]\nenabled = [" eden "]\n), "",
      ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugins]}},
     {"a retired plugin's section",

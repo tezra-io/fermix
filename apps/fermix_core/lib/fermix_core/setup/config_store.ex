@@ -3120,8 +3120,8 @@ defmodule FermixCore.Setup.ConfigStore do
   # accepted, dropped and named, so a home that set it boots.
   @retired_transcription %{
     "local_offered" =>
-      "config.toml [fermix_core.transcription] local_offered is retired: speech on your " <>
-        "computer is offered wherever this machine has a build, so the key is ignored, and " <>
+      "config.toml [fermix_core.transcription] local_offered is retired: Local TinyASR " <>
+        "is offered wherever this machine has a build, so the key is ignored, and " <>
         "the next settings save writes the file without it."
   }
 

@@ -257,11 +257,11 @@ defmodule FermixCore.Management.InstallsTest do
          %{jobs: jobs} do
       for {reason, sentence} <- [
             {{:sidecar_exit, 4},
-             "Speech on your computer was downloaded, but this computer cannot lock it " <>
+             "Local TinyASR was downloaded, but this computer cannot lock it " <>
                "away from everything else: it needs Linux 5.13 or newer with Landlock " <>
                "turned on. Dictation was not changed."},
             {{:sidecar_exit, 3},
-             "Speech on your computer was downloaded, but it did not start on this " <>
+             "Local TinyASR was downloaded, but it did not start on this " <>
                "computer. Dictation was not changed."}
           ] do
         assert {:ok, started} =

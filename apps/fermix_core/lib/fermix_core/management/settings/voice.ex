@@ -139,7 +139,7 @@ defmodule FermixCore.Management.Settings.Voice do
         do: [],
         else: transcription_key_row(snapshot, chosen, restart)
 
-    [row | key_rows] ++ speech_language_rows(block, offer, restart, opts)
+    [row | key_rows] ++ speech_language_rows(block, offer, restart)
   end
 
   def rows("meetings", snapshot, opts) do
@@ -308,12 +308,12 @@ defmodule FermixCore.Management.Settings.Voice do
     )
   end
 
-  defp speech_language_rows(_block, {:hidden, _sentence}, _restart, _opts), do: []
+  defp speech_language_rows(_block, {:hidden, _sentence}, _restart), do: []
 
-  defp speech_language_rows(block, _offer, restart, opts) do
+  defp speech_language_rows(block, _offer, restart) do
     [
       Row.new("speech_language", :choice, "Speech language",
-        footer: "Speech on your #{place(opts)} hears only this language.",
+        footer: "Local TinyASR hears only this language.",
         value: Source.string(block, :speech_language, SpeechPacks.default_language()),
         options:
           Enum.map(SpeechPacks.languages(), fn {code, label} -> Row.option(code, label) end),
@@ -328,7 +328,7 @@ defmodule FermixCore.Management.Settings.Voice do
   defp local_footer("local", opts) do
     case LocalTranscription.configured?(opts) do
       {:error, missing} when missing in [:sidecar_not_installed, :pack_not_installed] ->
-        "Speech on your #{place(opts)} is not installed yet."
+        "Local TinyASR is not installed on your #{place(opts)} yet."
 
       _ready_or_unavailable ->
         if on_server?(opts),

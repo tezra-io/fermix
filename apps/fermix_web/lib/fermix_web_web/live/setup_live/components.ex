@@ -2134,7 +2134,7 @@ defmodule FermixWebWeb.SetupLive.Components do
             <.transcription_backend_option
               :if={local_listed?(@transcription_form.local_offer)}
               value="local"
-              label="On your computer"
+              label="Local TinyASR"
               description={local_backend_description(@transcription_form.local_offer)}
               checked={@transcription_form.backend == :local}
               disabled={@transcription_form.local_offer != :offer}

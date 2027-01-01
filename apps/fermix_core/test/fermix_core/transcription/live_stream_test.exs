@@ -205,7 +205,7 @@ defmodule FermixCore.Transcription.LiveStreamTest do
 
     test "every shipped backend has the name a person reads" do
       assert Enum.map(Registry.backends(), fn {name, _module} -> Registry.label(name) end) ==
-               ["Deepgram", "On your computer", "OpenAI", "SpaceXAI"]
+               ["Deepgram", "Local TinyASR", "OpenAI", "SpaceXAI"]
     end
   end
 

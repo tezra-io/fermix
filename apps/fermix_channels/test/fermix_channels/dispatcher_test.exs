@@ -939,7 +939,7 @@ defmodule FermixChannels.DispatcherTest do
       end)
 
       assert_receive {:ingress_reply, reply}
-      assert reply =~ "speech on your computer is selected but not installed yet"
+      assert reply =~ "Local TinyASR is selected but not installed yet"
       assert reply =~ "Install it in Fermix's Voice settings."
       # A retry can never install anything — the generic remedy must not appear.
       refute reply =~ "try again"

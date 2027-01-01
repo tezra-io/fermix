@@ -14,14 +14,14 @@ Inbound audio is transcribed before the agent sees it on every media channel: Te
 | `openai` (default) | `gpt-4o-mini-transcribe` (default), `gpt-transcribe`, `gpt-4o-transcribe`, `whisper-1` | `openai_api_key` overrides the chat provider's OpenAI key, else reuses it |
 | `xai` (SpaceXAI) | none to pick | `xai_api_key` overrides the chat key, else reuses it; an API key is required, because a Grok subscription sign-in does not work for speech to text |
 | `deepgram` | `nova-3` (default), `nova-2` | `deepgram_api_key`, required |
-| `local` (**On your computer**) | the pack of the **Speech language** | none |
+| `local` (**Local TinyASR**) | the pack of the **Speech language** | none |
 
-## Speech on your computer (`local`)
+## Local TinyASR, speech on your computer (`local`)
 
 - It runs Telegram's TinyASR through the `fermix-stt` helper, over the pack of the Speech language, on the machine that runs Fermix (on an Always On server, the server): no sound leaves that machine. It needs the helper and the pack, and names the missing half rather than falling back to a hosted backend.
-- **Offered as On your computer** in **Transcribe with**, **Dictate with** and the notetaker's choice, wherever this machine has a build. Nothing of it ships inside Fermix: choosing it starts the download of the helper and the pack in the background, each checked against a checksum this build pins; the install reports its bytes as it goes. Boot never downloads, and writing `backend = "local"` by hand installs nothing: every call fails naming the missing half until it is installed, and Voice settings say under the row that it is not installed yet.
+- **Offered as Local TinyASR** in **Transcribe with**, **Dictate with** and the notetaker's choice, wherever this machine has a build. Nothing of it ships inside Fermix: choosing it starts the download of the helper and the pack in the background, each checked against a checksum this build pins; the install reports its bytes as it goes. Boot never downloads, and writing `backend = "local"` by hand installs nothing: every call fails naming the missing half until it is installed, and Voice settings say under the row that it is not installed yet.
 - When the install finishes on a home that never chose where it dictates, dictation is set to it; a provider someone chose is kept.
-- **Speech language** (Settings > Voice, section **Dictation**; browser setup has no field for it; config `[fermix_core.transcription] speech_language`, English when unset): the one language it hears, for dictation, voice notes and meetings alike, from 81. A pack covers several languages. Changing it reports speech on your computer not installed until that language's pack is installed, and an install removes every other pack. An unknown code fails config load.
+- **Speech language** (Settings > Voice, section **Dictation**; browser setup has no field for it; config `[fermix_core.transcription] speech_language`, English when unset): the one language it hears, for dictation, voice notes and meetings alike, from 81. A pack covers several languages. Changing it reports Local TinyASR not installed until that language's pack is installed, and an install removes every other pack. An unknown code fails config load.
 - The helper gets an empty environment and no network. On macOS it runs inside a deny-by-default sandbox profile that lets it read only its pack; on Linux it locks itself the same way (Landlock and seccomp) and refuses to start on a kernel without Landlock (older than 5.13, or with it turned off).
 - Builds exist for Apple Silicon macOS, Linux x86_64 and Linux arm64; on any other machine (an Intel Mac) it is not offered. The install starts it once before it sets dictation to it, so where it cannot start (an older Linux C library, or a kernel without Landlock) the install fails with the reason and dictation stays as it was. A configuration that already names it there shows it disabled with the reason, `fermix doctor` says it is not available, and a voice note gets a reply to choose another backend.
 
@@ -38,7 +38,7 @@ An app that offers it writes into its message box while the owner speaks; nothin
 | The app says | Fix |
 |---|---|
 | Dictation uses a provider that has no key yet | add that provider's key under **Dictation**, or under **Voice notes** when dictation follows it, or choose another in **Dictate with**; when one already has a key the sentence names it, and Fermix never switches by itself |
-| Dictation's speech is still being installed | wait until Voice settings shows speech on your computer installed, then try again |
+| Dictation's speech is still being installed | wait until Voice settings shows Local TinyASR installed, then try again |
 | Dictation's speech has no build for the computer Fermix runs on | choose a provider in **Dictate with** |
 | The provider did not accept the API key | replace the key |
 | Fermix could not reach the provider, or lost the connection | check the internet connection and try again; the words already written stay |
@@ -53,7 +53,7 @@ The sender gets a reply and no turn is scheduled:
 | No backend configured | "…no transcription backend is configured. Choose one in Fermix's Voice notes settings." | Settings > Voice > **Voice notes** |
 | File over `max_file_mb` | the size limit | send a shorter clip |
 | Over the 20 MB download limit, or the download failed | names the voice note and why | send a shorter clip, or send it again |
-| Speech on your computer chosen, its helper or the Speech language's pack not installed | "…selected but not installed yet. Install it in Fermix's Voice settings." | install it there, or choose a hosted backend in **Transcribe with** |
+| Local TinyASR chosen, its helper or the Speech language's pack not installed | "…selected but not installed yet. Install it in Fermix's Voice settings." | install it there, or choose a hosted backend in **Transcribe with** |
 | No on-device build for this machine | choose another backend | **Transcribe with** |
 | No speech in the recording | "I couldn't hear any speech in your voice note — check your microphone…" | check the microphone and record again |
 | Provider error | "transcription failed. Please try again." | try again; check the key |

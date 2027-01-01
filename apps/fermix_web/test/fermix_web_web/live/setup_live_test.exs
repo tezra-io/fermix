@@ -2421,7 +2421,7 @@ defmodule FermixWebWeb.SetupLiveTest do
         )
         |> render_change()
 
-      assert html =~ "On your computer"
+      assert html =~ "Local TinyASR"
       assert html =~ "no audio leaves it"
       # Modelless like xai — the shared model dropdown is hidden.
       refute html =~ ~r{<select[^>]*name="transcription_form\[model\]"}
@@ -2563,7 +2563,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       render_async(view)
       send(view.pid, {:local_install_progress, {:bytes, 17_000_000, 34_000_000}})
 
-      assert render(view) =~ "Installing speech on your computer… 50%"
+      assert render(view) =~ "Installing Local TinyASR… 50%"
     end
 
     test "install shows transient progress, not a lingering installed line",
@@ -2583,8 +2583,8 @@ defmodule FermixWebWeb.SetupLiveTest do
 
       # Progress shows while installing; the finished state is the card itself,
       # not a persistent success banner cluttering the page.
-      assert html =~ "Installing speech on your computer…"
-      refute render_async(view) =~ "Speech on your computer is installed and ready."
+      assert html =~ "Installing Local TinyASR…"
+      refute render_async(view) =~ "Local TinyASR is installed and ready."
     end
 
     test "saving the on-device backend persists it with no model key", %{

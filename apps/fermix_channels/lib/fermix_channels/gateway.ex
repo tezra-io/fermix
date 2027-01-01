@@ -420,17 +420,17 @@ defmodule FermixChannels.Gateway do
   # An uninstalled on-device backend is an install state, not a transient
   # failure: "please try again" is a remedy that can never work, so each half
   # names the install that fixes it (the doctor wording, D14).
-  @sidecar_not_installed_reply "I couldn't transcribe your voice note — speech on your " <>
-                                 "computer is selected but not installed yet. Install it " <>
-                                 "in Fermix's Voice settings."
-  @pack_not_installed_reply "I couldn't transcribe your voice note — speech on your " <>
-                              "computer is selected but the Speech language's pack is not " <>
+  @sidecar_not_installed_reply "I couldn't transcribe your voice note — Local TinyASR is " <>
+                                 "selected but not installed yet. Install it in " <>
+                                 "Fermix's Voice settings."
+  @pack_not_installed_reply "I couldn't transcribe your voice note — Local TinyASR is " <>
+                              "selected but the Speech language's pack is not " <>
                               "installed yet. Install it in Fermix's Voice settings."
   # Neither a retry nor an install fixes a machine this build has no on-device
   # speech for; choosing another backend is the only remedy.
-  @no_on_device_build_reply "I couldn't transcribe your voice note — on-device " <>
-                              "transcription is selected, but it isn't available on this " <>
-                              "machine. Choose another transcription backend in settings."
+  @no_on_device_build_reply "I couldn't transcribe your voice note — Local TinyASR is " <>
+                              "selected, but it isn't available on this machine. " <>
+                              "Choose another transcription backend in settings."
 
   defp dispatch_message(channel, message, deps) do
     {normalize_result, normalize_duration_us} =

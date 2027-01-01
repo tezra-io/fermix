@@ -251,7 +251,7 @@ defmodule FermixCore.Management.Capabilities do
   # its lock (priv/stt/PROTOCOL.md, "The process").
   defp unstarted({:sidecar_exit, 4}),
     do:
-      "Speech on your computer was downloaded, but this computer cannot lock it away from " <>
+      "Local TinyASR was downloaded, but this computer cannot lock it away from " <>
         "everything else: it needs Linux 5.13 or newer with Landlock turned on. " <>
         "Dictation was not changed."
 
@@ -261,7 +261,7 @@ defmodule FermixCore.Management.Capabilities do
         Redaction.format(reason)
     )
 
-    "Speech on your computer was downloaded, but it did not start on this computer. " <>
+    "Local TinyASR was downloaded, but it did not start on this computer. " <>
       "Dictation was not changed."
   end
 
@@ -299,7 +299,7 @@ defmodule FermixCore.Management.Capabilities do
         installed_unchosen("The settings file changed on disk: reload it, then install again.")}}
 
   defp installed_unchosen(sentence),
-    do: "Speech on your computer is installed, but dictation could not be set to it. " <> sentence
+    do: "Local TinyASR is installed, but dictation could not be set to it. " <> sentence
 
   defp done(target, :ok), do: {:ok, installed(target)}
   defp done(target, {:ok, _value}), do: {:ok, installed(target)}
@@ -346,7 +346,7 @@ defmodule FermixCore.Management.Capabilities do
     do: LocalSttInstaller.error_message(:no_release_pinned)
 
   defp sentence({:unknown_language, _code}),
-    do: "Speech on your computer has no pack for the language chosen in Voice settings."
+    do: "Local TinyASR has no pack for the language chosen in Voice settings."
 
   defp sentence({:download_status, status, _url}),
     do: "The download server answered #{status}, so nothing was installed."

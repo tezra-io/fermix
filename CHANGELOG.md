@@ -8,7 +8,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Speech on your computer.** **On your computer** is now a choice for
+- **Speech on your computer.** **Local TinyASR** is now a choice for
   dictation, voice notes and the meeting notetaker wherever Fermix has a build
   for the machine (Apple Silicon Macs and 64-bit Linux). It runs Telegram's
   TinyASR on the machine that runs Fermix, so no sound leaves it, and it
