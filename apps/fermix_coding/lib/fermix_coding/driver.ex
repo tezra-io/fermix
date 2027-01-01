@@ -27,6 +27,9 @@ defmodule FermixCoding.Driver do
   # An owner types several during one long step, and another session's message
   # can wait among them.
   @steers 8
+  # Larger than any note a harness sends on the owner's plan, and within the one chunk that a
+  # session at rest is read by (`Session`).
+  @usage_note_bytes 8_192
   # The most characters of a saved rule a label shows, "…" included.
   @rule_shown 80
   @typedoc """
@@ -149,6 +152,18 @@ defmodule FermixCoding.Driver do
   @doc "The most steers one turn holds that its agent has yet to read."
   @spec steers() :: pos_integer()
   def steers, do: @steers
+
+  @doc """
+  What a harness said unasked of the owner's plan, passed to the engine as the harness wrote
+  it: the harness's own reader in the engine knows its words, and nothing here does. One that is
+  longer than any such note is dropped.
+  """
+  @spec usage_note(map()) :: [action()]
+  def usage_note(note) when is_map(note) do
+    if byte_size(Jason.encode!(note)) <= @usage_note_bytes,
+      do: [{:event, %{"type" => "usage_note", "note" => note}}],
+      else: []
+  end
 
   @doc """
   A gap: an item like any other, kept by its kind and ID. The line it stands

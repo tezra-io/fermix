@@ -19,6 +19,10 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   it goes when another account is found, or none, and with what `AccountCheck` forgets
   (`forget/2`).
 
+  A harness that says a part of it unasked in a turn changes what is held by that (`noted/4`), and
+  that is all such a note does: it is never shown as the whole, makes no answer newer, and nothing
+  is asked for it or left unasked.
+
   The process never waits for a harness: a question is a task, one at a time for each harness
   however many ask, with a limit of its own. One that failed is held too, as unreadable, with
   nothing of the answer before it. When what is held draws something else than before
@@ -116,6 +120,25 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   def forget(key, opts) when is_key(key) and is_list(opts),
     do: GenServer.cast(server(opts), {:forget, key})
 
+  @doc """
+  What a turn that runs as `account` was told of the plan unasked, as the harness said it
+  (`c:FermixCore.Coding.Harness.usage_note/1`). Each limit it proves takes the place of the one
+  held of the same length and the same model, and one that is not held is left out. Where nothing of
+  that account is held, or it could not be read, the note is dropped. Whoever calls next from the
+  same process finds it taken in.
+  """
+  @spec noted(key(), String.t() | nil, map(), keyword()) :: :ok
+  def noted(key, nil, note, opts) when is_key(key) and is_map(note) and is_list(opts), do: :ok
+
+  def noted({_home, _owner, vendor} = key, account, note, opts)
+      when is_binary(account) and is_map(note) and is_list(opts) do
+    said = if Harnesses.can?(vendor, :usage_note), do: proved(vendor, note), else: []
+    if said == [], do: :ok, else: GenServer.cast(server(opts), {:noted, key, account, said})
+  end
+
+  defp proved(vendor, note),
+    do: Enum.map(Harnesses.fetch!(vendor).usage_note(note), &Usage.limit/1)
+
   defp server(opts), do: Keyword.get(opts, :usage_check, __MODULE__)
 
   defp asked?({_home, _owner, vendor}), do: Harnesses.can?(vendor, :usage)
@@ -191,6 +214,17 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
 
   @impl true
   def handle_cast({:forget, key}, state), do: {:noreply, forgotten(state, key)}
+
+  def handle_cast({:noted, key, account, said}, state) do
+    case state.held[key] do
+      %{account: ^account, usage: %{state: :read} = usage} = now ->
+        limits = Enum.map(usage.limits, &moved(&1, said))
+        {:noreply, held(state, key, %{now | usage: %{usage | limits: limits}})}
+
+      _nothing_it_is_a_part_of ->
+        {:noreply, state}
+    end
+  end
 
   @impl true
   def handle_info({ref, answer}, state) when is_reference(ref) do
@@ -285,6 +319,18 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
 
     Usage.unreadable(now)
   end
+
+  # The model stays as the whole answer had it, which may say more of it than a note. A note with
+  # no time has not said that there is none.
+  defp moved(limit, said) do
+    case Enum.find(said, &(counts(&1) == counts(limit))) do
+      nil -> limit
+      new -> %{limit | used: new.used, mark: new.mark, opens_at: new.opens_at || limit.opens_at}
+    end
+  end
+
+  # What one limit is known from another by: a harness has no ID for it that Fermix keeps.
+  defp counts(%{minutes: minutes, model: model}), do: {minutes, model && model.label}
 
   # The one place what is held changes, whatever changed it: `now` is held in its place, or
   # nothing where that is nil. The owner's apps are told where they draw something else for it.

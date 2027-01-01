@@ -640,6 +640,179 @@ defmodule FermixCore.Coding.UsageCheckTest do
     end
   end
 
+  # A harness says a part of it unasked, in a turn of the owner's.
+  describe "a turn's own note" do
+    # What Claude Code says of its week in a turn.
+    defp said(share, more \\ %{}) do
+      week = %{"utilization" => share, "resetsAt" => @start, "status" => "allowed"}
+      %{"status" => "allowed", "unifiedWindows" => %{"seven_day" => Map.merge(week, more)}}
+    end
+
+    # It is taken in once this ends.
+    defp noted(ctx, note, account \\ "work", key \\ @key) do
+      assert UsageCheck.noted(key, account, note, ctx.opts) == :ok
+      done(ctx)
+    end
+
+    # An answer is held, its question is heard, and the apps were told.
+    defp known(ctx, limits \\ [week(40)], key \\ @key) do
+      set(ctx.answer, {:ok, limits})
+      assert {_, %{limits: ^limits}} = beside(ctx, fn -> plan("work") end, key)
+      assert_received {:question, _}
+      assert_received {:coding_usage, _, _, _}
+    end
+
+    defp limits(ctx, key \\ @key), do: done(ctx).held[key].usage.limits
+
+    defp untold do
+      refute_received {:question, _}
+      refute_received {:coding_usage, _, _, _}
+    end
+
+    test "changes what is held, is told once, and asks nothing", ctx do
+      known(ctx)
+      later(ctx, 30)
+      note = said(0.8, %{"status" => "allowed_warning"})
+      noted(ctx, note)
+      # The time stays that of the answer, which is the last that was whole.
+      told = drawn([week(80, %{mark: :close})], @start)
+      assert_received {:coding_usage, "lab", "claude", ^told}
+      untold()
+
+      # The same again draws nothing new.
+      noted(ctx, note)
+      untold()
+      assert shown(ctx) == %{state: :read, read_at: @start, limits: [week(80, %{mark: :close})]}
+      untold()
+    end
+
+    test "is in what the turn reads next, with nothing to wait for", ctx do
+      known(ctx)
+      assert :ok = UsageCheck.noted(@key, "work", said(0.5), ctx.opts)
+      assert %{limits: [%{used: 50}]} = shown(ctx)
+    end
+
+    test "changes the limit it names and no other, each in its place", ctx do
+      meadow = %{label: "Meadow", names: ["meadow-5"]}
+      session = week(12, %{minutes: 300})
+      alone = week(90, %{model: meadow, mark: :close})
+      known(ctx, [session, week(40), alone])
+      noted(ctx, said(0.41))
+      assert limits(ctx) == [session, week(41), alone]
+      assert_received {:coding_usage, _, _, %{limits: [_, %{used: 41}, _]}}
+      untold()
+    end
+
+    # Codex's meter of one model, by the name both the answer and the note have for it.
+    test "changes the limit of one model, and keeps which model that is", ctx do
+      key = {"home", "main", "codex"}
+      reed = week(40, %{model: %{label: "Reed 3", names: ["reed-3"]}})
+      known(ctx, [week(40), reed], key)
+      window = %{"usedPercent" => 88, "windowDurationMins" => 10_080}
+      meter = %{"limitId" => "codex_reed", "limitName" => "Reed 3", "primary" => window}
+      noted(ctx, %{"rateLimits" => meter}, "work", key)
+      # It gave no time, which is no word that there is none.
+      assert limits(ctx, key) == [week(40), %{reed | used: 88, mark: :close}]
+      assert_received {:coding_usage, "lab", "codex", %{limits: [_, %{used: 88}]}}
+      untold()
+
+      # A limit of another model is not the one that is held.
+      other = %{meter | "limitName" => "Reed 4", "primary" => %{window | "usedPercent" => 12}}
+      noted(ctx, %{"rateLimits" => other}, "work", key)
+      assert limits(ctx, key) == [week(40), %{reed | used: 88, mark: :close}]
+      untold()
+    end
+
+    test "brings the time a limit opens again", ctx do
+      known(ctx, [week(97, %{mark: :close})])
+      next = @start + 7 * 86_400
+      noted(ctx, said(0.01, %{"resetsAt" => next}))
+      assert limits(ctx) == [week(1, %{opens_at: next})]
+      assert_received {:coding_usage, _, _, %{limits: [%{opens_at: ^next, used: 1}]}}
+    end
+
+    # A part is never shown as the whole, and adds nothing to it.
+    test "of a limit that is not held is left out", ctx do
+      session = week(12, %{minutes: 300})
+      known(ctx, [session])
+      noted(ctx, said(0.8))
+      assert limits(ctx) == [session]
+      untold()
+    end
+
+    test "changes nothing where it proves no limit", ctx do
+      known(ctx)
+      before = done(ctx)
+      for none <- [%{}, %{"unifiedWindows" => nil}, said("0.8"), said(-1)], do: noted(ctx, none)
+      assert done(ctx) == before
+      untold()
+    end
+
+    test "is dropped where nothing is held, and where what is held could not be read", ctx do
+      noted(ctx, said(0.8))
+      assert done(ctx).held == %{}
+      untold()
+
+      set(ctx.answer, {:error, {"get_usage", :unknown_form}})
+      capture_log(fn -> assert {_, %{state: :unreadable}} = beside(ctx) end)
+      assert_received {:question, _}
+      assert_received {:coding_usage, _, _, %{state: :unreadable}}
+      before = done(ctx)
+      noted(ctx, said(0.8))
+      assert done(ctx) == before
+      untold()
+    end
+
+    # It never forgets what is held either: a turn goes on as the account it began with.
+    test "of another account, or of none, is dropped", ctx do
+      known(ctx)
+      before = done(ctx)
+      for other <- ["home", nil], do: noted(ctx, said(0.8), other)
+      assert done(ctx) == before
+      assert shown(ctx) == %{state: :read, read_at: @start, limits: [week(40)]}
+      untold()
+    end
+
+    test "makes no answer newer: a view after the minute still asks", ctx do
+      known(ctx)
+      later(ctx, 60)
+      noted(ctx, said(0.5))
+      assert_received {:coding_usage, _, _, %{read_at: @start, limits: [%{used: 50}]}}
+      later(ctx, 1)
+      assert %{read_at: @start, limits: [%{used: 50}]} = shown(ctx)
+      settled(ctx)
+      assert_received {:question, _}
+      assert %{limits: [%{used: 40}], read_at: at} = shown(ctx)
+      assert at == @start + 61
+    end
+
+    # The question under way is of the whole, so its answer goes before the part.
+    test "waits for no answer, and is replaced by the one that comes", ctx do
+      known(ctx)
+      later(ctx, 61)
+      slow = held(ctx)
+      assert %{limits: [%{used: 40}]} = shown(slow)
+      assert_receive {:asking, asked}
+      noted(ctx, said(0.5))
+      assert limits(ctx) == [week(50)]
+      assert under_way(ctx) == 1
+      ended(ctx, asked, {:answer, {:ok, [week(51)]}})
+      assert limits(ctx) == [week(51)]
+    end
+
+    test "is taken of a harness that says one, and of no other", ctx do
+      for vendor <- ~w(antigravity paper) do
+        key = {"home", "main", vendor}
+        known(ctx, [week(40)], key)
+        noted(ctx, said(0.8), "work", key)
+        assert limits(ctx, key) == [week(40)]
+      end
+
+      noted(ctx, said(0.8), "work", {"home", "main", "pencil"})
+      untold()
+    end
+  end
+
   test "each harness, home and owner has its own", ctx do
     assert {_, %{limits: [_]}} = beside(ctx)
     assert_received {:question, "claude"}

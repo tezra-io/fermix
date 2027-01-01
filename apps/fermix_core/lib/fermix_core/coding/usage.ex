@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.Usage do
   @moduledoc """
   What is left of the owner's plan with a coding harness, in one form for them all. Its
-  numbers are the harness's own (`c:FermixCore.Coding.Harness.usage/2`): Fermix adds nothing
-  up and estimates nothing.
+  numbers are the harness's own, as it answers (`c:FermixCore.Coding.Harness.usage/2`) and as it
+  says unasked in a turn (`c:FermixCore.Coding.Harness.usage_note/1`): Fermix adds nothing up and
+  estimates nothing.
 
   The form is all that is kept of a harness's answer, so nothing else of it can leave the
   computer: no account, no money, no list of where the plan was used, and no ID the harness has

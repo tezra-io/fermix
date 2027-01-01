@@ -3,6 +3,9 @@ defmodule FermixCore.Coding.Executor.ClaudeUsage do
   What is left of the owner's Claude plan, read from Claude Code's own answer: the one behind
   its `/usage`, which it gives with no model called. Of that answer only the rows of its limits
   are read, and whether paid use carries on past a full one.
+
+  The same is read of the note it sends unasked in every turn (`note/1`), where the windows that
+  the turn counted against stand in place of the rows.
   """
 
   alias FermixCore.Coding.Executor.ClaudeHost
@@ -11,6 +14,9 @@ defmodule FermixCore.Coding.Executor.ClaudeUsage do
   # The length of time each group of its limits covers.
   @minutes %{"session" => 300, "weekly" => 10_080}
   @every_model ~w(session weekly_all)
+  # The windows of its note that count for every model. It has more, and of one for a model it
+  # does not say which.
+  @windows [{"five_hour", 300}, {"seven_day", 10_080}]
 
   @doc "The limits Claude Code says the plan has (`c:FermixCore.Coding.Harness.usage/2`)."
   @spec ask(Path.t(), keyword()) :: {:ok, [Usage.limit()]} | {:error, {String.t(), term()}}
@@ -31,6 +37,49 @@ defmodule FermixCore.Coding.Executor.ClaudeUsage do
   end
 
   def limits(_none), do: {:error, :unknown_form}
+
+  @doc """
+  The limits in the note it sends unasked in a turn (`c:FermixCore.Coding.Harness.usage_note/1`).
+  Its scopes are left unread: they go by an ID that nothing else names.
+  """
+  @spec note(map()) :: [Usage.limit()]
+  def note(%{"unifiedWindows" => %{} = windows} = note) do
+    for {name, minutes} <- @windows,
+        {:ok, limit} <- [window(windows[name], minutes, note)],
+        do: limit
+  end
+
+  def note(none) when is_map(none), do: []
+
+  defp window(%{"utilization" => share} = window, minutes, note)
+       when is_number(share) and share >= 0 do
+    # A share of one. Shown as its answer shows it: of 100, and rounded up.
+    used = ceil(Float.round(min(share, 1) * 100.0, 6))
+
+    with {:ok, at} <- Usage.time(window["resetsAt"]),
+         {:ok, mark} <- window_mark(share >= 1, window["status"], note, used),
+         do:
+           {:ok,
+            Usage.limit(%{minutes: minutes, model: nil, used: used, opens_at: at, mark: mark})}
+  end
+
+  defp window(_unknown, _minutes, _note), do: :error
+
+  # That a window is full does not say that the turn was refused: the word for the whole does.
+  defp window_mark(full?, status, note, _used) when full? or status == "rejected" do
+    cond do
+      carried_on?(note) -> {:ok, :close}
+      note["status"] == "rejected" -> {:ok, :used_up}
+      note["status"] in ~w(allowed allowed_warning) -> {:ok, :close}
+      true -> :error
+    end
+  end
+
+  defp window_mark(false, "allowed_warning", _note, _used), do: {:ok, :close}
+  defp window_mark(false, _unsaid, _note, used), do: {:ok, Usage.mark(used)}
+
+  defp carried_on?(note),
+    do: note["isUsingOverage"] == true or note["overageStatus"] in ~w(allowed allowed_warning)
 
   # Whether the owner's paid use carries on past a full limit: it is on, and what they
   # allow for it is not spent.

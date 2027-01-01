@@ -30,6 +30,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.SessionTools
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
@@ -859,6 +860,11 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # What the harness says unasked of the owner's plan, in a turn that is being stopped too. It
+  # says nothing of the turn.
+  defp event(s, %{"type" => "usage_note", "note" => note}) when is_map(note),
+    do: {:ok, usage_noted(s, note)}
+
   # The turn ended before its CLI answered the name a new session sent
   # (`cli_name/2`), so the session is not kept loaded: said once, in
   # Fermix's words.
@@ -1632,14 +1638,15 @@ defmodule FermixCore.Coding.Executor.Live do
   defp kept(%{rest: {:idle, _}, r: %{generation: g}} = s, {:unload, g}), do: unload(s)
 
   # Output from a kept session means it no longer rests, but for a refusal
-  # of the title its CLI was still making as its turn ended, and the word that
-  # it lost Fermix's tools.
+  # of the title its CLI was still making as its turn ended, the word that it
+  # lost Fermix's tools, and what it says of the owner's plan.
   defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, data}) do
     :ok = WorkerManager.ack(s.stream)
 
     case aside(data) do
       {:title, reason} -> {:noreply, title_refused(s, reason)}
       {:tools, reason} -> {:noreply, without_tools(s, reason)}
+      {:usage_note, note} -> {:noreply, usage_noted(s, note)}
       :error -> unload(s)
     end
   end
@@ -1665,6 +1672,9 @@ defmodule FermixCore.Coding.Executor.Live do
       {:ok, %{"type" => "tools_unavailable", "reason" => reason}} when is_binary(reason) ->
         {:tools, reason}
 
+      {:ok, %{"type" => "usage_note", "note" => note}} when is_map(note) ->
+        {:usage_note, note}
+
       {:ok, event} ->
         with {:ok, "title", reason, _ref} <- Wire.rejected(event),
              do: {:title, reason},
@@ -1673,6 +1683,13 @@ defmodule FermixCore.Coding.Executor.Live do
       {:error, _} ->
         :error
     end
+  end
+
+  # It is of the account the turn was prepared for, and is taken in before
+  # anything this process asks of the plan after it.
+  defp usage_noted(%{scope: scope, c: c} = s, note) do
+    :ok = UsageCheck.noted({scope.home, scope.owner, c.agent}, c[:login], note, scope.opts)
+    s
   end
 
   # The slot frees only once the worker confirms the exit of the session's

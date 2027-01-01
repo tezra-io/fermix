@@ -560,6 +560,10 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "system", "subtype" => "api_retry"}),
     do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
 
+  # What the turn counted against of the owner's plan, which Claude Code says in every turn.
+  def native(s, %{"type" => "rate_limit_event", "rate_limit_info" => note}) when is_map(note),
+    do: {:ok, s, Driver.usage_note(note)}
+
   # Claude ends a turn it was asked to stop with an error result
   # (`error_during_execution`), so the stop asked of it names the outcome.
   # An API error ends it typed by `failure/1`, in Claude Code's own words.

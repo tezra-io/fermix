@@ -29,6 +29,17 @@ defmodule FermixCoding.DriverTest do
     assert Wire.rejected(stop) == {:ok, "interrupt", "not_running", nil}
   end
 
+  # The bound is of the note as JSON.
+  test "a harness's note on its plan goes to the engine as it is, and one too long to nobody" do
+    note = %{"shelf" => %{"used" => 0.4, "rows" => [nil, "a word"]}}
+    assert Driver.usage_note(note) == [{:event, %{"type" => "usage_note", "note" => note}}]
+
+    around = byte_size(Jason.encode!(%{"a" => ""}))
+    full = %{"a" => String.duplicate("n", 8_192 - around)}
+    assert [{:event, %{"note" => ^full}}] = Driver.usage_note(full)
+    assert Driver.usage_note(%{"a" => full["a"] <> "n"}) == []
+  end
+
   # A card names a path inside the session's folder from it, and any other
   # path in full, the owner's home written as `~`.
   test "a path inside the session's folder is shown from it, the folder itself as ." do

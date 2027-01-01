@@ -2997,4 +2997,48 @@ defmodule FermixCoding.ClaudeTest do
       assert Map.delete(next, :helper_calls) == Map.delete(s, :helper_calls)
     end
   end
+
+  # What Claude Code says in every turn of what it counted against, each value invented. The
+  # driver knows none of these names: the engine reads them.
+  defp plan_note(id, more \\ %{}) do
+    info = %{
+      "status" => "allowed",
+      "unifiedWindows" => %{"seven_day" => %{"utilization" => 0.42, "status" => "allowed"}},
+      "a part of its own" => [1, nil]
+    }
+
+    Map.merge(
+      %{"type" => "rate_limit_event", "rate_limit_info" => info, "session_id" => id},
+      more
+    )
+  end
+
+  test "what it says of the owner's plan goes to the engine unread, and changes nothing of the turn" do
+    {running, id} = running()
+    note = plan_note(id)
+    passed = [{:event, %{"type" => "usage_note", "note" => note["rate_limit_info"]}}]
+
+    {closing, _, _} = closing()
+    {told, other} = telling()
+    assert {:ok, idle, _} = over(told, answered(other, 30))
+    assert idle.stage == :idle
+
+    for s <- [running, %{closing | id: id}, %{idle | id: id}],
+        do: assert(Claude.native(s, note) == {:ok, s, passed})
+
+    # A turn that is over has nobody to tell.
+    done = %{running | stage: :done}
+    assert Claude.native(done, note) == {:ok, done, []}
+  end
+
+  test "what it says of the plan is dropped where it is too long, or is no note" do
+    {s, id} = running()
+
+    for info <- [%{"status" => String.duplicate("a", 8_192)}, "allowed", nil] do
+      assert Claude.native(s, plan_note(id, %{"rate_limit_info" => info})) == {:ok, s, []}
+    end
+
+    # It is of the session it names, as every frame is.
+    assert {:error, {:binding_mismatch, _}} = Claude.native(s, plan_note(Driver.uuid()))
+  end
 end

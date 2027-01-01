@@ -100,6 +100,9 @@ defmodule FermixCore.Coding.Harness.Claude do
     do: ClaudeUsage.ask(program, opts)
 
   @impl true
+  def usage_note(note) when is_map(note), do: ClaudeUsage.note(note)
+
+  @impl true
   def terminal_login, do: ["auth", "login"]
 
   @impl true

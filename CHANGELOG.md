@@ -38,8 +38,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   harness and in Settings. The apps show it once they are updated; this is the
   engine's half. The numbers are the harness's own, read with no model called.
   Fermix asks only while an app shows them, once a minute at most, and when you
-  press **Check again**. A plan that could not be read shows no number, and
-  nothing is ever stopped because of one: only the harness refuses a message.
+  press **Check again**. In between, a running turn moves them too, where the
+  harness says as it works how much of the plan it has used. A plan that could
+  not be read shows no number, and nothing is ever stopped because of one: only
+  the harness refuses a message.
   What a harness says beside its limits, such as your account, your spending and
   where you used the plan, stays on that computer.
 

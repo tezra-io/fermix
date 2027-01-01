@@ -21,6 +21,8 @@ terminal-outcome matrix against real vendor output.
 | `claude_2_1_353_transcript_login_expired.jsonl` | the row Code's interactive `claude` saved in its session transcript for an expired sign-in it could not refresh (one line) | 1 |
 | `claude_2_1_358_get_usage.json` | what Code's interactive `claude` answers to the control request `get_usage` with `skip_behaviors: true` | not recorded |
 | `codex_0_180_0_rate_limits.json` | what `codex app-server` answers to `account/rateLimits/read` | not recorded |
+| `claude_2_1_358_rate_limit_event.json` | what Code's interactive `claude` says unasked in every turn of what it counted against | not recorded |
+| `codex_0_180_0_rate_limits_updated.json` | what `codex app-server` says unasked as those numbers change: `account/rateLimits/updated` | not recorded |
 | `antigravity_1_6_7_usage.json` | what `agy usage --json` prints | not recorded |
 
 ## Recorded from
@@ -99,6 +101,10 @@ answer of that version, and every name, share, amount and time in them is invent
 Claude Code's leaves out keys that had no value in the real one and that nothing reads.
 Codex's has invented members in the owner's own limit and in the reset credits, which were
 empty there, so that a test sees if a reader lets one through.
+The two notes are no recordings either, and every value in them is invented. Claude Code's
+has the keys, types and nesting of a real one. Codex's was never seen from a real turn: it is
+made from the schema that the app server of that version writes of itself, so it proves only
+that the schema is read.
 
 ## Protocol facts these recordings establish (asserted by the tests)
 

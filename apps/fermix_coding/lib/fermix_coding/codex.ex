@@ -310,6 +310,12 @@ defmodule FermixCoding.Codex do
   def native(%{stage: :idle}, %{"method" => "turn/started"}),
     do: Driver.refused(:unexpected_turn, "turn started in stage idle")
 
+  # What is left of the owner's plan, which Codex says as its numbers change. It is of no
+  # thread, and comes at rest too.
+  def native(s, %{"method" => "account/rateLimits/updated", "params" => note})
+      when is_map(note),
+      do: {:ok, s, Driver.usage_note(note)}
+
   def native(%{stage: :idle} = s, %{"method" => _}), do: {:ok, s, []}
 
   def native(s, %{"id" => _, "method" => _} = req), do: Approvals.receive_request(s, req)

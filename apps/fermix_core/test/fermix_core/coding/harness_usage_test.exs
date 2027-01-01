@@ -3,7 +3,8 @@ defmodule FermixCore.Coding.HarnessUsageTest do
   What each harness says is left of the plan, read into the one form (`FermixCore.Coding.Usage`).
   The fixtures have the form that the real programs answered on 31 December 2026, and every
   value in them is invented. The Claude Code and Codex of that day had no limit used up, so
-  those answers are the same form with other values in the fields they have for it.
+  those answers are the same form with other values in the fields they have for it. The note
+  that Codex sends unasked was never recorded: its fixture is made from Codex's own schema.
   """
   use ExUnit.Case, async: true
 
@@ -23,6 +24,8 @@ defmodule FermixCore.Coding.HarnessUsageTest do
   @claude "claude_2_1_358_get_usage.json"
   @codex "codex_0_180_0_rate_limits.json"
   @antigravity "antigravity_1_6_7_usage.json"
+  @claude_note "claude_2_1_358_rate_limit_event.json"
+  @codex_note "codex_0_180_0_rate_limits_updated.json"
   @readers [
     {@claude, &ClaudeUsage.limits/1},
     {@codex, &CodexUsage.limits/1},
@@ -36,7 +39,8 @@ defmodule FermixCore.Coding.HarnessUsageTest do
     |> Jason.decode!()
   end
 
-  defp marks({:ok, limits}), do: Enum.map(limits, &{&1.used, &1.mark})
+  defp marks({:ok, limits}), do: marks(limits)
+  defp marks(limits) when is_list(limits), do: Enum.map(limits, &{&1.used, &1.mark})
 
   describe "Claude Code's answer" do
     defp claude(rows), do: put_in(recorded(@claude), ["rate_limits", "limits"], rows)
@@ -162,6 +166,130 @@ defmodule FermixCore.Coding.HarnessUsageTest do
           do: assert(ClaudeUsage.limits(none) == {:error, :unknown_form})
 
       assert ClaudeUsage.limits(claude([])) == {:ok, []}
+    end
+  end
+
+  # What it says unasked in a turn: a part, so what the reader does not know of it is left out
+  # and the rest is used.
+  describe "Claude Code's note" do
+    defp claude_note(more \\ %{}), do: Map.merge(recorded(@claude_note)["rate_limit_info"], more)
+
+    # The note with its one window so.
+    defp week(window, more \\ %{}) do
+      said = claude_note(more)
+      update_in(said, ["unifiedWindows", "seven_day"], &Map.merge(&1, window))
+    end
+
+    defp claude_marks(note), do: note |> ClaudeUsage.note() |> marks()
+
+    test "is each window it names, for every model" do
+      assert ClaudeUsage.note(claude_note()) ==
+               [%{minutes: @week, model: nil, used: 62, opens_at: @thursday, mark: :ok}]
+
+      session = %{"utilization" => 0.07, "status" => "allowed", "resetsAt" => @saturday}
+      both = put_in(claude_note(), ["unifiedWindows", "five_hour"], session)
+
+      assert ClaudeUsage.note(both) ==
+               [
+                 %{minutes: 300, model: nil, used: 7, opens_at: @saturday, mark: :ok},
+                 %{minutes: @week, model: nil, used: 62, opens_at: @thursday, mark: :ok}
+               ]
+    end
+
+    # As in what it answers: 40.6 is shown as 41.
+    test "has each share of one as a share of 100, rounded up" do
+      for {share, used} <- [{0, 0}, {0.406, 41}, {0.29, 29}, {0.57, 57}, {0.0001, 1}],
+          do: assert([{^used, _mark}] = claude_marks(week(%{"utilization" => share})))
+    end
+
+    test "is close where it warns of the window, and from three quarters" do
+      warned = week(%{"utilization" => 0.6, "status" => "allowed_warning"})
+      assert claude_marks(warned) == [{60, :close}]
+
+      for status <- ["allowed", "a word of its own", nil] do
+        read = &claude_marks(week(%{"utilization" => &1, "status" => status}))
+        assert read.(0.74) == [{74, :ok}]
+        assert read.(0.75) == [{75, :close}]
+        # The last of it is still let through.
+        assert read.(0.992) == [{100, :close}]
+      end
+    end
+
+    test "is used up at a full window that it does not go on past" do
+      stopped = %{"status" => "rejected", "overageStatus" => "rejected"}
+
+      for status <- ["rejected", "allowed", nil], share <- [1, 1.0, 1.08] do
+        full = week(%{"utilization" => share, "status" => status}, stopped)
+        assert claude_marks(full) == [{100, :used_up}]
+      end
+
+      # It says so of the window before the share is whole.
+      early = week(%{"utilization" => 0.98, "status" => "rejected"}, stopped)
+      assert claude_marks(early) == [{98, :used_up}]
+      # Only the window that is full: the other one's time would be the wrong one.
+      session = %{"utilization" => 0.2, "status" => "allowed", "resetsAt" => @saturday}
+      both = put_in(early, ["unifiedWindows", "five_hour"], session)
+      assert claude_marks(both) == [{20, :ok}, {98, :used_up}]
+    end
+
+    test "is close at a full window that it goes on past" do
+      full = %{"utilization" => 1, "status" => "rejected"}
+      stopped = %{"status" => "rejected"}
+
+      for paid <- [
+            %{"isUsingOverage" => true},
+            %{"overageStatus" => "allowed"},
+            %{"overageStatus" => "allowed_warning"}
+          ],
+          do: assert(claude_marks(week(full, Map.merge(stopped, paid))) == [{100, :close}])
+
+      # It lets the turn through, whatever it says of the window.
+      for status <- ~w(allowed allowed_warning),
+          do: assert(claude_marks(week(full, %{"status" => status})) == [{100, :close}])
+    end
+
+    test "has no mark of a full window where it does not say whether it goes on" do
+      full = %{"utilization" => 1, "status" => "rejected"}
+
+      for status <- ["a word of its own", nil],
+          do: assert(ClaudeUsage.note(week(full, %{"status" => status})) == [])
+    end
+
+    # A name for a model is no proof of which, and its scopes go by an ID nothing else names.
+    test "is used without the parts that it does not know" do
+      odd = [
+        %{"utilization" => "0.4"},
+        %{"utilization" => nil},
+        %{"utilization" => -0.1},
+        %{"resetsAt" => "Thursday"},
+        "allowed",
+        nil,
+        []
+      ]
+
+      for window <- odd do
+        whole = put_in(claude_note(), ["unifiedWindows", "five_hour"], window)
+        assert [%{minutes: @week, used: 62}] = ClaudeUsage.note(whole), inspect(window)
+      end
+
+      named = %{"utilization" => 0.9, "status" => "allowed", "resetsAt" => @thursday}
+
+      for name <- ["seven_day_meadow", "moonly"] do
+        whole = put_in(claude_note(), ["unifiedWindows", name], named)
+        assert [%{minutes: @week, model: nil, used: 62}] = ClaudeUsage.note(whole)
+      end
+    end
+
+    # A session that no plan pays for has no windows.
+    test "proves nothing where it has no window" do
+      for none <- [
+            %{},
+            Map.delete(claude_note(), "unifiedWindows"),
+            claude_note(%{"unifiedWindows" => nil}),
+            claude_note(%{"unifiedWindows" => %{}}),
+            claude_note(%{"unifiedWindows" => ["seven_day"]})
+          ],
+          do: assert(ClaudeUsage.note(none) == [])
     end
   end
 
@@ -292,6 +420,74 @@ defmodule FermixCore.Coding.HarnessUsageTest do
     end
   end
 
+  # It is "sparse" in its schema's word: of one meter, and a member that is null is one it does
+  # not say, not one that there is none of.
+  describe "Codex's note" do
+    defp codex_note(meter \\ %{}),
+      do: update_in(recorded(@codex_note)["params"], ["rateLimits"], &Map.merge(&1, meter))
+
+    defp codex_marks(meter), do: meter |> codex_note() |> CodexUsage.note() |> marks()
+
+    test "is each window of the meter it names" do
+      assert CodexUsage.note(codex_note()) ==
+               [%{minutes: @week, model: nil, used: 76, opens_at: @thursday, mark: :close}]
+
+      two = %{
+        "primary" => window(%{"windowDurationMins" => 300, "usedPercent" => 74}),
+        "secondary" => window(%{"resetsAt" => @thursday})
+      }
+
+      assert CodexUsage.note(codex_note(two)) ==
+               [
+                 %{minutes: 300, model: nil, used: 74, opens_at: nil, mark: :ok},
+                 %{minutes: @week, model: nil, used: 18, opens_at: @thursday, mark: :ok}
+               ]
+    end
+
+    test "is of the plan's own meter, or of the one with the name that Codex shows" do
+      reed = codex_note(%{"limitId" => "codex_reed", "limitName" => "Reed 3"})
+      assert [%{model: %{label: "Reed 3", names: []}, used: 76}] = CodexUsage.note(reed)
+
+      for unsaid <- [%{"limitId" => "codex_reed"}, %{"limitId" => nil}, %{"limitId" => 7}],
+          do: assert(CodexUsage.note(codex_note(unsaid)) == [])
+    end
+
+    test "is used up at a full window where it says what ends it, and close where credits go on" do
+      full = &codex_marks(Map.merge(@full, &1))
+      unsaid = %{"credits" => nil, "spendControlReached" => nil}
+
+      assert full.(Map.put(unsaid, "rateLimitReachedType", "rate_limit_reached")) ==
+               [{100, :used_up}]
+
+      assert full.(%{unsaid | "spendControlReached" => true}) == [{100, :used_up}]
+      assert full.(%{}) == [{100, :used_up}]
+      assert full.(@credits) == [{100, :close}]
+      assert full.(Map.put(@credits, "spendControlReached", true)) == [{100, :used_up}]
+      # It says nothing of that, so nothing is known of the mark.
+      assert full.(unsaid) == []
+    end
+
+    test "is used without the parts that it does not know" do
+      odd = [
+        window(%{"windowDurationMins" => nil}),
+        window(%{"windowDurationMins" => 0}),
+        window(%{"usedPercent" => nil}),
+        window(%{"resetsAt" => "Thursday"}),
+        "none",
+        nil,
+        []
+      ]
+
+      for window <- odd do
+        assert codex_marks(%{"secondary" => window}) == [{76, :close}], inspect(window)
+        assert codex_marks(%{"primary" => window, "secondary" => window(%{})}) == [{18, :ok}]
+      end
+
+      for none <- [%{}, %{"rateLimits" => nil}, %{"rateLimits" => []}, %{"rateLimits" => %{}}],
+          do: assert(CodexUsage.note(none) == [])
+    end
+  end
+
   describe "Antigravity's answer" do
     defp bucket(more) do
       path = ["command", "data", "groups", Access.at(1), "buckets", Access.at(0)]
@@ -379,6 +575,41 @@ defmodule FermixCore.Coding.HarnessUsageTest do
               )
       end
     end
+  end
+
+  describe "what is kept of a note" do
+    test "is the form too, and nothing else the harness said" do
+      for {note, read} <- [
+            {claude_note(), &ClaudeUsage.note/1},
+            {codex_note(), &CodexUsage.note/1}
+          ] do
+        assert Enum.count(@private, &(Jason.encode!(note) =~ &1)) >= 2
+        assert [limit] = read.(note)
+        assert Usage.limit(limit) == limit
+        for word <- @private, do: refute(inspect(limit) =~ word, word)
+      end
+    end
+
+    # A note is read in the turn it came in, which nothing in it may end.
+    test "is in the form whatever stands in any place of the note" do
+      session = %{"utilization" => 1, "status" => "rejected", "resetsAt" => @saturday}
+      claude = put_in(claude_note(), ["unifiedWindows", "five_hour"], session)
+      codex = codex_note(Map.put(@full, "secondary", window(%{"resetsAt" => @thursday})))
+
+      for {note, read} <- [{claude, &ClaudeUsage.note/1}, {codex, &CodexUsage.note/1}],
+          spoiled <- spoiled(note),
+          limit <- read.(spoiled),
+          do: assert(Usage.limit(limit) == limit)
+    end
+
+    # The note with each of its members, at any depth, as something else.
+    defp spoiled(%{} = note) do
+      for {name, value} <- note,
+          other <- [nil, true, -1, 0, 7, 2.5, "", "words", [], [1], %{}] ++ spoiled(value),
+          do: Map.put(note, name, other)
+    end
+
+    defp spoiled(_leaf), do: []
   end
 
   describe "the question" do

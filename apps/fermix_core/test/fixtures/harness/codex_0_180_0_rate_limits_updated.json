@@ -1,0 +1,31 @@
+{
+  "method": "account/rateLimits/updated",
+  "params": {
+    "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+        "usedPercent": 76,
+        "windowDurationMins": 10080,
+        "resetsAt": 1804150800
+      },
+      "secondary": null,
+      "credits": {
+        "hasCredits": false,
+        "unlimited": false,
+        "balance": "4321.09"
+      },
+      "individualLimit": {
+        "unit": "XTS",
+        "limit": "9876",
+        "used": "543",
+        "remainingPercent": 94,
+        "resetsAt": 1805000000
+      },
+      "spendControlReached": false,
+      "planType": "invented-tier",
+      "rateLimitReachedType": null
+    }
+  }
+}

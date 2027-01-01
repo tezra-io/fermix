@@ -1450,4 +1450,39 @@ defmodule FermixCoding.CodexTest do
                message("turn/completed", %{"turn" => %{"id" => "turn-1", "status" => "completed"}})
              )
   end
+
+  # What Codex's app server says as the numbers of the owner's plan change, in its schema's
+  # form and each value invented. It is of no thread. The driver knows none of these names.
+  defp plan_note(more \\ %{}) do
+    meter = %{"limitId" => "codex", "primary" => %{"usedPercent" => 42}, "secondary" => nil}
+    params = Map.merge(%{"rateLimits" => meter}, more)
+    %{"method" => "account/rateLimits/updated", "params" => params}
+  end
+
+  test "what it says of the owner's plan goes to the engine unread, and changes nothing of the turn" do
+    running = ready()
+    note = plan_note(%{"a part of its own" => [1, nil]})
+    passed = [{:event, %{"type" => "usage_note", "note" => note["params"]}}]
+    assert {:ok, %{stage: :idle} = idle, _} = completed(running)
+    # It can say so before a turn began too.
+    {opening, _} = init()
+
+    for s <- [running, idle, opening], do: assert(Codex.native(s, note) == {:ok, s, passed})
+
+    # A turn that is over has nobody to tell.
+    done = %{running | stage: :done}
+    assert Codex.native(done, note) == {:ok, done, []}
+  end
+
+  test "what it says of the plan is dropped where it is too long, or is no note" do
+    s = ready()
+    long = plan_note(%{"words" => String.duplicate("a", 8_192)})
+    odd = Map.put(plan_note(), "params", ["codex"])
+
+    for note <- [long, odd, Map.delete(odd, "params")],
+        do: assert(Codex.native(s, note) == {:ok, s, []})
+
+    assert {:ok, idle, _} = completed(s)
+    for note <- [long, odd], do: assert(Codex.native(idle, note) == {:ok, idle, []})
+  end
 end

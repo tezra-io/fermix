@@ -51,6 +51,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:login/2`, or `c:terminal_login/0` where only its own command signs it in: an app can
       sign it in.
     * `c:usage/2`: it says what is left of the owner's plan, which the apps show beside its name.
+      `c:usage_note/1`, for one that says a part of it unasked as a turn runs: the numbers move
+      with the turn.
     * `c:settings/0`, `c:rule_files/0` and `c:title_from/0`, each alone: settings of its own, where
       it saves a rule, and when it titles a session itself.
 
@@ -451,6 +453,15 @@ defmodule FermixCore.Coding.Harness do
               | {:error, {step :: String.t(), reason :: term()}}
 
   @doc """
+  Which limits of the plan does this note prove? A note is what the program said of the plan
+  unasked in a turn, as its driver passed it on (`FermixCoding.Driver.usage_note/1`), and the
+  limits are in the form and by the rules of `c:usage/2`. It is a part and never the whole: what is
+  not known of it is left out, with the rest used, and one that proves nothing gives none. It never
+  fails, whatever the note has in it.
+  """
+  @callback usage_note(note :: map()) :: [FermixCore.Coding.Usage.limit()]
+
+  @doc """
   How does an app sign it in? By `opts[:method]`: with a `:device_code`, unless told,
   or in the `:browser`. It runs in a process of its own, gives `show` the challenge
   once there is one, and answers when the sign-in has ended: who is signed in now, as
@@ -725,6 +736,7 @@ defmodule FermixCore.Coding.Harness do
               {:ok, evidence()} | {:error, term()}
 
   @optional_callbacks usage: 2,
+                      usage_note: 1,
                       login: 2,
                       terminal_login: 0,
                       update_command: 0,

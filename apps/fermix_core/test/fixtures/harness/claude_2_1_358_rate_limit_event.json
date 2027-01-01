@@ -1,0 +1,29 @@
+{
+  "type": "rate_limit_event",
+  "rate_limit_info": {
+    "status": "allowed",
+    "resetsAt": 1804150800,
+    "rateLimitType": "seven_day",
+    "overageStatus": "rejected",
+    "overageDisabledReason": "invented_reason",
+    "isUsingOverage": false,
+    "unifiedWindows": {
+      "seven_day": {
+        "utilization": 0.62,
+        "resetsAt": 1804150800,
+        "status": "allowed"
+      }
+    },
+    "usageScopes": {
+      "others": {
+        "opaque-scope-7": {
+          "utilization": 0.9876,
+          "resets_at": 1804150800,
+          "at_limit": false
+        }
+      }
+    }
+  },
+  "uuid": "7c1d2a90-5b3e-4f16-8a47-90d2c6e1b358",
+  "session_id": "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
+}

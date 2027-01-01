@@ -3,6 +3,9 @@ defmodule FermixCore.Coding.Executor.CodexUsage do
   What is left of the owner's plan with Codex, read from its app server's own answer, which it
   fetches from OpenAI with no model called. Of that answer only the windows of each meter are
   read, and what it says of going on past a full one.
+
+  The same is read of the note its app server sends unasked as the numbers change (`note/1`),
+  which has one meter of the answer. That note is known from Codex's own schema alone.
   """
 
   alias FermixCore.Coding.Executor.CodexRPC
@@ -50,6 +53,28 @@ defmodule FermixCore.Coding.Executor.CodexUsage do
   end
 
   def limits(_none), do: {:error, :unknown_form}
+
+  @doc """
+  The limits in the note it sends unasked (`c:FermixCore.Coding.Harness.usage_note/1`): each window
+  of its one meter. Codex calls it sparse: a member that is null is one it does not say. So a
+  full window is left out where the note does not say what comes after it.
+  """
+  @spec note(map()) :: [Usage.limit()]
+  def note(%{"rateLimits" => %{"limitId" => id} = meter}) when is_binary(id) do
+    counts_for = if id == @plan, do: :every, else: :one
+
+    for window <- @windows,
+        {:ok, limit} <- [limit({{meter, counts_for, nil}, window})],
+        limit.used < 100 or ending?(meter),
+        do: limit
+  end
+
+  def note(none) when is_map(none), do: []
+
+  defp ending?(meter),
+    do:
+      is_binary(meter["rateLimitReachedType"]) or meter["spendControlReached"] == true or
+        is_map(meter["credits"])
 
   defp limit({{%{} = meter, counts_for, allowed}, window}) do
     with {:ok, model} <- model(counts_for, meter),

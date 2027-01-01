@@ -139,10 +139,13 @@ defmodule FermixCore.Coding.HarnessesTest do
     end
 
     test "is told of what is left of the owner's plan too" do
-      answers = &Harnesses.can?(&1, :usage)
+      can = fn question ->
+        Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
+      end
 
-      assert Enum.filter(~w(codex claude antigravity paper pencil), answers) ==
-               ~w(codex claude antigravity paper)
+      assert can.(:usage) == ~w(codex claude antigravity paper)
+      # Only a harness that answers what is left can say a part of it unasked.
+      assert can.(:usage_note) == ~w(codex claude)
     end
 
     test "is said in a session's row by the part of its permissions it shows first" do

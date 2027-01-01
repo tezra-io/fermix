@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -1188,6 +1189,112 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert [_one_launch] = lines(ctx, "sessions")
     assert [%{"id" => 5, "method" => "turn/start"} = sent] = lines(ctx, "next")
     assert Jason.encode!(sent) =~ "And the tax"
+  end
+
+  # What is held of the owner's plan: 40 of 100 of its week. The harness was asked for it once, and
+  # the test hears of each question. The turns here are of an app that draws none of it.
+  defp planned(ctx, agent, account \\ "userA") do
+    test = self()
+    limit = %{minutes: 10_080, model: nil, used: 40, opens_at: 1_804_150_800, mark: :ok}
+
+    ask = fn vendor, _opts ->
+      send(test, {:asked_plan, vendor})
+      {:ok, [limit]}
+    end
+
+    ctx = put_in(ctx.s.opts[:ask_usage], ask)
+
+    found = %{ready: true, state: :ready, billing: :subscription, account_id: account}
+    assert {^found, held} = UsageCheck.beside(plan_key(ctx, agent), [], ctx.s, fn -> found end)
+    assert_received {:asked_plan, ^agent}
+    assert_received {:coding_usage, _, ^agent, %{limits: [%{used: 40}]}}
+    {ctx, held}
+  end
+
+  defp plan_key(ctx, agent), do: {ctx.s.home, ctx.s.owner, agent}
+
+  # What each says of its week in a turn.
+  defp plan_note("claude", used) do
+    week = %{"utilization" => used / 100, "status" => "allowed", "resetsAt" => 1_804_150_800}
+    info = %{"status" => "allowed", "unifiedWindows" => %{"seven_day" => week}}
+    claude(%{"type" => "rate_limit_event", "rate_limit_info" => info})
+  end
+
+  defp plan_note("codex", used) do
+    week = %{"usedPercent" => used, "windowDurationMins" => 10_080, "resetsAt" => 1_804_150_800}
+    meter = %{"limitId" => "codex", "limitName" => nil, "primary" => week, "secondary" => nil}
+    %{"method" => "account/rateLimits/updated", "params" => %{"rateLimits" => meter}}
+  end
+
+  defp ended("claude"), do: claude_result()
+  defp ended("codex"), do: done("turn-A")
+
+  # The time is the held answer's own, which was the last whole one.
+  test "a turn's own word on the plan changes what is held, tells it once and asks nothing",
+       ctx do
+    for agent <- ~w(claude codex) do
+      {ctx, %{read_at: read}} = planned(ctx, agent)
+      note = {:frame, plan_note(agent, 81)}
+      steps = [:handshake, :started, note, note, {:frame, ended(agent)}, {:read, "next"}]
+      {_id, pid} = retained(ctx, steps, agent)
+
+      assert_receive {:coding_usage, _, ^agent, told}
+      assert %{read_at: ^read, limits: [%{used: 81, mark: :close, length: "Week"}]} = told
+      # The turn's own process had passed both on before it rested.
+      _rested = :sys.get_state(pid)
+      assert %{held: held} = :sys.get_state(ctx.s.opts[:usage_check])
+      assert %{usage: %{read_at: ^read}} = held[plan_key(ctx, agent)]
+      refute_received {:coding_usage, _, _, _}
+      refute_received {:asked_plan, _}
+    end
+  end
+
+  test "a turn of another account than the held plan's leaves it as it is", ctx do
+    {ctx, held} = planned(ctx, "claude", "userB")
+    note = {:frame, plan_note("claude", 81)}
+    steps = [:handshake, :started, note, {:frame, claude_result()}, {:read, "next"}]
+    {_id, pid} = retained(ctx, steps, "claude")
+    _rested = :sys.get_state(pid)
+    plans = :sys.get_state(ctx.s.opts[:usage_check]).held
+    assert plans[plan_key(ctx, "claude")].usage == held
+    refute_received {:coding_usage, _, _, _}
+    refute_received {:asked_plan, _}
+  end
+
+  test "a turn that is being stopped still says what it used of the plan", ctx do
+    {ctx, _held} = planned(ctx, "codex")
+
+    over = put_in(done("turn-A"), ["params", "turn", "status"], "interrupted")
+
+    steps = [
+      :handshake,
+      :started,
+      {:read, "stop"},
+      {:frame, plan_note("codex", 81)},
+      {:frame, over}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    stop(ctx, receipt)
+    assert_receive {:coding_usage, _, "codex", %{limits: [%{used: 81}]}}
+  end
+
+  # A number that moved is no work of the session's, which stays loaded for the next Send and no
+  # longer than it would have.
+  test "a word on the plan leaves a kept session at rest", ctx do
+    {ctx, _held} = planned(ctx, "codex")
+    gate = Path.join(ctx.project, "gate")
+    {_out, 0} = System.cmd("mkfifo", [gate])
+    said = [{:gate, "gate"}, {:frame, plan_note("codex", 81)}, {:read, "next"}]
+    {_id, pid} = retained(ctx, [:handshake, :started, {:frame, done("turn-A")} | said])
+    %{rest: {:idle, token}} = :sys.get_state(pid)
+    opened = CodingDriver.open_gate(gate)
+    assert_receive {:coding_usage, _, "codex", %{limits: [%{used: 81}]}}, 15_000
+    :ok = File.close(opened)
+    assert %{rest: {:idle, ^token}} = :sys.get_state(pid)
+    refute_received {:asked_plan, _}
   end
 
   test "a new Claude session asks Claude Code for its title, and shows its prompt's until then",

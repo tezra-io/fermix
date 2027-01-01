@@ -82,6 +82,9 @@ defmodule FermixCore.Coding.Harness.Codex do
     do: CodexUsage.ask(program, opts)
 
   @impl true
+  def usage_note(note) when is_map(note), do: CodexUsage.note(note)
+
+  @impl true
   def update_command, do: ["update"]
 
   @impl true
