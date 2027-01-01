@@ -16,7 +16,7 @@ then has the profile's manager forget its tokens and stops it (plugin logout,
 anthropic and xai, `management/auth.ex:219-226`, `:519-523`). A logout from a
 tree-less CLI VM deletes the entry the same way, then has a running daemon let
 go of the profile over the control socket (`auth_forget`,
-`cli/daemon.ex:1328-1358` → `TokenSupervisor.forget_signed_out`).
+`cli/daemon.ex:1344-1370` → `TokenSupervisor.forget_signed_out`).
 
 OpenAI Codex signs in with ChatGPT, under the `chatgpt` profile
 (`store.ex:281-291`). Its sign-out deletes the entry too, registration and
@@ -164,7 +164,7 @@ least one check):
   `:407-422`;
   `cli/daemon/client.ex:70-84`). The daemon has the profile's manager forget
   its tokens, which also deletes its plugin child's token file, then stops it
-  (`cli/daemon.ex:1085`, `:1328-1358`; `token_supervisor.ex:143-164`). Off, the
+  (`cli/daemon.ex:1097`, `:1344-1370`; `token_supervisor.ex:143-164`). Off, the
   CLI logout reaches no manager. That is also the state a daemon leaves when
   it answers the notice with an error, which the CLI reports by exiting
   non-zero; checks 14 and 26 model that case.
@@ -537,7 +537,7 @@ describes, and the **Fix** bullets cite the code as it is now.
     restart of the daemon (from the Fermix app, or `fermix restart` for a
     daemon the operator runs).
   - **The daemon side.** The daemon validates the profile, then runs
-    `TokenSupervisor.forget_signed_out/1` (`cli/daemon.ex:1085`, `:1328-1358`;
+    `TokenSupervisor.forget_signed_out/1` (`cli/daemon.ex:1097`, `:1344-1370`;
     `token_supervisor.ex:143-164`).
     - It reuses `forget` (`drop_tokens`: tokens cleared, refusal set, and the
       plugin child's token file deleted), then `stop_profile`. The next use of
