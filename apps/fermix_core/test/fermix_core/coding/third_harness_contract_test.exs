@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixTestSupport.ChalkHarness
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
@@ -48,6 +49,37 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       assert {:ok, _scope, frame} = Service.targets(s)
       assert told(frame) == told(hello)
       assert asked(s) == ~w(claude codex paper)
+    end
+
+    # The first two take files and a new name. Paper takes neither, and Chalk a name alone.
+    test "is told what a harness takes none of, wherever it is told of that harness", ctx do
+      known = [Harness.Codex, Harness.Claude, PaperHarness, ChalkHarness]
+      {s, hello} = opened(ctx, every_harness: true, harnesses: known)
+
+      none = %{
+        "codex" => %{},
+        "claude" => %{},
+        "paper" => %{"attachments" => false, "rename" => false},
+        "chalk" => %{"attachments" => false}
+      }
+
+      assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
+      assert takes_none(agents) == none
+      assert {:ok, _scope, frame} = Service.targets(s)
+      assert %{"targets" => [%{"agents" => ^agents}]} = Protocol.wire(frame)
+
+      for {ask, more} <- [{"continue", %{"expected_rev" => 0}}, {"refresh", %{}}] do
+        assert {:ok, %{"agents" => agents} = view} = Service.call(s, request(s, ask, more))
+        assert errors(view, "coding_#{ask}_result") == []
+        assert takes_none(agents) == none
+      end
+
+      for {name, words} <- none do
+        check = request(s, "check", %{"agent" => name})
+        assert {:ok, %{"vendor" => ^name} = agent} = Service.call(s, check)
+        assert errors(agent, "coding_check_result") == []
+        assert takes_none([agent]) == %{name => words}
+      end
     end
 
     test "starts one of the third", ctx do
@@ -92,6 +124,10 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
   end
 
   defp told(%{targets: [%{agents: agents}]}), do: Enum.map(agents, &{&1.vendor, &1.label})
+
+  # By its name, what each harness's entry says of what it takes.
+  defp takes_none(agents),
+    do: Map.new(agents, &{&1["vendor"], Map.take(&1, ~w(attachments rename))})
 
   # The harnesses a Continue and a refresh say the computer has.
   defp asked(s) do

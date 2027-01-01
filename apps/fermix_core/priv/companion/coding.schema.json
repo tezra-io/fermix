@@ -3786,6 +3786,14 @@
               ]
             }
           ]
+        },
+        "attachments": {
+          "description": "On a harness whose turns take no files. Left out where they do.",
+          "const": false
+        },
+        "rename": {
+          "description": "On a harness whose sessions take no new name. Left out where they do.",
+          "const": false
         }
       }
     },
@@ -6145,6 +6153,14 @@
         "version": {
           "type": "string",
           "minLength": 1
+        },
+        "attachments": {
+          "description": "On a harness whose turns take no files. Left out where they do.",
+          "const": false
+        },
+        "rename": {
+          "description": "On a harness whose sessions take no new name. Left out where they do.",
+          "const": false
         }
       }
     },

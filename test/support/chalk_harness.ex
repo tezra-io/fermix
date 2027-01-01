@@ -9,8 +9,9 @@ defmodule FermixTestSupport.ChalkHarness do
   Its driver is one Fermix ships, for programs that speak the Agent Client Protocol. What a
   program is started with comes from the caller's options (`:chalk_args`, a function that is
   given `:list`, `:replay` or `:turn`), so a test writes the part its program plays, and nothing is
-  kept between two. So does who has its sessions open (`:chalk_holds`, a function). It can copy
-  a session, and its program says whether it does.
+  kept between two. So does who has its sessions open (`:chalk_holds`, a function), and what is
+  done with a new name of one (`:chalk_rename`, a function that is given it). It can copy
+  a session, and its program says whether it does. A message to one takes no file.
   """
 
   @behaviour FermixCore.Coding.Harness
@@ -92,6 +93,12 @@ defmodule FermixTestSupport.ChalkHarness do
   # What it copies is in what it is opened with.
   @impl true
   def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
+
+  @impl true
+  def rename(_session, _program, title, opts), do: Keyword.fetch!(opts, :chalk_rename).(title)
+
+  @impl true
+  def rename_opens?, do: false
 
   @impl true
   def works_in_folder?, do: true

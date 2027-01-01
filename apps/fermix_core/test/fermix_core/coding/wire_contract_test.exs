@@ -93,7 +93,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r83" => "coding_open_result",
     "r84" => "coding_open_result",
     "r85" => "coding_history_result",
-    "r86" => "coding_live_result"
+    "r86" => "coding_live_result",
+    "r87" => "coding_options_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -179,7 +180,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 84
+    assert length(replies) == 85
 
     for frame <- replies do
       case frame do
@@ -1052,6 +1053,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.ThirdHarness
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 3]
 
@@ -1409,6 +1411,20 @@ defmodule FermixCore.Coding.WireRepliesTest do
     refute errors(agent.(%{paper | "vendor" => "A later one"}), "coding_hello") == []
     refute errors(agent.(Map.delete(paper, "label")), "coding_hello") == []
     refute errors(agent.(%{paper | "label" => ""}), "coding_hello") == []
+
+    # What it takes none of is said, here and once its computer has looked, and what it takes
+    # is left out.
+    assert %{"attachments" => false, "rename" => false} = paper
+    words = Map.take(paper, ["attachments", "rename"])
+    looked = Map.merge(words, %{"vendor" => "paper", "state" => "ready", "ready" => true})
+    told = {paper, &errors(agent.(&1), "coding_hello")}
+
+    for {entry, faults} <- [told, {looked, &errors(&1, "coding_agent_status")}],
+        word <- Map.keys(words) do
+      assert faults.(entry) == []
+      assert faults.(Map.delete(entry, word)) == []
+      for says <- [true, nil], do: refute(faults.(Map.put(entry, word, says)) == [])
+    end
   end
 
   # The replies every app decodes on the way to a running turn and its Stop.
@@ -1465,6 +1481,17 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     refute errors(Map.put(projects, "projects", [%{"name" => "x"}]), "coding_projects_result") ==
              []
+  end
+
+  test "the options of a harness with no menus hold to their schema and golden", ctx do
+    {folder, _page, _grant} = granted(ctx.s)
+    home = Path.join(ctx.opts[:home], "paper")
+    File.mkdir_p!(home)
+    opts = ctx.s.opts |> Keyword.delete(:inspect_agent) |> Keyword.put(:harnesses, [PaperHarness])
+    s = ThirdHarness.computer(%{ctx.s | opts: opts}, home, "exit 1")
+    draft = %{"agent" => "paper", "folder_id" => folder}
+    options = held(call(s, "options", draft), "coding_options_result", "r87")
+    assert %{"models" => [], "permissions" => [], "permission_fields" => []} = options
   end
 
   test "a waiting turn's status and card, and its inbox once it ends, hold to their schemas and goldens",

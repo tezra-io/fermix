@@ -199,6 +199,38 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert Enum.map(checked, & &1["vendor"]) == ~w(claude codex paper)
     end
 
+    # It says so itself, as it does a harness's name to show, so the two words are on no link:
+    # a computer of an older engine is told of no differently, and sends none to an older home.
+    test "says what a harness there takes none of, which its computer does not", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      none = %{"attachments" => false, "rename" => false}
+      assert [%{}, %{}, paper] = agents = json(List.last(hello.targets).agents)
+      assert Map.take(paper, ["attachments", "rename"]) == none
+      for agent <- agents -- [paper], do: assert(Map.take(agent, Map.keys(none)) == %{})
+      assert offered(ctx) == [%{"vendor" => "paper", "state" => "login_found"}]
+
+      assert %{"agents" => [%{}, %{}, checked] = agents} = continue!(s, hello)
+      assert %{"vendor" => "paper", "attachments" => false, "rename" => false} = checked
+      assert_received {:answered, %{"result" => %{"agents" => sent}}}
+      assert sent == Enum.map(agents, &Map.drop(&1, Map.keys(none)))
+    end
+
+    # A home asks for none but those it knows. What it hears of another is its computer's word.
+    test "passes on what a computer says of a harness it has never heard of", ctx do
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+
+      there =
+        hello.targets |> List.last() |> Map.take([:executor_id, :binding_revision]) |> json()
+
+      agent = %{"vendor" => "marble", "state" => "ready", "ready" => true}
+      view = %{"executor_id" => there["executor_id"], "agents" => [agent]}
+      told = %Outcome{status: :ok, computer: @device, result: %{"result" => view}}
+      opts = Keyword.put(s.opts, :invoke, fn _, _, _, _, _, _ -> {:ok, told} end)
+      ask = request(s, "refresh", there)
+      assert {:ok, %{"agents" => [^agent]}} = Service.call(%{s | opts: opts}, ask)
+    end
+
     test "tells it to an app that knows the first two only as those two", ctx do
       {s, hello} = opened(ctx, [])
       assert Enum.map(List.last(hello.targets).agents, & &1.vendor) == ~w(codex claude)
@@ -521,6 +553,10 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
   defp coding(offers), do: Enum.find(offers, &(&1["id"] == "coding"))
 
+  # What its offer says of the harnesses beside the first two.
+  defp offered(ctx),
+    do: (ctx |> payload() |> Jason.decode!() |> Map.fetch!("offers") |> coding())["agents"]
+
   # A request of its home, as the link brings it, and the answer as it takes it back.
   defp ran(ctx, op, args) do
     context = %{origin: :code, turn: nil, home: ctx.root, epoch: 5, coding: ctx.coding}
@@ -552,7 +588,9 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
     invoke = fn %{device_id: device}, Coding, op, args, _actor, _opts ->
       send(test, {:asked, args})
-      {:ok, %Outcome{status: :ok, computer: device, result: ran(ctx, op, args)}}
+      answer = ran(ctx, op, args)
+      send(test, {:answered, answer})
+      {:ok, %Outcome{status: :ok, computer: device, result: answer}}
     end
 
     opts = [

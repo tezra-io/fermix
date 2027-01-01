@@ -93,6 +93,28 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       assert List.last(commands(ctx)) == ["fold", "--onto", "s-1", "--", "Now unfold it"]
     end
 
+    # Its harness has no permissions to choose from, so an app shows no control for them and
+    # names none. The revision of the menus it read is all a turn says of them.
+    test "starts and goes on with no permission named", ctx do
+      ctx = program(ctx, folded("s-1"))
+      fresh = started(ctx, "paper", "Fold a crane")
+      turn = Map.put(fresh, "policy_revision", unchosen!(ctx, fresh))
+      assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", turn))
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+      row = row!(ctx, id)
+      turn = %{"intent" => "continue", "task_id" => id, "expected_rev" => row["revision"]}
+      said = %{"text" => "And another", "policy_revision" => unchosen!(ctx, row)}
+      turn = Map.merge(turn, said)
+      assert {:ok, %{"task_id" => ^id}} = Service.call(ctx.s, request(ctx.s, "turn", turn))
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+      assert commands(ctx) == [
+               ["fold", "--", "Fold a crane"],
+               ["fold", "--onto", "s-1", "--", "And another"]
+             ]
+    end
+
     # The program is told nothing once it runs, so all that can be done with it is to end it.
     test "takes no steer, and is stopped by its end", ctx do
       gate(ctx, "gate")
@@ -674,6 +696,14 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     if opts[:check],
       do: fields,
       else: ThirdHarness.chosen(fields, ThirdHarness.options!(s, place))
+  end
+
+  # The revision of menus that have nothing to choose, for a draft or a session's row.
+  defp unchosen!(ctx, place) do
+    menus = ThirdHarness.options!(ctx.s, place)
+    assert %{"permission_fields" => [], "permissions" => [], "models" => []} = menus
+    assert %{"selected_permission_id" => nil, "policy_revision" => revision} = menus
+    revision
   end
 
   # A session of Paper's, and one of Claude Code's that wrote `text` to it.

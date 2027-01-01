@@ -5,9 +5,17 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   by the name to show. Any other knows the first two by name (`Harnesses.first/0`) and can
   send no other's, so it is told of those alone. It is told so wherever a list of harnesses
   is, and nowhere else: a session, an alert or a recap of another one is shown to every app.
+
+  What a harness takes none of goes with it, asked of its module here as its name to show is,
+  whichever computer it is on. A linked computer sends no word of it, so an older home is sent
+  none that it does not know.
   """
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Config
+
+  # The words for what only some harnesses take, each with the callback of one that does.
+  @takes [attachments: :image_limits, rename: :rename]
 
   @doc "A computer the hello names, with the harnesses the app of `scope` is told of there."
   @spec target(map(), map()) :: map()
@@ -15,15 +23,22 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
     agents =
       for %{vendor: name} = agent <- agents,
           told?(scope, name),
-          do: Map.put(agent, :label, Harnesses.label(name))
+          do: agent |> Map.put(:label, Harnesses.label(name)) |> Map.merge(takes_none(name))
 
     %{target | agents: agents}
   end
 
-  @doc "An answer in its wire shape, which says the list again once the computer has looked."
+  @doc """
+  An answer in its wire shape, which says the list again once the computer has looked, or the
+  one harness it was asked to look at.
+  """
   @spec answer(map(), map()) :: map()
-  def answer(%{"agents" => agents} = view, scope) when is_list(agents) and is_map(scope),
-    do: %{view | "agents" => Enum.filter(agents, &told?(scope, &1["vendor"]))}
+  def answer(%{"agents" => agents} = view, scope) when is_list(agents) and is_map(scope) do
+    told = Enum.filter(agents, &told?(scope, &1["vendor"]))
+    %{view | "agents" => Enum.map(told, &looked_at/1)}
+  end
+
+  def answer(%{"vendor" => _} = agent, scope) when is_map(scope), do: looked_at(agent)
 
   def answer(view, scope) when is_map(view) and is_map(scope), do: view
 
@@ -35,6 +50,23 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   def default(%{opts: opts} = scope) do
     name = Keyword.get_lazy(opts, :default_agent, &Config.default_vendor/0)
     if is_binary(name) and told?(scope, name), do: name
+  end
+
+  # A linked computer's answer can name a harness that this home does not know.
+  defp looked_at(agent) do
+    name = agent["vendor"]
+
+    if Harnesses.member?(name),
+      do: Map.merge(agent, Protocol.wire(takes_none(name))),
+      else: agent
+  end
+
+  # Each word is only ever false: what a harness takes is left out, as before there were any.
+  defp takes_none(name) do
+    for {word, callback} <- @takes,
+        not Harnesses.can?(name, callback),
+        into: %{},
+        do: {word, false}
   end
 
   defp told?(%{opts: opts}, name),

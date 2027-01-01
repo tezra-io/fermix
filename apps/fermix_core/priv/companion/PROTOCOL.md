@@ -2234,7 +2234,8 @@ transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_targets`,
 `coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
-for the status, children, options (one for each agent), files, changed files,
+for the status, children, options (one for each agent, and one for a harness
+without menus), files, changed files,
 preview, blob, projects, folders, inbox (a page, the changes after a cursor and
 one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
@@ -2515,6 +2516,24 @@ a target's `agents` say which ones that computer has. Each entry
 has a `label` beside its `vendor`, the name to show, so an app shows a harness it
 has never heard of. A home older than the field sends none, and names only
 `codex` and `claude`.
+
+Two more words on an entry say what that harness takes none of. Each is only ever
+`false` and is left out where the harness can, so an entry without them reads as
+it did before there were any:
+
+- `attachments: false`: its turns take no files. Offer no Attach for it, whatever
+  the target's own `attachments` say (*Files with a message*). A turn of it with
+  `attach_ids` is refused `attachments_unsupported`.
+- `rename: false`: its sessions take no new name. Offer no Rename on them, though
+  `update` stands in their `allowed_actions` as in every other's: they are pinned,
+  archived and grouped like any. An update of one with a `title` is refused
+  `unsupported_operation`.
+
+They come wherever the harness is told of: in the `agents` of `coding_hello` and
+`coding_targets`, in those of `coding_continue_result` and
+`coding_refresh_result`, and on the one agent a `coding_check` or a finished
+sign-in answers. The home says them, as it does the `label`, for a harness of its
+own computer and of a linked one.
 
 `agents_v = 1` says that this app can start a session of any harness it is told
 of, with the fields the answer to `coding_options` asks for. It is offered and
@@ -3079,7 +3098,13 @@ Fermix has yet to run starts on what another app, such as a terminal, ran its
 newest turn with, where that is one of the choices offered; the owner can pick
 another, and once Fermix has run the session their choice stands. When that app
 changes it first, the options are `stale_options` at Send.
-A null `selected_permission_id` requires a deliberate choice. This can
+A harness can have no menus. Empty `permission_fields` means that it has no
+permissions to choose from: show no permission control, and send a start, or a
+message to one of its sessions, with the `policy_revision` and no
+`permission_id`. Its `selected_permission_id` is null and asks for nothing. Empty
+`models` means no model menu, and a turn names no `model_id`.
+Where there are `permission_fields`, a null `selected_permission_id` requires a
+deliberate choice. This can
 happen when what the session ran with is not known or not offered, as full
 access never is, or a restriction invalidated an existing preference. Never
 assume a terminal's mode from the default for new drafts.
