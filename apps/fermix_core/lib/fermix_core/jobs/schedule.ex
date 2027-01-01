@@ -13,6 +13,9 @@ defmodule FermixCore.Jobs.Schedule do
   }
 
   @cron_ranges [{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}]
+  # As long as 29 February can take to come again: eight years, where a century
+  # has no leap year.
+  @horizon_days 2_922
 
   @type parsed :: %{
           kind: String.t(),
@@ -113,7 +116,7 @@ defmodule FermixCore.Jobs.Schedule do
 
   # Expand the five cron fields into the explicit sets of values they match.
   # One expansion serves both validation (a malformed field => :error) and
-  # matching (membership test per candidate minute), so the two never drift.
+  # matching (a membership test per candidate), so the two never drift.
   # The weekday set is normalized so 7 collapses onto Sunday (0).
   defp cron_matchers(fields) when length(fields) == 5 do
     fields
@@ -224,21 +227,56 @@ defmodule FermixCore.Jobs.Schedule do
   # Candidates advance in UTC (one unambiguous instant per minute), but the cron
   # fields are matched against the candidate's wall-clock *in the job's
   # timezone* — so "0 9 * * *" fires at 09:00 local and tracks DST. The returned
-  # instant stays UTC (what the scheduler arms on). Bounded to one year of
-  # minutes; an unsatisfiable expression returns :no_future_run.
+  # instant stays UTC (what the scheduler arms on). A day or an hour that does not
+  # match is passed over whole. Bounded to `@horizon_days`; an unsatisfiable
+  # expression returns :no_future_run.
   defp next_cron_run(matchers, timezone, now) do
     start = now |> truncate_to_minute() |> DateTime.add(60, :second)
+    search(start, DateTime.add(start, @horizon_days, :day), matchers, timezone)
+  end
 
-    Enum.reduce_while(0..525_600, {:error, :no_future_run}, fn offset, _acc ->
-      candidate = DateTime.add(start, offset * 60, :second)
+  defp search(at, until, matchers, timezone) do
+    local = in_zone!(at, timezone)
+    hops = hops(matchers, local)
 
-      if cron_match?(matchers, in_zone!(candidate, timezone)) do
-        {:halt, {:ok, candidate}}
-      else
-        {:cont, {:error, :no_future_run}}
-      end
+    cond do
+      DateTime.after?(at, until) -> {:error, :no_future_run}
+      hops == [] -> {:ok, at}
+      true -> at |> hop(hops, local, timezone) |> search(until, matchers, timezone)
+    end
+  end
+
+  # How many minutes on the next time that can match is, none for a match: the next
+  # day, the next hour or the next minute, each with the shorter ones after it.
+  defp hops([minute, hour, day, month, weekday], %DateTime{} = local) do
+    hour_end = 60 - local.minute
+
+    cond do
+      not (MapSet.member?(day, local.day) and MapSet.member?(month, local.month) and
+               MapSet.member?(weekday, weekday(local))) ->
+        [60 * (23 - local.hour) + hour_end, hour_end, 1]
+
+      not MapSet.member?(hour, local.hour) ->
+        [hour_end, 1]
+
+      not MapSet.member?(minute, local.minute) ->
+        [1]
+
+      true ->
+        []
+    end
+  end
+
+  # A zone that moves its clocks within a hop could pass a time that matches, so a
+  # shorter one is taken there.
+  defp hop(at, hops, local, timezone) do
+    Enum.find_value(hops, fn minutes ->
+      next = DateTime.add(at, minutes, :minute)
+      if minutes == 1 or offset(in_zone!(next, timezone)) == offset(local), do: next
     end)
   end
+
+  defp offset(%DateTime{utc_offset: utc, std_offset: std}), do: utc + std
 
   # Converting a UTC instant to a zone's wall-clock is always unambiguous (the
   # gap/overlap cases only arise the other direction), and the timezone was
@@ -261,14 +299,7 @@ defmodule FermixCore.Jobs.Schedule do
     %{value | second: 0, microsecond: {0, 0}}
   end
 
-  # Each matcher is the explicit MapSet of values its field accepts, so a match
-  # is a membership test per component. The weekday is taken mod 7 so Sunday is
-  # 0 (the matcher set already collapsed 7 onto 0 at parse time).
-  defp cron_match?([minute, hour, day, month, weekday], %DateTime{} = dt) do
-    MapSet.member?(minute, dt.minute) and
-      MapSet.member?(hour, dt.hour) and
-      MapSet.member?(day, dt.day) and
-      MapSet.member?(month, dt.month) and
-      MapSet.member?(weekday, rem(Date.day_of_week(DateTime.to_date(dt)), 7))
-  end
+  # Sunday is 0 (the matcher set already collapsed 7 onto 0 at parse time).
+  defp weekday(%DateTime{} = local),
+    do: local |> DateTime.to_date() |> Date.day_of_week() |> rem(7)
 end

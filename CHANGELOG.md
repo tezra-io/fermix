@@ -79,6 +79,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A yearly job goes on past a leap year.** Fermix looked no more than 365 days
+  ahead for a job's next run. Where a 29 February lay before the next run, a
+  yearly job was switched off as it came due and did not run, and a job for
+  29 February itself could be set up only in the year before it. Fermix now looks
+  eight years ahead. Setting up a job whose next run is far off is quick too, where
+  it could take seconds on an older computer.
 - **Your server learns at once what a newly installed screen helper can do.**
   After an install while Fermix ran, it was told only of the basic clicks and
   keys until its first task on that screen.

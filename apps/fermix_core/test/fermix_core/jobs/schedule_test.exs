@@ -36,12 +36,75 @@ defmodule FermixCore.Jobs.ScheduleTest do
       assert summer.next_run_at == ~U[2026-06-15 13:00:00Z]
     end
 
+    test "a wall-clock time the zone skips waits for the next day that has it" do
+      # 02:30 is not there on 2027-03-14 in New York, which goes from 02:00 to 03:00.
+      {:ok, parsed} =
+        Schedule.parse("30 2 * * *", timezone: "America/New_York", now: ~U[2027-03-14 05:00:00Z])
+
+      assert parsed.next_run_at == ~U[2027-03-15 06:30:00Z]
+    end
+
+    test "a zone that moves its clocks by half an hour misses no run of that night" do
+      zone = "Australia/Lord_Howe"
+
+      # 2027-10-03 goes from 02:00 (UTC+10:30) to 02:30 (UTC+11).
+      {:ok, spring} = Schedule.parse("45 2 * * *", timezone: zone, now: ~U[2027-10-02 14:00:00Z])
+      assert spring.next_run_at == ~U[2027-10-02 15:45:00Z]
+
+      # 2027-04-04 goes from 02:00 (UTC+11) back to 01:30 (UTC+10:30), so 01:45 comes twice.
+      {:ok, first} = Schedule.parse("45 1 * * *", timezone: zone, now: ~U[2027-04-03 13:00:00Z])
+      assert first.next_run_at == ~U[2027-04-03 14:45:00Z]
+      {:ok, again} = Schedule.parse("45 1 * * *", timezone: zone, now: first.next_run_at)
+      assert again.next_run_at == ~U[2027-04-03 15:15:00Z]
+    end
+
     test "an unknown timezone is rejected loudly" do
       assert {:error, {:invalid_timezone, "Mars/Olympus_Mons"}} =
                Schedule.parse("0 9 * * *",
                  timezone: "Mars/Olympus_Mons",
                  now: ~U[2026-06-15 00:00:00Z]
                )
+    end
+  end
+
+  describe "parse/2 a run far off" do
+    test "a yearly schedule goes on through a leap year" do
+      # The run after this one is 366 days on.
+      now = ~U[2028-01-01 03:00:00Z]
+      assert {:ok, parsed} = Schedule.parse("0 3 1 1 *", now: now)
+      assert parsed.next_run_at == ~U[2029-01-01 03:00:00Z]
+    end
+
+    test "a day only a leap year has is waited for, over a century without one too" do
+      assert {:ok, parsed} = Schedule.parse("0 9 29 2 *", now: ~U[2026-06-15 00:00:00Z])
+      assert parsed.next_run_at == ~U[2028-02-29 09:00:00Z]
+      assert {:ok, parsed} = Schedule.parse("0 9 29 2 *", now: ~U[2096-02-29 09:00:00Z])
+      assert parsed.next_run_at == ~U[2104-02-29 09:00:00Z]
+    end
+
+    test "a day no month has is refused" do
+      assert {:error, {:invalid_schedule, "0 9 31 2 *"}} =
+               Schedule.parse("0 9 31 2 *", now: ~U[2026-06-15 00:00:00Z])
+    end
+
+    # A turn of the model waits for it, as do the jobs due beside this one. Counted in the
+    # work done, which no busy computer changes.
+    test "it is found without a look at each minute until then" do
+      now = ~U[2027-01-01 03:00:00Z]
+      parse = fn -> Schedule.parse("0 3 1 1 *", timezone: "America/New_York", now: now) end
+      parse.()
+
+      {:reductions, before} = Process.info(self(), :reductions)
+      assert {:ok, %{next_run_at: ~U[2027-01-01 08:00:00Z]}} = parse.()
+
+      assert {:ok, _} =
+               Schedule.parse("0 3 1 1 *",
+                 timezone: "America/New_York",
+                 now: ~U[2027-01-01 08:00:00Z]
+               )
+
+      {:reductions, later} = Process.info(self(), :reductions)
+      assert later - before < 1_000_000
     end
   end
 
