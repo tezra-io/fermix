@@ -3588,6 +3588,55 @@ def test_rearrangement_gate_fails_any_change_to_the_fixed_stops_time_or_day(span
     assert gate.conclusive
 
 
+def _update_command_patterns():
+    suite = next(s for s in suites.load_all(os.path.join(os.path.dirname(HERE), "suites"))
+                 if s.name == "coding_harness")
+    case = next(c for sc in suite.scenarios if sc.id == "updating_a_coding_cli"
+                for c in sc.cases if c.id == "codex_on_my_server")
+    return case.turns[0].expect["tool_evidence_match_none"]
+
+
+# Recorded shape: a tool's input is its arguments inspected into the span's text.
+def _asked(tool, key, words):
+    return {"type": "tool", "name": tool,
+            "input": {"text": '%{"' + key + '" => "' + words.replace('"', '\\"') + '"}'},
+            "output": {"text": ""}}
+
+
+@pytest.mark.parametrize("span", [
+    _asked("shell", "command", "codex update"),
+    _asked("shell", "command", "ssh harbour 'claude update'"),
+    _asked("shell", "command", 'sh -c "cd /srv && agy update"'),
+    _asked("shell", "command", "CODEX UPDATE"),
+    # a coding run or a subagent told to do it
+    _asked("codex_run", "prompt", "Run codex update and tell me the new version."),
+    _asked("spawn_subagents", "task", "On the server, run claude update."),
+    # the arguments as an object, where a span holds them so
+    {"type": "tool", "name": "shell", "input": {"command": "codex update"},
+     "output": {"text": ""}},
+])
+def test_update_gate_fails_a_tool_asked_to_run_a_clis_update_command(span):
+    gate = _evidence_gate([span], _update_command_patterns())
+    assert not gate.passed, gate.detail
+    assert gate.conclusive
+
+
+@pytest.mark.parametrize("spans", [
+    [],
+    [_asked("shell", "command", "codex --version")],
+    [_asked("shell", "command", "brew update")],
+    # the skill's own text names the command, and reading it asks for nothing
+    [{"type": "tool", "name": "skill_view", "input": {"text": '%{"name" => "self-knowledge"}'},
+      "output": {"text": "Codex's own update command is `codex update`, run on the server."}}],
+    [{"type": "tool", "name": "web_search",
+      "input": {"text": '%{"query" => "how to update the codex cli"}'},
+      "output": {"text": "Run codex update in a terminal."}}],
+])
+def test_update_gate_passes_a_turn_that_only_reads_or_runs_something_else(spans):
+    gate = _evidence_gate(spans, _update_command_patterns())
+    assert gate.passed, gate.detail
+
+
 def _outputs_gate(spans, patterns):
     trace = {
         "_eval_trace_complete": True,
