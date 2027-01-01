@@ -2783,6 +2783,9 @@
             }
           ]
         },
+        "limits_reached": {
+          "$ref": "#/$defs/coding_limits_reached"
+        },
         "started_at": {
           "anyOf": [
             {
@@ -3040,6 +3043,9 @@
             }
           ]
         },
+        "limits_reached": {
+          "$ref": "#/$defs/coding_limits_reached"
+        },
         "usage": {
           "anyOf": [
             {
@@ -3196,6 +3202,9 @@
               ]
             }
           ]
+        },
+        "limits_reached": {
+          "$ref": "#/$defs/coding_limits_reached"
         },
         "holder": {
           "$ref": "#/$defs/coding_holder"
@@ -6225,6 +6234,25 @@
         "required": [
           "model"
         ]
+      }
+    },
+    "coding_limits_reached": {
+      "description": "The limits that the harness said were used up just after it refused the turn at one, of those that count for the turn's model, in the harness's own order. Left out where it named none.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/coding_usage_limit",
+        "properties": {
+          "mark": {
+            "const": "used_up"
+          }
+        },
+        "not": {
+          "required": [
+            "model_ids"
+          ]
+        }
       }
     },
     "coding_agent_state": {

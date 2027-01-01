@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Store.Pages do
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
+  alias FermixCore.Coding.Store.LimitsReached
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
@@ -987,7 +988,7 @@ defmodule FermixCore.Coding.Store.Pages do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
-      h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
+      h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.limits_reached,v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,v.native_turn,
       t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes},#{automated()}
     #{@tables}
@@ -1027,11 +1028,13 @@ defmodule FermixCore.Coding.Store.Pages do
   defp details_map(row) do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
-       model_provider model mode source holder source_path status generation effective failure vendor_message observed_model
+       model_provider model mode source holder source_path status generation effective failure vendor_message limits_reached observed_model
        observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
+    {limits, fields} = Map.pop!(fields, :limits_reached)
+    fields = LimitsReached.put(fields, limits)
     fields = place(fields, fields.folder_id, fields.cwd)
     fields = Map.put(fields, :notify_when_finished, is_binary(fields.notify_turn))
     fields = Map.update!(fields, :ultracode, &(&1 && &1 == 1))

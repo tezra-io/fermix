@@ -2650,12 +2650,14 @@ sends a change of another's session as one of kind `forgotten`, so that the
 home takes in each number in its turn.
 
 What is left of a harness's plan is read on the computer that has the harness, and
-only for an app that draws it (`usage_v` in the companion `PROTOCOL.md`). So a
+only for an app that draws it (`usage_v` in the companion `PROTOCOL.md`), or once after
+a turn that the harness refused at a limit, to name that limit with the turn. So a
 computer that takes that word says `usage_v: 1` in its offer, whatever harnesses it
 has. To one that does, and for an app that said `usage_v = 1`, the home adds
 `usage_v: 1` to the invocation, beside `knows`. Any other computer would refuse the
 word, and is asked as before. Where a request has none, the computer asks no harness
-of a plan, puts no `usage` in the answer and does not wait for one. When what it holds
+of a plan for it, puts no `usage` in the answer and does not wait for one. The limits of
+a refused turn are fields of the turn, in every answer that has it. When what it holds
 of a plan changes, its next `watch` answer has a signal `{kind: "usage", agent,
 usage?}`, the newest for each harness, with the `usage` of the app's frame and none
 where nothing is held any more. The home sends each of its apps that draws it the
@@ -2696,8 +2698,9 @@ Without it that hello names `codex` and `claude` alone (companion `PROTOCOL.md`,
 
 A phone that draws what is left of the owner's plan with each harness includes
 `usage_v = 1` alongside `version = 2` in the same place, and repeats it in the same
-way. Without it the phone is sent nothing of a plan, and no harness is asked of one
-for it (companion `PROTOCOL.md`, *Agent choices and login*).
+way. Without it the phone is sent nothing of a plan but the limits that a refused turn
+ran into, and no harness is asked of one for it (companion `PROTOCOL.md`, *Agent choices
+and login* and *How a turn failed*).
 
 ### Code alerts
 

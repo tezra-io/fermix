@@ -1719,6 +1719,11 @@ waits and no frame goes out. A linked computer's offer says that it takes the wo
 then does the home repeat it with such an app's requests (`Home.Route`). What a harness says of
 the plan unasked in a turn goes from its driver through `Executor.Live` to the one owner of the
 numbers, which changes those it holds by it and asks nothing (`Executor.UsageCheck.noted/4`).
+One question comes from no app: once a turn that its harness refused at a limit
+(`Protocol.limit_failures/0`) is recorded and told, `Executor.LimitsReached` asks that owner
+anew, in a task that nobody waits for, and keeps the used-up limits that count for the turn's
+model (`Coding.Usage.reached/2`) with the turn. Every app that reads the turn gets them as its
+`limits_reached`.
 
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
@@ -2018,7 +2023,8 @@ engine recorded, is served as `operation_failed` and logged. The
 provider's own words for that failure travel only as the turn's
 `vendor_message`, one line of at most 500 bytes
 (`FermixCoding.Wire.vendor_message/1`), never in an error reply, a notice
-or a push. Where the program ended without a result, or wrote a line that is
+or a push. A turn refused at a limit of the plan has that limit beside them
+(`limits_reached`, `Store.LimitsReached`). Where the program ended without a result, or wrote a line that is
 no JSON object, the program's own last words take that place: the worker
 sends the end of what it wrote (at most 4 KiB), and the engine takes the
 secrets out before it cuts, keeping the end (`Wire.last_words/2`). A turn whose access the store could not check fails

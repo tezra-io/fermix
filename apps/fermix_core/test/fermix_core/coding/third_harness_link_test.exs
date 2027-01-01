@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.LimitsReached
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Harness
@@ -89,6 +90,11 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
     defp state(code),
       do: Map.fetch!(%{"0" => :missing, "1" => :unverified, "2" => :login_found}, code)
+
+    # Of what a computer says between two answers, what its `Home.Sync` tells an app. It passes
+    # over a kind that it has no word for.
+    def heard(signals) when length(signals) <= 33,
+      do: for(%{"kind" => k} <- signals, k in ~w(progress tail activity options index), do: k)
 
     # An answer that has a result is the app's as it came. Nobody there reads what it says of
     # a harness, and the receipt of a request it records keeps fields of its own alone.
@@ -505,6 +511,33 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
           do: assert(%{"failure" => "incomplete_result", "vendor_message" => ^words} = said)
     end
 
+    # It names none until its harness has said, and a computer of an older engine never does.
+    test "shows which limit a turn there ran into, once its harness has said", ctx do
+      ctx = spent(ctx)
+      {s, hello} = opened(ctx, every_harness: true)
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
+      %{"task_id" => id} = Enum.find(rows, &(&1["title"] == "paper"))
+      failed!(ctx, id, "quota", "No paper is left this week.")
+      {:ok, _} = Registry.register(ctx.clients, {:index, s.home, "main"}, :desktop)
+      assert {:ok, 0, rev, false} = Sync.follow(there, nil)
+      assert_received {:coding_index, computer}
+
+      ask = &Route.call(there, request(there, &1, %{"task_id" => id}))
+      assert {:ok, %{"turns" => [turn]}} = ask.("details")
+      assert {:ok, view} = ask.("open")
+      for said <- [turn, view], do: refute(is_map_key(said, "limits_reached"))
+
+      refused!(ctx, s.home, id, "paper")
+      assert {:ok, 0, _rev, false} = Sync.follow(there, rev)
+      assert_received {:coding_index, ^computer}
+      assert {:ok, %{"turns" => [named]}} = ask.("details")
+      assert named == Map.put(turn, "limits_reached", told())
+      assert {:ok, now} = ask.("open")
+      assert now == Map.put(view, "limits_reached", told())
+    end
+
     # An older computer refuses a request with a field it does not know.
     test "says which harnesses it knows only to a computer that offers more than the two", ctx do
       ctx = put_in(ctx.coding[:harnesses], [Harness.Codex, Harness.Claude])
@@ -585,6 +618,30 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       unasked!(ctx)
     end
 
+    # It has no word for either: it hands the turn on as it came, and passes over the plan.
+    test "hands on which limit a turn there ran into, and loses nothing else", ctx do
+      ctx = spent(ctx)
+      released!(ctx, "coding_continue")
+      sessions!(ctx, computer(ctx, "home"))
+      %{"rows" => rows} = released!(ctx, "coding_list")
+      %{"task_id" => id} = Enum.find(rows, &(&1["title"] == "claude"))
+      failed!(ctx, id, "rate_limited", "You have used all of this week's plan.")
+      watch = %{"after_seq" => 0, "recaps" => %{}}
+      assert %{"index_rev" => rev} = released!(ctx, "coding_watch", watch)
+      ask = &released!(ctx, &1, %{"task_id" => id})
+      %{"turns" => [turn]} = ask.("coding_details")
+      view = ask.("coding_open")
+      for said <- [turn, view], do: refute(is_map_key(said, "limits_reached"))
+
+      refused!(ctx, "home", id, "claude")
+      more = released!(ctx, "coding_watch", Map.put(watch, "index_rev", rev))
+      assert %{"events" => [], "signals" => signals} = more
+      assert "usage" in Enum.map(signals, & &1["kind"])
+      assert Released.heard(signals) == ["index"]
+      assert ask.("coding_details")["turns"] == [Map.put(turn, "limits_reached", told())]
+      assert ask.("coding_open") == Map.put(view, "limits_reached", told())
+    end
+
     # It holds the page's first refused change, and every later one behind it, for good.
     test "takes in every change of the two, and is sent none that it would refuse", ctx do
       released!(ctx, "coding_continue")
@@ -610,6 +667,12 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   # app has open at its prompt.
   defp listed!(ctx, s, target) do
     assert {:ok, there} = Route.select(s, target.executor_id)
+    sessions!(ctx, there)
+    there
+  end
+
+  # Those sessions, in a folder that the home of `there` may open.
+  defp sessions!(ctx, there) do
     machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
     assert {:ok, sources} = machine.(:sources)
     assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
@@ -628,7 +691,6 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
 
     assert {:ok, _} = machine.({:grant, hd(sources), folder.folder_id, 1})
-    there
   end
 
   defp sent(there, vendor) do
@@ -704,6 +766,20 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end)
   end
 
+  # Once the computer's own harness has said which limit refused that turn of `home`.
+  defp refused!(ctx, home, task, vendor) do
+    turn = %{task_id: task, turn_id: "turn-stopped", agent: vendor, account: "account"}
+    assert :ok = LimitsReached.find(computer(ctx, home), Map.put(turn, :model, nil))
+
+    for pid <- Task.Supervisor.children(ctx.coding[:task_supervisor]) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 10_000
+    end
+  end
+
+  defp told,
+    do: [%{"length" => "Week", "used" => 100, "mark" => "used_up", "opens_at" => 1_804_150_800}]
+
   defp written(%{store: store}, write) do
     %{path: path} = :sys.get_state(store)
     {:ok, conn} = Exqlite.Sqlite3.open(path, mode: :readwrite)
@@ -752,6 +828,12 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   end
 
   defp coding(offers), do: Enum.find(offers, &(&1["id"] == "coding"))
+
+  # The computer itself, as the owner of that home's sessions on it.
+  defp computer(ctx, home) do
+    %{executor_id: id} = ctx |> payload() |> Released.offers() |> Released.target()
+    %{home: home, owner: "main", executor_id: id, store: ctx.store, opts: ctx.coding}
+  end
 
   # What its offer says of the harnesses beside the first two.
   defp offered(ctx),
@@ -837,6 +919,13 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   defp plan(share, model) do
     check = signed_in(%{billing: :subscription})
     [check: check] ++ CodingDriver.usage(fn _vendor, _opts -> {:ok, [week(share, model)]} end)
+  end
+
+  # A computer whose harnesses are signed in with a plan that has nothing left this week.
+  defp spent(ctx) do
+    used_up = %{week(100, nil) | opens_at: 1_804_150_800, mark: :used_up}
+    usage = CodingDriver.usage(fn _vendor, _opts -> {:ok, [used_up]} end)
+    update_in(planned(ctx, 100).coding, &Keyword.merge(&1, usage))
   end
 
   defp week(share, model),

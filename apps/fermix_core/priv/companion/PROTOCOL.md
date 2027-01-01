@@ -2201,7 +2201,9 @@ changed: its `git`, a model's label (`model_label` and the others), its
 `activity`, `restriction` or `allowed_actions` a minute after another app's
 last write, as a Stop reaches the turn or while a settings change waits for
 its review, the title the agent gives a session whose latest turn is
-Fermix's, or a first prompt's title in place of a stand-in (below).
+Fermix's, or a first prompt's title in place of a stand-in (below). It
+keeps it too as a refused turn comes to name its limits (`limits_reached`,
+*How a turn failed*), which the row itself does not carry.
 Adopt its fields as any row change's. The revision is what an action
 carries and the computer checks (a Send, a Stop, an answer or a steer),
 and only what such an action depends on moves it, so a revision read
@@ -2247,8 +2249,9 @@ replies, each closed at its top as at every level below it, with a golden
 reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
-`history: true`. The same file has a golden, each the engine's own reply with
-its handles renamed, for the `coding_hello`, `coding_targets`,
+`history: true`. Of a turn that was refused at a limit there is an open reply
+with its page of history, and a details reply. The same file has a golden, each
+the engine's own reply with its handles renamed, for the `coding_hello`, `coding_targets`,
 `coding_notice`, `coding_inbox_changed`, `coding_options_changed` and
 `coding_usage_changed` frames (the last has one with the numbers and one with
 nothing held) and
@@ -3191,8 +3194,9 @@ older engine sends none, and a home of an older engine passes them on to the app
 To an app that says `usage_v = 1` an agent can add `usage`: what its harness says is
 left of the owner's plan, in the harness's own numbers. For any other app none of what
 follows happens: no harness is asked of a plan on its behalf, no answer to it has
-`usage` or takes longer for it, and it is sent no frame of it. Fermix adds nothing up
-and estimates nothing. `state`
+`usage` or takes longer for it, and it is sent no frame of it. The limits that a
+refused turn ran into are apart from this, and told to every app (`limits_reached`,
+*How a turn failed*). Fermix adds nothing up and estimates nothing. `state`
 is `read`, or `unreadable` where the harness gave no answer, or one that Fermix
 does not know. An unreadable one has no `limits`: draw no number, also none of an
 earlier answer, and say that it could not be read. `read_at` is when, in Unix
@@ -3227,10 +3231,10 @@ computer's is of the account signed in there. One of an older engine sends none,
 so does one whose home is of an older engine: that home has no app that said
 `usage_v`, and no word for it on the link.
 
-A harness is asked only as one of these requests comes in, and only about an account
-that is signed in with a plan. It is asked one question at a time, and its last answer
-is kept for the next. There is no timer, so an app that shows the numbers sends the
-request:
+A harness is asked only about an account that is signed in with a plan, and only as one
+of these requests comes in, or once after a turn that it refused at a limit (*How a turn
+failed*). It is asked one question at a time, and its last answer is kept for the next.
+There is no timer, so an app that shows the numbers sends the request:
 
 - `coding_options` for the chosen agent: as the message box that has the menu of
   harnesses is shown, when another harness is picked, and when it comes back on show
@@ -3295,7 +3299,9 @@ Fermix hides the keys it knows by their shape in the CLI's own words, and of
 more than fits it keeps the end. Any `failure` can have words, and any can have
 none. Choose the icon and the alert from
 `failure`, never from the words, and show the words as the harness's, never as
-Fermix's. No notice and no push carries them. A Claude Code turn whose login is
+Fermix's. No notice and no push carries them. Beside a `failure` of `quota` or
+`rate_limited` there can be `limits_reached`, the limits of the plan that are used up
+(*How a turn failed*). A Claude Code turn whose login is
 missing or expired fails `signed_out` like a Codex one, and a missing
 cloud credential `authentication_required`.
 Treat `signed_out` and `authentication_required` as account issues.
@@ -3397,6 +3403,39 @@ read as `operation_failed`. Choose the icon and
 the alert from `failure`, and draw a word this table does not list, from
 a later engine, as a failure with no recovery of its own. An account issue
 also raises a sign-in notice.
+
+A turn that its harness refused at a limit fails `quota` or `rate_limited`,
+and neither word says which limit that was: a harness can have one of them
+for a plan that is used up and for too many requests at once. So once such a
+turn is over, the computer that ran it asks the harness what is left of the
+plan. Where that says so, the turn has `limits_reached`, on `coding_open`, in
+its `coding_details` entry and in the `turns` of a `coding_history` page, and
+never on a `warning` item: each limit that was used up then and counts for the
+model the turn ran on, in the harness's own order. Each is a limit as an
+agent's `usage` has it (*Agent choices and login*): its `length`, `used`, a
+`mark` that is always `used_up`, `opens_at` where the harness says when, and
+`model` only where it is that model's alone.
+
+Every app gets it, whatever it said of `usage_v`. Where it is there, say each
+limit and when it opens in place of the advice in `failure_message`, which
+knows of none, with the `vendor_message` beside it as ever. Show them all: two
+that are used up open at different times.
+
+It is left out where nothing is named, never empty and never null: no limit was
+used up, the harness gave no answer, or none that Fermix knows, it has no such
+question, or the account has no plan or is no longer the turn's. A used-up
+limit of a model that is not provably the turn's is not named either. Then say
+what `failure_message` and the harness's words say, and never work out a limit
+or a time from them. It is a record of that moment: no later answer moves it,
+and one that has opened since stays on its turn.
+
+The turn is told as failed before the harness is asked, so the first read of it
+has none. Once it has, the session's row changes, at the `revision` it had and
+with nothing else new to it. So while the newest turn shown is a `quota` or a
+`rate_limited` one without `limits_reached`, read the session again with
+`coding_open` when its row changes. A linked computer's come from that
+computer: one of an older engine names none, and a home of an older engine
+passes them on.
 
 | `failure` | `failure_message` | Account issue |
 |---|---|---|
@@ -3568,8 +3607,9 @@ and still have a `next_cursor`: read on when the view is not filled. The
 oldest page has none.
 A page carries `turns`, one entry for each turn with an item on it, in the
 order they ran: `turn_ref`, `model_label`, `status`, `failure`, `started_at`
-and `ended_at`, as `coding_details` gives them, which is all an answer's
-heading and a turn's end need. `status` and `ended_at` are null for a turn
+and `ended_at`, and the `limits_reached` of a turn that has any, as
+`coding_details` gives them, which is all an answer's heading and a turn's end
+need. `status` and `ended_at` are null for a turn
 that runs. A turn worked in a terminal that this computer never saw as the
 latest has no record: every field but `turn_ref` and `model_label` is null,
 `started_at` too, which a running turn has. `model_label` is null when

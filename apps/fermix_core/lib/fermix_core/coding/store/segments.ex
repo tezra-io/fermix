@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Store.Segments do
 
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.LimitsReached
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
@@ -204,20 +205,22 @@ defmodule FermixCore.Coding.Store.Segments do
     held AS MATERIALIZED (
       SELECT v.cursor_end AS ref,max(v.seq),v.observed_model,v.requested_model,v.status,v.failure,
         #{began("v")} AS started_at,v.ended_at,v.turn_id,
-        CASE WHEN v.ended_at>=unixepoch()-#{@unread_s} THEN v.unread END AS unread
+        CASE WHEN v.ended_at>=unixepoch()-#{@unread_s} THEN v.unread END AS unread,
+        v.limits_reached
       FROM coding_turns v INDEXED BY coding_turn_ends WHERE v.task_id=?1 AND v.native_turn IS NOT NULL
         AND v.cursor_end IN (SELECT ref FROM asked) GROUP BY v.cursor_end
       UNION ALL
       SELECT p.ref,0,p.observed_model,v.requested_model,'completed',NULL,p.started_at,p.ended_at,
-        p.turn_id,NULL
+        p.turn_id,NULL,NULL
       FROM coding_turn_parts p JOIN coding_turns v ON v.turn_id=p.turn_id
       WHERE p.task_id=?1 AND p.ref IN (SELECT ref FROM asked)),
     named AS (
       SELECT a.n,a.ref,COALESCE(h.observed_model,a.model,h.requested_model) AS model,
-        h.status,h.failure,h.started_at,h.ended_at,h.turn_id,h.unread
+        h.status,h.failure,h.started_at,h.ended_at,h.turn_id,h.unread,h.limits_reached
       FROM asked a LEFT JOIN held h ON h.ref=a.ref)
     SELECT ref,#{ModelLabels.sql("?3", "named.model")},
-      CASE WHEN ended_at IS NOT NULL THEN status END,failure,started_at,ended_at,turn_id,unread
+      CASE WHEN ended_at IS NOT NULL THEN status END,failure,started_at,ended_at,turn_id,unread,
+      limits_reached
     FROM named ORDER BY n
     """
 
@@ -226,7 +229,7 @@ defmodule FermixCore.Coding.Store.Segments do
          do: {:ok, Enum.map(rows, &turn/1)}
   end
 
-  defp turn([ref, model, status, failure, started, ended, id, unread]) do
+  defp turn([ref, model, status, failure, started, ended, id, unread, limits]) do
     %{
       turn_ref: ref,
       model_label: model,
@@ -235,6 +238,7 @@ defmodule FermixCore.Coding.Store.Segments do
       started_at: started,
       ended_at: ended
     }
+    |> LimitsReached.put(limits)
     |> steers(id, unread)
   end
 

@@ -73,6 +73,7 @@ defmodule FermixCore.Coding.Executor do
     :effective,
     :failure,
     :vendor_message,
+    :limits_reached,
     :observed_model,
     :observed_model_label,
     :started_at,

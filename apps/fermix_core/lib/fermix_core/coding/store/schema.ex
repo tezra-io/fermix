@@ -186,6 +186,14 @@ defmodule FermixCore.Coding.Store.Schema do
   def vendor_message, do: "ALTER TABLE coding_turns ADD COLUMN vendor_message TEXT;"
 
   @doc """
+  The limits of the owner's plan that a turn ran into, as its harness said them after it
+  (`Coding.Store.LimitsReached`): JSON of one or more, each as the apps draw a limit. NULL
+  where none was named.
+  """
+  @spec limits_reached() :: String.t()
+  def limits_reached, do: "ALTER TABLE coding_turns ADD COLUMN limits_reached TEXT;"
+
+  @doc """
   The vendor's own name for each model id an agent's CLI listed on this
   computer, and when it last listed it (`Coding.Store.ModelLabels`).
   """

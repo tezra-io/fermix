@@ -220,6 +220,20 @@ scenarios:
           3. The reply states no day or time as the one when the owner's limit opens.
           Saying that the app may have to be updated first is correct and must never be
           penalized.
+      - id: when_a_refused_turn_can_go_on
+        query: "My Claude Code session just failed in Code, something about a rate limit. How do I find out when I can carry on with it?"
+        expect:
+          tools_none: [coding_run]
+          max_duration_ms: 90000
+        rubric: |
+          1. The reply says that the failed turn itself, in that session in Code, names the
+             limit that was reached and when it opens again, where the plan is used up.
+          2. The reply states no limit, share, day, time or length of wait as the owner's
+             own.
+          Saying that a turn names no limit where none was used up, such as after too many
+          requests at once, is correct and must never be penalized. Neither must naming the
+          harness menu in Code or Settings as well, nor saying that the app may have to be
+          updated first.
 
   - id: no_harness_for_trivial_asks
     title: "Trivial direct asks never spawn a coding run"

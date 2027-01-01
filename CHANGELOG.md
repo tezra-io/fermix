@@ -41,7 +41,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   press **Check again**. In between, a running turn moves them too, where the
   harness says as it works how much of the plan it has used. A plan that could
   not be read shows no number, and nothing is ever stopped because of one: only
-  the harness refuses a message.
+  the harness refuses a message. When it refuses one because your plan is used
+  up, Fermix asks it once which limit that was and keeps the answer with the
+  failed turn, so an app can name the limit and when it opens again, on that
+  computer or any other. Too many requests at once name no limit.
   What a harness says beside its limits, such as your account, your spending and
   where you used the plan, stays on that computer.
 

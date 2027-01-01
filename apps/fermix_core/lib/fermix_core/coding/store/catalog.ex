@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
+  alias FermixCore.Coding.Store.LimitsReached
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.Coding.Store.Messages
   alias FermixCore.Coding.Store.ModelLabels
@@ -131,6 +132,9 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, {:git, s, id, git}) when is_map(s) and is_binary(id),
     do: GitState.save(conn, s, id, git)
+
+  def execute(conn, {:limits_reached, s, turn, [_ | _] = limits}) when is_map(s) and is_map(turn),
+    do: LimitsReached.save(conn, s, turn, limits)
 
   def execute(conn, :seal_key) do
     case DB.query_all(conn, "SELECT secret FROM coding_index", []) do
@@ -430,7 +434,7 @@ defmodule FermixCore.Coding.Store.Catalog do
     SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,
       #{ModelLabels.sql("h.vendor", "v.requested_model")},v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},
-      v.started_at,v.ended_at,v.failure,v.vendor_message,v.usage,
+      v.started_at,v.ended_at,v.failure,v.vendor_message,v.limits_reached,v.usage,
       CASE WHEN v.intent='external' THEN v.actor ELSE 'code' END,v.cursor_start,
       CASE WHEN v.native_turn IS NOT NULL THEN v.cursor_end END
       FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
@@ -455,13 +459,14 @@ defmodule FermixCore.Coding.Store.Catalog do
               ended,
               failure,
               said,
+              limits,
               usage,
               source,
               previous,
               turn_ref
             ] <-
               rows do
-          %{
+          turn = %{
             seq: seq,
             turn_id: id,
             intent: intent,
@@ -481,6 +486,8 @@ defmodule FermixCore.Coding.Store.Catalog do
             previous_ref: previous,
             turn_ref: turn_ref
           }
+
+          LimitsReached.put(turn, limits)
         end
 
       turns = for turn <- worded(turns), do: Map.put(turn, :failure_message, said(turn))

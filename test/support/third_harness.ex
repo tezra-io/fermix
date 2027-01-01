@@ -16,7 +16,7 @@ defmodule FermixTestSupport.ThirdHarness do
   case "${1-}" in
     --version) echo "a program 3.1.4"; exit 0 ;;
     who) echo "folder@example.test"; exit 0 ;;
-    left) echo 80; exit 0 ;;
+    left) cat "$HOME/left"; exit 0 ;;
     case) cat "$HOME/case.json"; exit 0 ;;
   esac
   """
@@ -40,7 +40,8 @@ defmodule FermixTestSupport.ThirdHarness do
 
   @doc """
   The scope `s` with `script` as the program in the folder `home`, in place of one it had
-  there. `more` is for the harness's own callbacks.
+  there. `more` is for the harness's own callbacks, and `left:` is what Paper's program says
+  of its day's paper.
   """
   @spec computer(map(), Path.t(), String.t(), keyword()) :: map()
   def computer(s, home, script, more \\ []) when is_binary(home) and is_binary(script) do
@@ -51,6 +52,8 @@ defmodule FermixTestSupport.ThirdHarness do
     File.chmod!(new, 0o755)
     File.rename!(new, cli)
     File.write!(Path.join(home, "case.json"), Jason.encode!(@pencils))
+    {left, more} = Keyword.pop(more, :left, "80")
+    File.write!(Path.join(home, "left"), left <> "\n")
 
     vendor = [
       home: home,

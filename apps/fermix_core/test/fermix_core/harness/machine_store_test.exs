@@ -36,7 +36,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..44)
+      assert versions(ctx.path) == Enum.to_list(1..45)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -47,7 +47,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..44)
+      assert versions(ctx.path) == Enum.to_list(1..45)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -167,7 +167,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
         :ok = Sqlite3.close(conn)
       end
 
-      assert versions(ctx.path) == Enum.to_list(1..44)
+      assert versions(ctx.path) == Enum.to_list(1..45)
     end
 
     # Migration 36 says of a hold whether it lets no one else write, which every
@@ -178,6 +178,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert :ok =
                Sqlite3.execute(conn, """
                ALTER TABLE coding_turns DROP COLUMN steer;
+               ALTER TABLE coding_turns DROP COLUMN limits_reached;
                ALTER TABLE coding_sources DROP COLUMN listed_at;
                ALTER TABLE coding_sources DROP COLUMN abilities;
                ALTER TABLE coding_recaps DROP COLUMN not_before;
@@ -244,6 +245,55 @@ defmodule FermixCore.Harness.MachineStoreTest do
       after
         :ok = Sqlite3.close(conn)
       end
+    end
+
+    # Migration 45. An engine from before it names the columns it reads and writes, so it goes on
+    # with a store that has the new one, and the turns it ended name no limit.
+    test "a store from before a turn named its limits opens with none, and takes them", ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      s = %{home: "home", owner: "owner"}
+      r = CodingStore.begin_turn!(store, s.home, ctx.home)
+      failed = Map.merge(r, %{failure: "quota", vendor_message: "All used."})
+      settle = {:turn, {:settle, failed, "failed", :release}}
+      assert {:ok, _} = MachineStore.operation(settle, server: store)
+      :ok = stop_supervised(MachineStore)
+
+      assert :ok =
+               raw(ctx.path, """
+               ALTER TABLE coding_turns DROP COLUMN limits_reached;
+               DELETE FROM schema_migrations WHERE version=45;
+               """)
+
+      again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      assert versions(ctx.path) == Enum.to_list(1..45)
+      catalog = &MachineStore.operation({:catalog, &1}, server: again)
+
+      turn = fn ->
+        assert {:ok, %{turns: [turn]}} =
+                 catalog.({:details, %{task_id: "task", revision: 1}, nil, 5})
+
+        turn
+      end
+
+      assert %{failure: "quota", vendor_message: "All used."} = before = turn.()
+      refute is_map_key(before, :limits_reached)
+      week = %{minutes: 10_080, model: nil, used: 100, opens_at: 1_804_150_800, mark: :used_up}
+      save = {:limits_reached, s, Map.take(r, [:task_id, :turn_id]), [week]}
+      assert catalog.(save) == {:ok, :changed}
+
+      told = %{
+        "length" => "Week",
+        "used" => 100,
+        "mark" => "used_up",
+        "opens_at" => 1_804_150_800
+      }
+
+      assert turn.() == Map.put(before, :limits_reached, [told])
+
+      # It is kept once, and only with a failed turn of that owner's.
+      assert catalog.(save) == {:error, :not_found}
+      assert catalog.(put_elem(save, 1, %{s | owner: "another"})) == {:error, :not_found}
+      assert turn.() == Map.put(before, :limits_reached, [told])
     end
 
     test "a newer engine's migration that keeps the floor is read past", ctx do

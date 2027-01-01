@@ -7,13 +7,14 @@ defmodule FermixCore.Coding.Usage do
 
   The form is all that is kept of a harness's answer, so nothing else of it can leave the
   computer: no account, no money, no list of where the plan was used, and no ID the harness has
-  for a limit. `told/2` is the one way an app hears of it.
+  for a limit. An app hears of a whole answer by `told/2`, and of the limits a turn ran into
+  (`reached/2`) by `lines/1`: one form of a limit for both.
 
   An answer that could not be read is `:unreadable`. It has no limit and no number, whatever
   was read before it.
 
-  An app hears of it only when it says that it draws it (`told_to?/1`). For any other no harness
-  is asked.
+  An app hears of a plan only when it says that it draws it (`told_to?/1`). For any other no harness
+  is asked, but after a turn refused at a limit, whose own limits every app that reads it is told.
   """
 
   # Close to a limit, for a harness that does not mark its own.
@@ -190,6 +191,33 @@ defmodule FermixCore.Coding.Usage do
   defp counts_for(nil, _ids), do: %{}
   defp counts_for(%{label: label}, nil), do: %{model: label}
   defp counts_for(%{label: label, names: names}, ids), do: %{model: label, model_ids: ids.(names)}
+
+  @doc """
+  The limits that a turn ran into which its harness refused at one, as `usage` was answered after
+  it: those used up that count for the turn, in the answer's order. `model` is what the turn ran
+  on, by the program's own name for it, nil where that is not known. A limit for every model
+  counts. One for a model alone counts only where its `names` have that very name: a label, a
+  family or a part of a name proves nothing. None where no answer came, where it could not be
+  read, and where nothing is used up, as when too many requests came at once.
+  """
+  @spec reached(t() | nil, String.t() | nil) :: [limit()]
+  def reached(%{state: :read, limits: limits}, model) when is_binary(model) or is_nil(model),
+    do: Enum.filter(limits, &(&1.mark == :used_up and counts?(&1.model, model)))
+
+  def reached(%{state: :unreadable}, model) when is_binary(model) or is_nil(model), do: []
+  def reached(nil, model) when is_binary(model) or is_nil(model), do: []
+
+  defp counts?(nil, _model), do: true
+  defp counts?(%{names: names}, model), do: model in names
+
+  @doc "These limits as an app is told of an agent's, with no row of a menu named."
+  @spec lines([limit()]) :: [map()]
+  def lines(limits) when is_list(limits), do: Enum.map(limits, &line(&1, nil))
+
+  @doc "Whether `said` is what `lines/1` makes of one limit or more, read back from JSON."
+  @spec lines?(term()) :: boolean()
+  def lines?(said),
+    do: is_list(said) and length(said) in 1..@most and Enum.all?(said, &line?/1)
 
   @doc "A length of time in words, by its longest whole unit: `Week`, `5 hours`."
   @spec length_words(pos_integer()) :: String.t()

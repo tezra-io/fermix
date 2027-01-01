@@ -103,6 +103,9 @@ defmodule FermixCore.Coding.Protocol do
             )
   # The failures that are the CLI account's: a sign-in notice follows them.
   @account_failures ~w(signed_out authentication_required)
+  # The harness went no further: its plan is used up, or too many requests came at once. Which
+  # of the two it was, neither word says for every harness.
+  @limit_failures ~w(rate_limited quota)
 
   @doc """
   The item that shows a steer the agent never read, live and in history alike:
@@ -140,6 +143,13 @@ defmodule FermixCore.Coding.Protocol do
   @doc "The failures that mean the CLI's account needs the owner (`Coding.Store.Journal`)."
   @spec account_failures() :: [String.t(), ...]
   def account_failures, do: @account_failures
+
+  @doc """
+  The failures of a turn that its harness refused at a limit, of the plan or not: what is left
+  of the plan is asked after one (`Coding.Executor.LimitsReached`).
+  """
+  @spec limit_failures() :: [String.t(), ...]
+  def limit_failures, do: @limit_failures
 
   @doc """
   `reason` as a turn's `failure` is written and as every read serves it:

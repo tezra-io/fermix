@@ -140,4 +140,63 @@ defmodule FermixCore.Coding.UsageTest do
       refute Usage.same?(nil, Usage.read([], @at))
     end
   end
+
+  # `reached/2` says which limits a turn that was refused ran into, of an answer read after it.
+  describe "the limits a turn ran into" do
+    @full %{@every | used: 100, mark: :used_up}
+    @of_one %{@one | used: 100, mark: :used_up}
+
+    defp reached(limits, model), do: limits |> Usage.read(@at) |> Usage.reached(model)
+    defp json(lines), do: lines |> Jason.encode!() |> Jason.decode!()
+
+    test "are those used up that count for every model, each in its place" do
+      day = %{@full | minutes: 1_440, used: 97}
+      assert reached([day, @every, @full], "fern-2") == [day, @full]
+      assert reached([@full, day], nil) == [@full, day]
+      assert reached([@every, %{@full | mark: :close}, %{@full | mark: :ok}], "fern-2") == []
+      assert reached([], "fern-2") == []
+    end
+
+    # A family's shown name is its harness's way of speaking, and proves no model.
+    test "are of a model alone only where the program's own name for it is the turn's" do
+      assert reached([@of_one], "meadow-5-2") == [@of_one]
+      two = put_in(@of_one.model.names, ["meadow-5-2", "meadow-5-2-large"])
+      assert reached([@full, two], "meadow-5-2-large") == [@full, two]
+
+      for model <- ["meadow", "meadow-5", "meadow-5-2-20270104", "Meadow 5.2", "fern-2", nil],
+          do: assert(reached([@of_one], model) == [])
+
+      assert reached([put_in(@of_one.model.names, [])], "meadow-5-2") == []
+    end
+
+    test "are none where no answer came, or none that could be read" do
+      assert Usage.reached(Usage.unreadable(@at), "meadow-5-2") == []
+      assert Usage.reached(nil, "meadow-5-2") == []
+    end
+
+    test "are told as an agent's are, with no row of a menu named" do
+      assert Usage.lines([@full, @of_one]) == [
+               %{length: "Week", used: 100, mark: :used_up, opens_at: 1_801_300_000},
+               %{length: "5 hours", used: 100, mark: :used_up, model: "Meadow 5.2"}
+             ]
+    end
+
+    test "are read back in that form and no other" do
+      lines = [@full, @of_one] |> Usage.lines() |> json()
+      assert Usage.lines?(lines)
+      assert Usage.lines?(List.duplicate(hd(lines), 32))
+
+      for wrong <- [
+            nil,
+            %{},
+            [],
+            List.duplicate(hd(lines), 33),
+            [Map.put(hd(lines), "model_ids", [])],
+            [Map.delete(hd(lines), "length")],
+            [%{hd(lines) | "mark" => "high"}],
+            [nil | lines]
+          ],
+          do: refute(Usage.lines?(wrong))
+    end
+  end
 end

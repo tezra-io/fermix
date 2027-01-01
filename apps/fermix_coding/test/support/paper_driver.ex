@@ -15,6 +15,8 @@ defmodule FermixTestSupport.PaperDriver do
   alias FermixCoding.Driver
   alias FermixCoding.Items
 
+  @limits %{"quota" => :quota, "rate_limited" => :rate_limited}
+
   @impl true
   def new(spec), do: %{stage: :opening, sheet: spec["sheet"]}
 
@@ -32,6 +34,10 @@ defmodule FermixTestSupport.PaperDriver do
 
   def native(%{stage: :folding} = s, %{"type" => "folded"}),
     do: {:ok, %{s | stage: :done}, [event("result", %{"outcome" => "completed"})]}
+
+  # There is no more paper, or its maker takes no more sheets so soon.
+  def native(%{stage: :folding} = s, %{"type" => "spent", "word" => word, "why" => why}),
+    do: Driver.failed(s, Map.fetch!(@limits, word), why)
 
   def native(%{stage: :folding} = s, record),
     do: {:ok, s, Enum.map(items(record, :desktop, %{}), &Driver.projected/1)}

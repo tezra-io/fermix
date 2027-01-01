@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.LimitsReached
   alias FermixCore.Coding.Executor.Replies
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.SessionTools
@@ -1489,6 +1490,7 @@ defmodule FermixCore.Coding.Executor.Live do
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
         _asked = read_git(s)
+        :ok = find_limits(s, outcome, record.failure)
 
       {:error, error} ->
         exit({:outcome_not_recorded, error})
@@ -1528,6 +1530,23 @@ defmodule FermixCore.Coding.Executor.Live do
   defp read_git(s) do
     task = s.c |> Map.take([:folder_id, :root, :cwd, :agent]) |> Map.put(:task_id, s.r.task_id)
     Changes.refresh(s.scope, task)
+  end
+
+  # A harness that refused the turn at a limit is asked which, once the turn is recorded and
+  # told. This process does not wait for it, and the turn gets what was found as a row change.
+  defp find_limits(s, "failed", failure) do
+    if failure in Protocol.limit_failures(),
+      do: LimitsReached.find(s.scope, at_limit(s)),
+      else: :ok
+  end
+
+  defp find_limits(_s, _outcome, _failure), do: :ok
+
+  # The model as the turn's record has it: what it was seen to run on, else what it was bound
+  # to, else what was asked for.
+  defp at_limit(%{r: r, c: c} = s) do
+    model = s.seen || s.binding["model"] || c.model
+    %{task_id: r.task_id, turn_id: r.turn_id, agent: c.agent, account: c[:login], model: model}
   end
 
   # The outcome is recorded and nothing in the session runs: it stays loaded

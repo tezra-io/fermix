@@ -277,6 +277,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert Enum.reject(worded, &(Protocol.failure_message(&1) != generic)) == []
     assert Enum.all?(Protocol.failures(), &(&1 in Protocol.error_codes()))
     assert Protocol.account_failures() -- Protocol.failures() == []
+    assert Protocol.limit_failures() -- Protocol.failures() == []
   end
 
   test "a turn's reason outside the contract's words is operation_failed, and the log names it" do

@@ -8,7 +8,9 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   A harness is asked only when something shows the answer, and what is held is older than a
   minute. A view of its choices (`shown/4`) gets what is held at once, with the harness asked
   behind it. A refresh (`beside/4`) waits for the answer. The owner's own check (`again/4`) asks
-  whatever is held. There is no timer, and nothing is asked with nobody asking.
+  whatever is held. So does a turn that its harness refused at a limit, whichever app sent it, for
+  the limit it is to name (`LimitsReached`). There is no timer, and nothing is asked with nobody
+  asking.
 
   Only an account with a plan is asked about: one that is signed in and does not pay for what it
   uses (`billing: :api`). So the account check comes first. Where a refresh finds an old answer
@@ -98,8 +100,9 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   end
 
   @doc """
-  The same for the owner's own check: the harness is asked whatever is held, and always after
-  `check`. An app sends that check again and again during a sign-in.
+  The same for the owner's own check, and for a turn refused at a limit: the harness is asked
+  whatever is held, and always after `check`. An app sends that check again and again during a
+  sign-in.
   """
   @spec again(key(), keyword(), scope(), (-> map())) :: {map(), Usage.t() | nil}
   def again(key, vendor_opts, scope, check)
@@ -114,6 +117,11 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
       {found, nil}
     end
   end
+
+  @doc "The account that a plan is asked of, nil where none is signed in, or one that has no plan."
+  @spec account(map()) :: String.t() | nil
+  def account(%{ready: true, billing: :subscription, account_id: id}) when is_binary(id), do: id
+  def account(none) when is_map(none), do: nil
 
   @doc "Drops what is held for `key`, and the question under way: its account is no longer known."
   @spec forget(key(), keyword()) :: :ok
@@ -142,10 +150,6 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   defp server(opts), do: Keyword.get(opts, :usage_check, __MODULE__)
 
   defp asked?({_home, _owner, vendor}), do: Harnesses.can?(vendor, :usage)
-
-  # The account a plan is asked of, nil where none is signed in, or one that has no plan.
-  defp account(%{ready: true, billing: :subscription, account_id: id}) when is_binary(id), do: id
-  defp account(_none), do: nil
 
   # How its harness is asked, and where a change of what it says is told.
   defp question({home, owner, vendor}, vendor_opts, %{executor_id: id, opts: opts}) do

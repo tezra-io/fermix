@@ -97,7 +97,9 @@ defmodule FermixCore.Coding.WireContractTest do
     "r87" => "coding_options_result",
     "r88" => "coding_check_result",
     "r89" => "coding_options_result",
-    "r90" => "coding_check_result"
+    "r90" => "coding_check_result",
+    "r91" => "coding_open_result",
+    "r92" => "coding_details_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -183,7 +185,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 90
+    assert length(replies) == 92
 
     for frame <- replies do
       case frame do
@@ -1893,6 +1895,92 @@ defmodule FermixCore.Coding.WireRepliesTest do
     opened = call(s, "open", %{"task_id" => id, "history" => true})
     refute "history" in opened["allowed_actions"]
     held_timeless(opened, "coding_open_result", "r73")
+  end
+
+  # The harness says what is left of its plan only once the turn is over, so the session is read
+  # again at each change of a row, as an app does.
+  test "a turn refused at a limit names it wherever an app reads how it failed, as its goldens say",
+       ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-refused")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    tasks = start_supervised!(Task.Supervisor)
+    signed_in = %{account_id: "userA", ready: true, state: :ready, billing: :subscription}
+    check = fn vendor, _opts -> Map.put(signed_in, :vendor, vendor) end
+    s = with_cli(ctx.s, refused("meadow-4-9"), home: profile, claude_config_dir: profile)
+    s = planned(%{s | opts: Keyword.merge(s.opts, check: check, task_supervisor: tasks)}, spent())
+    {folder, _, _} = granted(s)
+    assert %{"models" => _} = call(s, "options", %{"agent" => "claude", "folder_id" => folder})
+    assert_receive {:coding_usage, _, "claude", _held}
+    sent = request(s, "turn", %{turn(folder) | "agent" => "claude"})
+    assert %{"task_id" => id} = send!(s, sent)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"uuid" => prompt} =
+             ctx.project |> Path.join("sent") |> File.read!() |> Jason.decode!()
+
+    asks = %{type: "user", uuid: prompt, message: %{content: "Check the harvest totals"}}
+    row = Map.merge(asks, %{sessionId: CodingDriver.claude_session(), cwd: ctx.project})
+    transcript = Path.join([profile, "projects", "orchard", row.sessionId <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(transcript))
+    File.write!(transcript, Jason.encode!(row) <> "\n")
+
+    opened = held_timeless(limited!(s, id), "coding_open_result", "r91")
+    assert %{"failure" => "rate_limited", "limits_reached" => limits} = opened
+    assert [%{"length" => "Week"}, %{"model" => "Meadow"}] = limits
+    assert %{"history" => %{"turns" => [%{"limits_reached" => ^limits}]}} = opened
+    details = call(s, "details", %{"task_id" => id})
+    assert %{"turns" => [%{"limits_reached" => ^limits} = turn]} = details
+    held_timeless(details, "coding_details_result", "r92")
+
+    # Each is one that is used up, in an agent's own form, and there is no empty list of them.
+    for {value, name} <- [{opened, "coding_open_result"}, {turn, "coding_details_turn"}],
+        odd <- [nil, [], [%{hd(limits) | "mark" => "close"}], [Map.put(hd(limits), "ids", [])]] do
+      refute errors(Map.put(value, "limits_reached", odd), name) == [], inspect(odd)
+      assert errors(Map.delete(value, "limits_reached"), name) == []
+    end
+
+    rows = [Map.put(List.last(limits), "model_ids", ["meadow"])]
+    refute errors(Map.put(opened, "limits_reached", rows), "coding_open_result") == []
+  end
+
+  # Claude Code on `model`, which its plan has nothing left for.
+  defp refused(model) do
+    words = "You have used all of this week's plan."
+    said = %{content: [%{type: "text", text: words}]}
+    of = &Map.merge(&1, %{session_id: CodingDriver.claude_session()})
+    tagged = of.(%{type: "assistant", uuid: "a-1", error: "rate_limit", message: said})
+    ended = of.(%{type: "result", subtype: "success", is_error: true, result: words})
+    steps = [:handshake, :started, {:frame, tagged}, {:frame, ended}]
+    scripted = CodingDriver.provider("claude", steps)
+
+    fn task, request, opts ->
+      {:ok, %{argv: ["-c", script]} = launch} = scripted.(task, request, opts)
+      {:ok, %{launch | argv: ["-c", String.replace(script, "fixture-model", model)]}}
+    end
+  end
+
+  # A week that is used up for every model, one of the turn's own model and one of another.
+  defp spent do
+    week = %{minutes: 10_080, model: nil, used: 100, opens_at: 1_797_800_000, mark: :used_up}
+
+    {:ok,
+     [
+       %{week | minutes: 300, used: 22, opens_at: 1_797_412_000, mark: :ok},
+       week,
+       %{week | model: %{label: "Meadow", names: ["meadow-4-9"]}, opens_at: nil},
+       %{week | model: %{label: "Fern", names: ["fern-2"]}}
+     ]}
+  end
+
+  defp limited!(s, id) do
+    case call(s, "open", %{"task_id" => id, "history" => true}) do
+      %{"limits_reached" => _} = view ->
+        view
+
+      _not_yet ->
+        assert_receive {:coding_index, _}, 15_000
+        limited!(s, id)
+    end
   end
 
   defp with_cli(s, prepare, vendor) do

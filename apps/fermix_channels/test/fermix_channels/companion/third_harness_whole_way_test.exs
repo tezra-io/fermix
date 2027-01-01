@@ -49,14 +49,19 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     left) cat "$HOME/left"; exit 0 ;;
   esac
   printf '%s\n' "$PWD" "$@" >> "$HOME/ran"
-  say() { printf '%s\n' "$1"; printf '%s\n' "$1" >> "$HOME/.paper/sheets/s-1.sheet"; }
-  say '{"type":"sheet","id":"s-1","by":"folder-2"}'
+  sheet=$(cat "$HOME/sheet")
+  say() { printf '%s\n' "$1"; printf '%s\n' "$1" >> "$HOME/.paper/sheets/$sheet.sheet"; }
+  say '{"type":"sheet","id":"'"$sheet"'","by":"folder-2"}'
   say '{"type":"folding","turn":"f-1"}'
   echo '{"type":"torn","id":"e1","turn":"f-1","why":"a crease in the paper"}' >&2
   say '{"type":"commandExecution","id":"c1","turn":"f-1","status":"completed","command":"crease","aggregatedOutput":"crisp"}'
   say '{"type":"agentMessage","id":"m1","turn":"f-1","text":"A crane."}'
   IFS= read -r passed < "$HOME/gate"
-  say '{"type":"folded","turn":"f-1"}'
+  if [ "$sheet" = s-1 ]; then
+    say '{"type":"folded","turn":"f-1"}'
+  else
+    say '{"type":"spent","turn":"f-1","word":"quota","why":"No paper is left today."}'
+  fi
   """
 
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
@@ -67,6 +72,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     File.mkdir_p!(Path.join(root, ".paper/sheets"))
     File.write!(Path.join(root, ".paper/token"), "invented")
     File.write!(Path.join(root, "left"), "20\n")
+    File.write!(Path.join(root, "sheet"), "s-1\n")
     File.write!(Path.join(root, "paper"), @program)
     File.chmod!(Path.join(root, "paper"), 0o755)
     {_, 0} = System.cmd("mkfifo", [Path.join(root, "gate")])
@@ -128,7 +134,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
 
     id = start!(app, "Fold a crane")
     running!(app, id)
-    :ok = ctx.root |> Path.join("gate") |> CodingDriver.open_gate() |> File.close()
+    passed!(ctx)
 
     noticed!(app, id)
     ran = ctx.root |> Path.join("ran") |> File.read!() |> String.split("\n", trim: true)
@@ -138,6 +144,15 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     read!(ctx, app, id)
     listed!(app, id)
     drawn!(ctx, app)
+
+    # There is no paper left for the next, and the app is told that of the plan as well.
+    {swan, day} = spent!(ctx, app, "s-2", 1_804_150_800)
+    passed!(ctx)
+    limited!(app, swan, day)
+    frame!(app, &plan?(&1, day))
+    refute Enum.any?(Process.get(app.socket, []), &plan?(&1, day))
+
+    {heron, later} = spent!(ctx, app, "s-3", 1_804_237_200)
 
     # An app that says nothing of other harnesses starts none of it, and has its session.
     plain = hello!(ctx, name, %{})
@@ -153,6 +168,61 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     refute is_map_key(ready, "usage")
     unasked = for %{"type" => type} <- Process.get(plain.socket, []), do: type
     for type <- ~w(coding_usage_changed coding_options_changed), do: refute(type in unasked)
+
+    # Which limit a turn of it ran into is told with the turn, so to this app too, and no more.
+    File.write!(Path.join(ctx.root, "left"), "100 until 1804237200\n")
+    passed!(ctx)
+    limited!(plain, heron, later)
+    refute Enum.any?(Process.get(plain.socket, []), &(&1["type"] == "coding_usage_changed"))
+  end
+
+  # The program goes on to the end of its turn.
+  defp passed!(ctx),
+    do: :ok = ctx.root |> Path.join("gate") |> CodingDriver.open_gate() |> File.close()
+
+  # A turn that runs on `sheet` until it is let to its end, for which no paper is left by then,
+  # and the limit as an app is to be told it.
+  defp spent!(ctx, app, sheet, opens_at) do
+    File.write!(Path.join(ctx.root, "sheet"), sheet <> "\n")
+    File.write!(Path.join(ctx.root, "left"), "100 until #{opens_at}\n")
+    id = start!(app, "Fold a bird")
+    day = %{"length" => "Day", "used" => 100, "mark" => "used_up", "opens_at" => opens_at}
+    {id, day}
+  end
+
+  defp plan?(frame, limit),
+    do: frame["type"] == "coding_usage_changed" and frame["usage"]["limits"] == [limit]
+
+  # The turn names its limit wherever an app reads how it failed.
+  defp limited!(app, id, limit) do
+    view = named!(app, id)
+    assert %{"last_result" => "failed", "failure" => "quota", "limits_reached" => [^limit]} = view
+    assert view["vendor_message"] == "No paper is left today."
+
+    for op <- ~w(details history) do
+      assert %{"turns" => [turn]} = ask(app, op, %{"task_id" => id})
+      assert {op, turn["failure"], turn["limits_reached"]} == {op, "quota", [limit]}
+    end
+  end
+
+  # The session as its last turn names a limit: read again at each change of its row, and once
+  # the app is told to read the list anew.
+  defp named!(app, id) do
+    row!(app, id)
+    view = ask(app, "open", %{"task_id" => id})
+    ask(app, "close", %{"task_id" => id})
+    refute view["last_result"] == "completed"
+
+    if is_map_key(view, "limits_reached") do
+      view
+    else
+      frame!(app, fn frame ->
+        frame["resync"] == true or
+          (frame["type"] == "coding_rows" and find(frame["rows"], "task_id", id) != nil)
+      end)
+
+      named!(app, id)
+    end
   end
 
   # More of its plan is used, and the app that draws it is told so beside its answer.

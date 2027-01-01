@@ -92,18 +92,30 @@ defmodule FermixTestSupport.PaperHarness do
     }
   end
 
-  # `paper left` says how much of the day's paper is used, in percent.
+  # `paper left` says how much of the day's paper is used, in percent, and when there is more
+  # once it is all used.
   @impl true
   def usage(program, opts) do
     with {:ok, spec} <- Native.setup(name(), program, ["left"], opts),
          {:ok, %{exit: 0, stdout: said}} <- Native.run(spec, opts),
-         {used, "\n"} <- Integer.parse(said) do
-      {:ok, [%{minutes: 1_440, model: nil, used: used, opens_at: nil, mark: Usage.mark(used)}]}
+         {:ok, limit} <- day(Integer.parse(said)) do
+      {:ok, [limit]}
     else
       {:error, reason} -> {:error, {"left", reason}}
       _ -> {:error, {"left", :unreadable_answer}}
     end
   end
+
+  defp day({used, "\n"}), do: {:ok, day(used, nil, Usage.mark(used))}
+
+  defp day({100, " until " <> more}) do
+    with {at, "\n"} <- Integer.parse(more), do: {:ok, day(100, at, :used_up)}
+  end
+
+  defp day(_unreadable), do: :error
+
+  defp day(used, at, mark),
+    do: %{minutes: 1_440, model: nil, used: used, opens_at: at, mark: mark}
 
   # Not the word the shipped harnesses use, so what runs is seen to be what it names.
   @impl true
