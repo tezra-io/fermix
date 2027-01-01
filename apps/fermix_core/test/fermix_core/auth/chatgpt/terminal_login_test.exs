@@ -36,29 +36,43 @@ defmodule FermixCore.Auth.ChatGPT.TerminalLoginTest do
       assert_received {:pasted, ^second}
     end
 
+    # The browser finishes only once the reader has come to its own end, so what was
+    # read by then is all it ever reads.
     test "end of input stops reading, and the browser can still finish the sign-in" do
       parent = self()
 
       login = fn opts ->
         :ok = Keyword.fetch!(opts, :opener).(@authorize)
-        @signed_in
+        send(parent, {:waiting, self()})
+
+        receive do
+          :browser_finished -> @signed_in
+        end
       end
 
       read_line = fn ->
-        send(parent, :read)
+        send(parent, {:read, self()})
         :eof
       end
 
-      assert @signed_in =
-               TerminalLogin.run(
-                 login: login,
-                 read_line: read_line,
-                 browser: fn _url -> :ok end,
-                 puts: collect(parent)
-               )
+      run =
+        Task.async(fn ->
+          TerminalLogin.run(
+            login: login,
+            read_line: read_line,
+            browser: fn _url -> :ok end,
+            puts: collect(parent)
+          )
+        end)
 
-      assert_received :read
-      refute_received :read
+      assert_receive {:waiting, sign_in}
+      assert_receive {:read, reader}
+      ended = Process.monitor(reader)
+      assert_receive {:DOWN, ^ended, :process, ^reader, _reason}
+      refute_received {:read, _reader}
+
+      send(sign_in, :browser_finished)
+      assert @signed_in = Task.await(run, 10_000)
     end
 
     # A read the reader started is abandoned when the sign-in ends, so the
