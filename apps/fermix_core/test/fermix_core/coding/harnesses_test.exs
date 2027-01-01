@@ -120,20 +120,27 @@ defmodule FermixCore.Coding.HarnessesTest do
     end
 
     # Pencil's menus have words of their own, and nothing but its driver tells what holds.
-    # Antigravity's have no permissions.
+    # Chalk has models to choose and no permissions.
     test "is told of its menus, and of what else only some offer" do
       can = fn question ->
-        Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
+        all = ~w(codex claude antigravity paper pencil chalk)
+        Enum.filter(all, &Harnesses.can?(&1, question))
       end
 
-      assert can.(:facts) == ~w(codex claude antigravity pencil)
+      assert can.(:facts) == ~w(codex claude antigravity pencil chalk)
       permissions = [:permission_fields, :permission_choices, :permission_label, :permits?]
-      for question <- permissions, do: assert(can.(question) == ~w(codex claude pencil))
+
+      for question <- permissions,
+          do: assert(can.(question) == ~w(codex claude antigravity pencil))
 
       assert can.(:aside) == ~w(codex claude pencil)
 
-      for question <- [:ran_with, :rename, :rename_opens?, :image_limits],
-          do: assert(can.(question) == ~w(codex claude))
+      assert can.(:ran_with) == ~w(codex claude)
+
+      for question <- [:rename, :rename_opens?],
+          do: assert(can.(question) == ~w(codex claude chalk))
+
+      assert can.(:image_limits) == ~w(codex claude antigravity)
 
       for question <- [:terminal_children, :rule_files],
           do: assert(can.(question) == ~w(claude))
@@ -153,6 +160,9 @@ defmodule FermixCore.Coding.HarnessesTest do
       codex = %{"sandbox" => "read-only", "approval" => "on-request"}
       assert Harnesses.mode("codex", codex) == "read-only"
       assert Harnesses.mode("claude", %{"mode" => "plan"}) == "plan"
+      assert Harnesses.mode("antigravity", %{"mode" => "accept-edits"}) == "accept-edits"
+      assert Harnesses.mode("antigravity", %{}) == nil
+      assert Harnesses.mode("chalk", %{"mode" => "plan"}) == nil
       assert Harnesses.mode("pencil", %{"side" => "both", "mode" => "plan"}) == "both"
       assert Harnesses.mode("paper", %{"mode" => "plan"}) == nil
       for name <- ~w(codex claude paper), do: assert(Harnesses.mode(name, nil) == nil)

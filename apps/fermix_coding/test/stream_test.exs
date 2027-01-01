@@ -2,6 +2,7 @@ defmodule FermixCoding.StreamTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Driver
   alias FermixCoding.Stream
+  alias FermixTestSupport.FakeAgy
 
   defp bound do
     spec = %{
@@ -195,5 +196,39 @@ defmodule FermixCoding.StreamTest do
     end
 
     assert {:error, :invalid_control} = send_message(s, [Map.delete(picture, "bytes")])
+  end
+
+  # Neither its program nor the protocol names a largest one. The engine's own bound on a file
+  # goes before this, whichever harness gets it.
+  @tag :tmp_dir
+  test "the worker reads a picture of any size for a program that names no largest", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "wide.png")
+    bytes = :binary.copy(:binary.copy(<<0>>, 65_536), 160)
+    File.write!(path, bytes)
+    picture = %{"path" => path, "media_type" => "image/png", "bytes" => byte_size(bytes)}
+
+    s = spoken_with()
+    assert {:ok, _, [{:write, %{"params" => %{"prompt" => prompt}}}]} = send_message(s, [picture])
+    assert [%{"type" => "text"}, %{"type" => "image", "data" => data}] = prompt
+    assert Base.decode64!(data) == bytes
+    gone = %{picture | "path" => Path.join(dir, "gone.png")}
+    assert {:error, :input_failed} = send_message(s, [picture, gone])
+  end
+
+  # A program that speaks the Agent Client Protocol, with a session open.
+  defp spoken_with do
+    spec = %{"driver" => "Elixir.FermixCoding.Acp", "mode" => "interactive", "cwd" => "/garden"}
+    assert {:ok, s} = Stream.new(Map.merge(spec, %{"reopen" => "resume", "denied" => "goes_on"}))
+    assert {:ok, s, [_greeting]} = Stream.control(s, Jason.encode!(%{"type" => "open"}))
+
+    answers = [{1, FakeAgy.greeting()}, {2, FakeAgy.opened("s-1")}]
+
+    Enum.reduce(answers, s, fn {id, result}, s ->
+      line = Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "result" => result}) <> "\n"
+      assert {:ok, s, [_next]} = Stream.output(s, line)
+      s
+    end)
   end
 end

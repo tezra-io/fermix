@@ -7,7 +7,7 @@ defmodule FermixCoding.Acp.Choices do
   """
 
   # What the driver knows an option to be for. Any other is left out of what it passes on.
-  @kinds ~w(model thought_level)
+  @kinds ~w(model thought_level mode)
   # The most values of an option that are passed on, and the longest text of one.
   @most 100
   @text_bytes 200
@@ -15,12 +15,17 @@ defmodule FermixCoding.Acp.Choices do
   @typedoc "What is chosen, and the value it is to have."
   @type choice :: {kind :: String.t(), value :: String.t()}
 
-  @doc "What the launch `spec` says was chosen, in the order it is set: the level can go by the model."
+  @doc """
+  What the launch `spec` says was chosen, in the order it is set: the level can go by the model.
+  The mode is the one part of a set of permissions, so it is found there. The launch has a mode
+  of its own beside it, which says what the program is started for.
+  """
   @spec chosen(map()) :: [choice()]
   def chosen(spec) when is_map(spec) do
     for {kind, value} when is_binary(value) <- [
           {"model", spec["model"]},
-          {"thought_level", spec["effort"]}
+          {"thought_level", spec["effort"]},
+          {"mode", get_in(spec, ["permissions", "mode"])}
         ],
         do: {kind, value}
   end
@@ -45,6 +50,24 @@ defmodule FermixCoding.Acp.Choices do
   @doc "The value that the option for `kind` has in `options`, nil where there is none."
   @spec value(term(), String.t()) :: String.t() | nil
   def value(options, kind), do: with({_id, value} <- standing(options, kind), do: value)
+
+  @doc """
+  The permissions that a session runs with as its `options` stand, which is its mode. Nil where
+  the program has no mode.
+  """
+  @spec permissions(term()) :: %{String.t() => String.t()} | nil
+  def permissions(options) do
+    mode = value(options, "mode")
+    if mode, do: %{"mode" => mode}
+  end
+
+  @doc """
+  The failure of a turn whose program does not take what was chosen for `kind`. The words that
+  an app has for a model are none for a mode, which is a setting that was not confirmed.
+  """
+  @spec refused(String.t()) :: :model_unavailable | :incompatible
+  def refused("mode"), do: :incompatible
+  def refused(kind) when kind in @kinds, do: :model_unavailable
 
   @doc """
   The program's own name for each model it offers, by the ID it says a session's model with. A

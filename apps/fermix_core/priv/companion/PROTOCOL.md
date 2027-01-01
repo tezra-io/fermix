@@ -3099,8 +3099,10 @@ from has changed: the program, the settings of the owner, the project or an
 administrator, the folder or the account. An answer more than ten minutes old
 is still given, and the agent is asked again behind it.
 A harness that says its models only as it opens a session is not started to ask.
-Its `models` are what it offered with the last turn on that computer, under the
-account signed in now, and are empty until there was one.
+Its `models`, and its `permissions` where it has any to choose, are what it
+offered with the last turn on that computer, under the account signed in now.
+Until there was one, `models` is empty and the harness's own settings are the
+one choice of permissions.
 The computer also keeps the account it last found the agent signed in to. A
 read of the options goes by that account at once and has it checked behind
 the answer; with none kept, as after Fermix starts or the program changes, the

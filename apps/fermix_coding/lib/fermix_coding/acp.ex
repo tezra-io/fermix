@@ -4,7 +4,8 @@ defmodule FermixCoding.Acp do
   input and its output. It names no harness: a launch says which program runs, how a
   session it has is opened again (`reopen`, `resume` or `load`), what a call that the owner
   denies does to its turn (`denied`, `goes_on` or `ends_turn`) and what was chosen for the turn
-  (`model`, `effort`, each nil for nothing). The driver goes by that and by nothing in its place.
+  (`model`, `effort` and the mode of its `permissions`, each nil for nothing). The driver goes by
+  that and by nothing in its place.
 
   A connection is a turn's or a reader's. A turn's opens one session, runs one message in
   it and is done: a session is opened fresh for each, so what another program wrote in it
@@ -69,6 +70,9 @@ defmodule FermixCoding.Acp do
       asked: %{},
       can: [],
       session: nil,
+      # The files its message names, by each path one of them has. The owner handed them over
+      # with it.
+      files: [],
       model: nil,
       # What the launch says was chosen, and what the session is told to be bound with once
       # the program has taken it.
@@ -92,9 +96,9 @@ defmodule FermixCoding.Acp do
   @impl true
   def reads?, do: true
 
-  # The protocol takes a picture's bytes. Fermix sends this program none yet.
+  # The protocol takes a picture's bytes, and has no word for how many.
   @impl true
-  def inline_picture_bytes, do: nil
+  def inline_picture_bytes, do: :infinity
 
   @impl true
   def items(record, audience, place), do: Items.items(record, audience, place)
@@ -142,12 +146,11 @@ defmodule FermixCoding.Acp do
 
   def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = message)
       when is_binary(text) do
-    if Map.get(message, "images", []) == [] do
-      prompt = [%{"type" => "text", "text" => text}]
+    with {:ok, pictures} <- each(Map.get(message, "images", []), &picture/1),
+         {:ok, files} <- each(Map.get(message, "files", []), &path/1) do
+      prompt = [%{"type" => "text", "text" => text} | pictures]
       params = %{"sessionId" => s.session, "prompt" => prompt}
-      Rpc.ask(%{s | stage: :running}, :prompt, "session/prompt", params)
-    else
-      {:error, :invalid_control}
+      Rpc.ask(%{s | stage: :running, files: files}, :prompt, "session/prompt", params)
     end
   end
 
@@ -167,6 +170,22 @@ defmodule FermixCoding.Acp do
 
   def control(s, %{"type" => "answer"} = answer), do: Requests.answer(s, answer)
   def control(_s, _control), do: {:error, :invalid_control}
+
+  defp each(given, take) when is_list(given) do
+    taken = Enum.map(given, take)
+    if :error in taken, do: {:error, :invalid_control}, else: {:ok, taken}
+  end
+
+  defp each(_given, _take), do: {:error, :invalid_control}
+
+  # Its bytes are read already (`FermixCoding.Stream`).
+  defp picture(%{"media_type" => type, "data" => data}) when is_binary(type) and is_binary(data),
+    do: %{"type" => "image", "mimeType" => type, "data" => data}
+
+  defp picture(_other), do: :error
+
+  defp path("/" <> _ = path), do: path
+  defp path(_other), do: :error
 
   # How a turn's session is opened: a new one, a copy of one, or one the program has, in
   # the way the launch says.
@@ -202,7 +221,7 @@ defmodule FermixCoding.Acp do
   def native(s, %{"id" => id} = answer) do
     case {Rpc.answered(s, id), answer} do
       {{nil, s}, _answer} -> Rpc.ended(s, :invalid_event, "an answer to nothing asked")
-      {{{:choice, _left}, s}, %{"error" => error}} -> Rpc.refused(s, error)
+      {{{:choice, kind, _left}, s}, %{"error" => e}} -> Rpc.refused(s, Choices.refused(kind), e)
       {{_what, s}, %{"error" => error}} -> Rpc.failed(s, error)
       {{what, s}, %{"result" => %{} = result}} -> answered(s, what, result)
       {{_what, s}, _neither} -> Rpc.ended(s, :invalid_event, "an answer with no result")
@@ -225,10 +244,10 @@ defmodule FermixCoding.Acp do
   defp answered(s, :opening, result),
     do: opened(s, Rpc.session(result, asked_for(s.wants)), result)
 
-  defp answered(s, {:choice, left}, %{"configOptions" => options}) when is_list(options),
+  defp answered(s, {:choice, _kind, left}, %{"configOptions" => options}) when is_list(options),
     do: choose(s, left, options)
 
-  defp answered(s, {:choice, _left}, _result),
+  defp answered(s, {:choice, _kind, _left}, _result),
     do: Rpc.ended(s, :invalid_event, "a choice answered with no options")
 
   defp answered(s, :prompt, %{"stopReason" => reason}) when is_map_key(@outcomes, reason) do
@@ -296,10 +315,10 @@ defmodule FermixCoding.Acp do
 
       {id, _another} when is_binary(id) ->
         params = %{"sessionId" => s.session, "configId" => id, "value" => value}
-        Rpc.ask(s, {:choice, left}, "session/set_config_option", params)
+        Rpc.ask(s, {:choice, kind, left}, "session/set_config_option", params)
 
       _none ->
-        Rpc.ended(s, :model_unavailable, "no option of the kind #{kind} to set")
+        Rpc.ended(s, Choices.refused(kind), "no option of the kind #{kind} to set")
     end
   end
 
@@ -308,7 +327,8 @@ defmodule FermixCoding.Acp do
     case Enum.find(s.chosen, fn {kind, value} -> Choices.value(options, kind) != value end) do
       nil ->
         model = Choices.value(options, "model")
-        event = Map.put(s.bound, "model", model)
+        bound = Map.put(s.bound, "model", model)
+        event = Rpc.put_any(bound, "effective", Choices.permissions(options))
         {:ok, %{s | stage: :bound, model: model, bound: nil}, [{:event, event}]}
 
       {kind, value} ->

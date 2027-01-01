@@ -9,12 +9,20 @@ defmodule FermixTestSupport.FakeAgy do
   writes and both of those read back, version 1.6.7, recorded a day later. What it lets its
   client choose, and what it says as a choice is set or refused, is of 1 January 2027, the same
   version. Every value in them is invented. The recordings of 31 December also have a command
-  that ended well and an edit of a file there was, as the tests have them. What a test calls
-  built from the protocol was in no recording: a form of any other fields and a plan. They
-  prove nothing of the real program.
+  that ended well and an edit of a file there was, as the tests have them. A file it reads, and
+  its asking for that where the file is in no folder of the session, are of 1 January too. Read
+  back that day, it said the words of a message again and no picture of it. What a test calls
+  built from the protocol was in no recording: a form of any other fields, a plan and a picture
+  read back. They prove nothing of the real program.
   """
 
   @script Path.join(__DIR__, "fake_agy.sh")
+  @modes [
+    {"default", "Default"},
+    {"accept-edits", "Accept edits"},
+    {"auto", "Auto"},
+    {"plan", "Plan"}
+  ]
 
   @type step ::
           {:hear, String.t()} | {:say, map()} | {:line, String.t()} | {:exit, non_neg_integer()}
@@ -147,11 +155,12 @@ defmodule FermixTestSupport.FakeAgy do
         "currentModelId" => "marble-2-high"
       },
       "modes" => %{
-        "currentModeId" => "default",
-        "availableModes" => [
-          %{"id" => "default", "name" => "Default", "description" => "Asks"},
-          %{"id" => "plan", "name" => "Plan", "description" => "Plans"}
-        ]
+        "currentModeId" => now["mode"] || "default",
+        "availableModes" =>
+          for(
+            {id, name} <- @modes,
+            do: %{"id" => id, "name" => name, "description" => "Invented"}
+          )
       },
       "configOptions" => options(now),
       "_meta" => %{"antigravity" => %{"tier" => %{"name" => "Invented", "id" => "none"}}}
@@ -166,12 +175,11 @@ defmodule FermixTestSupport.FakeAgy do
   def options(now \\ %{}) when is_map(now) do
     models = [{"marble-2", "Marble 2"}, {"slate-4", "Slate 4"}]
     levels = [{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra"}]
-    modes = [{"default", "Default"}, {"plan", "Plan"}]
 
     [
       option("model", "Model", now["model"] || "marble-2", models),
       option("thought_level", "Thinking Level", now["thought_level"] || "high", levels),
-      option("mode", "Mode", now["mode"] || "default", modes)
+      option("mode", "Mode", now["mode"] || "default", @modes)
     ]
   end
 
@@ -188,19 +196,23 @@ defmodule FermixTestSupport.FakeAgy do
 
   @doc """
   It hears that its option `id` is to be `value`, and says how every option then stands (`now`),
-  as its answer and again unasked.
+  as its answer and again unasked. A mode it says in one more way.
   """
   @spec sets(String.t(), String.t(), String.t(), map()) :: [step()]
   def sets(session, id, value, now \\ %{}) do
     options = %{"configOptions" => options(Map.put(now, id, value))}
+    moded = if id == "mode", do: [moded(session, value)], else: []
 
-    [
-      hears_choice(session, id, value),
-      answer(options),
-      update(session, "config_option_update", options),
-      update(session, "available_commands_update", %{"availableCommands" => []})
-    ]
+    [hears_choice(session, id, value), answer(options)] ++
+      moded ++
+      [
+        update(session, "config_option_update", options),
+        update(session, "available_commands_update", %{"availableCommands" => []})
+      ]
   end
+
+  defp moded(session, mode),
+    do: update(session, "current_mode_update", %{"currentModeId" => mode})
 
   @doc "It hears that its option `id` is to be `value`."
   @spec hears_choice(String.t(), String.t(), String.t()) :: step()
@@ -279,6 +291,37 @@ defmodule FermixTestSupport.FakeAgy do
       "content" => [%{"type" => "content", "content" => words(text)}]
     }
   end
+
+  @doc "All it says of a file it reads, as each of its updates says it again."
+  @spec reads(String.t(), String.t(), map()) :: map()
+  def reads(id, path, more \\ %{}) do
+    input = %{"Path" => path}
+
+    Map.merge(
+      %{
+        "toolCallId" => id,
+        "name" => "read_file",
+        "args" => input,
+        "kind" => "read",
+        "status" => "in_progress",
+        "title" => "File #{Path.basename(path)}",
+        "locations" => [%{"path" => path}],
+        "rawInput" => input
+      },
+      more
+    )
+  end
+
+  @doc """
+  The path of the first file that the message names after its words, for a part that is written
+  before there is one: as the message names it, or (`:real`) with every link on the way to the
+  file followed. The program of 1 January names a file the second way where it asks to read it
+  and in what it says of the call just before, and the first way in all else it says of it.
+  """
+  @spec attached(:named | :real) :: String.t()
+  def attached(how \\ :named)
+  def attached(:named), do: "@FILE@"
+  def attached(:real), do: "@REAL@"
 
   @doc "All it says of a file it writes, as each of its updates says it again."
   @spec writes(String.t(), String.t(), String.t(), map()) :: map()

@@ -46,8 +46,11 @@ defmodule FermixCoding.Driver do
   @callback new(map()) :: map()
   @callback native(map(), map()) :: reply()
   @callback control(map(), map()) :: reply()
-  @doc "The largest picture the provider takes inline, or nil when it takes a picture's path."
-  @callback inline_picture_bytes() :: pos_integer() | nil
+  @doc """
+  The largest picture the provider takes inline, `:infinity` where it names no largest, or nil
+  when it takes a picture's path.
+  """
+  @callback inline_picture_bytes() :: pos_integer() | :infinity | nil
   @doc """
   What a native line too long to read shows: a gap (`gap/0`), or nothing where
   the driver knows whose line it was.

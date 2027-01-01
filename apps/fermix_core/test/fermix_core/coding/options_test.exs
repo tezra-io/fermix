@@ -90,6 +90,11 @@ defmodule FermixCore.Coding.OptionsTest do
      }}
   end
 
+  defp agent(%{agent: "antigravity"} = task, _) do
+    said = %{version: "1.0.3", binary: "/bin/cat"}
+    {:ok, Map.merge(said, ProgramOffers.facts(task[:offered]))}
+  end
+
   defp agent(_, _) do
     {:ok,
      %{

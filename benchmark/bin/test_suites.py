@@ -1159,6 +1159,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "changelog_by_codex": 2, "second_look_by_codex": 2,
                       "how_much_is_left": 3, "when_it_opens_again": 3,
                       "when_a_refused_turn_can_go_on": 2,
+                      "stop_asking_before_edits": 3, "screenshot_to_antigravity": 2,
                       # macos_app.yaml
                       "back_to_before_code": 3, "both_have_code": 2,
                       # coding_projects.yaml

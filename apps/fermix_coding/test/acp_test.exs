@@ -131,6 +131,8 @@ defmodule FermixCoding.AcpTest do
   defp offer do
     choices = &for({value, name} <- &1, do: %{"value" => value, "name" => name})
     levels = [{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra"}]
+    plain = [{"default", "Default"}, {"accept-edits", "Accept edits"}]
+    modes = plain ++ [{"auto", "Auto"}, {"plan", "Plan"}]
 
     [
       %{
@@ -144,7 +146,8 @@ defmodule FermixCoding.AcpTest do
         "name" => "Thinking Level",
         "value" => "high",
         "choices" => choices.(levels)
-      }
+      },
+      %{"kind" => "mode", "name" => "Mode", "value" => "default", "choices" => choices.(modes)}
     ]
   end
 
@@ -169,6 +172,7 @@ defmodule FermixCoding.AcpTest do
                  "model" => "marble-2",
                  "model_names" => %{"marble-2" => "Marble 2", "slate-4" => "Slate 4"},
                  "offer" => offer(),
+                 "effective" => %{"mode" => "default"},
                  "can" => @can
                }
              ]
@@ -272,20 +276,25 @@ defmodule FermixCoding.AcpTest do
     end
 
     # The program keeps no choice with a session, so each turn sets its own again.
-    test "runs on the model and at the level that were chosen, both set before the message goes in",
+    test "runs on the model, at the level and in the mode that were chosen, each set before its message",
          %{tmp_dir: dir} do
+      chosen = %{"model" => "slate-4", "effort" => "low", "permissions" => %{"mode" => "auto"}}
+
       for {open, method} <- [
             {@open, "session/new"},
             {%{@open | "native_id" => @session}, "session/resume"}
           ] do
+        stands = %{"model" => "slate-4", "thought_level" => "low"}
+
         steps =
           greets_and(method, @session) ++
             FakeAgy.sets(@session, "model", "slate-4") ++
             FakeAgy.sets(@session, "thought_level", "low", %{"model" => "slate-4"}) ++
+            FakeAgy.sets(@session, "mode", "auto", stands) ++
             [FakeAgy.hears("session/prompt"), FakeAgy.reply(@session, "step-1", "Wet.")] ++
             [FakeAgy.ends("end_turn")]
 
-        launch = FakeAgy.launch(dir, steps, %{"model" => "slate-4", "effort" => "low"})
+        launch = FakeAgy.launch(dir, steps, chosen)
         link = launch |> connect() |> tell(open)
 
         # What the program offers is as it opened the session, before anything was set.
@@ -295,6 +304,7 @@ defmodule FermixCoding.AcpTest do
                  until(link, "bound")
 
         assert Wire.offer(bound) == {:ok, offer}
+        assert bound["effective"] == %{"mode" => "auto"}
 
         events = link |> tell(@go) |> until("result")
         assert %{"type" => "started", "model" => "slate-4"} = hd(events)
@@ -302,30 +312,81 @@ defmodule FermixCoding.AcpTest do
 
         assert Enum.map(FakeAgy.heard(launch), & &1["method"]) ==
                  ["initialize", method] ++
-                   ["session/set_config_option", "session/set_config_option", "session/prompt"]
+                   List.duplicate("session/set_config_option", 3) ++ ["session/prompt"]
       end
     end
 
+    # A model is gone. A mode is no model, so its turn ends on the word for a choice that was
+    # not confirmed.
     test "is not run on a choice the program refuses, and ends in the program's own words", %{
       tmp_dir: dir
     } do
+      for {id, chosen, code, words} <- [
+            {"model", %{"model" => "slate-9"}, "model_unavailable", "Unknown model: slate-9"},
+            {"thought_level", %{"effort" => "dim"}, "model_unavailable", "Unknown level: dim"},
+            {"mode", %{"permissions" => %{"mode" => "dim"}}, "incompatible", "Unknown mode: dim"}
+          ] do
+        value = words |> String.split(": ") |> List.last()
+
+        steps =
+          greets_and("session/new", @session) ++
+            [FakeAgy.hears_choice(@session, id, value), FakeAgy.fails(-32_602, words)]
+
+        launch = FakeAgy.launch(dir, steps, chosen)
+
+        assert launch |> connect() |> tell(@open) |> until("error") == [
+                 %{"type" => "error", "code" => code, "vendor_message" => words}
+               ]
+
+        assert List.last(FakeAgy.heard(launch))["method"] == "session/set_config_option"
+      end
+    end
+
+    test "has the pictures of its message after the words, each as it is and in the owner's order",
+         %{tmp_dir: dir} do
+      kinds = [{"bed.webp", "image/webp"}, {"rows.png", "image/png"}, {"map.jpg", "image/jpeg"}]
+
+      sent = for {name, type} <- kinds, do: pictured(dir, name, type, "invented " <> name)
+
+      blocks =
+        for {name, type} <- kinds, data = Base.encode64("invented " <> name) do
+          %{"type" => "image", "mimeType" => type, "data" => data}
+        end
+
       steps =
         greets_and("session/new", @session) ++
-          [FakeAgy.hears_choice(@session, "model", "slate-9")] ++
-          [FakeAgy.fails(-32_602, "Unknown model: slate-9")]
+          [FakeAgy.hears("session/prompt"), FakeAgy.reply(@session, "step-1", "Sage.")] ++
+          [FakeAgy.ends("end_turn")]
 
-      launch = FakeAgy.launch(dir, steps, %{"model" => "slate-9"})
+      launch = FakeAgy.launch(dir, steps)
+      link = launch |> connect() |> tell(@open)
+      until(link, "bound")
+      assert link |> tell(%{@go | "images" => sent}) |> until("result") |> List.last() |> done?()
 
-      assert launch |> connect() |> tell(@open) |> until("error") == [
-               %{
-                 "type" => "error",
-                 "code" => "model_unavailable",
-                 "vendor_message" => "Unknown model: slate-9"
-               }
-             ]
-
-      assert List.last(FakeAgy.heard(launch))["method"] == "session/set_config_option"
+      assert List.last(FakeAgy.heard(launch))["params"]["prompt"] ==
+               [%{"type" => "text", "text" => "Plan the herb bed"} | blocks]
     end
+
+    test "is not run where a picture of its message cannot be read", %{tmp_dir: dir} do
+      fine = pictured(dir, "bed.png", "image/png", "invented")
+
+      for bad <- [%{fine | "path" => Path.join(dir, "gone.png")}, %{fine | "bytes" => 2}] do
+        launch = FakeAgy.launch(dir, greets_and("session/new", @session))
+        link = launch |> connect() |> tell(@open)
+        until(link, "bound")
+        said = link |> tell(%{@go | "images" => [fine, bad]}) |> until("error")
+        assert [%{"type" => "error", "code" => "input_failed"}] = said
+        assert Enum.map(FakeAgy.heard(launch), & &1["method"]) == ["initialize", "session/new"]
+      end
+    end
+
+    defp pictured(dir, name, type, bytes) do
+      path = Path.join(dir, name)
+      File.write!(path, bytes)
+      %{"path" => path, "media_type" => type, "bytes" => byte_size(bytes)}
+    end
+
+    defp done?(result), do: result == %{"type" => "result", "outcome" => "completed"}
 
     test "asks the owner, and the answer goes back on the same connection", %{tmp_dir: dir} do
       call = FakeAgy.command("call_a", "water --beds 2", %{"status" => "pending"})
@@ -802,11 +863,13 @@ defmodule FermixCoding.AcpTest do
     end
 
     # It goes by what an option is for, which the protocol says in its category. The ID is the
-    # program's own word. A mode is a later slice's, and a switch has no choices.
+    # program's own word. A switch has no choices.
     test "leaves out an option it does not know, and one in no form of the protocol" do
       [model, level, mode] = FakeAgy.options()
       renamed = %{model | "id" => "brain"}
-      assert [%{"kind" => "model", "value" => "marble-2"}] = offered([mode, renamed])
+
+      assert [%{"kind" => "model", "value" => "marble-2"}, %{"kind" => "mode"}] =
+               offered([mode, renamed])
 
       other = %{model | "category" => "speed", "id" => "model"}
       none = Map.delete(model, "category")
@@ -831,8 +894,10 @@ defmodule FermixCoding.AcpTest do
     test "sets nothing where nothing was chosen, or where what was chosen stands" do
       for chosen <- [
             %{},
-            %{"model" => nil, "effort" => nil},
+            %{"model" => nil, "effort" => nil, "permissions" => nil},
+            %{"permissions" => %{}},
             %{"model" => "marble-2"},
+            %{"permissions" => %{"mode" => "default"}},
             %{"model" => "marble-2", "effort" => "high"}
           ] do
         {state, _said} = greeted(@open, chosen)
@@ -869,12 +934,14 @@ defmodule FermixCoding.AcpTest do
       for {chosen, options} <- [
             {%{"model" => "slate-4"}, [level, mode]},
             {%{"effort" => "low"}, [model, mode]},
-            {%{"effort" => "low"}, nil}
+            {%{"effort" => "low"}, nil},
+            {%{"permissions" => %{"mode" => "plan"}}, [model, level]}
           ] do
         {state, _said} = greeted(@open, chosen)
         opened = %{FakeAgy.opened(@session) | "configOptions" => options}
         {_state, said} = answered(state, 2, opened)
-        assert [%{"type" => "error", "code" => "model_unavailable"} = ended] = events(said)
+        code = if chosen["permissions"], do: "incompatible", else: "model_unavailable"
+        assert [%{"type" => "error", "code" => ^code} = ended] = events(said)
         assert ended["detail"] =~ "no option"
         refute Map.has_key?(ended, "vendor_message")
       end
@@ -892,6 +959,33 @@ defmodule FermixCoding.AcpTest do
 
       {_state, said} = erred(state, 3, -32_000, "Sign in first")
       assert [%{"code" => "signed_out", "vendor_message" => "Sign in first"}] = events(said)
+    end
+
+    # The session has the mode that the program says it has, and no other word for it.
+    test "says which mode the session is in, and nothing of one where the program has none" do
+      [model, level, mode] = FakeAgy.options()
+
+      for {options, effective} <- [
+            {[model, level, %{mode | "currentValue" => "plan"}], %{"mode" => "plan"}},
+            {[model, level], nil},
+            {nil, nil}
+          ] do
+        {state, _said} = greeted()
+        opened = %{FakeAgy.opened(@session) | "configOptions" => options}
+        {_state, said} = answered(state, 2, opened)
+        assert [%{"type" => "bound"} = bound] = events(said)
+        assert bound["effective"] == effective
+        assert is_map_key(bound, "effective") == is_map(effective)
+      end
+    end
+
+    test "ends where the mode that was chosen does not stand once it was set" do
+      {state, _said} = greeted(@open, %{"permissions" => %{"mode" => "auto"}})
+      {state, [{:write, asked}]} = answered(state, 2, FakeAgy.opened(@session))
+      assert %{"configId" => "mode", "value" => "auto"} = asked["params"]
+      {_state, said} = answered(state, 3, %{"configOptions" => FakeAgy.options()})
+      assert [%{"type" => "error", "code" => "incompatible", "detail" => why}] = events(said)
+      assert why == "mode auto asked, default reported"
     end
 
     defp offered(options) do
@@ -1192,8 +1286,20 @@ defmodule FermixCoding.AcpTest do
 
       late = %{"type" => "answer", "ref" => "gone", "choice" => "x", "answers" => %{}}
       assert {:ok, _state, [{:event, %{"type" => "rejected"}}]} = Acp.control(running(), late)
-      picture = %{"path" => "/tmp/a.png", "media_type" => "image/png", "bytes" => 3}
-      assert Acp.control(bound(), %{@go | "images" => [picture]}) == {:error, :invalid_control}
+    end
+
+    # The worker reads a picture before the driver has it (`FermixCoding.Stream`).
+    test "take no message whose pictures or files are in no form of theirs" do
+      unread = %{"path" => "/tmp/a.png", "media_type" => "image/png", "bytes" => 3}
+
+      for odd <- [
+            %{"images" => [unread]},
+            %{"images" => [%{"media_type" => "image/png", "data" => 3}]},
+            %{"images" => "a.png"},
+            %{"files" => "/copies/t1/notes.txt"},
+            %{"files" => [%{"path" => "/copies/t1/notes.txt"}]}
+          ],
+          do: assert(Acp.control(bound(), Map.merge(@go, odd)) == {:error, :invalid_control})
     end
   end
 
@@ -1313,6 +1419,71 @@ defmodule FermixCoding.AcpTest do
       assert shown == asked
       assert byte_size(shown) <= 120
     end
+
+    @notes "/copies/t1/notes.txt"
+    @rows "/copies/t1/rows.csv"
+
+    # A turn whose message names these two files after its words.
+    defp handed(files \\ [@notes, @rows]) do
+      assert {:ok, state, [{:write, _prompt}]} =
+               Acp.control(bound(), Map.put(@go, "files", files))
+
+      state
+    end
+
+    # The owner handed it over with the message, so a question about it is one they have answered.
+    test "to read a file of its own message is allowed at once, and shows as any read does" do
+      pending = %{"status" => "pending"}
+
+      for locations <- [[@notes], [@rows], [@rows, @notes]] do
+        call = FakeAgy.reads("call_r", @notes, %{"locations" => located(locations)})
+        said = [FakeAgy.update(@session, "tool_call", call)]
+        said = said ++ [FakeAgy.update(@session, "tool_call_update", Map.merge(call, pending))]
+        asks = FakeAgy.asks(@session, "ask-1", Map.merge(call, pending))
+
+        {_state, unasked} = hear(handed(), said)
+        {state, asked} = hear(handed(), said ++ [asks])
+        assert events(asked) == events(unasked)
+        assert [%{"type" => "started"}, %{"kind" => "tool", "category" => "read"}] = events(asked)
+        assert [%{"id" => "ask-1", "result" => %{"outcome" => outcome}}] = writes(asked)
+        assert outcome == %{"outcome" => "selected", "optionId" => "allow"}
+
+        # It is answered, so there is nothing of it to take back or to cancel.
+        {:ok, _state, stopped} = Acp.control(state, %{"type" => "interrupt"})
+        assert [%{"method" => "session/cancel"}] = writes(stopped)
+      end
+    end
+
+    test "to read anything else is the owner's to answer, and so is all but a read" do
+      options = [
+        %{"optionId" => "always", "name" => "Always", "kind" => "allow_always"},
+        %{"optionId" => "no", "name" => "No", "kind" => "reject_once"}
+      ]
+
+      for {files, more, options} <- [
+            {[@notes], %{"locations" => located(["/garden/.env"])}, nil},
+            {[@notes], %{"locations" => located([@notes, "/garden/.env"])}, nil},
+            {[@notes], %{"locations" => located([@rows])}, nil},
+            {[@notes], %{"locations" => located(["/copies/t1/../t1/notes.txt"])}, nil},
+            {[@notes], %{"locations" => located(["/copies/t1"])}, nil},
+            {[@notes], %{"locations" => []}, nil},
+            {[@notes], %{"locations" => nil}, nil},
+            {[@notes], %{"locations" => [@notes]}, nil},
+            {[@notes], %{"locations" => [%{"path" => @notes}, %{"line" => 2}]}, nil},
+            {[@notes], %{"kind" => "edit"}, nil},
+            {[@notes], %{"kind" => "other"}, nil},
+            {[@notes], %{"kind" => nil}, nil},
+            {[@notes], %{}, options},
+            {[], %{}, nil}
+          ] do
+        call = FakeAgy.reads("call_r", @notes, Map.put(more, "status", "pending"))
+        {_state, said} = hear(handed(files), FakeAgy.asks(@session, "ask-1", call, options))
+        assert %{"type" => "decision"} = said |> events() |> List.last(), inspect(more)
+        assert writes(said) == [], inspect(more)
+      end
+    end
+
+    defp located(paths), do: for(path <- paths, do: %{"path" => path})
 
     test "that it takes back is taken off the screen" do
       {state, card} = card(FakeAgy.asks(@session, 5, FakeAgy.command("call_a", "water")))

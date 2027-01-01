@@ -3,25 +3,29 @@ defmodule FermixCore.Coding.AntigravityTest do
   What Antigravity answers for itself: where its things are, whose sign-in it has, and who
   has one of its sessions open. The sign-in is asked of the stand-in for its program, through
   the real worker, and a terminal here holds a real lock. Its turns are in
-  `FermixCore.Coding.ProgramTurnTest`.
+  `FermixCore.Coding.ProgramTurnTest`, all but what only it has to choose and to send.
   """
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
+  import FermixTestSupport.CodingDriver, only: [request: 3]
   import FermixTestSupport.ProgramTurns
 
   alias FermixCoding.Acp.Choices
   alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness.Antigravity
-  alias FermixCore.Coding.Harnesses
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors
   alias FermixCore.Management.Computer
+  alias FermixTestSupport.AttachmentFixtures
   alias FermixTestSupport.FakeAgy
   alias FermixTestSupport.ThirdHarness
   alias FermixTestSupport.WireSchema
@@ -155,7 +159,8 @@ defmodule FermixCore.Coding.AntigravityTest do
                {:ok,
                 %{
                   default_model: "marble-2",
-                  config: %{},
+                  config: %{"mode" => "default"},
+                  modes: ~w(default accept-edits auto plan),
                   models: [
                     row("marble-2", "Marble 2", levels, true),
                     row("slate-4", "Slate 4", levels, false)
@@ -163,7 +168,7 @@ defmodule FermixCore.Coding.AntigravityTest do
                 }}
 
       # Its own settings moved, and another model of it takes no level.
-      [models, _levels] = Choices.offer(FakeAgy.options(%{"model" => "slate-4"}))
+      [models, _levels, _modes] = Choices.offer(FakeAgy.options(%{"model" => "slate-4"}))
       assert {:ok, facts} = Antigravity.facts("/not/there/agy", %{folder | offered: [models]}, [])
       assert facts.default_model == "slate-4"
 
@@ -173,14 +178,11 @@ defmodule FermixCore.Coding.AntigravityTest do
              ]
     end
 
-    test "is nothing where it offered none, and no permissions either way", ctx do
-      none = {:ok, %{models: [], default_model: nil, config: %{}}}
+    test "is nothing where it offered none", ctx do
+      none = {:ok, %{models: [], default_model: nil, config: %{}, modes: []}}
 
       for folder <- [%{cwd: ctx.dir}, %{cwd: ctx.dir, offered: nil}, %{cwd: ctx.dir, offered: []}],
           do: assert(Antigravity.facts("/not/there/agy", folder, []) == none)
-
-      assert Harnesses.can?("antigravity", :facts)
-      refute Harnesses.can?("antigravity", :permission_fields)
     end
 
     test "is nothing to another account than it was offered to", ctx do
@@ -198,6 +200,283 @@ defmodule FermixCore.Coding.AntigravityTest do
 
     defp row(model, label, efforts, default),
       do: %{model: model, label: label, efforts: efforts, default: default, overflow: false}
+  end
+
+  describe "the mode of a session of it" do
+    test "is one that its program offered, or the one it starts in by itself" do
+      assert offered([]) == %{own: %{}, sets: [%{}]}
+
+      assert offered(FakeAgy.options(%{"mode" => "plan"})) == %{
+               own: %{"mode" => "plan"},
+               sets: [
+                 %{} | for(mode <- ~w(default accept-edits auto plan), do: %{"mode" => mode})
+               ]
+             }
+
+      # In the order its program has them, and without one it does not have here.
+      modes = [{"plan", "Plan"}, {"default", "Default"}]
+      assert offered(moded(modes)).sets == [%{}, %{"mode" => "plan"}, %{"mode" => "default"}]
+    end
+
+    test "is called what its program calls it" do
+      assert [%{id: "mode", label: "Mode", set_by: :choice}] = Antigravity.permission_fields()
+
+      for %{"category" => "mode", "options" => modes} <- FakeAgy.options(),
+          %{"value" => mode, "name" => name} <- modes,
+          do: assert(Antigravity.permission_label(%{"mode" => mode}) == name)
+
+      # What it ran with is shown by its own word where there is no name for it here.
+      assert Antigravity.permission_label(%{"mode" => "dusk"}) == "dusk"
+
+      assert %{fields: [%{value: "dusk"}]} =
+               Permissions.observed("antigravity", %{"mode" => "dusk"})
+    end
+
+    # A menu could only show the program's own word for it, and a program newer than this may
+    # have one that nobody here knows.
+    test "is none that there is no word for here, and the menu is drawn without it", ctx do
+      newer = moded([{"default", "Default"}, {"dusk", "Dusk"}], "dusk")
+      assert offered(newer) == %{own: %{"mode" => "dusk"}, sets: [%{}, %{"mode" => "default"}]}
+
+      opened = %{FakeAgy.opened(@session) | "configOptions" => newer}
+      steps = FakeAgy.greets() ++ FakeAgy.answers("session/new", opened)
+      plays(ctx, steps ++ [FakeAgy.hears("session/prompt") | ends("step-1")])
+      id = start!(ctx, "Water it")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+      assert %{"mode" => "dusk"} = view!(ctx, id)
+      view = ThirdHarness.options!(ctx.s, row!(ctx, id))
+      assert ["Use host settings", "Default"] == Enum.map(view["permissions"], & &1["label"])
+      assert [%{"reported" => "dusk", "effective" => "dusk"}] = view["permission_fields"]
+      assert view["selected_permission_id"] == nil
+    end
+
+    test "is the one that was chosen, set last before the message of that turn and of the next",
+         ctx do
+      id = watered(ctx)
+      view = ThirdHarness.options!(ctx.s, row!(ctx, id))
+      assert view["selected_permission_id"] == set(view, "Default")["id"]
+      assert %{"mode" => "default"} = view!(ctx, id)
+
+      stands = %{"model" => "slate-4", "thought_level" => "low"}
+
+      all =
+        FakeAgy.sets(@session, "model", "slate-4") ++
+          FakeAgy.sets(@session, "thought_level", "low", %{"model" => "slate-4"}) ++
+          FakeAgy.sets(@session, "mode", "accept-edits", stands)
+
+      for {text, picks} <- [{"Again", [{"Slate 4", "Low"}, "Accept edits"]}, {"And again", []}] do
+        turn = plays(ctx, opens("session/resume", @session, all) ++ ends("step-2"))
+        sent!(ctx, row!(ctx, id), "continue", text, picks)
+        assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+        set = List.duplicate("session/set_config_option", 3)
+        assert methods(turn) == ["initialize", "session/resume"] ++ set ++ ["session/prompt"]
+
+        assert %{"mode" => "accept-edits"} = view!(ctx, id)
+        view = ThirdHarness.options!(ctx.s, row!(ctx, id))
+        assert view["selected_permission_id"] == set(view, "Accept edits")["id"]
+
+        assert [%{"effective" => "accept-edits", "reported" => "default"}] =
+                 view["permission_fields"]
+      end
+    end
+
+    # The sentence for a model that is gone would name the wrong thing.
+    test "that the program refuses ends the turn in its words, and nothing is offered till the next",
+         ctx do
+      id = watered(ctx)
+
+      no = [
+        FakeAgy.hears_choice(@session, "mode", "auto"),
+        FakeAgy.fails(-32_602, "No such mode.")
+      ]
+
+      turn = plays(ctx, opens("session/resume", @session, no))
+      sent!(ctx, row!(ctx, id), "continue", "Again", "Auto")
+      assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+      assert %{"failure" => "incompatible", "vendor_message" => "No such mode."} = view!(ctx, id)
+      assert List.last(methods(turn)) == "session/set_config_option"
+
+      view = ThirdHarness.options!(ctx.s, row!(ctx, id))
+      assert ["Use host settings"] == Enum.map(view["permissions"], & &1["label"])
+      assert unpicked(ctx, row!(ctx, id), view) == {:error, :permission_required}
+
+      next = plays(ctx, opens("session/resume", @session) ++ ends("step-3"))
+      sent!(ctx, row!(ctx, id), "continue", "Go on", "Use host settings")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert methods(next) == ["initialize", "session/resume", "session/prompt"]
+      view = ThirdHarness.options!(ctx.s, row!(ctx, id))
+      assert view["selected_permission_id"] == set(view, "Default")["id"]
+    end
+
+    # Before there was a menu, no turn said which mode it ran in, and what was kept of an
+    # opening had no modes.
+    test "is its owner's to choose first in a session that ran before there was a choice", ctx do
+      without = %{FakeAgy.opened(@session) | "configOptions" => Enum.take(FakeAgy.options(), 2)}
+
+      opened =
+        &(FakeAgy.greets() ++ FakeAgy.answers(&1, without) ++ [FakeAgy.hears("session/prompt")])
+
+      plays(ctx, opened.("session/new") ++ ends("step-1"))
+      id = start!(ctx, "Water it")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+      view = ThirdHarness.options!(ctx.s, row!(ctx, id))
+      assert ["Use host settings"] == Enum.map(view["permissions"], & &1["label"])
+      assert %{"selected_permission_id" => nil, "effective" => nil} = view
+      assert unpicked(ctx, row!(ctx, id), view) == {:error, :permission_required}
+
+      next = plays(ctx, opens("session/resume", @session) ++ ends("step-2"))
+      sent!(ctx, row!(ctx, id), "continue", "Again", "Use host settings")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert methods(next) == ["initialize", "session/resume", "session/prompt"]
+      assert %{"mode" => "default"} = view!(ctx, id)
+    end
+
+    # As with every harness: there the program's own settings are what is selected.
+    test "is its program's own where a first message names none", ctx do
+      folder = %{"agent" => "antigravity", "folder_id" => ctx.c.folder}
+      view = ThirdHarness.options!(ctx.s, folder)
+      assert [%{"id" => id}] = view["permissions"]
+      assert %{"selected_permission_id" => ^id, "source" => "host"} = view
+      turn = plays(ctx, opens("session/new", @session) ++ ends("step-1"))
+
+      fields =
+        Map.merge(folder, %{"intent" => "start", "expected_rev" => 0, "text" => "Water it"})
+
+      fields = Map.put(fields, "policy_revision", view["policy_revision"])
+      assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", fields))
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert methods(turn) == ["initialize", "session/new", "session/prompt"]
+    end
+
+    # What a program that says this of itself can be let do.
+    defp offered(options) do
+      {:ok, facts} = Antigravity.facts("/not/there/agy", %{offered: Choices.offer(options)}, [])
+      %{own: own, choices: choices} = Antigravity.permission_choices(facts)
+      for choice <- choices, do: assert(choice.brings == %{})
+      for %{sets: set} <- choices, do: assert(Antigravity.permits?(facts, set, nil))
+      %{own: own, sets: Enum.map(choices, & &1.sets)}
+    end
+
+    # Its options, with these modes and the one of them that stands.
+    defp moded(modes, now \\ "default") do
+      modes = for {mode, name} <- modes, do: %{"value" => mode, "name" => name}
+      {others, [option]} = Enum.split_with(FakeAgy.options(), &(&1["category"] != "mode"))
+      others ++ [%{option | "options" => modes, "currentValue" => now}]
+    end
+
+    defp set(view, label), do: Enum.find(view["permissions"], &(&1["label"] == label))
+
+    # A session with one turn behind it, in which nothing was chosen.
+    defp watered(ctx) do
+      plays(ctx, opens("session/new", @session) ++ ends("step-1"))
+      id = start!(ctx, "Water it")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      id
+    end
+
+    # What a message of an app that has those menus, and chose no permissions, is answered.
+    defp unpicked(ctx, row, view) do
+      fields = %{
+        "intent" => "continue",
+        "task_id" => row["task_id"],
+        "expected_rev" => row["revision"],
+        "policy_revision" => view["policy_revision"],
+        "text" => "Again"
+      }
+
+      Service.call(ctx.s, request(ctx.s, "turn", fields))
+    end
+  end
+
+  describe "a message with files to a session of it" do
+    @words "What grows here?"
+
+    # Its program asks before it reads a file of no folder of the session's. The owner handed
+    # this one over, so they are asked nothing.
+    test "has its pictures beside the words, and a file it names is read with no card", ctx do
+      png = picture(40, 30)
+      gif = AttachmentFixtures.animated_gif()
+
+      held = %{
+        "bed" => {"bed.png", png},
+        "plan" => {"plan.txt", "Sage."},
+        "rows" => {"r.gif", gif}
+      }
+
+      ctx = holds!(ctx, held)
+      pending = %{"status" => "pending"}
+      read = &FakeAgy.reads("call-1", FakeAgy.attached(), &1)
+      # It asks by the path the file has with every link followed, as its program did.
+      asked = Map.put(pending, "locations", [%{"path" => FakeAgy.attached(:real)}])
+
+      steps = [
+        FakeAgy.update(@session, "tool_call", read.(%{})),
+        FakeAgy.update(@session, "tool_call_update", read.(asked)),
+        FakeAgy.asks(@session, "ask-1", read.(asked)),
+        {:hear, ~s("optionId":"allow")},
+        FakeAgy.update(@session, "tool_call_update", read.(%{"status" => "completed"}))
+      ]
+
+      turn = plays(ctx, opens("session/new", @session) ++ steps ++ ends("step-2"))
+      id = start!(ctx, @words, ~w(bed plan rows))
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      refute_received {:coding_activity, _, ^id, :needs_input}
+
+      assert %{"id" => "ask-1"} = List.last(FakeAgy.heard(turn))
+      assert [_greeting, _new, %{"params" => %{"prompt" => prompt}}, _] = FakeAgy.heard(turn)
+      assert [%{"type" => "text", "text" => text} | pictures] = prompt
+
+      assert pictures == [
+               %{"type" => "image", "mimeType" => "image/png", "data" => Base.encode64(png)},
+               %{"type" => "image", "mimeType" => "image/gif", "data" => Base.encode64(gif)}
+             ]
+
+      assert @words <> "\n\nAttached files:\n- plan.txt: " <> path = text
+      assert Path.basename(path) == "plan.txt"
+      assert path |> Path.dirname() |> Path.dirname() == Attachments.copies_dir(ctx.s.opts)
+
+      # The words come back as the owner wrote them and the file by its name. Its program says
+      # the words of a message again and no picture of it, as it did when it was read back on
+      # 1 January, so history has none to count.
+      plays(
+        ctx,
+        says([
+          FakeAgy.asked(@session, text),
+          FakeAgy.update(@session, "tool_call", FakeAgy.reads("call-1", path, done())),
+          FakeAgy.reply(@session, "step-2", "Sage.")
+        ])
+      )
+
+      assert {:ok, %{"items" => [said, read, reply]}} = history(ctx, id)
+      assert %{"kind" => "user", "text" => @words, "attachments" => attached} = said
+
+      assert attached == [%{"kind" => "file", "name" => "plan.txt"}]
+
+      assert %{"kind" => "tool", "category" => "read", "status" => "completed"} = read
+      assert %{"kind" => "reply", "text" => "Sage."} = reply
+    end
+
+    test "asks its owner before it reads any other file", ctx do
+      ctx = holds!(ctx, %{"plan" => {"plan.txt", "Sage."}})
+      ask = FakeAgy.reads("call-1", Path.join(ctx.home, "secrets.txt"), %{"status" => "pending"})
+      steps = [FakeAgy.asks(@session, "ask-1", ask), {:hear, ~s("optionId":"deny")}]
+      plays(ctx, opens("session/new", @session) ++ steps ++ [FakeAgy.ends("end_turn")])
+      id = start!(ctx, @words, ["plan"])
+      assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+      assert %{"pending" => [card]} = view = view!(ctx, id)
+      assert card["detail"] =~ "secrets.txt"
+      answer!(ctx, view, card, "Deny and stop")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    end
+
+    defp done, do: %{"status" => "completed"}
+
+    defp picture(w, h),
+      do:
+        <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", w::32, h::32, 8, 6, 0, 0, 0, 0::32, 0::32,
+          "IEND", 0::32>>
   end
 
   describe "who has its sessions open" do
@@ -303,6 +582,8 @@ defmodule FermixCore.Coding.AntigravityTest do
   end
 
   # --- the harness ----------------------------------------------------------------
+
+  defp ends(step), do: [FakeAgy.reply(@session, step, "All wet."), FakeAgy.ends("end_turn")]
 
   defp check(ctx), do: Host.check("antigravity", ctx.s.opts[:vendor_opts])
 

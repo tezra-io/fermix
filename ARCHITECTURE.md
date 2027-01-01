@@ -1683,7 +1683,9 @@ session two seconds at most, since all of them share the time a shutdown has.
 `Executor.Live` does what they say and never asks whose launch it is, and the
 coding worker is told the driver's module and takes any that is one. What a driver's
 protocol leaves to the program, the plan says beside those facts: how a session is opened
-again, and whether a call the owner denies ends its turn, which the card then says. An action
+again, and whether a call the owner denies ends its turn, which the card then says. A program
+that asks before it reads a file the message names is answered by its driver, which gets those
+paths with the message (`Executor.Attachments.send/2`), and the owner sees no card. An action
 that only some harnesses can take has one line in `Harnesses.offers?/2`, which the
 list of a session's actions and the request for one both ask. Whether a turn that runs
 takes more words is a fact of its launch, so it is kept with the turn, and Steer is
@@ -1694,9 +1696,10 @@ empty menus and the same path. One can have models and no permissions. Where a p
 what can be chosen only as it opens a session, as Antigravity's does, its driver passes that
 on with each turn, the store keeps the newest for the account it was offered to
 (`Store.ProgramOffers`), and the harness answers with it (`Executor.ProgramOffers`), so no
-menu starts the program. Its rename, the pictures it takes, a question to a copy of
-a session and the requests of its terminals are each one optional callback, and without
-one Code refuses the rename or the file, tells a project how the session stands and asks
+menu starts the program. Such a program keeps no choice with a session, so the driver sets the
+model, the level and the mode before each message. A harness's rename, the pictures it takes, a
+question to a copy of a session and the requests of its terminals are each one optional
+callback, and without one Code refuses the rename or the file, tells a project how the session stands and asks
 for no recap, and starts nothing. Every harness says which files of a project it reads as
 it starts, and `Harness.VendorConfig` watches them all, whichever harness runs. Every
 harness says as well whether it works in its session's folder

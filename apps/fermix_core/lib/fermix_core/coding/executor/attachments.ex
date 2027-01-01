@@ -35,6 +35,7 @@ defmodule FermixCore.Coding.Executor.Attachments do
   alias FermixCoding.AttachedFiles
   alias FermixCore.Attachments.GifFrame
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Text
 
@@ -62,8 +63,11 @@ defmodule FermixCore.Coding.Executor.Attachments do
           size: non_neg_integer(),
           image: String.t() | nil
         }
-  @typedoc "A turn's copies and the folder of its own they sit in."
-  @type taken :: %{dir: String.t(), files: [file()]}
+  @typedoc """
+  A turn's copies and the folder of its own they sit in. `real` is that folder by the path it
+  has with every link on the way to it followed, which is `dir` where there is none.
+  """
+  @type taken :: %{dir: String.t(), real: String.t(), files: [file()]}
 
   @doc """
   What `coding_hello` tells the owner about this computer's target: how many
@@ -119,25 +123,29 @@ defmodule FermixCore.Coding.Executor.Attachments do
     with :ok <- admit(scope, req),
          true <- Harnesses.can?(agent, :image_limits),
          %{copy: copy} when is_function(copy, 1) <- Keyword.get(scope.opts, :attachments),
-         {:ok, dir} <- folder(scope.opts) do
-      collect(req["attach_ids"], copy, agent, dir)
+         {:ok, place} <- folder(scope.opts) do
+      collect(req["attach_ids"], copy, agent, place)
     else
       {:error, _} = error -> error
       _ -> {:error, :attachments_unsupported}
     end
   end
 
-  # A folder of the turn's own, named at random.
+  # A folder of the turn's own, named at random. It is new, so the links on the way to it are
+  # those on the way to the folder it is made in.
   defp folder(opts) do
-    dir = Path.join(copies_dir(opts), Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
+    copies = copies_dir(opts)
+    name = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 
-    case File.mkdir(dir) do
-      :ok -> {:ok, dir}
+    with {:ok, real} <- PathPolicy.resolve_links(copies),
+         :ok <- File.mkdir(Path.join(copies, name)) do
+      {:ok, %{dir: Path.join(copies, name), real: Path.join(real, name)}}
+    else
       {:error, reason} -> {:error, {:attachment_copy_failed, {:folder, reason}}}
     end
   end
 
-  defp collect(ids, copy, agent, dir) do
+  defp collect(ids, copy, agent, %{dir: dir} = place) do
     taken =
       Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, files} ->
         case copied(copy, id) do
@@ -147,8 +155,8 @@ defmodule FermixCore.Coding.Executor.Attachments do
       end)
 
     case taken do
-      {:ok, files} -> checked(%{dir: dir, files: Enum.reverse(files)}, agent)
-      {:error, reason, files} -> refuse(%{dir: dir, files: files}, reason)
+      {:ok, files} -> checked(Map.put(place, :files, Enum.reverse(files)), agent)
+      {:error, reason, files} -> refuse(Map.put(place, :files, files), reason)
     end
   end
 
@@ -434,18 +442,32 @@ defmodule FermixCore.Coding.Executor.Attachments do
   @doc """
   The worker's `send` record. Pictures travel as the path, type and size of
   their copies (the worker reads them for an agent that takes bytes); other
-  files are named after the message with the path of each copy.
+  files are named after the message with the path of each copy. The same
+  paths go beside the message (`files`), for the driver of a program that
+  asks before it reads one: each as the message names it, and as it is with
+  every link followed where that is another path, since such a program may
+  ask by either.
   """
   @spec send(String.t(), taken() | nil) :: map()
   def send(text, nil), do: %{type: "send", text: text}
 
-  def send(text, %{files: files}) when is_list(files) do
+  def send(text, %{files: files} = taken) when is_list(files) do
     {pictures, others} = Enum.split_with(files, & &1.image)
 
     images = Enum.map(pictures, &%{path: &1.path, media_type: &1.image, bytes: &1.size})
-    record = %{type: "send", text: text <> AttachedFiles.block(others)}
-    if images == [], do: record, else: Map.put(record, :images, images)
+
+    %{type: "send", text: text <> AttachedFiles.block(others)}
+    |> put_any(:images, images)
+    |> put_any(:files, spelled(taken))
   end
+
+  defp spelled(%{dir: dir, real: real} = taken) do
+    named = named(taken)
+    if real == dir, do: named, else: named ++ Enum.map(named, &Path.join(real, Path.basename(&1)))
+  end
+
+  defp put_any(record, _key, []), do: record
+  defp put_any(record, key, some), do: Map.put(record, key, some)
 
   @doc "What history names of a turn's files: each picture by kind, then each file by name."
   @spec shown(taken() | nil) :: [map()]

@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
   alias FermixCoding.Codex
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.AttachmentFixtures, as: Fixtures
   alias FermixTestSupport.SafeRm
 
@@ -214,7 +215,8 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
     for text <- ["Check these", long],
         files <- [[], [notes], [notes, picture, nameless, picture]] do
-      taken = if files != [], do: %{dir: Path.join(ctx.copies, "t1"), files: files}
+      dir = Path.join(ctx.copies, "t1")
+      taken = if files != [], do: %{dir: dir, real: dir, files: files}
       sent = Attachments.send(text, taken)
       images = for _ <- Map.get(sent, :images, []), do: %{"type" => "image"}
 
@@ -236,6 +238,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
     end
   end
 
+  # The driver of a program that asks before it reads one answers by the same paths.
   test "the send record carries pictures by path and names every other file after the text" do
     picture = %{path: "/copies/a.png", name: "a.png", size: 120, image: "image/png"}
     report = %{path: "/copies/r.pdf", name: "report.pdf", size: 40, image: nil}
@@ -243,18 +246,55 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
     assert Attachments.send("Fix it", nil) == %{type: "send", text: "Fix it"}
 
-    assert Attachments.send("Fix it", %{dir: "/copies", files: [picture]}) == %{
+    assert Attachments.send("Fix it", %{dir: "/copies", real: "/copies", files: [picture]}) == %{
              type: "send",
              text: "Fix it",
              images: [%{path: "/copies/a.png", media_type: "image/png", bytes: 120}]
            }
 
-    assert Attachments.send("Fix it", %{dir: "/copies", files: [report, picture, nameless]}) == %{
+    taken = %{dir: "/copies", real: "/copies", files: [report, picture, nameless]}
+
+    assert Attachments.send("Fix it", taken) == %{
              type: "send",
              text:
                "Fix it\n\nAttached files:\n- report.pdf: /copies/r.pdf\n- File 2: /copies/n.bin",
-             images: [%{path: "/copies/a.png", media_type: "image/png", bytes: 120}]
+             images: [%{path: "/copies/a.png", media_type: "image/png", bytes: 120}],
+             files: ["/copies/r.pdf", "/copies/n.bin"]
            }
+  end
+
+  # A program that asks before it reads a file names it as the message does in some of what it
+  # says, and by the path the file has with every link followed where it asks. A home that is
+  # reached through a link has both names for a copy.
+  test "the send record has each other file's path as the message names it and as it really is",
+       ctx do
+    {:ok, root} = PathPolicy.resolve_links(ctx.home)
+    home = Path.join(root, "kept")
+    File.mkdir_p!(Attachments.copies_dir(home: home))
+    linked = Path.join(root, "reached")
+    File.ln_s!(home, linked)
+    held = %{"report" => {"report.pdf", Fixtures.pdf()}, "shot" => {"shot.png", png(40, 30)}}
+
+    for {by, same?} <- [{linked, false}, {home, true}] do
+      copies = Attachments.copies_dir(home: by)
+
+      assert {:ok, %{dir: dir, real: real, files: [file, _picture]} = taken} =
+               Attachments.take(scope(copies, held), turn(~w(report shot)), "codex")
+
+      assert Path.dirname(dir) == copies
+      assert real == Path.join(Attachments.copies_dir(home: home), Path.basename(dir))
+      assert real == dir == same?
+      assert file.path == Path.join(dir, "report.pdf")
+
+      # The message names it one way only. Beside it are both, and no picture, which goes as
+      # its bytes.
+      sent = Attachments.send("Read it", taken)
+      assert sent.text == "Read it\n\nAttached files:\n- report.pdf: #{file.path}"
+      assert sent.files == Enum.uniq([file.path, Path.join(real, "report.pdf")])
+      assert length(sent.files) == if(same?, do: 1, else: 2)
+      assert :ok = Attachments.release(taken)
+      assert File.ls!(copies) == []
+    end
   end
 
   test "each agent's picture limits are refused with a sentence and leave no copy", ctx do
@@ -301,6 +341,11 @@ defmodule FermixCore.Coding.AttachmentsTest do
              Attachments.take(s, turn(["spin"]), "claude")
 
     assert {:ok, %{files: [%{image: "image/png"}]}} = Attachments.take(s, turn(["wide"]), "codex")
+
+    # One that names no limit takes each of those that are pictures at all.
+    takes = ~w(spin moving frames wide big a b c)
+    assert {:ok, %{files: files}} = Attachments.take(s, turn(takes), "antigravity")
+    assert length(files) == length(takes) and Enum.all?(files, & &1.image)
   end
 
   test "a file the store no longer holds, a store that stopped or a failed copy starts nothing",

@@ -341,8 +341,9 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   # A turn reads each file its message names by that file's own path, without
-  # asking. Only a harness that asks before it reads outside the session's
-  # folder has arguments for that; any other reads the copy as any file.
+  # asking. Only a harness that is told so as it starts has arguments for that.
+  # Where its program asks as the turn runs, its driver answers
+  # (`Attachments.send/2`), and any other reads the copy as any file.
   defp rules(%{agent: agent, attached: attached}) do
     if Harnesses.can?(agent, :readable),
       do: Harnesses.fetch!(agent).readable(Attachments.named(attached)),

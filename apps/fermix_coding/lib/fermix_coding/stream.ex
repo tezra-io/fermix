@@ -102,7 +102,7 @@ defmodule FermixCoding.Stream do
 
   defp picture(%{"path" => path, "media_type" => type, "bytes" => size}, limit)
        when is_binary(path) and is_binary(type) and is_integer(size) and size > 0 do
-    with true <- Path.type(path) == :absolute and size <= limit,
+    with true <- Path.type(path) == :absolute and (limit == :infinity or size <= limit),
          {:ok, %File.Stat{type: :regular, size: ^size}} <- File.lstat(path),
          {:ok, bytes} when byte_size(bytes) == size <- File.read(path) do
       {:ok, %{"media_type" => type, "data" => Base.encode64(bytes)}}

@@ -3,6 +3,9 @@ defmodule FermixCoding.Acp.Requests do
   What an ACP program asks of the owner: an approval of a call, or a form. Each is a card,
   and the answer goes back as the answer to that request on the connection it came on. The
   program says nothing of an answer it took, so a card is settled as its answer is sent.
+
+  One approval the owner gave with the message: to read a file that the message names. It is
+  given as it is asked for, once, and there is no card.
   """
   alias FermixCoding.Acp.Cards
   alias FermixCoding.Acp.Records
@@ -29,9 +32,34 @@ defmodule FermixCoding.Acp.Requests do
   def cancelled(id, method) when is_map_key(@cancelled, method),
     do: Rpc.result(id, @cancelled[method])
 
-  @doc "Asks for the approval of `call`, a record of the turn, with the program's own answers."
+  @doc """
+  Asks for the approval of `call`, a record of the turn, with the program's own answers. A call
+  that only reads files which the turn's message names is allowed at once.
+  """
   @spec permission(map(), term(), map(), [term()]) :: Driver.reply()
   def permission(s, id, %{"type" => "call"} = call, options) when is_list(options) do
+    once = Enum.find_value(options, &once/1)
+
+    if once && handed_over?(call, s.files),
+      do: {:ok, s, [allowed(id, once)]},
+      else: asks(s, id, call, options)
+  end
+
+  defp once(%{"optionId" => id, "kind" => "allow_once"}) when is_binary(id), do: id
+  defp once(_other), do: nil
+
+  # Each place the call says it reads is one of these files, by a path that came with the
+  # message: as it names the file, or as the file is with every link followed. A path in any
+  # other spelling, or a call that names no place, is the owner's to look at.
+  defp handed_over?(%{"kind" => "read", "locations" => [_ | _] = places}, files),
+    do: Enum.all?(places, &(is_map(&1) and &1["path"] in files))
+
+  defp handed_over?(_call, _files), do: false
+
+  defp allowed(id, option),
+    do: Rpc.result(id, %{"outcome" => %{"outcome" => "selected", "optionId" => option}})
+
+  defp asks(s, id, call, options) do
     card = Cards.call(call, s)
     choices = options |> offered(s.denied) |> informed(card.detail)
     detail = if card.detail == "", do: "The harness did not say more of it.", else: card.detail

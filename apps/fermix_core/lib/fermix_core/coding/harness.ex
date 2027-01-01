@@ -47,7 +47,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:resumable/2` and `c:claim/4`, each alone: what is checked before a message goes into a
       session it had already.
     * `c:image_limits/0`: a message can have files with it. `c:readable/1` lets a turn read them
-      where the program would ask.
+      where the program would ask and is told as it starts that it need not. Where it can only be
+      answered as it asks, its driver does that.
     * `c:tools/0`: a session can call the tools Fermix gives it.
     * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
     * `c:aside/2`: a copy of a session can be asked a question, which a recap is made of.
@@ -597,7 +598,8 @@ defmodule FermixCore.Coding.Harness do
 
   @doc """
   Which arguments let a turn read exactly these files without asking? It is for a harness that
-  asks before it reads one outside the session's folder.
+  asks before it reads one outside the session's folder, and has such arguments. The driver of
+  one that has none is told the files with the message, and answers the program for the owner.
   """
   @callback readable([Path.t()]) :: [String.t()]
 

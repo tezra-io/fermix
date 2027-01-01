@@ -49,22 +49,32 @@ defmodule FermixCore.Coding.Executor.ProgramOffers do
 
   @doc """
   The facts that an offer is, nil for none: a row for each model, which takes each level of
-  thinking there is, and the model that stands where none is chosen.
+  thinking there is, and the model that stands where none is chosen. What the program's settings
+  say (`config`) is the mode that stands so, and `modes` are those there are, by the program's own
+  words, for a harness whose permissions are its mode.
   """
   @spec facts(Harness.offer() | nil) :: Harness.facts()
   def facts(nil), do: facts([])
 
   def facts(offer) when is_list(offer) do
-    levels = for %{"value" => level} <- offered(offer, "thought_level"), do: level
-    now = Enum.find_value(offer, &if(&1["kind"] == "model", do: &1["value"]))
+    [levels, modes] =
+      for kind <- ~w(thought_level mode),
+          do: for(%{"value" => value} <- offered(offer, kind), do: value)
+
+    now = standing(offer, "model")
+    mode = standing(offer, "mode")
 
     models =
       for %{"value" => model, "name" => name} <- offered(offer, "model") do
         %{model: model, label: name, efforts: levels, default: model == now, overflow: false}
       end
 
-    %{models: models, default_model: now, config: %{}}
+    config = if mode, do: %{"mode" => mode}, else: %{}
+    %{models: models, default_model: now, config: config, modes: modes}
   end
+
+  defp standing(offer, kind),
+    do: Enum.find_value(offer, &if(&1["kind"] == kind, do: &1["value"]))
 
   defp offered(offer, kind),
     do: Enum.find_value(offer, [], &if(&1["kind"] == kind, do: &1["choices"]))

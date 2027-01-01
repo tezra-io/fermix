@@ -1,11 +1,15 @@
 # Plays the part written in the file $1 and writes each line it hears to $2. It keeps
 # nothing else. A step of the part is a word, a tab and the rest of its line:
 #   hear   the next line has this text in it, or the program ends with 64
-#   say    this line, where @ID@ is the ID of the request it heard last
+#   say    this line, where @ID@ is the ID of the request it heard last, @FILE@ the path of
+#          the first file that a message it heard has attached, and @REAL@ that path with
+#          every link on the way to the file followed
 #   exit   it ends, with this status
 # After its last step it goes on hearing until its input closes.
 tab=$(printf '\t')
 id=null
+file=
+real=
 
 while IFS="$tab" read -r step rest <&3; do
   case $step in
@@ -22,11 +26,30 @@ while IFS="$tab" read -r step rest <&3; do
       case $line in
         '{"id":'*'"method":'*) id=${line#'{"id":'}; id=${id%%,*} ;;
       esac
+
+      # A line of its own for each, in a text of which JSON writes a new line as two characters.
+      case $line in
+        *'Attached files:\n- '*)
+          file=${line#*'Attached files:\n- '}
+          file=${file#*: }
+          file=${file%%'"'*}
+          file=${file%%'\n'*}
+          real=$(cd "${file%/*}" && pwd -P)/${file##*/}
+          ;;
+      esac
       ;;
     say)
       case $rest in
         *@ID@*) rest=${rest%%@ID@*}$id${rest#*@ID@} ;;
       esac
+
+      until [ "${rest#*@FILE@}" = "$rest" ]; do
+        rest=${rest%%@FILE@*}$file${rest#*@FILE@}
+      done
+
+      until [ "${rest#*@REAL@}" = "$rest" ]; do
+        rest=${rest%%@REAL@*}$real${rest#*@REAL@}
+      done
 
       printf '%s\n' "$rest"
       ;;

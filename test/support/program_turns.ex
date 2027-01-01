@@ -9,6 +9,7 @@ defmodule FermixTestSupport.ProgramTurns do
   import ExUnit.Callbacks
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
+  alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Sources
@@ -24,6 +25,10 @@ defmodule FermixTestSupport.ProgramTurns do
   # A turn starts its own process and reads its folder: a busy machine takes
   # seconds for each.
   @turn_ms 20_000
+
+  @typedoc "What an owner picks in the menus: a model and its effort, or permissions."
+  @type pick :: {model :: String.t(), effort :: String.t()} | (permissions :: String.t())
+
   @session "11111111-aaaa-4aaa-8aaa-000000000001"
 
   # A terminal of the harness: it locks the file it is given until a line comes.
@@ -188,30 +193,60 @@ defmodule FermixTestSupport.ProgramTurns do
 
   # --- the app ------------------------------------------------------------------
 
-  @doc "A first message, in the test's folder. The answer is its session's ID."
-  @spec start!(map(), String.t()) :: String.t()
-  def start!(ctx, text) do
+  @doc """
+  A first message, in the test's folder, with the files of these handles (`holds!/2`). The
+  answer is its session's ID.
+  """
+  @spec start!(map(), String.t(), [String.t()]) :: String.t()
+  def start!(ctx, text, files \\ []) do
     fields = %{"intent" => "start", "agent" => ctx.agent, "folder_id" => ctx.c.folder}
-    send!(ctx, Map.merge(fields, %{"expected_rev" => 0, "text" => text}))
+    fields = Map.merge(fields, %{"expected_rev" => 0, "text" => text})
+    send!(ctx, if(files == [], do: fields, else: Map.put(fields, "attach_ids", files)))
   end
 
   @doc """
-  A message on a row of the list, or in a copy of its session, with the model and the effort of
-  these names picked in its menus, where any are.
+  The same computer, on which the owner's app has handed in these files, each by a handle with
+  its name and its bytes. A turn is given copies of them, as the home's own store makes them.
   """
-  @spec sent!(map(), map(), String.t(), String.t(), {String.t(), String.t()} | nil) :: String.t()
-  def sent!(ctx, row, intent, text, pick \\ nil),
-    do: send!(ctx, on_row(row, intent, text), row, pick)
+  @spec holds!(map(), %{String.t() => {String.t(), binary()}}) :: map()
+  def holds!(ctx, held) when is_map(held) do
+    copies = Attachments.copies_dir(ctx.s.opts)
+    File.mkdir_p!(copies)
+
+    copy = fn id ->
+      {name, bytes} = Map.fetch!(held, id)
+      path = Path.join(copies, "#{id}-#{System.unique_integer([:positive])}.bin")
+      File.write!(path, bytes)
+      {:ok, %{attach_id: id, file_name: name, path: path}}
+    end
+
+    files = [attachments: %{max_bytes: 20_971_520, copy: copy}]
+    %{ctx | s: %{ctx.s | opts: Keyword.merge(ctx.s.opts, files)}}
+  end
+
+  @doc """
+  A message on a row of the list, or in a copy of its session, with what is picked in its menus,
+  by the names they show: a model with its effort, permissions, or both.
+  """
+  @spec sent!(map(), map(), String.t(), String.t(), pick() | [pick()]) :: String.t()
+  def sent!(ctx, row, intent, text, picks \\ []),
+    do: send!(ctx, on_row(row, intent, text), row, List.wrap(picks))
 
   # An app shows the menus of the place it sends to first.
-  defp send!(ctx, fields, place \\ nil, pick \\ nil) do
+  defp send!(ctx, fields, place \\ nil, picks \\ []) do
     view = ThirdHarness.options!(ctx.s, place || fields)
-    asked = fields |> ThirdHarness.chosen(view) |> Map.merge(picked(view, pick))
+    asked = fields |> ThirdHarness.chosen(view) |> Map.merge(picked(view, picks))
     assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", asked))
     id
   end
 
-  defp picked(_view, nil), do: %{}
+  defp picked(view, picks) when is_list(picks),
+    do: Enum.reduce(picks, %{}, &Map.merge(&2, picked(view, &1)))
+
+  defp picked(view, label) when is_binary(label) do
+    assert %{"id" => id} = Enum.find(view["permissions"], &(&1["label"] == label))
+    %{"permission_id" => id}
+  end
 
   defp picked(view, {model, effort}) do
     assert %{"id" => id, "efforts" => efforts} =

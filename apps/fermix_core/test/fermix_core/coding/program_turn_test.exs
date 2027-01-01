@@ -4,7 +4,8 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   of them is closed elsewhere, through the real store, the real live owner, the real worker
   and the real driver (`FermixTestSupport.ProgramTurns`). The one Fermix ships runs here
   beside one that nothing else in the tree names (`FermixTestSupport.ChalkHarness`), so what
-  holds for the first is no answer to its name.
+  holds for the first is no answer to its name. That one has models to choose and no permissions,
+  though its program offers a mode too.
   """
   use ExUnit.Case,
     async: true,
@@ -380,7 +381,8 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   # Its program says it as it opens a session, and is started for nothing else here.
   test "what its program offered as it last opened a session is what can be chosen", ctx do
     folder = %{"agent" => ctx.agent, "folder_id" => ctx.c.folder}
-    assert %{"models" => [], "permissions" => []} = options!(ctx.s, folder)
+    assert %{"models" => []} = view = options!(ctx.s, folder)
+    assert labels(view["permissions"]) == Enum.take(permissions(ctx.agent), 1)
     first = plays(ctx, opens("session/new", @session) ++ done("step-1"))
     id = start!(ctx, "Water it")
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
@@ -391,8 +393,9 @@ defmodule FermixCore.Coding.ProgramTurnTest do
 
     for place <- [folder, row!(ctx, id)], view = options!(ctx.s, place) do
       assert WireSchema.errors(view, WireSchema.ref("coding_options_result"), @schema) == []
-      assert %{"permissions" => [], "permission_fields" => []} = view
-      assert ["Marble 2", "Slate 4"] == Enum.map(view["models"], & &1["label"])
+      assert labels(view["permissions"]) == permissions(ctx.agent)
+      assert labels(view["permission_fields"]) == if(ctx.agent == "chalk", do: [], else: ["Mode"])
+      assert ["Marble 2", "Slate 4"] == labels(view["models"])
       assert [true, false] == Enum.map(view["models"], & &1["default"])
       for model <- view["models"], do: assert(Enum.map(model["efforts"], & &1["name"]) == levels)
     end
@@ -502,6 +505,14 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
     id
   end
+
+  defp labels(rows), do: Enum.map(rows, & &1["label"])
+
+  # What a turn may be let do, once a program of these modes opened a session.
+  defp permissions("antigravity"),
+    do: ["Use host settings", "Default", "Accept edits", "Auto", "Plan"]
+
+  defp permissions("chalk"), do: []
 
   defp done(step), do: [FakeAgy.reply(@session, step, "All wet."), FakeAgy.ends("end_turn")]
 

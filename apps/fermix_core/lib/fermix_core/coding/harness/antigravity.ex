@@ -20,6 +20,13 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   # Its own part of that folder, which Google's other programs have parts of too.
   @part "antigravity-cli"
   @acp ["acp"]
+  # The modes of its program, as it names them.
+  @modes %{
+    "default" => "Default",
+    "accept-edits" => "Accept edits",
+    "auto" => "Auto",
+    "plan" => "Plan"
+  }
 
   @impl true
   def name, do: "antigravity"
@@ -115,7 +122,8 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   # Its program is told which session to open, or to copy, once it runs, and opens one again
   # without saying it again. Asked to end a turn, it first ends the command that runs in it.
   # A command or an edit that the owner denies ends the turn too, with no word after it. It is
-  # told the model and the level in each, since it keeps neither with a session.
+  # told the model, the level and the mode in each, since it keeps none of them with a session.
+  # The mode is in the permissions that were chosen, which every plan has.
   @impl true
   def plan(_session, host, selected, opts) do
     with {:ok, cli} <- Native.plan(name(), host.binary, @acp, opts) do
@@ -129,10 +137,28 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
 
   # Its program says what can be chosen as it opens a session, so none is started to ask it.
-  # Permissions are not among what can be.
   @impl true
   def facts(_program, folder, _opts) when is_map(folder),
     do: {:ok, ProgramOffers.facts(folder[:offered])}
+
+  # Its mode is all of what a turn may do that its program lets a client choose.
+  @impl true
+  def permission_fields, do: [%{id: "mode", label: "Mode", words: @modes, set_by: :choice}]
+
+  # A mode that a newer program has and nobody here knows is no choice: there is no word to show
+  # for what it lets a turn do.
+  @impl true
+  def permission_choices(%{config: config, modes: modes}) do
+    sets = [%{} | for(mode <- modes, is_map_key(@modes, mode), do: %{"mode" => mode})]
+    %{own: Map.take(config, ["mode"]), choices: for(set <- sets, do: %{sets: set, brings: %{}})}
+  end
+
+  @impl true
+  def permission_label(%{"mode" => mode}), do: Map.get(@modes, mode, mode)
+
+  # Its program says of no model that it lacks a mode.
+  @impl true
+  def permits?(_facts, set, _model) when is_map(set), do: true
 
   # It lets two processes write in one session, and what the session keeps of them is not what
   # either said. A terminal can have opened it since it was last looked at.
@@ -146,6 +172,10 @@ defmodule FermixCore.Coding.Harness.Antigravity do
       end
     end
   end
+
+  # It took each kind of picture there is, and one of 18.8 MB. Nothing it says names a limit.
+  @impl true
+  def image_limits, do: %{}
 
   @impl true
   def works_in_folder?, do: true

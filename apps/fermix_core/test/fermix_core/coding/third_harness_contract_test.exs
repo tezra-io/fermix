@@ -52,14 +52,16 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       assert asked(s) == ~w(claude codex paper)
     end
 
-    # The first two take files and a new name. Paper takes neither, and Chalk a name alone.
+    # The first two take files and a new name. Antigravity takes files alone, Paper neither, and
+    # Chalk a name alone.
     test "is told what a harness takes none of, wherever it is told of that harness", ctx do
-      known = [Harness.Codex, Harness.Claude, PaperHarness, ChalkHarness]
+      known = [Harness.Codex, Harness.Claude, Harness.Antigravity, PaperHarness, ChalkHarness]
       {s, hello} = opened(ctx, every_harness: true, harnesses: known)
 
       none = %{
         "codex" => %{},
         "claude" => %{},
+        "antigravity" => %{"rename" => false},
         "paper" => %{"attachments" => false, "rename" => false},
         "chalk" => %{"attachments" => false}
       }

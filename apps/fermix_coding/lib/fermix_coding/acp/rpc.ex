@@ -101,14 +101,15 @@ defmodule FermixCoding.Acp.Rpc do
 
   @doc """
   The end of the turn on a choice the program does not take, in its own words: what was chosen
-  is no longer there. One it does not take for want of a sign-in is not that.
+  is no longer there, which is the failure `why`. One it does not take for want of a sign-in is
+  not that.
   """
-  @spec refused(map(), term()) :: Driver.reply()
-  def refused(s, %{"code" => code} = error)
-      when is_integer(code) and code != @authentication_required,
-      do: closed(s, Wire.failure(:model_unavailable, error["message"]))
+  @spec refused(map(), atom(), term()) :: Driver.reply()
+  def refused(s, why, %{"code" => code} = error)
+      when is_atom(why) and is_integer(code) and code != @authentication_required,
+      do: closed(s, Wire.failure(why, error["message"]))
 
-  def refused(s, error), do: failed(s, error)
+  def refused(s, why, error) when is_atom(why), do: failed(s, error)
 
   @doc "An event with what there is to say under `key`, and as it is where there is nothing."
   @spec put_any(map(), String.t(), term()) :: map()
