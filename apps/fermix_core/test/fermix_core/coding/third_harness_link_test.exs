@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   """
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Folders
@@ -326,6 +327,21 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert %{"model" => "Crane", "model_ids" => [^crane], "used" => 41} = limit
     end
 
+    test "shows fast mode of a model there to an app that draws it, and to no other", ctx do
+      ctx = choices(ctx, %{fast: %{note: "Twice as quick"}})
+      {s, hello} = opened(ctx, every_harness: true, draws_fast: true)
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      view = options!(ctx, there)
+      assert %{"models" => [%{"fast" => %{"note" => "Twice as quick"}}], "fast" => false} = view
+      silent = %{there | opts: Keyword.delete(there.opts, :draws_fast)}
+      assert %{"models" => [row]} = quiet = options!(ctx, silent)
+      for said <- [quiet, row], do: refute(is_map_key(said, "fast"))
+      assert quiet["policy_revision"] == view["policy_revision"]
+      assert [%{}, %{"fast_v" => 1} | _] = sent = sent_args()
+      refute is_map_key(hd(sent), "fast_v") or Enum.any?(sent, &is_map_key(&1, "usage_v"))
+    end
+
     # The words of one request are its own app's, so another's brings nothing here.
     test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
       ctx = ctx |> choices() |> unanswered()
@@ -549,20 +565,23 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
   end
 
-  test "a request whose word on usage is not this version's is refused" do
+  test "a request with an app's word that is not this version's is refused" do
     type = "coding_refresh"
     bound = %{"type" => type, "executor_id" => "studio", "binding_revision" => 1}
     args = Released.args("home", @device, Map.merge(asked(type), bound))
     op = Coding.operation(type)
     assert Released.takes?(args)
-    refute Released.takes?(Map.put(args, "usage_v", 1))
-
     assert Coding.validate(op, args) == :ok
-    assert Coding.validate(op, Map.put(args, "usage_v", 1)) == :ok
-    assert Coding.validate(op, Map.merge(args, %{"usage_v" => 1, "knows" => ["codex"]})) == :ok
+    every = Map.new(AppWords.names(), &{&1, 1})
+    assert Coding.validate(op, args |> Map.merge(every) |> Map.put("knows", ["codex"])) == :ok
 
-    for odd <- [2, 0, "1", true, %{}],
-        do: assert({:error, _} = Coding.validate(op, Map.put(args, "usage_v", odd)))
+    for word <- AppWords.names() do
+      refute Released.takes?(Map.put(args, word, 1))
+      assert Coding.validate(op, Map.put(args, word, 1)) == :ok
+
+      for odd <- [2, 0, "1", true, %{}],
+          do: assert({:error, _} = Coding.validate(op, Map.put(args, word, odd)))
+    end
   end
 
   # What a home says of them comes over the link, so it is held to its form.
@@ -954,8 +973,9 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   end
 
   # A computer whose harnesses have one model to choose.
-  defp choices(ctx) do
+  defp choices(ctx, more \\ %{}) do
     row = %{model: "crane", label: "Crane", efforts: [], default: true, overflow: false}
+    row = Map.merge(row, more)
     host = %{version: "3.1.4", binary: "/bin/cat", config: %{}, default_model: nil, models: [row]}
     put_in(ctx.coding[:inspect_agent], fn _task, _opts -> {:ok, host} end)
   end

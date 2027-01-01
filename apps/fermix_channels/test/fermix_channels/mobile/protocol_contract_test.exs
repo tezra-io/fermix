@@ -14,6 +14,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   alias FermixChannels.Mobile.PushRelay
   alias FermixChannels.Mobile.Router
   alias FermixChannels.Mobile.Session
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Deflate
   alias FermixCore.Coding.Executor.Link, as: CodingLink
   alias FermixCore.Computers.Offers
@@ -2236,15 +2237,19 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     for word <- ["agents?", "{vendor, state}"], do: assert(description =~ word, word)
     [_before, section] = String.split(protocol, "### Linked execution", parts: 2)
     [section, _after] = String.split(section, "\n### ", parts: 2)
-    words = ~w(`agents` `knows` `usage_v` coding_offer.json)
+    words = ~w(`agents` `knows` `usage_v` `fast_v: coding_offer.json)
     for word <- words, do: assert(section =~ word, word)
   end
 
-  test "a computer says beside its Code detail that it takes an app's word on usage",
+  test "a computer says beside its Code detail which words of an app's it takes",
        %{schema: schema, protocol: protocol} do
-    assert {:ok, [%{id: "coding", usage_v: 1}]} = @coding_offer |> File.read!() |> Offers.decode()
-    assert protocol =~ "| `usage_v?` |"
-    assert get_in(schema, ~w($defs offers description)) =~ "usage_v?"
+    assert {:ok, [%{id: "coding"} = offer]} = @coding_offer |> File.read!() |> Offers.decode()
+
+    for word <- AppWords.all() do
+      assert offer[word] == 1, "#{word}"
+      assert protocol =~ "| `#{word}?` |"
+      assert get_in(schema, ~w($defs offers description)) =~ "#{word}?"
+    end
   end
 
   test "a phone's word that it can start a session of any harness is 1 and nothing else",
@@ -2263,6 +2268,15 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert errors.(%{"version" => 2, "agents_v" => 1, "usage_v" => 1}) == []
     refute errors.(%{"version" => 2, "usage_v" => 2}) == []
     assert protocol =~ "`usage_v = 1` alongside `version = 2`"
+  end
+
+  test "a phone's word that it draws fast mode is 1 and nothing else",
+       %{schema: schema, protocol: protocol} do
+    coding = &%{"commands" => [], "max_media_bytes" => 1, "coding" => &1}
+    errors = &WireSchema.errors(coding.(&1), WireSchema.ref("caps"), schema)
+    assert errors.(%{"version" => 2, "usage_v" => 1, "fast_v" => 1}) == []
+    refute errors.(%{"version" => 2, "fast_v" => 2}) == []
+    assert protocol =~ "includes `fast_v = 1` in the same place"
   end
 
   test "every chunked run in the binary fixtures reassembles within its bound" do

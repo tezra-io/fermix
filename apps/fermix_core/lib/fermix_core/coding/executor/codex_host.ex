@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Executor.CodexHost do
   executor, name a session in Codex itself, and ask a copy of one a question. None of them
   sends a user message to a session. It says too what a session of it is told. `CodexRPC` speaks the protocol.
   """
+  alias FermixCoding.Text
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Harness.Vendors
@@ -15,6 +16,12 @@ defmodule FermixCore.Coding.Executor.CodexHost do
   # A version: one `-`-separated segment of a model's id that is digits and dots, such as
   # `6`, `6.2` or `5.6.1` (`overflow/1`).
   @version_segment ~r/\A[0-9]+(?:\.[0-9]+)*\z/
+  # The tier Codex's `/fast` runs a model on, by its ID, and the words the owner's own
+  # settings have for it when it is on.
+  @fast_tier "priority"
+  @fast_settings ["fast", @fast_tier]
+  # The longest line Codex has on a tier that an app is told.
+  @note_bytes 200
   # How many lines the answer to a question may take: Codex streams what it thinks and says
   # in small parts.
   @answer_lines 65_536
@@ -99,7 +106,8 @@ defmodule FermixCore.Coding.Executor.CodexHost do
          models: overflow(models),
          default_model: config["model"],
          config: values,
-         requirements: policy
+         requirements: policy,
+         fast: config["service_tier"] in @fast_settings
        }}
     else
       {:error, reason} -> {:error, reason}
@@ -147,7 +155,22 @@ defmodule FermixCore.Coding.Executor.CodexHost do
       efforts: efforts,
       default: model["isDefault"] == true
     }
+    |> Map.merge(fast(model["serviceTiers"]))
   end
+
+  # A model that can be run faster has that tier among its own, with Codex's line on what it
+  # gives and costs.
+  defp fast(tiers) when is_list(tiers) do
+    case Enum.find(tiers, &match?(%{"id" => @fast_tier}, &1)) do
+      nil -> %{}
+      tier -> %{fast: noted(tier["description"])}
+    end
+  end
+
+  defp fast(_none), do: %{}
+
+  defp noted(line) when is_binary(line) and line != "", do: %{note: Text.cut(line, @note_bytes)}
+  defp noted(_none), do: %{}
 
   @doc """
   Codex's model rows, each marked `overflow`, drawn under More models,

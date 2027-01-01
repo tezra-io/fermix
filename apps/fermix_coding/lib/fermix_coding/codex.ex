@@ -10,6 +10,8 @@ defmodule FermixCoding.Codex do
   @access %{"readOnly" => "read-only", "workspaceWrite" => "workspace-write"}
   @steers Driver.steers()
   @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
+  # The speed of a thread's turns, by Codex's ID for it. Left out, the owner's own settings say.
+  @tiers %{true => "priority", false => "default", nil => nil}
   @client %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
 
   @steps %{
@@ -132,6 +134,7 @@ defmodule FermixCoding.Codex do
       model: spec["model"],
       ran: nil,
       effort: spec["effort"],
+      tier: Map.fetch!(@tiers, spec["fast"]),
       provider: spec["model_provider"],
       requested: nil,
       fork_of: nil,
@@ -187,6 +190,7 @@ defmodule FermixCoding.Codex do
         "input" => images ++ input(text),
         "model" => s.model,
         "effort" => s.effort,
+        "serviceTier" => s.tier,
         "additionalContext" => context(s.note)
       }
 
@@ -434,6 +438,7 @@ defmodule FermixCoding.Codex do
       Map.merge(Door.opening(s.door), %{
         "cwd" => s.cwd,
         "model" => s.model,
+        "serviceTier" => s.tier,
         "approvalPolicy" => s.policy["approval"],
         "approvalsReviewer" => s.policy["reviewer"],
         "sandbox" => s.policy["sandbox"]

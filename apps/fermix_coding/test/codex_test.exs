@@ -92,6 +92,47 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, ^s, []} = Codex.native(s, other)
   end
 
+  # Codex keeps the speed a thread was last given, so it is said where the thread is opened,
+  # however it is, and with each turn. Left out, the owner's own settings say.
+  test "a thread and each of its turns say how fast the model runs, and nothing where it cannot" do
+    for {fast, tier} <- [{true, "priority"}, {false, "default"}] do
+      spec = Map.put(@specimen, "fast", fast)
+
+      assert {_s, %{"method" => "thread/start", "params" => %{"serviceTier" => ^tier}}} =
+               init(nil, spec)
+
+      assert {_s, %{"method" => "thread/resume", "params" => %{"serviceTier" => ^tier}}} =
+               init("thread-A", spec)
+
+      assert {:ok, s, [_init]} =
+               Codex.control(Codex.new(spec), %{
+                 "type" => "open",
+                 "native_id" => nil,
+                 "fork_of" => "thread-S"
+               })
+
+      assert {:ok, _,
+              [_, {:write, %{"method" => "thread/fork", "params" => %{"serviceTier" => ^tier}}}]} =
+               Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}})
+
+      assert {:ok, idle, _} = completed(ready(spec))
+
+      assert {:ok, _,
+              [{:write, %{"method" => "turn/start", "params" => %{"serviceTier" => ^tier}}}]} =
+               Codex.control(idle, %{"type" => "send", "text" => "again"})
+    end
+
+    for spec <- [@specimen, Map.put(@specimen, "fast", nil)] do
+      {_s, %{"params" => params}} = init(nil, spec)
+      assert {:ok, idle, _} = completed(ready(spec))
+
+      assert {:ok, _, [{:write, %{"params" => turn}}]} =
+               Codex.control(idle, %{"type" => "send", "text" => "again"})
+
+      for said <- [params, turn], do: refute(is_map_key(said, "serviceTier"))
+    end
+  end
+
   test "a fork opens a new thread from the source's history and binds only that thread" do
     s = Codex.new(@specimen)
 

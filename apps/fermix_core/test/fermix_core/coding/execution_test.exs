@@ -24,6 +24,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CatalogStub
@@ -961,9 +962,101 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert claude_options(s, detail(s, id))["ultracode"] == false
   end
 
-  test "a fork starts from its source's Ultracode position", ctx do
-    {s, %{"task_id" => id}} = ultracode_listed(ctx, false)
-    assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => true})
+  # A turn on the model that the launch's row resolves to (`fast_listed/2`).
+  @runs_model ~S"""
+  case "$(sed -n '/^--model$/{n;p;}' launched)" in other) model=elsewhere ;; *) model=actual ;; esac
+  printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"%s"}\n' "$PWD" "$model"
+  """
+
+  # A listed Claude session of two models, the first of which can be run faster, and the app
+  # that draws the switch.
+  defp fast_listed(ctx, on) do
+    row = fn model, resolved, default ->
+      fields = %{model: model, resolved: resolved, label: model, efforts: []}
+      Map.merge(fields, %{default: default, overflow: false})
+    end
+
+    rows = [Map.put(row.("first", "actual", true), :fast, %{}), row.("other", "elsewhere", false)]
+    hold = %{holder: "idle", model: "actual"}
+    facts = %{models: rows, fast: on}
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, facts, hold, @runs_model)
+    {%{s | opts: Keyword.put(s.opts, :draws_fast, true)}, id}
+  end
+
+  defp fast_turn(s, id, fields) do
+    menu = claude_options(s, detail(s, id))["models"]
+    row = fn label -> Enum.find(menu, &(&1["label"] == label))["id"] end
+    fields = Map.replace_lazy(fields, "model_id", row)
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(fields, "intent", "continue"))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
+  test "a session keeps the fast mode its owner chose for it, on every device", ctx do
+    {s, id} = fast_listed(ctx, true)
+    desktop = %{ctx.desktop | opts: s.opts}
+    shown = fn client -> claude_options(client, detail(client, id))["fast"] end
+    # A session Fermix has run no turn of shows what the owner's settings have.
+    assert shown.(s) == true
+
+    fast_turn(s, id, %{"fast" => false})
+    assert stated(ctx)["fastMode"] == false
+    pid = loaded_owner(ctx, s, id)
+    assert shown.(s) == false and shown.(desktop) == false
+
+    # One that says nothing keeps it, in the same loaded process, and so does an app that does
+    # not draw the switch.
+    fast_turn(%{desktop | opts: Keyword.delete(s.opts, :draws_fast)}, id, %{})
+    assert loaded_owner(ctx, s, id) == pid
+
+    # Another position unloads it and loads the session afresh.
+    ref = Process.monitor(pid)
+    fast_turn(s, id, %{"fast" => true})
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert stated(ctx)["fastMode"] == true
+
+    # A model without it is sent nothing of it, and the position stands for the way back.
+    fast_turn(s, id, %{"model_id" => "other"})
+    refute is_map_key(stated(ctx), "fastMode")
+    assert shown.(s) == true and shown.(desktop) == true
+  end
+
+  # Fast mode costs, so a turn that named none must not keep a session in it that the owner
+  # then turned off where they had turned it on.
+  test "a session nobody chose fast mode for follows the owner's settings of the harness", ctx do
+    {s, id} = fast_listed(ctx, true)
+    plain = %{s | opts: Keyword.delete(s.opts, :draws_fast)}
+    fast_turn(plain, id, %{})
+    assert stated(ctx)["fastMode"] == true
+
+    pid = loaded_owner(ctx, s, id)
+    ref = Process.monitor(pid)
+    send(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+
+    # A change of the settings file has the program asked again.
+    inspected = s.opts[:inspect_agent]
+
+    read = fn task, opts ->
+      with {:ok, h} <- inspected.(task, opts), do: {:ok, %{h | fast: false}}
+    end
+
+    files = Vendors.settings_files("claude", s.opts[:vendor_opts])
+    assert file = Enum.find(files, &String.starts_with?(&1, ctx.opts[:home]))
+    File.write!(file, ~s({"fastMode": false}))
+    off = &%{&1 | opts: Keyword.put(&1.opts, :inspect_agent, read)}
+    assert claude_options(off.(s), detail(s, id))["fast"] == false
+    fast_turn(off.(plain), id, %{})
+    assert stated(ctx)["fastMode"] == false
+  end
+
+  test "a fork starts from its source's Ultracode position and fast mode", ctx do
+    row = %{model: "alias", resolved: "actual", label: "Model A", efforts: [], default: true}
+    quick = %{models: [Map.merge(row, %{overflow: false, fast: %{}})], fast: false}
+    hold = %{holder: "idle"}
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false, quick, hold, @runs_model)
+    s = %{s | opts: Keyword.put(s.opts, :draws_fast, true)}
+    both = %{"intent" => "continue", "ultracode" => true, "fast" => true}
+    assert {:ok, _} = ultracode_turn(s, id, both)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     pid = loaded_owner(ctx, s, id)
     ref = Process.monitor(pid)
@@ -976,9 +1069,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     # fails; what the fork was launched with and keeps is what counts here.
     assert_receive {:coding_activity, _, ^fork, :failed}, 15_000
 
-    assert "--fork-session" in launched(ctx) and stated(ctx)["ultracode"] == true
-
-    assert claude_options(s, detail(s, fork))["ultracode"] == true
+    assert "--fork-session" in launched(ctx)
+    assert %{"ultracode" => true, "fastMode" => true} = stated(ctx)
+    assert %{"ultracode" => true, "fast" => true} = claude_options(s, detail(s, fork))
   end
 
   # A request that waits in the listed session's terminal, as the store has one.
@@ -1024,6 +1117,20 @@ defmodule FermixCore.Coding.ExecutionTest do
     # As above, the scripted CLI fails the fork's turn.
     assert_receive {:coding_activity, _, ^fork, :failed}, 15_000
     assert Map.take(detail(s, id), Map.keys(waits)) == waits
+  end
+
+  test "a Send naming fast mode for a model without it starts nothing", ctx do
+    {s, id} = fast_listed(ctx, true)
+    view = claude_options(s, detail(s, id))
+    %{"id" => other} = Enum.find(view["models"], &(&1["label"] == "other"))
+
+    for on <- [true, false] do
+      fields = %{"intent" => "continue", "model_id" => other, "fast" => on}
+      assert {:error, :fast_unavailable} = ultracode_turn(s, id, fields)
+    end
+
+    assert detail(s, id)["activity"] == "idle"
+    refute File.exists?(Path.join(ctx.project, "launched"))
   end
 
   test "a Send naming Ultracode where the CLI does not offer it starts nothing", ctx do

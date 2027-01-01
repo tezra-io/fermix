@@ -8,6 +8,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixChannels.Mobile.MediaStore
   alias FermixCore.AgentLoop
   alias FermixCore.Agents.MainAgent
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Execution
@@ -630,12 +631,26 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {"nothing of the harnesses it can start", %{}, %{}},
         {"it in words this home does not read", %{agents_v: 2}, %{}},
         {"it draws what is left of a plan", %{usage_v: 1}, %{"usage_v" => 1}},
-        {"that in words this home does not read", %{usage_v: 2}, %{}}
+        {"that in words this home does not read", %{usage_v: 2}, %{}},
+        {"it draws fast mode", %{fast_v: 1}, %{"fast_v" => 1}},
+        {"that in another version", %{fast_v: 2}, %{}}
       ] do
     test "an app that says #{said} is told what was taken of it", ctx do
       caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
       ack = send_request(ctx, %{type: "client_hello", protocol_version: 8, caps: caps})
       assert ack["caps"]["coding"] == Map.put(unquote(Macro.escape(taken)), "version", 2)
+    end
+  end
+
+  for {said, things} <- [
+        {%{usage_v: 1}, [:usage]},
+        {%{fast_v: 1}, [:fast]},
+        {%{usage_v: 1, fast_v: 1}, [:usage, :fast]},
+        {%{fast_v: 2}, []}
+      ] do
+    test "a Code stream of an app that says #{inspect(said)} draws #{inspect(things)}", ctx do
+      %{scope: scope} = continued(ctx, unquote(Macro.escape(said)))
+      assert Enum.filter([:usage, :fast], &AppWords.draws?(scope, &1)) == unquote(things)
     end
   end
 

@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor.Options do
   signed in to. A preference is a local setting. A draft override never
   writes provider or Fermix configuration.
   """
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.AgentFacts
@@ -53,8 +54,16 @@ defmodule FermixCore.Coding.Executor.Options do
   def describe(s, req) when is_map(s) and is_map(req) do
     with {:ok, task} <- target(s, req),
          {:ok, info} <- look(s, task, &shown/2) do
-      page(used(s, task, info), req["cursor"])
+      s |> used(task, info) |> told(s) |> page(req["cursor"])
     end
+  end
+
+  # Fast mode is for an app that draws it. Any other is told of none, and its Send keeps the
+  # position.
+  defp told(view, s) do
+    if AppWords.draws?(s, :fast),
+      do: view,
+      else: %{Map.delete(view, :fast) | models: Enum.map(view.models, &Map.delete(&1, :fast))}
   end
 
   # What is left of the plan is shown beside the choices, to an app that draws it, and is none
@@ -147,12 +156,15 @@ defmodule FermixCore.Coding.Executor.Options do
     with {:ok, p} <- permission(info.view, req["permission_id"]),
          {:ok, model, effort} <- selection(info, req),
          :ok <- eligible(t.agent, info.host, p, model),
-         {:ok, ultracode} <- switch(info, req) do
+         {:ok, ultracode} <- switch(info, req),
+         {:ok, fast} <- fast(info, req) do
       selected = %{
         permissions: p,
         model: model,
         effort: effort,
         ultracode: ultracode,
+        fast: fast,
+        fast_chosen: Map.get(req, "fast", t[:fast]),
         mode_id: Harnesses.mode(t.agent, p)
       }
 
@@ -254,9 +266,25 @@ defmodule FermixCore.Coding.Executor.Options do
   defp switch(_info, %{"ultracode" => on}) when is_boolean(on), do: {:ok, on}
   defp switch(info, _req), do: {:ok, info.ultracode}
 
-  # A session shows what its latest Fermix turn ran with, so every device
-  # shows one position, and a fork its source's; with none kept, what the
-  # CLI reports in effect.
+  # The position of fast mode a Send runs with: the one it names, else the one the options show.
+  # A model that has no fast mode is sent none, and a Send on it may name none.
+  defp fast(info, req) do
+    case {runs(info, req["model_id"])[:fast], req} do
+      {nil, %{"fast" => _}} -> {:error, :fast_unavailable}
+      {nil, _req} -> {:ok, nil}
+      {_note, %{"fast" => on}} when is_boolean(on) -> {:ok, on}
+      {_note, _req} -> {:ok, info.fast}
+    end
+  end
+
+  # The row a Send runs: the one it names, else the one that runs the session.
+  defp runs(info, nil), do: info.unnamed
+  defp runs(info, id), do: Enum.find(info.host.models, &(&1.model == info.models[id].model))
+
+  # A session shows what was kept for it, so every device shows one position,
+  # and a fork its source's: the Ultracode its latest Fermix turn ran with, and
+  # the fast mode its owner last chose, which no turn that named none moves.
+  # With none kept, what the CLI reports in effect.
   defp position(nil, _kept), do: nil
   defp position(reported, nil) when is_boolean(reported), do: reported
   defp position(_reported, kept) when is_boolean(kept), do: kept
@@ -396,6 +424,7 @@ defmodule FermixCore.Coding.Executor.Options do
         requirements: host[:requirements],
         models: host.models,
         ultracode: host[:ultracode],
+        fast: host[:fast],
         preference: rev,
         session: t.native_id || t[:fork_of],
         inherited: t[:inherited],
@@ -410,6 +439,7 @@ defmodule FermixCore.Coding.Executor.Options do
     ordered = offered(t, host, key, settings)
     binding = Map.take(t, [:folder_id, :folder_revision, :agent, :task_id, :revision])
     ultracode = position(host[:ultracode], t[:ultracode])
+    fast = if Enum.any?(host.models, & &1[:fast]), do: position(host[:fast] == true, t[:fast])
 
     view =
       Map.merge(settings, %{
@@ -424,7 +454,7 @@ defmodule FermixCore.Coding.Executor.Options do
       })
 
     {row, effort} = running(host.models, t)
-    now = now(models, key, row, effort) |> Map.put(:ultracode, ultracode)
+    now = now(models, key, row, effort) |> Map.merge(%{ultracode: ultracode, fast: fast})
 
     %{
       view: Map.merge(view, Map.reject(now, fn {_, value} -> is_nil(value) end)),
@@ -432,7 +462,10 @@ defmodule FermixCore.Coding.Executor.Options do
       models: models,
       preserve: t[:model],
       effort: effort,
-      ultracode: ultracode
+      ultracode: ultracode,
+      fast: fast,
+      # The row that runs a Send which names no model.
+      unnamed: if(t[:model], do: row, else: Enum.find(host.models, & &1.default))
     }
   end
 
@@ -481,6 +514,7 @@ defmodule FermixCore.Coding.Executor.Options do
 
       entry
       |> Map.delete(:model)
+      |> Map.merge(Map.take(row, [:fast]))
       |> Map.merge(%{id: id, efforts: efforts, permission_ids: permissions, overflow: overflow})
     end
   end

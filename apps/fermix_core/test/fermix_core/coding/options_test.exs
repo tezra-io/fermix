@@ -1751,6 +1751,98 @@ defmodule FermixCore.Coding.OptionsTest do
     assert length(Enum.uniq(revisions)) == 3
   end
 
+  # Two models, the first of which can be run faster, and what the program's own settings say.
+  defp quick(scope, on, draws? \\ true) do
+    row = %{model: "alpha", label: "Model A", efforts: [], default: true, overflow: false}
+
+    rows = [
+      Map.put(row, :fast, %{note: "Twice as quick"}),
+      %{row | model: "beta", label: "Model B", default: false}
+    ]
+
+    s = adjusted(scope, %{models: rows, fast: on})
+    %{s | opts: Keyword.put(s.opts, :draws_fast, draws?)}
+  end
+
+  defp quick_send(ctx, s, fields) do
+    assert {:ok, view} = Options.describe(s, ctx.req)
+    named = for %{id: id, label: "Model " <> letter} <- view.models, into: %{}, do: {letter, id}
+    fields = Map.replace_lazy(fields, "model_id", &Map.fetch!(named, &1))
+
+    bound = %{
+      "policy_revision" => view.policy_revision,
+      "permission_id" => hd(view.permissions).id
+    }
+
+    Options.prepare(ctx.task, Map.merge(bound, fields), s)
+  end
+
+  test "options show fast mode on the rows that have it, and its position beside them", ctx do
+    for on <- [true, false] do
+      assert {:ok, %{fast: ^on, models: [quick, plain]}} =
+               Options.describe(quick(ctx.scope, on), ctx.req)
+
+      assert quick.fast == %{note: "Twice as quick"}
+      refute is_map_key(plain, :fast)
+    end
+
+    # Where no row has it there is no switch, whatever the settings say.
+    s = adjusted(ctx.scope, %{fast: true})
+    s = %{s | opts: Keyword.put(s.opts, :draws_fast, true)}
+    assert {:ok, view} = Options.describe(s, ctx.req)
+    for said <- [view | view.models], do: refute(is_map_key(said, :fast))
+  end
+
+  # The same choices, so what it sends back is as good as another app's.
+  test "an app that does not draw fast mode is told of none, and its Send keeps the position",
+       ctx do
+    s = quick(ctx.scope, true, false)
+    assert {:ok, view} = Options.describe(s, ctx.req)
+    for said <- [view | view.models], do: refute(is_map_key(said, :fast))
+    drawn = %{s | opts: Keyword.put(s.opts, :draws_fast, true)}
+    assert {:ok, %{policy_revision: key}} = Options.describe(drawn, ctx.req)
+    assert view.policy_revision == key
+    assert {:ok, %{fast: true}, _host, _login} = quick_send(ctx, s, %{})
+  end
+
+  test "a Send runs fast or not as it names, else as the options show, on a model that has it",
+       ctx do
+    for shown <- [true, false], model <- [%{}, %{"model_id" => "A"}] do
+      s = quick(ctx.scope, shown)
+      assert {:ok, %{fast: ^shown}, _host, _login} = quick_send(ctx, s, model)
+
+      for on <- [true, false] do
+        sent = Map.put(model, "fast", on)
+        assert {:ok, %{fast: ^on}, _host, _login} = quick_send(ctx, s, sent)
+      end
+    end
+  end
+
+  test "a Send on a model without fast mode is sent none, and one that names it is refused",
+       ctx do
+    s = quick(ctx.scope, true)
+    other = %{"model_id" => "B"}
+    assert {:ok, %{fast: nil, model: "beta"}, _host, _login} = quick_send(ctx, s, other)
+
+    for on <- [true, false],
+        do: assert({:error, :fast_unavailable} = quick_send(ctx, s, Map.put(other, "fast", on)))
+
+    # A new session that names no model runs the one its program does.
+    plain = adjusted(ctx.scope, %{fast: true})
+    assert {:ok, %{fast: nil}, _host, _login} = quick_send(ctx, plain, %{})
+    assert {:error, :fast_unavailable} = quick_send(ctx, plain, %{"fast" => false})
+  end
+
+  test "another position in the program's settings makes earlier options stale", ctx do
+    keys =
+      for on <- [true, false] do
+        assert {:ok, view} = Options.describe(quick(ctx.scope, on), ctx.req)
+        view.policy_revision
+      end
+
+    assert length(Enum.uniq(keys)) == 2
+  end
+
   defp claude_prepare(ctx, s, sent) do
     assert {:ok, view} = Options.describe(s, %{ctx.req | "agent" => "claude"})
     choice = hd(view.permissions).id

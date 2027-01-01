@@ -1965,6 +1965,7 @@ computer's record; a phone sends none of it.
 | `home?` | beside `roots`, the folder a path's `~` stands for on this computer (its account's home, which every file and command tool resolves `~` and `~/…` against there): one absolute path, as a root is; the primary says a folder under it from `~`, with the computer's name, so the account's name stays out of what the model reads; absent from a computer older than it, whose folders are said whole |
 | `agents?` | the harnesses the computer has beside the two its `detail` has a digit for (`coding`, while on; see *Linked execution*): 1 to 32 of `{vendor, state}`, both `^[a-z][a-z0-9_]{0,31}$`, each `vendor` named once; absent from a computer that has no other, and from one older than it |
 | `usage_v?` | that a request may say its app draws what is left of a harness's plan (`coding`, while on; see *Linked execution*): `1`, an integer of 1 or more; a fact of the computer's engine, decided by no setting; absent from a computer older than it |
+| `fast_v?` | that a request may say its app draws fast mode (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2663,6 +2664,10 @@ usage?}`, the newest for each harness, with the `usage` of the app's frame and n
 where nothing is held any more. The home sends each of its apps that draws it the
 frame `coding_usage_changed`, and takes no `usage` of another form.
 
+Fast mode goes the same way: a computer that takes the word says `fast_v: 1` in its
+offer, and the home adds `fast_v: 1` to a request of an app that said it. Where a
+request has none, `coding_options` answers without `fast`.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2701,6 +2706,9 @@ A phone that draws what is left of the owner's plan with each harness includes
 way. Without it the phone is sent nothing of a plan but the limits that a refused turn
 ran into, and no harness is asked of one for it (companion `PROTOCOL.md`, *Agent choices
 and login* and *How a turn failed*).
+
+A phone that draws the switch of fast mode includes `fast_v = 1` in the same place, and
+repeats it in the same way (companion `PROTOCOL.md`, *Agent choices and login*).
 
 ### Code alerts
 

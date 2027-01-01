@@ -168,6 +168,7 @@
         "expired_blob",
         "expired_decision",
         "external_writer",
+        "fast_unavailable",
         "file_changed",
         "file_too_large",
         "folder_changed",
@@ -4485,6 +4486,19 @@
                   "type": "string",
                   "minLength": 1
                 }
+              },
+              "fast": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "On a model that can be run faster, to an app whose hello has `fast_v`. Left out where it cannot.",
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "What it gives and costs, in the harness's own words. Left out where it says nothing of it."
+                  }
+                }
               }
             }
           }
@@ -4499,6 +4513,10 @@
         },
         "ultracode": {
           "type": "boolean"
+        },
+        "fast": {
+          "type": "boolean",
+          "description": "The position of fast mode, to an app whose hello has `fast_v`, where any model row has `fast`."
         },
         "usage": {
           "$ref": "#/$defs/coding_usage"
@@ -7428,6 +7446,9 @@
         "ultracode": {
           "type": "boolean"
         },
+        "fast": {
+          "type": "boolean"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -7513,6 +7534,9 @@
         "ultracode": {
           "type": "boolean"
         },
+        "fast": {
+          "type": "boolean"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -7585,6 +7609,9 @@
         "ultracode": {
           "type": "boolean"
         },
+        "fast": {
+          "type": "boolean"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -7649,6 +7676,9 @@
           "$ref": "#/$defs/id"
         },
         "ultracode": {
+          "type": "boolean"
+        },
+        "fast": {
           "type": "boolean"
         },
         "permission_id": {

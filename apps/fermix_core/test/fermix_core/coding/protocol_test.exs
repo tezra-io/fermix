@@ -559,6 +559,38 @@ defmodule FermixCore.Coding.ProtocolTest do
         do: refute(errors.(put_in(frame, ["caps", "coding", "usage_v"], 2)) == [])
   end
 
+  test "an app's word that it draws fast mode is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_fast.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"fast_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "fast_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "fast_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "fast_v"], 2)) == [])
+
+    # The switch is of the row, a Send names it, and one on the other row is refused.
+    assert [menu, %{"result" => view}, off, %{"result" => _}, older, refused] = exchange
+    for request <- [menu, off, older], do: assert(:ok = Protocol.validate(request))
+    assert [%{"id" => quick, "fast" => %{"note" => _}}, %{"id" => plain} = row] = view["models"]
+    refute is_map_key(row, "fast")
+    assert view["fast"] == true
+    assert %{"model_id" => ^quick, "fast" => false} = off
+    assert %{"model_id" => ^plain, "fast" => true} = older
+    said = Protocol.error(older["request_id"], :fast_unavailable)
+
+    assert Map.take(refused, ~w(type code message request_id)) ==
+             Jason.decode!(Jason.encode!(said))
+  end
+
   test "local and linked errors agree and never include a raw path or a vendor diagnostic" do
     local = Protocol.error("req", {:workspace_locked, "/home/someone/private"})
     linked = Protocol.error("req", {:linked, "workspace_locked"})
@@ -619,7 +651,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
-  test "every turn can name the Ultracode switch, on or off" do
+  test "every turn can name the Ultracode switch and fast mode, on or off" do
     [start, build, continue, fork] =
       :fermix_core
       |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
@@ -628,15 +660,17 @@ defmodule FermixCore.Coding.ProtocolTest do
       |> Enum.map(&Jason.decode!/1)
       |> Enum.filter(&(&1["type"] == "coding_turn"))
 
-    for turn <- [start, build, continue, fork], on <- [true, false] do
-      assert :ok = Protocol.validate(Map.put(turn, "ultracode", on))
-    end
+    for switch <- ~w(ultracode fast) do
+      for turn <- [start, build, continue, fork], on <- [true, false] do
+        assert :ok = Protocol.validate(Map.put(turn, switch, on))
+      end
 
-    for bad <- [nil, "on", 1] do
-      assert {:error, :invalid_field} = Protocol.validate(Map.put(start, "ultracode", bad))
-    end
+      for bad <- [nil, "on", 1] do
+        assert {:error, :invalid_field} = Protocol.validate(Map.put(start, switch, bad))
+      end
 
-    refute Protocol.digest(Map.put(start, "ultracode", true)) == Protocol.digest(start)
+      refute Protocol.digest(Map.put(start, switch, true)) == Protocol.digest(start)
+    end
   end
 
   # The home carries the switch both ways and adds none of its own, so a

@@ -101,7 +101,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r91" => "coding_open_result",
     "r92" => "coding_details_result",
     "r93" => "coding_history_result",
-    "r94" => "coding_live_result"
+    "r94" => "coding_live_result",
+    "r95" => "coding_options_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -187,7 +188,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 94
+    assert length(replies) == 95
 
     for frame <- replies do
       case frame do
@@ -1139,6 +1140,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
         "displayName" => label,
         "resolvedModel" => if(value == "meadow-4-9", do: value, else: "meadow-5-2"),
         "supportedEffortLevels" => ~w(medium high),
+        "supportsFastMode" => value == "meadow",
         "overflow" => overflow
       }
     end
@@ -1162,8 +1164,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
   end
 
   defp agent(_task, _opts) do
+    large = %{model: "orchard-large", label: "Orchard Large", efforts: ~w(medium high)}
+
     rows = [
-      %{model: "orchard-large", label: "Orchard Large", efforts: ~w(medium high), default: true},
+      Map.merge(large, %{default: true, fast: %{note: "1.5x speed, increased usage"}}),
       %{model: "orchard-2-small", label: "Orchard 2 Small", efforts: ~w(medium), default: false},
       %{model: "orchard-1-small", label: "Orchard 1 Small", efforts: ~w(medium), default: false}
     ]
@@ -1573,6 +1577,28 @@ defmodule FermixCore.Coding.WireRepliesTest do
     assert errors(unreadable, "coding_usage") == []
     refute errors(Map.put(unreadable, "limits", []), "coding_usage") == []
     refute errors(Map.delete(Enum.at(limits, 1), "model"), "coding_usage_limit") == []
+  end
+
+  # The goldens of an app that says nothing of fast mode are r9 and r28, of the same CLIs.
+  test "fast mode rides the options of an app that draws it, as their schema and golden say",
+       ctx do
+    {folder, _page, _grant} = granted(ctx.s)
+    draft = %{"agent" => "codex", "folder_id" => folder}
+    plain = held(call(ctx.s, "options", draft), "coding_options_result", "r9")
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :draws_fast, true)}
+    options = held(call(s, "options", draft), "coding_options_result", "r95")
+    assert [%{"fast" => %{"note" => line}} = large | others] = options["models"]
+    refute Enum.any?(others, &is_map_key(&1, "fast"))
+    assert options["policy_revision"] == plain["policy_revision"]
+
+    # Its note is the harness's own line and can be left out; the position is on or off.
+    row = &%{options | "models" => [%{large | "fast" => &1} | others]}
+    assert errors(row.(%{}), "coding_options_result") == []
+
+    for odd <- [%{"note" => ""}, %{"note" => String.duplicate("x", 201)}, %{"line" => line}, nil],
+        do: refute(errors(row.(odd), "coding_options_result") == [])
+
+    refute errors(%{options | "fast" => "on"}, "coding_options_result") == []
   end
 
   test "the options of a harness with no menus hold to their schema and golden", ctx do

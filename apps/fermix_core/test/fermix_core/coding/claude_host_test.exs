@@ -156,6 +156,21 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     assert Enum.all?(under, &(&1.model == &1.resolved))
   end
 
+  # Claude Code lists no price for it: the note is what its own screen says.
+  test "the models that Claude Code can run in fast mode say so, and say what it costs" do
+    models = @models |> File.read!() |> Jason.decode!() |> ClaudeHost.models()
+    {fast, other} = Enum.split_with(models, &is_map_key(&1, :fast))
+    assert Enum.map(fast, & &1.model) == ~w(opus fable claude-opus-5 claude-opus-4-8)
+    assert length(other) == length(models) - length(fast)
+    note = "Draws from usage credits, even if your plan has usage left."
+    for row <- fast, do: assert(row.fast == %{note: note})
+
+    row = &%{"value" => "meadow", "displayName" => "Meadow", "supportsFastMode" => &1}
+
+    for odd <- [false, nil, "true", 1],
+        do: refute(is_map_key(hd(ClaudeHost.models([row.(odd)])), :fast))
+  end
+
   test "Claude Code's live list says which sessions a process holds, and which one it works in" do
     entries = [
       %{"sessionId" => "at-prompt", "pid" => 11, "status" => "idle"},
@@ -345,6 +360,17 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     for facts <- [first, other], do: refute(inspect(facts) =~ "key-")
   end
 
+  # The owner's settings, whatever file they are in, as Claude Code has them in effect.
+  test "the settings probe reads whether the owner's settings have fast mode on", %{
+    worker: worker
+  } do
+    probed = &Map.fetch!(probe(worker, %{}, &1), :fast)
+    assert probed.(%{"fastMode" => true}) == true
+
+    for off <- [%{"fastMode" => false}, %{"fastMode" => nil}, %{}],
+        do: assert(probed.(off) == false)
+  end
+
   defp probe(worker, applied, effective) do
     home = SafeRm.make_tmp_dir!("code-claude-probe")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
@@ -394,14 +420,22 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   # sessions, whatever the CLI's own settings say of a headless one.
   test "a launch says Ultracode on or off wherever Claude Code offers it, and nothing elsewhere" do
     open = %{"crossSessionInbound" => "accept"}
-    assert settings(true) == [Map.put(open, "ultracode", true)]
-    assert settings(false) == [Map.put(open, "ultracode", false)]
-    assert settings(nil) == [open]
+    assert settings(%{ultracode: true}) == [Map.put(open, "ultracode", true)]
+    assert settings(%{ultracode: false}) == [Map.put(open, "ultracode", false)]
+    assert settings(%{ultracode: nil}) == [open]
   end
 
-  defp settings(position) do
+  test "a launch says fast mode on or off for a model that has it, and nothing for another" do
+    open = %{"crossSessionInbound" => "accept"}
+    for on <- [true, false], do: assert(settings(%{fast: on}) == [Map.put(open, "fastMode", on)])
+    assert settings(%{fast: nil}) == [open]
+    both = Map.merge(open, %{"ultracode" => false, "fastMode" => true})
+    assert settings(%{fast: true, ultracode: false}) == [both]
+  end
+
+  defp settings(positions) do
     opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
-    chosen = Map.put(@selected, :ultracode, position)
+    chosen = Map.merge(@selected, positions)
     task = %{native_id: "source-id", cwd: "/work"}
     assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, chosen, opts)
     for ["--settings", json] <- Enum.chunk_every(argv, 2, 1), do: Jason.decode!(json)

@@ -223,6 +223,7 @@ defmodule FermixChannels.Mobile.Session do
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Telemetry, as: ChannelTelemetry
   alias FermixCore.BuildInfo
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
   alias FermixCore.Companion.Timeline
@@ -1680,7 +1681,8 @@ defmodule FermixChannels.Mobile.Session do
 
   defp put_code(state, %{payload: hello}) do
     code = code_enabled?(hello, state)
-    said = for key <- ~w(agents_v usage_v), code and hello["caps"]["coding"][key] == 1, do: key
+    words = ["agents_v" | AppWords.names()]
+    said = for key <- words, code and hello["caps"]["coding"][key] == 1, do: key
     Map.merge(state, %{coding?: code, code_words: Map.new(said, &{&1, 1})})
   end
 

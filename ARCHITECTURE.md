@@ -1723,7 +1723,8 @@ no change of another (`Store.Journal`): it would refuse one, and with it every c
 What is left of a harness's plan is read for an app that draws it, which says so in the same
 hello (`usage_v`, `Coding.Usage.told_to?/1`). For any other app no harness is asked, no answer
 waits and no frame goes out. A linked computer's offer says that it takes the word, and only
-then does the home repeat it with such an app's requests (`Home.Route`). What a harness says of
+then does the home repeat it with such an app's requests (`Home.Route`). Every other word that an
+app says of what it draws goes that way too (`Coding.AppWords`). What a harness says of
 the plan unasked in a turn goes from its driver through `Executor.Live` to the one owner of the
 numbers, which changes those it holds by it and asks nothing (`Executor.UsageCheck.noted/4`).
 One question comes from no app: once a turn that its harness refused at a limit

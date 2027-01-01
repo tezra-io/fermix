@@ -4,11 +4,11 @@ defmodule FermixCore.Coding.Home.Route do
   A transport invocation is replaceable. The caller, executor, grant and
   request ID are fixed. A missing link never selects a different computer.
   """
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Usage
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Outcome
@@ -241,7 +241,7 @@ defmodule FermixCore.Coding.Home.Route do
     }
 
     offers = Map.get(peer, :offers, [])
-    args = args |> Map.merge(knows(offers)) |> Map.merge(draws_usage(s, offers))
+    args = args |> Map.merge(knows(offers)) |> Map.merge(words(s, offers))
     op = Coding.operation(req["type"])
 
     opts =
@@ -267,11 +267,12 @@ defmodule FermixCore.Coding.Home.Route do
       else: %{}
   end
 
-  # Nor is one told that the app draws what is left of a plan, unless it says it takes that.
-  defp draws_usage(s, offers) do
-    if Usage.told_to?(s) and Enum.any?(offers, &match?(%{id: "coding", usage_v: 1}, &1)),
-      do: %{"usage_v" => 1},
-      else: %{}
+  # Nor is one told of a word that the app said, unless it says it takes that.
+  defp words(s, offers) do
+    case Enum.find(offers, &match?(%{id: "coding"}, &1)) do
+      nil -> %{}
+      offer -> AppWords.repeated(s, offer)
+    end
   end
 
   defp result({:error, %Outcome{computer: other}}, device, _)

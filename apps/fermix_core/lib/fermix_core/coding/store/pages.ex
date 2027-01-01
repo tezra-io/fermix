@@ -141,13 +141,14 @@ defmodule FermixCore.Coding.Store.Pages do
   # that was started once.
   @ours ~w(code one_shot)
 
-  # The session's latest Fermix turn, whose model, effort and Ultracode
-  # position the next one keeps. A turn another app ran says nothing of them.
+  # The session's latest Fermix turn, whose model, effort, Ultracode position
+  # and choice of fast mode the next one keeps. A turn another app ran says
+  # nothing of them.
   @latest """
     FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external'
     ORDER BY x.seq DESC LIMIT 1
   """
-  @sent "(SELECT x.requested_model #{@latest}),(SELECT x.effort #{@latest}),(SELECT x.ultracode #{@latest})"
+  @sent "(SELECT x.requested_model #{@latest}),(SELECT x.effort #{@latest}),(SELECT x.ultracode #{@latest}),(SELECT x.fast #{@latest})"
 
   @columns """
     t.task_id,t.revision,t.title,t.folder_id,r.root,t.project_id,t.updated_at,t.pinned,t.archived,
@@ -1029,7 +1030,7 @@ defmodule FermixCore.Coding.Store.Pages do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message limits_reached observed_model
-       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode)a
+       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
@@ -1038,6 +1039,7 @@ defmodule FermixCore.Coding.Store.Pages do
     fields = place(fields, fields.folder_id, fields.cwd)
     fields = Map.put(fields, :notify_when_finished, is_binary(fields.notify_turn))
     fields = Map.update!(fields, :ultracode, &(&1 && &1 == 1))
+    fields = Map.update!(fields, :fast, &(&1 && &1 == 1))
     fields = Map.update!(fields, :outside, &(&1 == 1))
 
     case fields.effective && Jason.decode(fields.effective) do

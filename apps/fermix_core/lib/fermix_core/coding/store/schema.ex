@@ -525,6 +525,13 @@ defmodule FermixCore.Coding.Store.Schema do
   def ultracode, do: "ALTER TABLE coding_turns ADD COLUMN ultracode INTEGER;"
 
   @doc """
+  The position of a harness's fast mode that the session's owner had chosen by a turn, 1 on
+  and 0 off, NULL where they had chosen none.
+  """
+  @spec fast() :: String.t()
+  def fast, do: "ALTER TABLE coding_turns ADD COLUMN fast INTEGER;"
+
+  @doc """
   The last close of the process Fermix ran a session on, in seconds:
   `closing_at` when it began, NULL when nothing recorded that, and
   `closed_at` when the process was seen gone, NULL until it is.

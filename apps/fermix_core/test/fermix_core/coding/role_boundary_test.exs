@@ -13,11 +13,13 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   VM, are listed by module, function and store operation, and the list only
   shrinks.
 
-  Six modules serve all three roles and stay at `Coding.*`:
+  Eight modules serve more than one role and stay at `Coding.*`:
   `Coding.Protocol` (the wire vocabulary and its handles),
+  `Coding.AppWords` (what an app says it draws),
   `Coding.Telemetry` (the run events every role emits), `Coding.Deflate`,
   `Coding.Recap` (what a recap may hold: the executor cleans one by it, and
-  the home checks what a computer sends by it), and `Coding.Harness` and
+  the home checks what a computer sends by it), `Coding.Usage` (the one form
+  of what is left of a harness's plan), and `Coding.Harness` and
   `Coding.Harnesses` (what is asked of a harness, and the list of them). They
   name no role module and no store process. `Coding.Executor` itself is the
   executor's entry point, which both routes reach.
@@ -44,6 +46,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   @coding "apps/fermix_core/lib/fermix_core/coding"
   @roles ["home", "executor", "store", "harness"]
   @shared [
+    "app_words.ex",
     "deflate.ex",
     "harness.ex",
     "harnesses.ex",

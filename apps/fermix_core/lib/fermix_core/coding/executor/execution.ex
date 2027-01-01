@@ -323,6 +323,8 @@ defmodule FermixCore.Coding.Executor.Execution do
       permissions: program[:permissions],
       effort: program[:effort],
       ultracode: program[:ultracode],
+      fast: program[:fast],
+      fast_chosen: program[:fast_chosen],
       mode: program[:mode_id] || task[:mode]
     })
     |> Map.merge(Map.take(program, [:steer]))
@@ -383,13 +385,13 @@ defmodule FermixCore.Coding.Executor.Execution do
   # loaded with, under the account the CLI was signed in to then; any other
   # choice or account, or a file its CLI must be let read, loads the
   # session afresh.
+  @loaded_with [:permissions, :effort, :ultracode, :fast, :fingerprint, :login]
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
-    c.action == "continue" and rules(c) == [] and c.permissions == loaded.permissions and
-      c.effort == loaded.effort and c.ultracode == loaded.ultracode and
+    c.action == "continue" and rules(c) == [] and
       (is_nil(c.model) or c.model in loaded.models) and
-      c.fingerprint == loaded.fingerprint and c.login == loaded.login
+      Enum.all?(@loaded_with, &(Map.fetch!(c, &1) == Map.fetch!(loaded, &1)))
   end
 
   defp reuse(s, req, c, program, pid) do

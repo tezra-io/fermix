@@ -333,6 +333,10 @@
             "usage_v": {
               "const": 1,
               "description": "The app draws what is left of the owner's plan with each harness (PROTOCOL.md, First-party Code scope). Without it no harness is asked of a plan for this app, no answer has usage, and no coding_usage_changed is sent. Echoed by a server that takes it; repeated as client_hello.usage_v on the Code stream."
+            },
+            "fast_v": {
+              "const": 1,
+              "description": "The app draws fast mode, the switch of a model that can be run faster (PROTOCOL.md, Agent choices and login). Without it coding_options has no fast, on a model or beside them. Echoed by a server that takes it; repeated as client_hello.fast_v on the Code stream."
             }
           }
         }
@@ -348,6 +352,7 @@
         "notices_v": { "const": 1 },
         "agents_v": { "const": 1 },
         "usage_v": { "const": 1 },
+        "fast_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

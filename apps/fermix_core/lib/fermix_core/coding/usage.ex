@@ -17,6 +17,8 @@ defmodule FermixCore.Coding.Usage do
   is asked, but after a turn refused at a limit, whose own limits every app that reads it is told.
   """
 
+  alias FermixCore.Coding.AppWords
+
   # Close to a limit, for a harness that does not mark its own.
   @close 75
   @marks [:ok, :close, :used_up]
@@ -135,7 +137,7 @@ defmodule FermixCore.Coding.Usage do
   (`usage_v`), and its home says for it to a linked computer.
   """
   @spec told_to?(%{required(:opts) => keyword(), optional(atom()) => term()}) :: boolean()
-  def told_to?(%{opts: opts}) when is_list(opts), do: Keyword.get(opts, :draws_usage, false)
+  def told_to?(%{opts: opts} = scope) when is_list(opts), do: AppWords.draws?(scope, :usage)
 
   @doc """
   What an app is told of it. `ids` answers which model rows of the same answer go by any of

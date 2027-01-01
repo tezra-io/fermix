@@ -2,12 +2,12 @@ defmodule FermixCore.Computers.Offers.Coding do
   @moduledoc """
   An authorized executor on this computer. Each operation rechecks the live link.
 
-  Its `usage_v` says that this engine takes an app's word, with a request, that it draws what is
-  left of a harness's plan (`Coding.Executor.Link`). That is so of this engine on every computer:
-  no switch and no setting decides it.
+  It says which words of an app's this engine takes with a request (`Coding.AppWords`), such as
+  `usage_v`. They are the same on every computer: no switch and no setting decides them.
   """
   @behaviour FermixCore.Computers.Offer
 
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Computers.Offers
 
   @impl true
@@ -29,6 +29,8 @@ defmodule FermixCore.Computers.Offers.Coding do
   end
 
   defp on(nil, _agents), do: {:unavailable, "Code is unavailable on this computer."}
-  defp on(detail, []), do: {:on, detail, %{usage_v: 1}}
-  defp on(detail, agents), do: {:on, detail, %{usage_v: 1, agents: agents}}
+  defp on(detail, []), do: {:on, detail, words()}
+  defp on(detail, agents), do: {:on, detail, Map.put(words(), :agents, agents)}
+
+  defp words, do: Map.new(AppWords.all(), &{&1, 1})
 end

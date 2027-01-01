@@ -3,6 +3,7 @@ defmodule FermixCore.Computers.OffersTest do
   # and its facts, every machine named by the test and none read.
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Computers.Facts
   alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Switches
@@ -145,26 +146,29 @@ defmodule FermixCore.Computers.OffersTest do
       end
     end
 
-    # A computer refuses a request with a word it does not know, so its home sends the one that
-    # its app draws what is left of a plan only to a computer that says it takes it.
-    test "Code says that it takes an app's word on usage, and says so always" do
+    # A computer refuses a request with a word it does not know, so its home sends each that its
+    # app said only to a computer that says it takes it.
+    test "Code says which words of an app's it takes, and says so always" do
       facts = @mac |> Facts.read() |> Map.put(:coding, "2.studio.1.21")
       [offer] = Offers.compute([FermixCore.Computers.Offers.Coding], @all_on, facts)
-      assert %{id: "coding", state: :on, usage_v: 1} = offer
+      assert %{id: "coding", state: :on, usage_v: 1, fast_v: 1} = offer
       refute is_map_key(offer, :agents)
       assert {:ok, payload, _rev} = Offers.encode([offer])
       assert {:ok, [^offer]} = Offers.decode(payload)
-      assert %{"offers" => [%{"usage_v" => 1} = sent]} = Jason.decode!(payload)
+      assert %{"offers" => [sent]} = Jason.decode!(payload)
 
-      # A later engine's own number is that engine's: this one reads it and goes by its 1 alone.
-      for version <- [2, 7],
-          payload = Jason.encode!(%{"v" => 1, "offers" => [%{sent | "usage_v" => version}]}),
-          do: assert({:ok, [%{usage_v: ^version}]} = Offers.decode(payload))
+      for word <- AppWords.all(), name = Atom.to_string(word) do
+        assert sent[name] == 1
+        said = &Jason.encode!(%{"v" => 1, "offers" => [%{sent | name => &1}]})
 
-      for wrong <- [0, -1, 1.5, "1", true, %{}, [1]] do
-        payload = Jason.encode!(%{"v" => 1, "offers" => [%{sent | "usage_v" => wrong}]})
-        assert {:error, {:invalid_offers, why}} = Offers.decode(payload)
-        assert why =~ "its usage_v is not"
+        # A later engine's own number is that engine's: this one reads it and goes by its 1 alone.
+        for version <- [2, 7],
+            do: assert({:ok, [%{^word => ^version}]} = Offers.decode(said.(version)))
+
+        for wrong <- [0, -1, 1.5, "1", true, %{}, [1]] do
+          assert {:error, {:invalid_offers, why}} = Offers.decode(said.(wrong))
+          assert why =~ "its #{name} is not"
+        end
       end
     end
 

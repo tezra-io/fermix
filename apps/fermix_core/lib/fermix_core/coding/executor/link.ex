@@ -13,10 +13,11 @@ defmodule FermixCore.Coding.Executor.Link do
   is told of no other's sign-in or change (`Executor.Sync`): it would refuse one,
   and with it every change after.
 
-  What is left of a harness's plan is read for an app that draws it (`Coding.Usage`). This
-  computer never meets that app, so its offer says `usage_v`, and the home repeats the word with
-  each request of such an app. One that says nothing is an older home's, or another app's.
+  Some of what this computer answers is for an app that draws it (`Coding.AppWords`). It never
+  meets that app, so its offer says which words it takes, and the home repeats those of the app
+  with each request. One that says nothing is an older home's, or another app's.
   """
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
@@ -144,7 +145,7 @@ defmodule FermixCore.Coding.Executor.Link do
       client: if(args["client"] == "phone", do: :phone, else: :desktop)
     }
 
-    opts = Keyword.put(opts, :draws_usage, args["usage_v"] == 1)
+    opts = Keyword.merge(opts, AppWords.options(args))
     link = %{root: root, opts: opts, switches: ctx.live_switches}
     asked = %{peer: {:asks, args["peer_id"]}, first: req["type"] == "coding_continue"}
 

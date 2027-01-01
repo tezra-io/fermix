@@ -1143,8 +1143,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert ids == Enum.uniq(ids) and length(ids) >= 3
   end
 
-  # The Ultracode position a session shows is its own latest Fermix turn's:
-  # a turn another app ran says nothing.
+  # The Ultracode position and the choice of fast mode a session shows are its
+  # own latest Fermix turn's: a turn another app ran says nothing.
   test "what a session's latest turn was sent passes over other apps' turns", ctx do
     home = SafeRm.make_tmp_dir!("code-ultracode")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
@@ -1156,16 +1156,18 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, _} = catalog(ctx, {:page, s, [entry(42, ctx)], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     [%{task_id: id} = row] = list(ctx, s)
-    for sent <- [:sent_model, :sent_effort, :ultracode], do: refute(Map.has_key?(row, sent))
+    said = [:sent_model, :sent_effort, :ultracode, :fast]
+    for sent <- said, do: refute(Map.has_key?(row, sent))
     assert {:ok, %{thread_id: thread} = task} = catalog(ctx, {:open, s, id})
-    assert %{sent_model: nil, sent_effort: nil, ultracode: nil} = task
+    assert %{sent_model: nil, sent_effort: nil, ultracode: nil, fast: nil} = task
 
     turns = [
-      {"start", "'one','low',0", {"one", "low", false}},
-      {"continue", "'two','high',1", {"two", "high", true}},
-      {"external", "NULL,NULL,NULL", {"two", "high", true}},
-      {"continue", "'two',NULL,0", {"two", nil, false}},
-      {"continue", "NULL,NULL,NULL", {nil, nil, nil}}
+      {"start", "'one','low',0,0", {"one", "low", false, false}},
+      {"continue", "'two','high',1,1", {"two", "high", true, true}},
+      {"external", "NULL,NULL,NULL,NULL", {"two", "high", true, true}},
+      {"continue", "'two',NULL,0,NULL", {"two", nil, false, nil}},
+      {"continue", "'two',NULL,0,0", {"two", nil, false, false}},
+      {"continue", "NULL,NULL,NULL,NULL", {nil, nil, nil, nil}}
     ]
 
     {:ok, db} = Exqlite.Sqlite3.open(path)
@@ -1174,12 +1176,12 @@ defmodule FermixCore.Coding.CatalogTest do
       for {{intent, sent, _shown}, seq} <- Enum.with_index(turns, 1) do
         :ok =
           Exqlite.Sqlite3.execute(db, """
-          INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,effort,ultracode,status,started_at,ended_at)
+          INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,effort,ultracode,fast,status,started_at,ended_at)
           VALUES('turn#{seq}','#{id}',#{seq},'#{thread}','owner','#{intent}',#{sent},'completed',1,2)
           """)
 
         assert {:ok, task} = catalog(ctx, {:open, s, id})
-        {task.sent_model, task.sent_effort, task.ultracode}
+        {task.sent_model, task.sent_effort, task.ultracode, task.fast}
       end
 
     :ok = Exqlite.Sqlite3.close(db)

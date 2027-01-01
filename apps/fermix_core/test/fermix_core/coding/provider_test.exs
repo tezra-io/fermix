@@ -87,6 +87,41 @@ defmodule FermixCore.Coding.ProviderTest do
     assert File.read!(Path.join(home, "pages")) == "first\nsecond\n"
   end
 
+  # A model of Codex's says which speeds it has beside its own, each by an ID. `priority` is
+  # the one its `/fast` turns on.
+  test "a Codex model that can be run faster says so, with Codex's own line on it", %{
+    worker: worker
+  } do
+    fast = &%{"id" => "priority", "name" => "Fast", "description" => &1}
+    slow = %{"id" => "flex", "name" => "Flex", "description" => "Slower, for less"}
+
+    tiers = %{
+      "gpt-6.3-astra" => [slow, fast.("1.5x speed, increased usage")],
+      "gpt-6.2-sol" => [slow],
+      "gpt-6.2-astra" => [fast.(String.duplicate("é", 101))],
+      "gpt-6.4-sol" => [fast.("")]
+    }
+
+    files = for {model, said} <- tiers, into: %{}, do: {model <> ".tiers", Jason.encode!(said)}
+    read = &elem(inspected(worker, "codex", two_pages(), Map.put(files, "config", &1)), 0)
+    %{models: models} = facts = read.("{}")
+    said = Map.new(models, &{&1.model, &1[:fast]})
+
+    assert said == %{
+             "gpt-6.3-astra" => %{note: "1.5x speed, increased usage"},
+             "gpt-6.2-sol" => nil,
+             "gpt-6.2-astra" => %{note: String.duplicate("é", 100)},
+             "gpt-6.4-sol" => %{},
+             "gpt-6-luna" => nil
+           }
+
+    # What the owner's own settings say of it, which Codex writes in either word.
+    assert facts.fast == false
+    assert read.(~s({"service_tier":null})).fast == false
+    assert read.(~s({"service_tier":"flex"})).fast == false
+    for on <- ~w(fast priority), do: assert(read.(~s({"service_tier":"#{on}"})).fast == true)
+  end
+
   # Codex marks the model it runs for an owner whose config names none. A model
   # the config names is the one it runs, listed or not.
   test "a new Codex session starts on the model its config names, or on Codex's own when it names none",
@@ -179,7 +214,9 @@ defmodule FermixCore.Coding.ProviderTest do
     set -eu
     if [ "$1" = --version ]; then echo 'codex-cli 0.177.4'; exit 0; fi
     row() {
-      printf '{"model":"%s","displayName":"%s","supportedReasoningEfforts":[],"isDefault":%s}' "$1" "$1" "$2"
+      tiers=null
+      if [ -f "$HOME/$1.tiers" ]; then tiers=$(cat "$HOME/$1.tiers"); fi
+      printf '{"model":"%s","displayName":"%s","supportedReasoningEfforts":[],"isDefault":%s,"serviceTiers":%s}' "$1" "$1" "$2" "$tiers"
     }
     while IFS= read -r line; do
       id=$(printf '%s\n' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*$/\1/p')

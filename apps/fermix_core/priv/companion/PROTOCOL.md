@@ -1968,7 +1968,8 @@ Both apps use the same companion 8 scope and Code revision 2, negotiated
 separately from the chat and list vocabularies. On the normal desktop
 `client_hello` offer `caps.coding.version = 2` and optionally
 `caps.coding.notices_v = 1`, `caps.coding.agents_v = 1` (*The harnesses an
-app is told of*) and `caps.coding.usage_v = 1` (*Agent choices and login*). A
+app is told of*), and `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
+(*Agent choices and login*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2573,6 +2574,10 @@ harness (`usage`, in *Agent choices and login*). It is offered, echoed and repea
 in the same way, and stands by itself: an app can have either word without the other.
 See `fixtures/coding_usage.jsonl`.
 
+`fast_v = 1` says that this app draws the switch of fast mode (`fast`, in *Agent choices
+and login*). It too is offered, echoed and repeated in the same way, and stands by itself.
+See `fixtures/coding_fast.jsonl`.
+
 ### List changes
 
 Each coverage row reports `observation` as `starting`, `live`,
@@ -3099,6 +3104,24 @@ for it carried the field, with the position the owner chose. A Send without
 it runs at the position the options show; a fork starts from its source's.
 A Send that names it where it is not offered, on or off, starts nothing and
 answers `ultracode_unavailable`.
+`fast` is the harness's own fast mode: the same model, quicker, for more of the
+plan or for money. To an app that said `fast_v = 1`, each model row that has it
+carries `fast`, with `note`, what the harness itself says it gives and costs, to
+show as it is; the note is left out where the harness says nothing of it. Draw the
+switch exactly when the chosen row has `fast`, and no switch for another row. Where
+any row has it, `coding_options` carries `fast` too, on every page: the switch's
+position, `true` or `false`. It is what the owner last chose for the session, the same
+on every device, and while they have chosen nothing, what their own settings of the
+harness have in effect now; a fork starts from its source's choice. It stays as the
+session moves to a model without fast mode and back. On a `start`, `build`, `continue`
+or `fork` turn, `fast` names the position the owner chose. Send it only where they
+moved the switch, since it stands for the session from then on. A Send without it runs
+at the one the options show. Fermix always tells the harness which,
+on or off, for a model that has it, and nothing for any other. A Send that names
+`fast`, on or off, for a model without it starts nothing and answers
+`fast_unavailable`. An app that does not say the word gets neither field, and its
+Send keeps the position. A linked computer of an older engine has none of this: its
+options carry no `fast`.
 A session Fermix keeps loaded after its turn answers from the settings it
 runs its next turn with, while its CLI stays signed in to the account it
 loaded under; after a switch the next Send loads it afresh, and so does one

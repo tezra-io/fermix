@@ -47,6 +47,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   it takes.\
   """
 
+  # What Claude Code's own screen says fast mode costs. Its list of models says nothing of it.
+  @fast_note "Draws from usage credits, even if your plan has usage left."
+
   @own_messages " Your own SendMessage still serves your helpers and the sessions open in a terminal."
 
   @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -410,7 +413,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
          config: config,
          default_model: applied["model"],
          auto: auto,
-         ultracode: ultracode(applied)
+         ultracode: ultracode(applied),
+         fast: match?(%{"effective" => %{"fastMode" => true}}, settings)
        }}
     else
       _ -> {:error, :unverified_cli}
@@ -430,7 +434,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   row as its default (`Provider.mark_default/2`). A row is `overflow`, drawn
   under More models, exactly when the CLI's own row says `overflow: true`,
   as its own menu does for pinned older models; a null, absent or any other
-  value keeps it on top.
+  value keeps it on top. One whose row says so (`supportsFastMode`) has `fast`.
   """
   @spec models([map()]) :: [map()]
   def models(rows) when is_list(rows) do
@@ -455,6 +459,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       default: false,
       overflow: m["overflow"] == true
     }
+    |> Map.merge(if m["supportsFastMode"] == true, do: %{fast: %{note: @fast_note}}, else: %{})
   end
 
   # A success answers with its `response`, or with none when the request
@@ -504,7 +509,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--model", selected.model) ++
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++
-        flag("--settings", settings(selected[:ultracode])) ++
+        flag("--settings", settings(selected)) ++
         flag("--append-system-prompt", note(opts))
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, kept(task, opts)) do
@@ -560,13 +565,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # What a launch states for its session, so the CLI's own settings never
   # decide it: that the session takes messages from the owner's other Claude
   # Code sessions while it works, which the driver takes back while it rests
-  # (`FermixCoding.Claude`), and the Ultracode position, on or off. Nil says
-  # nothing of the last where the CLI has no switch.
-  defp settings(ultracode),
-    do: Jason.encode!(Map.merge(%{crossSessionInbound: "accept"}, switched(ultracode)))
-
-  defp switched(nil), do: %{}
-  defp switched(on) when is_boolean(on), do: %{ultracode: on}
+  # (`FermixCoding.Claude`), and the positions of Ultracode and of fast mode, on
+  # or off. Nil says nothing of a switch that the CLI or the model does not have.
+  defp settings(selected) do
+    switches = %{ultracode: selected[:ultracode], fastMode: selected[:fast]}
+    stated = Map.reject(switches, fn {_name, on} -> is_nil(on) end)
+    Jason.encode!(Map.put(stated, :crossSessionInbound, "accept"))
+  end
 
   defp flag(_, nil), do: []
   defp flag(name, value) when is_binary(value) and value != "", do: [name, value]

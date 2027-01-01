@@ -17,6 +17,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   require Logger
 
   alias FermixChannels.Companion.Inbox
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Route
@@ -43,7 +44,7 @@ defmodule FermixChannels.Companion.CodeChannel do
     if Protocol.offered?(caps, :companion, version) and Protocol.available?(state.coding_opts) and
          state.move_in_progress.() == :none do
       taken =
-        for key <- ~w(notices_v agents_v usage_v),
+        for key <- ["notices_v", "agents_v" | AppWords.names()],
             caps["coding"][key] == 1,
             into: %{"version" => Protocol.version()},
             do: {key, 1}
@@ -59,16 +60,15 @@ defmodule FermixChannels.Companion.CodeChannel do
   @doc """
   Open the scope for the app whose hello is `asked`: with alerts where it has `notices_v`,
   with every harness there is where its `agents_v` says it can start a session of any
-  (`Home.Service`), and with what is left of a harness's plan where its `usage_v` says it
-  draws that (`Coding.Usage`).
+  (`Home.Service`), and with each thing that it says it draws (`Coding.AppWords`).
   """
   @spec open(map(), pos_integer(), pos_integer(), map()) :: {:ok, map()} | {:error, term()}
   def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, asked)
       when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) and
              is_map(asked) do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
-    said = [every_harness: asked["agents_v"] == 1, draws_usage: asked["usage_v"] == 1]
-    opts = state.coding_opts |> Keyword.merge([epoch: epoch] ++ said) |> attachments(state)
+    said = [epoch: epoch, every_harness: asked["agents_v"] == 1] ++ AppWords.options(asked)
+    opts = state.coding_opts |> Keyword.merge(said) |> attachments(state)
 
     # A computer that comes or goes while the hello is made is looked at after.
     with true <- Protocol.available?(opts),

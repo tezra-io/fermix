@@ -4,6 +4,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   result or a receipt. Its lifetime never owns an executing provider.
   """
   @behaviour FermixCore.Computers.Capability
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Executor.Options
@@ -79,10 +80,11 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   @impl true
   def validate(op, %{"request" => %{"type" => type} = req} = args) when is_binary(type) do
-    sent = Map.drop(args, ["knows", "usage_v"])
+    {words, sent} = args |> Map.delete("knows") |> Map.split(AppWords.names())
 
     if map_size(sent) == length(@fields) and valid?(sent) and knows?(args["knows"]) and
-         args["usage_v"] in [nil, 1] and valid_operation?(op, req) and operation(type) == op,
+         Enum.all?(words, &(elem(&1, 1) in [nil, 1])) and valid_operation?(op, req) and
+         operation(type) == op,
        do: :ok,
        else: invalid()
   end

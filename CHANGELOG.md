@@ -66,6 +66,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   yet those of a linked one, and no session in an editor's extension. Once you
   answered for a helper, Codex leaves its question on the terminal's screen until
   you press a key there.
+- **Fast mode in Code.** Codex and Claude Code can run some of their models
+  faster, for more of your plan or for usage credits. Fermix now tells its apps
+  which models can, with what the harness itself says it costs, so they can show
+  a **Fast** switch for a session. Until you move the switch a session follows
+  your own settings of Codex or Claude Code; from then on it keeps what you
+  chose, on every device, and a fork starts from its source's. A model that
+  cannot run faster has no switch. The apps show it once they are updated; this
+  is the engine's half.
 
 ### Changed
 

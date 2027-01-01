@@ -328,7 +328,8 @@ defmodule FermixCore.Coding.Harness do
   @typedoc """
   What the owner chose for a turn, of what its harness offered: a `model` by the program's own
   name for it, one of that model's `efforts` and the parts of a set of permissions. Nil, and a
-  set that names no part, leave it to the program's settings.
+  set that names no part, leave it to the program's settings. `fast` and `ultracode` are the
+  positions of those switches, on or off, and nil where the model or the program has none.
   """
   @type selected :: %{
           required(:model) => String.t() | nil,
@@ -344,12 +345,14 @@ defmodule FermixCore.Coding.Harness do
       for it and `label` what people call it, `efforts` are the words the program takes for
       how hard to think, `default` is true where the program marks the row itself, and
       `overflow` where it is one to show below the rest. One that runs a model by another
-      name says which (`resolved`).
+      name says which (`resolved`). One that can be run faster has `fast`, with the program's
+      own line on what that gives and costs (`note`) where it has one.
     * `default_model`: the model its settings run where a launch names none, nil where they
       name none.
     * `config`: what its settings there say. When it changes, what was offered is out of date,
       and so it is with `requirements`, what an administrator allows, where there is such.
     * `ultracode`: whether that switch is on, nil or left out where there is none.
+    * `fast`: whether its settings run a model that has `fast` that way.
 
   Anything else in it is between the harness's own callbacks.
   """

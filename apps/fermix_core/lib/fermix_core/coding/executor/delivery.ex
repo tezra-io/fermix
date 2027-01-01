@@ -45,8 +45,9 @@ defmodule FermixCore.Coding.Executor.Delivery do
               unknown_folder cli_unavailable unverified_cli agent_not_set_up signed_out
               authentication_required forbidden missing_native_session not_found
               permission_required permission_unavailable invalid_permission invalid_model
-              invalid_effort model_limit ultracode_unavailable vendor_config_changed
-              ambiguous_config config_too_large config_unverifiable resume_unconfirmed)a
+              invalid_effort model_limit ultracode_unavailable fast_unavailable
+              vendor_config_changed ambiguous_config config_too_large config_unverifiable
+              resume_unconfirmed)a
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do

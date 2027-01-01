@@ -39,14 +39,15 @@ defmodule FermixCore.Computers.Offers do
     * `agents`, when present (the `coding` offer: the harnesses its detail has
       no room for, `Coding.Executor.Link`), 1 to #{32} of `{vendor, state}`,
       each `^[a-z][a-z0-9_]{0,31}$` and each `vendor` named once;
-    * `usage_v`, when present (the `coding` offer: a request may say that its app
-      draws what is left of a harness's plan, `Coding.Usage`), the version of that
-      word, 1 or more.
+    * `usage_v` and `fast_v`, each when present (the `coding` offer: a request may
+      have this word of its app's, `Coding.AppWords`), the version of that word, 1
+      or more.
 
   An id this engine has no module for is kept as it came: a newer computer
   may offer more, and the home lists only what it was told.
   """
 
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Computers.Facts
   alias FermixCore.Computers.Switches
 
@@ -87,7 +88,8 @@ defmodule FermixCore.Computers.Offers do
           optional(:roots) => [String.t(), ...],
           optional(:home) => String.t(),
           optional(:agents) => [agent(), ...],
-          optional(:usage_v) => pos_integer()
+          optional(:usage_v) => pos_integer(),
+          optional(:fast_v) => pos_integer()
         }
 
   @typedoc "A harness of an offer's `agents`, and what a look at it found."
@@ -251,14 +253,17 @@ defmodule FermixCore.Computers.Offers do
   """
   @spec to_wire(offer()) :: map()
   def to_wire(%{id: id, state: state} = offer) do
-    %{"id" => id, "state" => Atom.to_string(state)}
+    words = for word <- AppWords.all(), version = offer[word], do: {"#{word}", version}
+
+    words
+    |> Map.new()
+    |> Map.merge(%{"id" => id, "state" => Atom.to_string(state)})
     |> put_some("sentence", Map.get(offer, :sentence))
     |> put_some("detail", Map.get(offer, :detail))
     |> put_some("helper", helper_wire(Map.get(offer, :helper)))
     |> put_some("roots", Map.get(offer, :roots))
     |> put_some("home", Map.get(offer, :home))
     |> put_some("agents", agents_wire(Map.get(offer, :agents)))
-    |> put_some("usage_v", Map.get(offer, :usage_v))
   end
 
   defp agents_wire(nil), do: nil
@@ -315,8 +320,8 @@ defmodule FermixCore.Computers.Offers do
          {:ok, roots} <- roots(Map.get(item, "roots")),
          {:ok, home} <- home(Map.get(item, "home")),
          {:ok, agents} <- agents(Map.get(item, "agents")),
-         {:ok, usage_v} <- usage_v(Map.get(item, "usage_v")) do
-      more = [helper: helper, roots: roots, home: home, agents: agents, usage_v: usage_v]
+         {:ok, words} <- words(item) do
+      more = [helper: helper, roots: roots, home: home, agents: agents] ++ words
       offer = %{id: id, state: state, sentence: sentence, detail: detail}
       {:ok, Enum.reduce(more, offer, fn {key, value}, offer -> put_some(offer, key, value) end)}
     end
@@ -373,10 +378,16 @@ defmodule FermixCore.Computers.Offers do
           "its agents are not 1 to #{@max_agents} harnesses, each named once with its state"}
   end
 
-  defp usage_v(version) when is_nil(version) or (is_integer(version) and version > 0),
-    do: {:ok, version}
+  defp words(item) do
+    words = for word <- AppWords.all(), do: {word, item["#{word}"]}
 
-  defp usage_v(_other), do: {:error, "its usage_v is not a version, 1 or more"}
+    case Enum.find(words, fn {_word, version} -> not version?(version) end) do
+      nil -> {:ok, words}
+      {word, _other} -> {:error, "its #{word} is not a version, 1 or more"}
+    end
+  end
+
+  defp version?(version), do: is_nil(version) or (is_integer(version) and version > 0)
 
   defp names?(list, min, max) when is_list(list),
     do:

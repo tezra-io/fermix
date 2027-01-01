@@ -83,7 +83,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # can do, a column with no default that an engine without it never reads: floor 0. 45 keeps
   # the limits of the plan that a turn ran into, a column with no default that an engine
   # without it never reads: floor 0. 46 adds what a harness's program last offered to choose
-  # from, a table an engine without it never reads: floor 0.
+  # from, a table an engine without it never reads: floor 0. 47 keeps whether a turn was sent
+  # fast mode, a column with no default that an engine without it never reads: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -129,7 +130,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {43, 0, &Schema.any_mark/0},
     {44, 0, &Schema.abilities/0},
     {45, 0, &Schema.limits_reached/0},
-    {46, 0, &Schema.program_offers/0}
+    {46, 0, &Schema.program_offers/0},
+    {47, 0, &Schema.fast/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])
