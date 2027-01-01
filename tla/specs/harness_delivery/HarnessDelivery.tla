@@ -33,7 +33,7 @@
 (*   (OwnerCancelUntracked), including its owner-halt dead letter.         *)
 (* - the continuation depth cap itself (a pure per-row rule; ExUnit)       *)
 (* - delivery_mode "none" and "local", which succeed without a channel     *)
-(*   send (delivery.ex:71-73)                                              *)
+(*   send (delivery.ex:70-72)                                              *)
 (* - advisory notices and telemetry                                        *)
 (* - admission in the machine ledger, including the interval before the    *)
 (*   home accepts a run. Pending routes cannot dispatch. The status here   *)
@@ -78,7 +78,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ cf7d36997aaf
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 20c6e50f3571
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 015004a85861
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 502d39143fcc
@@ -162,7 +162,7 @@ CONSTANTS
     WorkerDeadLettersClient \* the worker dead-letters a client-owned row it selects as
                            \* :handoff_unrecorded and sends nothing (process_row/3,
                            \* delivery_worker.ex:134-149; Delivery.client_owned?/1,
-                           \* delivery.ex:62). Off, it is the code before the fix: a
+                           \* delivery.ex:61). Off, it is the code before the fix: a
                            \* send ChannelSend refuses, rescheduled up to the cap
 
 VARIABLES
@@ -435,7 +435,7 @@ MgrRepair ==
 \* telemetry, then MemoryWriteback.write, which for a completed run is a
 \* second Repo call, Repo.upsert_memory (memory_writeback.ex:46-52, :159);
 \* then hand_off_outcome spawns the text send or the continuation dispatch
-\* under ChannelSend.with_timeout (deliver_to_channel, delivery.ex:112-118 ->
+\* under ChannelSend.with_timeout (deliver_to_channel, delivery.ex:111-117 ->
 \* FrozenSend.send_text/3, frozen_send.ex:22-46; continuation.ex:142-154)
 \* and waits. The Manager can crash before this step (no sender exists yet).
 \* An owner halt of a client-owned row instead dead-letters it as :owner_halt
@@ -602,7 +602,7 @@ WorkerCanSelect == WorkerDrainsOutbox /\ status /= "active" /\ delivery = "pendi
 \* process_row/3 (delivery_worker.ex:134-140): a client-owned row goes to its
 \* dead letter with no send (WkrDeadLetter); any other row goes to send_row/3,
 \* which spawns Delivery.deliver under with_timeout (:151-152,
-\* delivery.ex:112-118 -> frozen_send.ex:22-46) and waits. Nothing claims
+\* delivery.ex:111-117 -> frozen_send.ex:22-46) and waits. Nothing claims
 \* the row between the select and the send or the dead letter.
 WorkerDeadLetters == WorkerDeadLettersClient /\ origin = "client"
 

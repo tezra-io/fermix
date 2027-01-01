@@ -75,7 +75,7 @@ may still land (the code before the link).
   the worker finds is one whose hand-off recorded no outcome (the Manager died
   inside it, or the lease lapsed), and the worker dead-letters it on that tick
   as `:handoff_unrecorded`, with no send (`process_row/3`,
-  `delivery_worker.ex:134-149`; `Delivery.client_owned?/1`, `delivery.ex:62`).
+  `delivery_worker.ex:134-149`; `Delivery.client_owned?/1`, `delivery.ex:61`).
 
 A row the owner cancelled is an owner halt whatever its origin
 (`not_continuable_reason/1`, `manager.ex:705`): a framework origin gets the
@@ -99,7 +99,7 @@ send (`manager.ex:756-762`).
   The cancel of an untracked row is modelled (`OwnerCancelUntracked`);
 - the continuation depth cap itself, a pure per-row rule that ExUnit covers;
 - `delivery_mode` `none` and `local`, which succeed with no channel send
-  (`delivery.ex:71-73`);
+  (`delivery.ex:70-72`);
 - advisory notices and telemetry;
 - this machine's coding store (`Harness.MachineStore`, `device/coding.db`), the
   first child of `Harness.Supervisor`'s `:rest_for_one` list, and the sign-in
@@ -369,7 +369,7 @@ run `tla/bin/check.py harness_delivery` and open
     hypothesis).
   - `post_terminal/5` then runs telemetry, the memory write-back (a second Repo
     call) and the inline hand-off (`manager.ex:639-645`). A text send can
-    take up to 60 s (`delivery.ex:52`, `:292-305`), and a dispatch up to 15 s
+    take up to 60 s (`delivery.ex:51`, `:292-305`), and a dispatch up to 15 s
     (`continuation.ex:55`, `:156-168`). Only then does the Manager mark the row
     (`manager.ex:794-804`).
   - Meanwhile `run_tick/1` selected the row (`delivery_worker.ex:113-120`), and
@@ -527,7 +527,7 @@ showed them are now `reachable` witnesses.
 - **Impact:**
   - The owner's text reads "`[run <id>] interrupted`", with the completed result
     shown as if it were the vendor's error text, and a resume hint. The text is
-    re-read from `result.txt` (`delivery.ex:146-147`, `:232`).
+    re-read from `result.txt` (`delivery.ex:145-146`, `:231`).
   - A chat continuation carries no result body. It closes with "This run ended
     without reporting a result ... check the working tree before redoing
     anything" (`continuation.ex:89`, `:223`), so the agent finds the finished
@@ -677,3 +677,11 @@ setup or verdict moves.
 in a vendor session another app has open (`not_elsewhere/1`, by what the caller just
 read). Admission and its refusals are outside this spec, whose row starts admitted, so
 nothing in it changed.
+
+## Re-read for one tool that starts any harness (2027-01-01)
+
+`delivery.ex`, pinned whole, asks the adapter of the run's harness for the line that says
+how to go on with it (`resume_hint/1`, through `Vendors.adapter/1`), where it wrote out the
+two it knew. A harness no adapter runs has no such line, as before. The text a message
+carries is the spec's one atomic send, so no step, variable or check changed; the line
+numbers into `delivery.ex` moved up by one.
