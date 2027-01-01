@@ -2955,8 +2955,9 @@ request comes, when an answer to it is sent on, when that answer enters
 card of the session still waits in `pending` and `resolved` when none does. A
 request ends once, and the change that tells it carries three fields more:
 `decision_id`; `outcome`, `allowed`, `denied` or `unanswered`; and `by`, `app`
-for an answer from a Fermix app or `terminal` for one given in the terminal's own
-session, absent when `unanswered`. `unanswered` says that nobody's answer is
+for an answer from an app of this Fermix or `terminal` for one given in the
+terminal's own session, or in an app of another Fermix on that computer, absent
+when `unanswered`. `unanswered` says that nobody's answer is
 known: the terminal's turn ended or was stopped first, the request timed out,
 the ten minutes ran out, or the computer no longer asks Fermix. No list keeps
 what has ended: an app that was away reads the session again, and the step in its

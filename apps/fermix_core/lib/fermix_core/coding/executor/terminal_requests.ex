@@ -19,7 +19,8 @@ defmodule FermixCore.Coding.Executor.TerminalRequests do
   any more.
 
   A card ends once: `:allowed` or `:denied`, by an app or by the terminal, or
-  `:unanswered`. `:terminal` means that no Fermix app gave the answer that counted.
+  `:unanswered`. `:terminal` means that no app of this home gave the answer that counted:
+  it came in the terminal, or in an app of another Fermix home on the computer.
   An app that answers hears nothing until then (`answer/4`): an answer on its way to
   a harness is not yet one the harness took. Where its asker finds that nothing says so
   yet (`unconfirmed/2`), the app hears that nobody knows, and the card waits on for its

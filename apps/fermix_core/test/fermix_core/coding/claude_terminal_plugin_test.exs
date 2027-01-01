@@ -40,7 +40,10 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
 
   # The one the script calls.
   @curl "/usr/bin/curl"
-  @asks ~s({"hook_event_name":"PermissionRequest","tool_input":{"command":"echo 'pears' \\"$HOME\\""}})
+  # Of this run alone: a script that is answered ends every other that asks the same,
+  # in any run of these tests on this computer.
+  @run Base.encode16(:crypto.strong_rand_bytes(8))
+  @asks ~s({"hook_event_name":"PermissionRequest","prompt_id":"#{@run}","tool_input":{"command":"echo 'pears' \\"$HOME\\""}})
 
   @curl_words """
   curl 0.0.0 (an orchard) libcurl/0.0.0
@@ -157,12 +160,21 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
              # Written by Fermix. Asks it for the approval Claude Code is asking for here.
              # No output leaves the question to this terminal.
              [ -z "${FERMIX_STARTED_CLI:-}" ] || exit 0
-             answer=$('#{ctx.opts[:curl]}' --disable --unix-socket '#{door}' --fail --silent \\
-               --max-time 43200 --header 'Content-Type: application/json' \\
-               --write-out '%{http_code}' --data-binary @- \\
-               http://localhost/permission-request 2>/dev/null) || exit 0
+             # A shell may say of a call that was ended that it was.
+             exec 2>/dev/null
+             request=$(cat)
+             mark="Fermix-Request: $(printf '%s' "$request" | /usr/bin/cksum)" || exit 0
+             answer=$(printf '%s' "$request" | '#{ctx.opts[:curl]}' --disable --header "$mark" \\
+               --unix-socket '#{door}' --fail --silent --max-time 43200 \\
+               --header 'Content-Type: application/json' --write-out '%{http_code}' --data-binary @- \\
+               http://localhost/permission-request) || exit 0
              case "$answer" in
-               *200) printf '%s' "${answer%200}" ;;
+               '{}200') printf '{}' ;;
+               *200)
+                 printf '%s' "${answer%200}"
+                 # Ends the other Fermix scripts that ask this: Claude Code may wait for them all.
+                 /usr/bin/pkill -f "$mark"
+                 ;;
              esac
              exit 0
              """
@@ -314,7 +326,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
     defp hook(ctx, env \\ %{}, input \\ @asks) do
       hooks = ctx.hooks |> File.read!() |> Jason.decode!()
       %{"PermissionRequest" => [%{"hooks" => [%{"command" => command}]}]} = hooks["hooks"]
-      asks = Path.join(ctx.user, "asks")
+      asks = Path.join(ctx.user, "asks-#{System.unique_integer([:positive])}")
       File.write!(asks, input)
       own = %{"HOME" => ctx.user, "PATH" => "/bin:/usr/bin", "ASKS" => asks}
 
@@ -333,6 +345,32 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
       {says, opts} = Keyword.pop(opts, :says)
       door = [name: nil, fermix_home: ctx.fermix, source: TerminalSource.new(says)]
       start_supervised!({TerminalDoor, door}, opts)
+    end
+
+    # Another Fermix home of the same account, whose script asks at its own door.
+    defp second_home(ctx) do
+      fermix = ctx.fermix <> "b"
+      SafeRm.mark!(fermix)
+      on_exit(fn -> SafeRm.rm_rf!(fermix) end)
+      opts = Keyword.merge(ctx.opts, fermix_home: fermix, curl: ctx.curl)
+      {:ok, root} = ClaudeTerminalPlugin.write(opts)
+      %{ctx | fermix: fermix, hooks: Path.join(root, "plugin/hooks/hooks.json")}
+    end
+
+    # A script that waits at its door, and who answers it there.
+    defp waiting(home, input) do
+      script = Task.async(fn -> hook(home, %{}, input) end)
+      assert_receive {:asked, at_door, _request}, 30_000
+      {script, at_door}
+    end
+
+    defp says(at_door, words), do: send(at_door, {:say, {:reply, words, fn _how -> :ok end}})
+    defp said(script), do: Task.await(script, 40_000)
+
+    # A request of one test's own: a script ends every other that asks the same.
+    defp request(command) do
+      mark = Base.encode16(:crypto.strong_rand_bytes(8))
+      Jason.encode!(%{tool_input: %{command: command}, prompt_id: mark})
     end
 
     defp stand_in(ctx, answer) do
@@ -359,7 +397,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
     # Whatever `curl` comes first on the engine's PATH.
     test "calls the system's own curl when nobody names another", ctx do
       {:ok, root} = ClaudeTerminalPlugin.write(Keyword.delete(ctx.opts, :curl))
-      assert File.read!(Path.join(root, "ask")) =~ "answer=$('/usr/bin/curl' --disable "
+      assert File.read!(Path.join(root, "ask")) =~ "| '/usr/bin/curl' --disable "
       door(ctx)
       assert hook(ctx) == "{}"
     end
@@ -372,12 +410,50 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
       assert asked == {"POST", "/permission-request", ["application/json"], @asks}
     end
 
+    # Claude Code may take an answer only once every hook it started has ended, and each
+    # Fermix home of the account has one.
+    test "an answer ends the scripts of other homes that ask the same, and no other", ctx do
+      other = second_home(ctx)
+      door(ctx, says: :when_told)
+      door(other, says: :when_told, id: :other_door)
+      {asked, another} = {request("echo pears"), request("echo pears")}
+      {there, there_door} = waiting(other, asked)
+      {aside, aside_door} = waiting(other, another)
+      {here, here_door} = waiting(ctx, asked)
+
+      says(here_door, %{"decision" => "allow"})
+      assert said(here) == ~s({"decision":"allow"})
+      # Quietly, as where nobody could be asked.
+      assert said(there) == ""
+      send(there_door, {:say, :drop})
+
+      says(aside_door, %{"decision" => "deny"})
+      assert said(aside) == ~s({"decision":"deny"})
+    end
+
+    # As of a folder that is allowed in one home alone.
+    test "a home with nothing to say ends no other's script", ctx do
+      other = second_home(ctx)
+      door(ctx, says: :when_told)
+      door(other, says: :when_told, id: :other_door)
+      asked = request("echo pears")
+      {there, there_door} = waiting(other, asked)
+      {here, here_door} = waiting(ctx, asked)
+
+      says(here_door, %{})
+      assert said(here) == "{}"
+
+      says(there_door, %{"decision" => "allow"})
+      assert said(there) == ~s({"decision":"allow"})
+    end
+
     test "says nothing in a session Fermix started, and asks nothing", ctx do
       stand_in(ctx, {200, [], "an answer"})
       assert hook(ctx, %{"FERMIX_STARTED_CLI" => "1"}) == ""
       # The one that asked is the only one that did.
-      assert hook(ctx, %{}, "the second") == "an answer"
-      assert_receive {:asked, {_, _, _, "the second"}}
+      second = "the second of #{@run}"
+      assert hook(ctx, %{}, second) == "an answer"
+      assert_receive {:asked, {_, _, _, ^second}}
       refute_received {:asked, _}
     end
 

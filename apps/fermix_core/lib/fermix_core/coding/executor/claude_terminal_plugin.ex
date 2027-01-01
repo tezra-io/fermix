@@ -9,6 +9,15 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalPlugin do
   prints nothing and succeeds whenever it cannot ask: the session is one Fermix
   started (`Harness.Env.mark/0`), the door is shut, or the call fails.
 
+  Each Fermix home of the account has a script of its own there, and Claude Code
+  may take an answer only once every one it started has ended. So the script that
+  is given a decision prints it and then ends the `curl` of every other that asks
+  the same, whose script then says nothing. They know each other by what Claude
+  Code says, which is the same text for all: its checksum is in a header of the
+  call, and so in the list of processes. Of two calls with the same words Claude
+  Code asks for the second once the first is decided, so none of its scripts is
+  there yet.
+
   The script, the plugin and the marketplace Claude Code takes it from are files
   under `device/`, which stays on this computer. Claude Code reads a plugin of a
   marketplace that is a folder where it lies, so `plugin/hooks/hooks.json` and
@@ -257,19 +266,29 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalPlugin do
   # `--disable`, which curl hears only as its first option, leaves the owner's
   # own curl settings out. `--fail` makes a refusal a failure, but not an answer
   # that sends elsewhere, so the status is read too: what is printed is a
-  # decision, and only a 200 is the door's.
+  # decision, and only a 200 is the door's. `{}` is its word for no decision, and
+  # ends no other home's script: a folder may be allowed in that home alone.
   defp script(curl, socket) do
     """
     #!/bin/sh
     # Written by Fermix. Asks it for the approval Claude Code is asking for here.
     # No output leaves the question to this terminal.
     [ -z "${#{Env.mark_name()}:-}" ] || exit 0
-    answer=$('#{curl}' --disable --unix-socket '#{socket}' --fail --silent \\
-      --max-time #{@answer_s} --header 'Content-Type: application/json' \\
-      --write-out '%{http_code}' --data-binary @- \\
-      http://localhost#{TerminalDoorRouter.path()} 2>/dev/null) || exit 0
+    # A shell may say of a call that was ended that it was.
+    exec 2>/dev/null
+    request=$(cat)
+    mark="Fermix-Request: $(printf '%s' "$request" | /usr/bin/cksum)" || exit 0
+    answer=$(printf '%s' "$request" | '#{curl}' --disable --header "$mark" \\
+      --unix-socket '#{socket}' --fail --silent --max-time #{@answer_s} \\
+      --header 'Content-Type: application/json' --write-out '%{http_code}' --data-binary @- \\
+      http://localhost#{TerminalDoorRouter.path()}) || exit 0
     case "$answer" in
-      *200) printf '%s' "${answer%200}" ;;
+      '{}200') printf '{}' ;;
+      *200)
+        printf '%s' "${answer%200}"
+        # Ends the other Fermix scripts that ask this: Claude Code may wait for them all.
+        /usr/bin/pkill -f "$mark"
+        ;;
     esac
     exit 0
     """

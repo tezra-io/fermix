@@ -105,6 +105,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An answer to a Claude Code terminal session given in one Fermix app moves it
+  on.** Where a second Fermix on the computer showed the same question, Claude Code
+  could go on waiting until it was answered there too, or in the terminal. The first
+  answer now counts, and the question leaves the other app. Each Fermix there has to
+  be on this version.
 - **A yearly job goes on past a leap year.** Fermix looked no more than 365 days
   ahead for a job's next run. Where a 29 February lay before the next run, a
   yearly job was switched off as it came due and did not run, and a job for
