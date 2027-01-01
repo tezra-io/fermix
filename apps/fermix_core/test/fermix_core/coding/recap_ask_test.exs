@@ -341,6 +341,10 @@ defmodule FermixCore.Coding.RecapAskTest do
     File.write!(Path.join(c.host, "claude"), ends.(claude_cli(), ~S(reply="$HOME/reply")))
     File.write!(Path.join(c.host, "codex"), ends.(codex_cli(), ~S(cat "$HOME/answer")))
     for agent <- ~w(claude codex), do: assert({:error, :cli_exited} = ask(c, job(c, agent)))
+
+    # Claude Code is asked what it used before, which costs no recap unless it ends there.
+    File.write!(Path.join(c.host, "claude"), ends.(claude_cli(), "reply=$used"))
+    assert {:error, :cli_exited} = ask(c, job(c, "claude"))
   end
 
   # Long sessions' answers were cut at a minute and a half, each paid for and lost.

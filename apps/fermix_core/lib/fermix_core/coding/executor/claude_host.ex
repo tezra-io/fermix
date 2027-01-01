@@ -155,11 +155,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   defp asked(conn, question, wait) do
     with {:ok, _, conn} <- request(conn, "initialize"),
-         {before, conn} = used(conn),
+         {:ok, before, conn} <- used(conn),
          {:ok, answer, conn} <- side_question(conn, question, wait),
          {:ok, text} <- answered(answer) do
-      {now, _conn} = used(conn)
-      {:ok, before |> spent(now) |> Map.put(:text, text)}
+      {:ok, before |> spent(used(conn)) |> Map.put(:text, text)}
     end
   end
 
@@ -183,24 +182,24 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   # The answer names no model and no tokens, so what the CLI counts is read
   # before it and after: it counts on from the copied session's own. That is
-  # only told of, so one that does not say costs no recap.
+  # only told of, so one that does not say costs no recap, unless it ended there.
   defp used(conn) do
     case exchange(conn, "get_usage", %{skip_behaviors: true}, @reply_ms) do
       {:ok, %{"response" => %{"session" => %{"model_usage" => %{} = models}}}, conn} ->
-        {models, conn}
+        {:ok, models, conn}
 
       {:ok, _other, conn} ->
         Logger.info("Claude Code said what a side question used in a shape Fermix does not know")
-        {nil, conn}
+        {:ok, nil, conn}
 
       {:error, reason} ->
         Logger.info("Claude Code did not say what a side question used: #{inspect(reason)}")
-        {nil, conn}
+        if reason in [:cli_exited, :worker_lost], do: {:error, reason}, else: {:ok, nil, conn}
     end
   end
 
   # A small model can have helped: the one that wrote most gave the answer.
-  defp spent(%{} = before, %{} = now) do
+  defp spent(%{} = before, {:ok, %{} = now, _conn}) do
     used = Map.new(now, fn {model, usage} -> {model, more(usage, before[model] || %{})} end)
 
     {model, _tokens} =
@@ -433,7 +432,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     id = Protocol.id()
     msg = %{type: "control_request", request_id: id, request: Map.put(fields, :subtype, method)}
 
-    with :ok <- WorkerManager.input(conn.stream, Jason.encode!(msg) <> "\n") do
+    with :ok <- Probe.write(conn, Jason.encode!(msg) <> "\n") do
       Probe.next(
         conn,
         fn

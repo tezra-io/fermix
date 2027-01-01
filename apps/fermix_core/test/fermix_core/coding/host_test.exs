@@ -480,15 +480,27 @@ exit 1
              Task.await(check, 30_000)
   end
 
+  # Each reader of a CLI writes through this, and one can end between two of its writes.
   test "an operation that ended under a write is read from the exit it delivered" do
     ref = make_ref()
-    conn = %{stream: %{ref: ref}}
+    conn = %{stream: %{ref: ref, host: start_supervised!({Task, &refuse/0})}}
+    write = fn -> Probe.write(conn, "{}\n") end
+
     send(self(), {:command_host_exit, ref, {:ok, %{exit: 2, truncated?: false}}})
-    assert {:error, :cli_exited} = Probe.ended(conn)
+    assert {:error, :cli_exited} = write.()
     send(self(), {:command_host_exit, ref, {:error, :worker_lost}})
-    assert {:error, :worker_lost} = Probe.ended(conn)
+    assert {:error, :worker_lost} = write.()
     send(self(), {:command_host_exit, ref, {:error, {:subscriber_stalled, 2_100_000}}})
-    assert {:error, :rpc_limit} = Probe.ended(conn)
-    assert {:error, :stale_operation} = Probe.ended(conn)
+    assert {:error, :rpc_limit} = write.()
+    assert {:error, :stale_operation} = write.()
+  end
+
+  # A manager whose operation has ended.
+  defp refuse do
+    receive do
+      {:"$gen_call", from, {:input, _ref, "{}\n"}} ->
+        GenServer.reply(from, {:error, :stale_operation})
+        refuse()
+    end
   end
 end

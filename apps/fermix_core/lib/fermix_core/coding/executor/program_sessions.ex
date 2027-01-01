@@ -183,7 +183,7 @@ defmodule FermixCore.Coding.Executor.ProgramSessions do
 
   # One thing asked, and every record until the word that ends its answer.
   defp ask(conn, asked, left) do
-    with :ok <- WorkerManager.input(conn.stream, Jason.encode!(asked) <> "\n"),
+    with :ok <- Probe.write(conn, Jason.encode!(asked) <> "\n"),
          do: answer(conn, [], [], left)
   end
 

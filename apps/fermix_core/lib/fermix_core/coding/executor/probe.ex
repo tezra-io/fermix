@@ -57,11 +57,20 @@ defmodule FermixCore.Coding.Executor.Probe do
   end
 
   @doc """
-  Why an operation that ended before a write reached it did: the manager
-  delivers its exit before it refuses the write as stale.
+  Write a line to the program. One that ended before the write reached it answers
+  with why it ended: the manager delivers its exit before it refuses the write as
+  stale.
   """
-  @spec ended(conn()) :: {:error, term()}
-  def ended(%{stream: %{ref: ref}} = conn) do
+  @spec write(%{:stream => WorkerManager.stream(), optional(atom()) => term()}, binary()) ::
+          :ok | {:error, term()}
+  def write(%{stream: stream} = conn, line) when is_binary(line) do
+    case WorkerManager.input(stream, line) do
+      {:error, :stale_operation} -> ended(conn)
+      written -> written
+    end
+  end
+
+  defp ended(%{stream: %{ref: ref}} = conn) do
     receive do
       {:command_host_exit, ^ref, result} -> {:error, why(conn, result)}
     after
