@@ -97,6 +97,10 @@
 (*    settles nothing: it holds each coding CLI's last ready sign-in       *)
 (*    answer while its program and its files are unchanged, and a restart  *)
 (*    asks the CLI again.                                                  *)
+(*  - Coding.Executor.UsageCheck starts empty, in memory only, and         *)
+(*    settles nothing: it holds what each coding CLI last said is left of  *)
+(*    the owner's plan, and after a restart a CLI is asked again only as   *)
+(*    an app shows it.                                                     *)
 (*  - Coding.Executor.AgentFacts starts empty, in memory only, and         *)
 (*    settles nothing: it holds what each coding CLI last said it can run  *)
 (*    on, and a restart asks the CLI again.                                *)
@@ -176,7 +180,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ ee6ce2e9cbd8
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 1bb921394c2c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 396832bc9ae9
