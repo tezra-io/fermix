@@ -9,7 +9,7 @@ defmodule FermixCoding.Codex.Approvals do
   @permissions "item/permissions/requestApproval"
   @ask "item/tool/requestUserInput"
   @elicitation "mcpServer/elicitation/request"
-  # The protocol's other no, `cancel`, does not end Codex's turn either.
+  # The protocol's other no, `cancel`, does not end Codex's turn either, as a card's does.
   @no_call {"deny", "Deny", %{"action" => "decline"}}
   @command_keys ~w(kind command cwd environmentId reason networkApprovalContext additionalPermissions proposedNetworkPolicyAmendments proposedExecpolicyAmendment availableDecisions)
 

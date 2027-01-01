@@ -2767,9 +2767,11 @@ helper's step, since a helper's own steps never come on `coding_live`.
 Show that step as waiting, not running, while the card is open. A card
 names a path inside the session's folder from it (the folder itself as
 `.`) and any other path in full, the owner's home as `~`. Use only the
-displayed actions and field options, and show a choice by its `label`: a
-`deny` reads Deny where the turn goes on after it, and Deny and stop from a
-CLI whose turn ends with it. `coding_answer` must identify the
+displayed actions and field options, and show a choice by its `label`. A `deny`
+refuses and the turn goes on; a `cancel`, Deny and stop, refuses and the turn
+ends, and a CLI whose turn ends with any refusal has that one alone. (Earlier
+engines gave that CLI's as a `deny`, and Codex's card for an MCP server a
+`cancel` that stopped nothing.) `coding_answer` must identify the
 exact turn, task revision, decision, digest, and selected choice. A taken
 answer replies `accepted: true` (`coding_answer_result`). Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
@@ -2784,9 +2786,8 @@ Code. Its card is titled `MCP server <name> needs input`. A form is a `question`
 `fields` and the choice Answer (`submit`). A form with nothing to fill in and a link to
 open are `elicitation` cards without fields, whose yes (`allow_once`) reads Accept and
 Continue; the link is a line of `detail`, and the owner opens it. Each also has Decline
-(`deny`) and Cancel (`cancel`), and the turn goes on after either: show both by their
-labels, never as a stop. A request in a form no card can show is titled
-`MCP server needs input`, shows its raw form and has those two alone. Codex's request to
+(`deny`), after which the turn goes on. A request in a form no card can show is titled
+`MCP server needs input`, shows its raw form and has Decline alone. Codex's request to
 run a server's tool is a `tool` card, titled `Use <tool> from MCP server <name>`, with
 Allow once, Deny, and Allow this tool for this session (`allow_session`) where Codex offers
 it; one whose words cannot be read is `Tool needs approval`, with Deny alone. Everything

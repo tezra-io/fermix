@@ -122,7 +122,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   uses asked for input while its tool ran, the turn ended. In Codex you could only
   decline, a form as well as a tool that Codex asks you about before it runs it. Both
   now come as a card: fill in the form, open the link, or allow the tool once or for
-  the session. Codex can also remember a tool for good; Code does not offer that, so
+  the session. A form and a link have one no, Decline, and the turn goes on after it. Codex can also remember a tool for good; Code does not offer that, so
   choose it in Codex itself.
 - **An answer to a Claude Code terminal session given in one Fermix app moves it
   on.** Where a second Fermix on the computer showed the same question, Claude Code

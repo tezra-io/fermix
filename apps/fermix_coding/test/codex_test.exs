@@ -1378,7 +1378,7 @@ defmodule FermixCoding.CodexTest do
                {"question", "MCP server tracker needs input",
                 "Which project should the issue go to?"}
 
-      assert kinds(card) == [{"submit", "Answer"}, {"deny", "Decline"}, {"cancel", "Cancel"}]
+      assert kinds(card) == [{"submit", "Answer"}, {"deny", "Decline"}]
       fields = Map.new(card["fields"], &{&1["id"], &1})
       assert fields["project"]["label"] == "Project: Its key"
       assert fields["count"]["label"] == "count (whole number, between 1 and 5)"
@@ -1392,7 +1392,6 @@ defmodule FermixCoding.CodexTest do
                %{"action" => "accept", "content" => %{"project" => "ORCH", "count" => 3}}
 
       assert replied(s, card, "deny", %{}) == %{"action" => "decline"}
-      assert replied(s, card, "cancel", %{}) == %{"action" => "cancel"}
       assert replied(s, card, "submit", %{"count" => "3"}) == :invalid_choice
       assert replied(s, card, "deny", given) == %{"action" => "decline"}
     end
@@ -1430,7 +1429,7 @@ defmodule FermixCoding.CodexTest do
       {s, card} = server_asks(put_in(@server_form, ["requestedSchema", "properties"], %{}))
       assert {card["kind"], card["fields"]} == {"elicitation", []}
 
-      assert kinds(card) == [{"allow_once", "Accept"}, {"deny", "Decline"}, {"cancel", "Cancel"}]
+      assert kinds(card) == [{"allow_once", "Accept"}, {"deny", "Decline"}]
       assert replied(s, card, "allow_once", %{}) == %{"action" => "accept", "content" => %{}}
     end
 
@@ -1449,7 +1448,7 @@ defmodule FermixCoding.CodexTest do
       assert card["detail"] ==
                "Sign in.\n\nLink: https://tracker.example/in\n\nOpen the link, then choose Continue."
 
-      assert [{"allow_once", "Continue"} | _] = kinds(card)
+      assert kinds(card) == [{"allow_once", "Continue"}, {"deny", "Decline"}]
       assert replied(s, card, "allow_once", %{}) == %{"action" => "accept"}
     end
 
@@ -1469,7 +1468,7 @@ defmodule FermixCoding.CodexTest do
           ] do
         {_s, card} = server_asks(odd)
         raw?({card["title"], card["detail"]}, "MCP server needs input")
-        assert kinds(card) == [{"deny", "Decline"}, {"cancel", "Cancel"}]
+        assert kinds(card) == [{"deny", "Decline"}]
       end
     end
 

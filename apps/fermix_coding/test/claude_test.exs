@@ -390,13 +390,11 @@ defmodule FermixCoding.ClaudeTest do
                }
              }
 
-      for {kind, action} <- [{"deny", "decline"}, {"cancel", "cancel"}] do
-        assert {:ok, next, [{:write, %{"response" => %{"response" => reply}}}, _resolved]} =
-                 answered(s, card, kind, %{})
+      assert {:ok, next, [{:write, %{"response" => %{"response" => reply}}}, _resolved]} =
+               answered(s, card, "deny", %{})
 
-        assert reply == %{"action" => action}
-        refute next.stopped
-      end
+      assert reply == %{"action" => "decline"}
+      refute next.stopped
 
       assert answered(s, card, "submit", %{}) == {:error, :invalid_choice}
     end
@@ -421,7 +419,7 @@ defmodule FermixCoding.ClaudeTest do
     test "in a shape no card can show whole can only be refused, and the turn goes on" do
       odd = put_in(@asked, ["requested_schema", "properties", "colour"], %{"type" => "object"})
       {s, card} = server_asks(odd)
-      assert for(choice <- card["choices"], do: choice["kind"]) == ["deny", "cancel"]
+      assert for(choice <- card["choices"], do: choice["kind"]) == ["deny"]
       assert {:ok, _s, [{:write, _packet}, _resolved]} = answered(s, card, "deny", %{})
     end
 

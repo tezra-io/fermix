@@ -73,15 +73,15 @@ defmodule FermixCoding.Acp.Requests do
   defp offered(options, denied) do
     for %{"optionId" => id, "name" => name, "kind" => kind} <- options,
         is_binary(id) and is_binary(name) and is_map_key(@offered, kind) do
-      answer = %{"outcome" => %{"outcome" => "selected", "optionId" => id}}
-      {@offered[kind], named(kind, name, denied), answer}
+      {shown, label} = choice(kind, name, denied)
+      {shown, label, %{"outcome" => %{"outcome" => "selected", "optionId" => id}}}
     end
   end
 
   # The protocol has no word for a no that ends the turn, so the program's name for one does
   # not say that it does. The owner has to know it before the answer.
-  defp named("reject_once", _name, "ends_turn"), do: "Deny and stop"
-  defp named(_kind, name, _denied), do: name
+  defp choice("reject_once", _name, "ends_turn"), do: {"cancel", "Deny and stop"}
+  defp choice(kind, name, _denied), do: {@offered[kind], name}
 
   # Nobody can say yes to what the card cannot show.
   defp informed(choices, ""), do: Enum.reject(choices, &(elem(&1, 0) == "allow_once"))

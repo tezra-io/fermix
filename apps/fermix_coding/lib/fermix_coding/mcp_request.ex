@@ -3,14 +3,12 @@ defmodule FermixCoding.McpRequest do
   What an MCP server asks of the owner through a harness while its tool runs: a form to
   fill in, or a link to open. Codex and Claude Code both pass it on to their client and
   take the protocol's own answer, so one card serves both. A server writes every word of
-  its request but its name, so each card names it.
+  its request but its name, so each card names it. The protocol has a second no, `cancel`,
+  after which the turn goes on as well: a card has the one, as its `cancel` ends the turn.
   """
   alias FermixCoding.Form
 
-  @refusals [
-    {"deny", "Decline", %{"action" => "decline"}},
-    {"cancel", "Cancel", %{"action" => "cancel"}}
-  ]
+  @refusal [{"deny", "Decline", %{"action" => "decline"}}]
   @accept %{"action" => "accept"}
   @shown ~w(serverName message mode url requestedSchema)
 
@@ -28,7 +26,7 @@ defmodule FermixCoding.McpRequest do
          true <- name?(server) and is_binary(message),
          {:ok, kind, detail, choices, fields} <- asked(request["mode"], request) do
       title = "MCP server #{server} needs input"
-      {kind, %{title: title, detail: detail, choices: choices ++ @refusals}, fields}
+      {kind, %{title: title, detail: detail, choices: choices ++ @refusal}, fields}
     else
       _unreadable -> {"elicitation", raw(request), []}
     end
@@ -85,7 +83,7 @@ defmodule FermixCoding.McpRequest do
 
   defp raw(request) do
     detail = request |> Map.take(@shown) |> Jason.encode!(pretty: true)
-    %{title: "MCP server needs input", detail: detail, choices: @refusals}
+    %{title: "MCP server needs input", detail: detail, choices: @refusal}
   end
 
   @doc "The answer a harness takes for the owner's choice, whose `answers` are the form's."

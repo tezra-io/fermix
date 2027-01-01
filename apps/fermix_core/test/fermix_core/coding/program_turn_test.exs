@@ -10,8 +10,8 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   use ExUnit.Case,
     async: true,
     parameterize: [
-      %{agent: "antigravity", stop_ms: 10_000, no: "Deny and stop"},
-      %{agent: "chalk", stop_ms: 7_000, no: "Deny"}
+      %{agent: "antigravity", stop_ms: 10_000, no: "Deny and stop", kind: "cancel"},
+      %{agent: "chalk", stop_ms: 7_000, no: "Deny", kind: "deny"}
     ]
 
   import ExUnit.CaptureLog
@@ -265,7 +265,7 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
     assert %{"pending" => [card]} = view = view!(ctx, id)
     assert ["Allow", ctx.no] == Enum.map(card["choices"], & &1["label"])
-    assert List.last(card["choices"])["kind"] == "deny"
+    assert List.last(card["choices"])["kind"] == ctx.kind
     answer!(ctx, view, card, ctx.no)
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
 

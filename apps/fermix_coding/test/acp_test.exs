@@ -1395,11 +1395,11 @@ defmodule FermixCoding.AcpTest do
       call = FakeAgy.command("call_a", "water")
       ending = running(%{"denied" => "ends_turn"})
 
-      for {state, no} <- [{running(), "Deny"}, {ending, "Deny and stop"}] do
+      for {state, no} <- [{running(), {"deny", "Deny"}}, {ending, {"cancel", "Deny and stop"}}] do
         {state, said} = hear(state, FakeAgy.asks(@session, 5, call))
         card = said |> events() |> List.last()
-        assert choices(card) == [{"allow_once", "Allow"}, {"deny", no}]
-        assert {:ok, _state, actions} = Acp.control(state, answer(card, "deny"))
+        assert choices(card) == [{"allow_once", "Allow"}, no]
+        assert {:ok, _state, actions} = Acp.control(state, answer(card, elem(no, 0)))
         assert [%{"id" => 5, "result" => %{"outcome" => outcome}}] = writes(actions)
         assert outcome == %{"outcome" => "selected", "optionId" => "deny"}
       end
