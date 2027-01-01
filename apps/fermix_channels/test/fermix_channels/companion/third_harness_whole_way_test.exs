@@ -253,7 +253,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     :ok = :gen_tcp.send(socket, Jason.encode!(Map.merge(hello, more)) <> "\n")
     app = %{socket: socket}
     assert %{} = said = frame!(app, &(&1["type"] == "coding_hello"))
-    assert %{} = target = find(said["targets"], "name", name)
+    target = find(said["targets"], "name", name) || continued!(app, name)
 
     Map.merge(app, %{
       executor_id: target["executor_id"],
@@ -261,6 +261,12 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
       window: said["action_window"],
       agents: Enum.map(target["agents"], &{&1["vendor"], &1["label"]})
     })
+  end
+
+  # A linked computer comes once the home's own Continue there has ended.
+  defp continued!(app, name) do
+    here = &(&1["type"] == "coding_targets" and find(&1["targets"], "name", name) != nil)
+    find(frame!(app, here)["targets"], "name", name)
   end
 
   # The harnesses the computer is said to have once the owner chose it.

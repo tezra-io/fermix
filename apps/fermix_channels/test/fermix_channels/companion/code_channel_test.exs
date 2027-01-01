@@ -142,9 +142,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     invoke = fn
       peer, _, _, %{"request" => %{"type" => "coding_continue"} = request}, _, _ ->
         send(test, {:continued, request})
+        send(test, {:continuing, self()})
         view = %{"result" => %{"continued" => true}}
 
-        if next.(),
+        if answers?(next.()),
           do: {:ok, %Outcome{status: :ok, computer: peer.device_id, result: view}},
           else: {:error, :not_connected}
 
@@ -244,6 +245,18 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       linked: linked
     }
   end
+
+  # Whether a linked computer acknowledges a Continue, which one on `:hold` does
+  # as the test lets it.
+  defp answers?(:hold) do
+    receive do
+      :answer -> true
+    after
+      10_000 -> raise "the test never let the computer answer"
+    end
+  end
+
+  defp answers?(answer) when is_boolean(answer), do: answer
 
   defmodule Sink do
     @moduledoc false
@@ -1330,7 +1343,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     hello = hello(ctx)
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
     host = host || hd(hello["targets"])["executor_id"]
-    # The home's own Continue of a linked computer is over before this one.
+    # The home's own Continue of a linked computer is over before this one, and told.
+    if hello["unavailable"] != [], do: assert(%{"unavailable" => []} = frame!(ctx))
     settled(ctx, connection)
     scope = granted(ctx, connection, host)
     base = %{coding_v: 2, executor_id: host, binding_revision: scope.binding_revision}
@@ -1555,99 +1569,134 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     offers = [%{id: "coding", state: :on, detail: "2.#{@studio}.2.11"}]
     changed.(%{offers: offers})
+    # The home tries it once more, as the computer is bound anew.
+    waits(frame!(ctx))
     assert %{"targets" => [_, %{"binding_revision" => 2, "continued" => false}]} = frame!(ctx)
     # The app's inbox there was read under the old binding.
     assert %{"type" => "coding_error"} = ask(ctx, app.base, 1)
     assert %{"type" => "coding_error", "code" => "continue_required"} = ask(ctx, app.base, 2)
   end
 
+  # A computer the home is continuing for the app, which is asked nothing of it.
+  defp waits(frame) do
+    assert [%{"executor_id" => @studio, "online" => true, "name" => name} = entry] =
+             frame["unavailable"]
+
+    assert entry["reason"] == "executor_unavailable"
+    refute Enum.any?(frame["targets"], &(&1["executor_id"] == @studio))
+    name
+  end
+
+  # The same once that ended, as the owner has to act on it or not.
+  defp came(frame, continued) do
+    assert %{"unavailable" => [], "targets" => [_here, %{"executor_id" => @studio} = target]} =
+             frame
+
+    assert target["online"] and target["continued"] == continued
+    target["name"]
+  end
+
+  defp connection(ctx) do
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    connection
+  end
+
+  defp relink(ctx, change) do
+    link(ctx, change)
+    :ok = Route.changed(ctx.opts)
+  end
+
   @tag linked: @linked, acknowledges: [true]
   test "a linked computer whose switch is on is continued for the app, which asks nobody", ctx do
     hello = hello(ctx)
-    assert [here, %{"executor_id" => @studio, "continued" => false}] = hello["targets"]
+    waits(hello)
     assert_receive {:continued, %{"executor_id" => @studio, "type" => "coding_continue"}}, 10_000
 
-    # The app hears of it as of any Continue, and its own computer stays as it was.
-    assert %{"targets" => [own, %{"executor_id" => @studio, "continued" => true}]} = frame!(ctx)
-    assert own["executor_id"] == here["executor_id"] and own["continued"] == false
+    # Only its own computer is still asked about.
+    now = frame!(ctx)
+    came(now, true)
+    assert hd(now["targets"]) == hd(hello["targets"])
+    assert hd(now["targets"])["continued"] == false
   end
 
   @tag linked: @away, acknowledges: [true]
   test "a linked computer that comes in reach later is continued then", ctx do
     assert [_here, %{"online" => false, "continued" => false}] = hello(ctx)["targets"]
-    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
-    settled(ctx, connection)
+    settled(ctx, connection(ctx))
     refute_received {:continued, _}
 
-    link(ctx, %{connected: true})
-    :ok = Route.changed(ctx.opts)
-    assert %{"targets" => [_, %{"online" => true, "continued" => false}]} = frame!(ctx)
+    relink(ctx, %{connected: true})
+    waits(frame!(ctx))
     assert_receive {:continued, %{"executor_id" => @studio}}, 10_000
-    assert %{"targets" => [_, %{"online" => true, "continued" => true}]} = frame!(ctx)
+    came(frame!(ctx), true)
   end
 
   @tag linked: @linked, code_device: {:phone, "phone"}
   test "a phone is not continued by the home: it asks the owner once", ctx do
-    assert [_here, %{"executor_id" => @studio, "continued" => false}] = hello(ctx)["targets"]
-    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
-    settled(ctx, connection)
-    link(ctx, %{since: 2})
-    :ok = Route.changed(ctx.opts)
-    assert %{"targets" => [_, %{"continued" => false}]} = frame!(ctx)
-    settled(ctx, connection)
+    came(hello(ctx), false)
+    settled(ctx, connection(ctx))
+    relink(ctx, %{since: 2})
+    came(frame!(ctx), false)
+    settled(ctx, connection(ctx))
     refute_received {:continued, _}
   end
 
   @tag linked: @linked, acknowledges: [false, true]
   test "the home tries a computer once each time it comes in reach, whatever else changes", ctx do
-    hello(ctx)
-    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
-    settled(ctx, connection)
-    assert_receive {:continued, _}
+    waits(hello(ctx))
+    assert_receive {:continued, _}, 10_000
+    came(frame!(ctx), false)
 
     for name <- ["Studio Three", "Studio Four"] do
-      link(ctx, %{name: name})
-      :ok = Route.changed(ctx.opts)
-      assert %{"targets" => [_, %{"name" => ^name, "continued" => false}]} = frame!(ctx)
-      settled(ctx, connection)
+      relink(ctx, %{name: name})
+      assert came(frame!(ctx), false) == name
+      settled(ctx, connection(ctx))
     end
 
     refute_received {:continued, _}
 
-    link(ctx, %{since: 2})
-    :ok = Route.changed(ctx.opts)
-    assert %{"targets" => [_, %{"continued" => false}]} = frame!(ctx)
+    relink(ctx, %{since: 2})
+    waits(frame!(ctx))
     assert_receive {:continued, _}, 10_000
-    assert %{"targets" => [_, %{"continued" => true}]} = frame!(ctx)
+    came(frame!(ctx), true)
   end
 
-  @tag linked: @linked, acknowledges: [false, true]
-  test "a computer whose link came anew during a try that failed is tried over the new one",
-       ctx do
-    hello(ctx)
-    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
-    settled(ctx, connection)
-    assert_receive {:continued, _}
+  @tag linked: @linked, acknowledges: [:hold, true]
+  test "a computer whose link came anew during a try is tried over the new one", ctx do
+    waits(hello(ctx))
+    assert_receive {:continuing, asking}, 10_000
+    relink(ctx, %{since: 2, name: "Studio Five"})
+    assert waits(frame!(ctx)) == "Studio Five"
 
-    # As it stands with the try over the first link still on its way.
+    # The first try ends with its link, and nothing else is said of the computer.
+    Process.exit(asking, :kill)
+    assert_receive {:continuing, _}, 10_000
+    came(frame!(ctx), true)
+  end
+
+  @tag linked: @linked, acknowledges: [:hold]
+  test "a look from before the computer answered does not bring the question back", ctx do
+    waits(hello(ctx))
+    assert_receive {:continuing, asking}, 10_000
+    connection = connection(ctx)
+
+    # That look found the computer not continued, and its answer is the last to come.
+    scope = :sys.get_state(connection).code.scope
+    assert {:ok, _, %{targets: [_, %{continued: false}]}} = before = Service.targets(scope)
     ref = make_ref()
-    :sys.replace_state(connection, &put_in(&1, [:code, :looks, ref], {{:continue, @studio}, nil}))
-    link(ctx, %{since: 2})
-    :ok = Route.changed(ctx.opts)
-    assert %{"targets" => [_, %{"continued" => false}]} = frame!(ctx)
-    refute_received {:continued, _}
-
-    send(connection, {ref, {:error, :not_connected}})
-    assert_receive {:continued, _}, 10_000
-    assert %{"targets" => [_, %{"continued" => true}]} = frame!(ctx)
+    :sys.replace_state(connection, &put_in(&1, [:code, :looks, ref], {:targets, nil}))
+    watch = Process.monitor(asking)
+    send(asking, :answer)
+    assert_receive {:DOWN, ^watch, :process, _, _}, 10_000
+    send(connection, {ref, before})
+    came(frame!(ctx), true)
   end
 
   @tag linked: @linked, acknowledges: [false, true]
   test "a computer that did not answer the home still takes the app's own Continue", ctx do
     hello = hello(ctx)
-    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
-    settled(ctx, connection)
-    assert_receive {:continued, _}
+    came(frame!(ctx), false)
+    settled(ctx, connection(ctx))
 
     request = %{
       type: "coding_continue",
@@ -1662,25 +1711,23 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     :ok = :gen_tcp.send(ctx.socket, Jason.encode!(request) <> "\n")
     frames = for _ <- 1..2, do: frame!(ctx)
     assert %{"request_id" => "mine"} = Enum.find(frames, &(&1["type"] == "coding_result"))
-    assert %{"targets" => [_, now]} = Enum.find(frames, &(&1["type"] == "coding_targets"))
-    assert now["continued"]
+    came(Enum.find(frames, &(&1["type"] == "coding_targets")), true)
   end
 
   @tag linked: @linked
-  test "a Continue the owner pressed is not taken from them by the home's own", ctx do
+  test "a Continue the owner pressed is the only one on its way", ctx do
     hello(ctx)
-    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
-    settled(ctx, connection)
-    assert_receive {:continued, _}
+    assert_receive {:continued, _}, 10_000
+    came(frame!(ctx), false)
+    settled(ctx, connection(ctx))
 
     # The owner's own is on its way as that computer's link comes anew.
     pressed = %{"type" => "coding_continue", "request_id" => "mine", "executor_id" => @studio}
     ref = make_ref()
-    :sys.replace_state(connection, &put_in(&1, [:code, :pending, ref], pressed))
-    link(ctx, %{since: 2})
-    :ok = Route.changed(ctx.opts)
-    assert %{"targets" => [_, %{"continued" => false}]} = frame!(ctx)
-    settled(ctx, connection)
+    :sys.replace_state(connection(ctx), &put_in(&1, [:code, :pending, ref], pressed))
+    relink(ctx, %{since: 2})
+    came(frame!(ctx), false)
+    settled(ctx, connection(ctx))
     refute_received {:continued, _}
   end
 

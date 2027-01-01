@@ -2019,7 +2019,8 @@ what was open. Keep its drafts, rows, cursors and open session through every
 A computer `targets` names is reached, whatever an entry here says of it, and
 no entry carries the `executor_id` of one.
 `executor_unavailable` comes at each reconnect, before the computer said what
-it offers, and passes, or stays while that computer cannot read its own store
+it offers, and while the home continues it for a desktop app
+(`coding_continue`), and passes, or stays while that computer cannot read its own store
 of Code. `ambiguous_binding`, two computers under one executor
 or a store of the home that did not answer, can pass. `link_denied` (coding
 agents are switched off there), `update_required` (its Fermix is too old) and
@@ -2056,10 +2057,11 @@ It authorizes discovery for this pairing, separately from any folder
 approval. A desktop app is not asked about a linked computer: one is in reach
 only while its own **Coding harnesses** switch is on, which the owner turned on
 there, so the home continues it for that app by itself as the app connects or
-the computer comes in reach. The app hears of it in a `coding_targets` frame,
-within seconds as a rule. Where the computer does not answer, or another app of
-the same device holds it, `continued` stays false and the app's own Continue is
-there. Either way the alerts of that
+the computer comes in reach. Until that ends, within seconds as a rule, the
+computer is in `unavailable` with `executor_unavailable`, in the hello too. The
+next `coding_targets` frame then has it as a target. Where the computer did not
+answer, or another app of the same device holds it, its `continued` is false and
+the app's own Continue is there. Either way the alerts of that
 computer's sessions start for that app with it. A phone is still asked once for
 each computer, and every app once for the home's own.
 
