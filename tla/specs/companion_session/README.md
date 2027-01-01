@@ -1473,3 +1473,9 @@ computer, and `not_live` names the provider that voice notes use, which
 dictation follows. Both ends are decided by the dictation's process before any
 sound moves, and the Connection writes them as it wrote every end, so nothing in
 the spec changed.
+
+`PROTOCOL.md` was read again when the home came to continue a linked computer
+for a desktop app by itself (`coding_continue`). That is the Code stream's own,
+which opens beside the chat socket this spec models: it writes no row, request
+or approval of a conversation, and the rules for a client's timeline, outbox and
+approval cards are as they were, so nothing in the spec changed.
