@@ -48,6 +48,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   What a harness says beside its limits, such as your account, your spending and
   where you used the plan, stays on that computer.
 
+- **What you answered, and what a helper reported, in Code.** When Claude Code or
+  Codex asked you something, Fermix now tells its apps each question with your
+  answer, and a note you typed beside it, in the session's history and while it
+  works, so they can show it as one line that opens. A report that a Claude Code
+  helper hands back comes under the task the helper was given, without the lines
+  Claude Code writes around it for the agent. The apps show both once they are
+  updated; this is the engine's half. Antigravity keeps no answers, so there is
+  none to show for it.
+
 ### Changed
 
 - **One tool starts a coding run, whichever harness does it.** Chats and jobs
@@ -105,6 +114,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Codex's own marks no longer show as your words in Code.** An answer you gave to
+  a question in Codex itself showed with the tags Codex puts around it. It now shows
+  as you gave it. And a message that one Codex session sent another, which Code left
+  out, now shows as that session's.
 - **An answer to a Claude Code terminal session given in one Fermix app moves it
   on.** Where a second Fermix on the computer showed the same question, Claude Code
   could go on waiting until it was answered there too, or in the terminal. The first

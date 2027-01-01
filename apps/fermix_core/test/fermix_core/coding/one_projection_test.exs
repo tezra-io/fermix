@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
   @live_only ["seq", "phase", "status", "calls"]
   # How the turn stands now, which only the live view says.
   @live_kinds ["progress", "usage"]
+  @question %{"question" => "Pine or oak?", "options" => [%{"label" => "Pine"}]}
 
   setup do
     root = SafeRm.make_tmp_dir!("code-one-projection")
@@ -79,6 +80,12 @@ defmodule FermixCore.Coding.OneProjectionTest do
         "filePath" => Path.join(ctx.root, ".env"),
         "content" => "TOKEN=invented\n",
         "structuredPatch" => []
+      }),
+      assistant("a-11", [use("q1", "AskUserQuestion", %{"questions" => [@question]})]),
+      user("u-9", [result("q1", false)], %{
+        "questions" => [@question],
+        "answers" => %{"Pine or oak?" => "Pine"},
+        "annotations" => %{"Pine or oak?" => %{"notes" => "thin"}}
       })
     ]
 
@@ -116,6 +123,9 @@ defmodule FermixCore.Coding.OneProjectionTest do
 
       same!(live[client], items)
       assert [%{lines: [_ | _], more: true}, %{withheld: true}] = edits(items)
+
+      assert [%{answers: ["Pine"], note: "thin"}] =
+               Enum.find_value(items, & &1[:questions])
     end
   end
 

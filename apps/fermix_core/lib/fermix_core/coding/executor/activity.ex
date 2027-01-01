@@ -31,7 +31,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   @turn_statuses Protocol.turn_status_atoms()
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope
               category summary server steps role started_at ended_at calls command reason truncated
-              failure vendor_message attachments from change)
+              failure vendor_message attachments from change questions question_count)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do

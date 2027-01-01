@@ -378,14 +378,28 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
     end
   end
 
-  defp started?(meta, use) do
-    with {:ok, %{type: :regular, size: size}} when size <= 16_384 <- File.lstat(meta),
-         {:ok, body} <- File.read(meta),
-         {:ok, %{"toolUseId" => ^use}} <- Jason.decode(body) do
-      true
+  defp started?(meta, use), do: match?({:ok, %{"toolUseId" => ^use}}, about(meta))
+
+  @doc "The task that session `id` gave its helper `agent`, nil where Claude Code keeps none."
+  @spec helper_task(String.t(), String.t(), String.t()) :: String.t() | nil
+  def helper_task(session, id, agent)
+      when is_binary(session) and is_binary(id) and is_binary(agent) do
+    name = "agent-#{agent}.meta.json"
+
+    with true <- Regex.match?(@helper_meta, name),
+         path = Path.join([Path.dirname(session), id, "subagents", name]),
+         {:ok, %{"description" => task}} when is_binary(task) <- about(path) do
+      task
     else
-      _ -> false
+      _ -> nil
     end
+  end
+
+  # What Claude Code keeps of a helper beside its transcript.
+  defp about(path) do
+    with {:ok, %{type: :regular, size: size}} when size <= 16_384 <- File.lstat(path),
+         {:ok, body} <- File.read(path),
+         do: Jason.decode(body)
   end
 
   defp last_turn(rows, id), do: rows |> Enum.filter(&(&1["sessionId"] == id)) |> latest_turn()

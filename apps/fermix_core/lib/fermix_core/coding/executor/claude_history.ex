@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   byte offset, which writing on leaves where it is, in the transcript it was read from:
   one from another file at the same path, one written anew, is `:stale_page`.
   """
+  alias FermixCoding.Claude.PeerMessage
   alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.HistoryPage
   alias FermixCore.Coding.Executor.HistoryRecord
@@ -37,7 +38,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
           {:ok, HistoryPage.t(), map() | nil} | {:error, term()}
   def page(task, from, limit, opts) do
     with {:ok, from} <- place(from) do
-      case transcript(task, opts, &filled(&1, &2, &3, task, from, limit, opts)) do
+      case transcript(task, opts, &filled(&1, &2, &3, &4, from, limit, opts)) do
         {:error, :history_unavailable} -> {:error, missing(task, opts)}
         answer -> answer
       end
@@ -100,7 +101,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   @spec anchor(map(), keyword()) ::
           {:ok, {LineReader.place(), mark()}, String.t(), {:turn, found()} | nil}
           | {:error, term()}
-  def anchor(task, opts), do: transcript(task, opts, &anchored(&1, task, &2, &3))
+  def anchor(task, opts), do: transcript(task, opts, &anchored(&1, &4, &2, &3))
 
   defp anchored(fd, task, size, path) do
     with {:ok, ending} <- ending(fd, size),
@@ -134,13 +135,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   @spec since(map(), {LineReader.place(), mark()}, keyword()) ::
           {:ok, [map()], {LineReader.place(), mark()}} | {:error, term()}
   def since(task, {offset, _mark} = position, opts) when is_integer(offset) and offset >= 0,
-    do: transcript(task, opts, fn fd, size, _path -> tail(fd, task, position, size) end)
+    do: transcript(task, opts, fn fd, size, _path, task -> tail(fd, task, position, size) end)
 
   @doc "The record a page read at `place`. A transcript only grows, so it stays there."
   @spec record(map(), term(), keyword()) :: {:ok, map()} | {:error, term()}
   def record(%{native_id: id} = task, [start, length], opts)
       when is_integer(start) and is_integer(length) do
-    transcript(task, opts, fn fd, _size, _path ->
+    transcript(task, opts, fn fd, _size, _path, task ->
       with {:ok, line} <- :file.pread(fd, start, length),
            {:ok, %{"sessionId" => ^id} = row} <- Jason.decode(line),
            do: {:ok, own_row(row, task)}
@@ -221,12 +222,31 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   defp native(row, place, task),
     do: {row, HistoryRecord.items(task, row, place), ClaudeTranscript.model([row])}
 
-  defp own_row(row, %{helper: use}) when is_binary(use), do: Map.delete(row, "isSidechain")
-  defp own_row(row, _task), do: row
+  defp own_row(row, %{helper: use} = task) when is_binary(use),
+    do: row |> Map.delete("isSidechain") |> reported(task)
+
+  defp own_row(row, task), do: reported(row, task)
+
+  # Claude Code says whose report it writes by the helper's ID, so the task
+  # the helper was given is read from the file it keeps of that helper.
+  defp reported(%{"origin" => %{} = origin} = row, task),
+    do: %{row | "origin" => for_task(origin, task)}
+
+  defp reported(%{"attachment" => %{"origin" => %{} = origin} = read} = row, task),
+    do: %{row | "attachment" => %{read | "origin" => for_task(origin, task)}}
+
+  defp reported(row, _task), do: row
+
+  defp for_task(origin, %{session: session, native_id: id}) do
+    case PeerMessage.helper(origin) do
+      nil -> origin
+      helper -> PeerMessage.for_task(origin, ClaudeTranscript.helper_task(session, id, helper))
+    end
+  end
 
   # Open a Claude session's own transcript, or a helper's beside it, under
   # the approved profile and hand it, with its size and checked path, to
-  # one read.
+  # one read, and the task with the path of its own transcript (`session`).
   defp transcript(task, opts, read) do
     source = ClaudeTranscript.source(opts)
 
@@ -236,7 +256,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
          {:ok, %{type: :regular, size: size}} <- File.lstat(file),
          {:ok, io} <- :file.open(file, [:binary, :read, :raw]) do
       try do
-        read.(io, size, file)
+        read.(io, size, file, Map.put(task, :session, session))
       after
         :ok = :file.close(io)
       end

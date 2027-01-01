@@ -4,10 +4,12 @@ defmodule FermixCoding.Codex.Items do
   thread is read back, so the live driver, history and the tail all read one here
   (`FermixCoding.Items`).
   """
+  alias FermixCoding.Answers
   alias FermixCoding.Change
   alias FermixCoding.Checklist
   alias FermixCoding.Codex
   alias FermixCoding.Codex.Calls
+  alias FermixCoding.Codex.Messages
   alias FermixCoding.Items
   alias FermixCoding.Text
 
@@ -33,8 +35,20 @@ defmodule FermixCoding.Codex.Items do
 
   defp shown(%{"type" => "agentMessage", "text" => text}, _), do: Items.text("reply", text)
 
-  defp shown(%{"type" => "userMessage", "content" => blocks}, place) when is_list(blocks),
-    do: Items.owner(blocks, place[:copies], fn _other -> [] end)
+  defp shown(%{"type" => "userMessage", "content" => blocks}, place) when is_list(blocks) do
+    case Messages.answers(blocks) do
+      {:ok, asked} -> [Answers.message(asked)]
+      :error -> Items.owner(blocks, place[:copies], fn _other -> [] end)
+    end
+  end
+
+  # What a tool gave back shows with its call, but for a message, which has none.
+  defp shown(%{"type" => "functionCallOutput"} = item, _place) do
+    case Messages.sent(item) do
+      {:ok, message} -> [Items.received(message)]
+      :error -> []
+    end
+  end
 
   defp shown(%{"type" => "reasoning", "summary" => summary}, _) when is_list(summary),
     do: Enum.flat_map(summary, &Items.text("summary", &1))

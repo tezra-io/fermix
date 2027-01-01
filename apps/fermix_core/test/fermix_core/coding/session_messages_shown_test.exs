@@ -14,6 +14,11 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Store.Segments
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WireSchema
+
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
 
   @id "70000000-0000-4000-8000-0000000000c1"
   @sender %{
@@ -26,6 +31,7 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
   }
   @from Map.delete(@sender, :reply)
   @words "The contract changed.\nUse `sent_at` now."
+  @helper "a0123456789abcdef"
   @peer %{title: "Orchard", agent: "claude", kind: "message"}
 
   setup do
@@ -178,6 +184,90 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
     end
 
     assert Claude.items(Map.put(human("q1", "Aside"), "isSidechain", true), :desktop) == []
+  end
+
+  # The report a helper hands back when it is done, which Claude Code keeps beside the words
+  # it wraps it in for the agent. It names the helper by its type.
+  defp handed(uuid, origin \\ %{}) do
+    wrapped = "[Subagent hand-back] The text below is the report.\nTwelve pears."
+    back = %{"handback" => true, "handbackReportText" => "Twelve pears."}
+    helper = %{"name" => "general-purpose", "senderTaskId" => @helper, "body" => wrapped}
+    peer(uuid, back |> Map.merge(helper) |> Map.merge(origin))
+  end
+
+  test "a helper's report is its own words, and history names the helper by its task", ctx do
+    report = %{title: "general-purpose", agent: "claude", kind: "report"}
+
+    for client <- [:desktop, :phone] do
+      assert [item] = Claude.items(handed("p1"), client)
+      assert Map.delete(item, :item_id) == %{kind: "user", text: "Twelve pears.", from: report}
+      # What an older Claude Code kept no words of stays the message it was.
+      assert [%{text: "[Subagent hand-back]" <> _, from: %{kind: "message"}}] =
+               Claude.items(handed("p1", %{"handbackReportText" => nil}), client)
+    end
+
+    absorbed = %{"isMeta" => true, "origin" => handed("p2")["origin"]}
+    save(ctx, [asked("u1", "Count"), queued("p2", "wrapped", absorbed), handed("p1")])
+
+    titles = fn client ->
+      assert {:ok, %{items: [_asked | reports]}} =
+               History.page(ctx.task, client, %{}, ctx.opts)
+
+      assert Enum.all?(reports, &(&1.text == "Twelve pears." and &1.from.kind == "report"))
+
+      for item <- reports do
+        sent = item |> Jason.encode!() |> Jason.decode!()
+        assert WireSchema.errors(sent, WireSchema.ref("coding_item"), @schema) == []
+      end
+
+      Enum.map(reports, & &1.from.title)
+    end
+
+    assert titles.(:desktop) == ["general-purpose", "general-purpose"]
+    folder = Path.join([Path.dirname(ctx.task.source_path), @id, "subagents"])
+    File.mkdir_p!(folder)
+    about = Path.join(folder, "agent-#{@helper}.meta.json")
+
+    for {meta, title} <- [
+          {%{"description" => " Count the pears ", "toolUseId" => "use-1"}, "Count the pears"},
+          {%{"description" => "  "}, "general-purpose"},
+          {%{"toolUseId" => "use-1"}, "general-purpose"},
+          {["Count the pears"], "general-purpose"}
+        ] do
+      File.write!(about, Jason.encode!(meta))
+      for client <- [:desktop, :phone], do: assert(titles.(client) == [title, title])
+    end
+
+    # The ID comes from the transcript, and is no way to another file.
+    File.write!(about, Jason.encode!(%{"description" => "Count the pears"}))
+    File.mkdir_p!(Path.join(folder, "agent-x"))
+    save(ctx, [asked("u1", "Count"), handed("p1", %{"senderTaskId" => "x/../agent-#{@helper}"})])
+    assert titles.(:desktop) == ["general-purpose"]
+  end
+
+  test "another Codex session's message shows as that session's, never as nothing" do
+    sent = fn input ->
+      source = "  <source_thread_id>019a2b3c-0000-7000-8000-000000000001</source_thread_id>\n"
+      text = "<codex_delegation>\n#{source}  <input>#{input}</input>\n</codex_delegation>"
+      output = %{"namespace" => "codex_tui", "name" => "send_message_to_thread"}
+      Map.merge(output, %{"type" => "functionCallOutput", "id" => "m2", "output" => text})
+    end
+
+    from = %{title: "Codex", agent: "codex", kind: "message"}
+
+    for client <- [:desktop, :phone] do
+      assert Codex.items(sent.("Are &lt;b&gt; &amp;amp; c\nready?"), client) ==
+               [%{kind: "user", item_id: "m2", text: "Are <b> &amp; c\nready?", from: from}]
+    end
+
+    # Any other output of a tool is no message.
+    for other <- [
+          Map.put(sent.("Ready?"), "name", "read_thread"),
+          Map.put(sent.("Ready?"), "output", "Sent."),
+          Map.put(sent.("Ready?"), "output", [%{"type" => "input_text", "text" => "Ready?"}]),
+          sent.("")
+        ],
+        do: assert(Codex.items(other, :desktop) == [])
   end
 
   test "history gives each message its turn: its own when it started one, else the running one",

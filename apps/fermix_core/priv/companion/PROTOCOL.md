@@ -3712,12 +3712,19 @@ them. Such a message is a `user` item with
 `from`, who sent it, and only the sender's words as `text`: draw it as that
 session's, never as the owner's. `from` holds the sender's `title` and `agent`,
 its `project` where it is in one, and `kind`: `message`; `answer`, the answer to
-one this session sent; or `notice`, Fermix's own word that no answer comes, or
-that a message was not read. `task_id` opens the sender; it is absent for a
-message that came by Claude Code's own messaging, from a session Fermix cannot
-name, and such an item has an `item_id` on `coding_live` too. A `task_id` can
+one this session sent; `notice`, Fermix's own word that no answer comes, or
+that a message was not read; or `report`, what a helper of this session's own
+handed back at its end. Draw another as `message`. A report's `title` is the
+task its helper was given, the `summary` of its `subagent` item on one line, or
+the helper's type where the agent keeps no task; what a helper says before its
+end is a `message` under its type. `task_id` opens the sender; it is absent for
+a helper, and for a message that came by the agent's own messaging, from a
+session Fermix cannot name (one from Codex has the `title` `Codex`), and such an
+item has an `item_id` on `coding_live` too. A `task_id` can
 name a session that was forgotten since. A turn that a message started raises
-the same notices as any other. Earlier engines never sent `from`.
+the same notices as any other. Earlier engines never sent `from`; later ones
+sent a report as a `message`, with Claude Code's words to the agent before the
+helper's, and left a message between two Codex sessions out.
 
 **Reading a session at work.** Every app shows the same session, whichever
 one sent the message. A row offers `history` while a Fermix turn runs, waits
@@ -3874,6 +3881,33 @@ asks the owner something (`AskUserQuestion`) has `category` `other` and the
 `summary` "Asked a question"; a Claude `Skill` call
 has `category` `other` and the `summary` "Used the <skill> skill", never
 its arguments.
+
+**What the owner answered.** When the agent asked the owner something, the
+item that holds the answers carries `questions`, in the order asked, on
+`coding_live` as in history and on a phone as on a desktop:
+
+```json
+{"kind":"tool_result","item_id":"…","status":"completed","question_count":2,"questions":[
+  {"text":"Should the crates be pine or oak?","answers":["Pine"],"note":"as thin as it goes"},
+  {"text":"Which row comes first?"}]}
+```
+
+`text` is the question, and `answers` what the owner chose or typed, absent for
+a question they left open; several choices can come as one answer, as the
+agent's record writes them. `note` is what they typed beside it, absent for
+none. `question_count` counts the questions, and `questions` holds the first
+12. A question and a note are at most 2,048 bytes each, and the answers to one
+question at most 24, of 4,096 bytes together; a question of which anything was
+cut has `cut`. Of Claude Code it is the `tool_result` of the step that asked:
+one the owner declined or a stop ended has no `questions`. Codex asks in a
+`reply` and works on, and an answer given in Codex itself is a `user` item, with
+the answers alone as its `text`, one a line and as whole as any message's, those past the
+twelfth question too: draw that or `questions`, not both.
+One written in a Fermix app is an ordinary message. Codex gives no item for a
+question it waits on, and Antigravity's record keeps no answers, so of those
+only the card shows one. A card is never an item, so an answer never comes twice.
+Earlier engines never sent `questions`, and gave an answer to Codex with Codex's
+tags around it.
 
 A helper agent the agent starts (a Claude Code `Agent` call, a Codex
 subagent) is a `subagent` item, live and in history, from either agent.

@@ -99,7 +99,9 @@ defmodule FermixCore.Coding.WireContractTest do
     "r89" => "coding_options_result",
     "r90" => "coding_check_result",
     "r91" => "coding_open_result",
-    "r92" => "coding_details_result"
+    "r92" => "coding_details_result",
+    "r93" => "coding_history_result",
+    "r94" => "coding_live_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -185,7 +187,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 92
+    assert length(replies) == 94
 
     for frame <- replies do
       case frame do
@@ -711,6 +713,37 @@ defmodule FermixCore.Coding.WireContractTest do
           Map.put(change, "files", [%{first | "lines" => [%{"k" => "added", "text" => "x"}]}])
         ],
         do: refute(errors(bad, "coding_step_change") == [], inspect(bad))
+  end
+
+  # A step that asked and a message that answers say what was answered in one form, and
+  # every item that nobody typed here says whose it is.
+  test "the examples show what the owner answered, and a helper's report as the helper's" do
+    items = &reply(&1)["result"]["items"]
+
+    assert [%{"kind" => "tool_result", "question_count" => 2, "questions" => [told, open]}] =
+             Enum.filter(items.("r93"), & &1["questions"])
+
+    assert %{"answers" => ["Pine"], "note" => _} = told
+    refute is_map_key(open, "answers")
+
+    assert [%{"kind" => "user", "text" => words, "questions" => [%{"answers" => [words]}]}] =
+             Enum.filter(items.("r94"), & &1["questions"])
+
+    helper = Enum.find(items.("r93"), &(&1["kind"] == "subagent"))
+    report = Enum.find(items.("r93"), &(&1["from"]["kind"] == "report"))
+    assert report["from"]["title"] == helper["summary"]
+
+    assert [%{"agent" => "codex", "kind" => "message"}] =
+             for(%{"from" => f} <- items.("r94"), do: f)
+
+    for bad <- [
+          Map.put(told, "answers", []),
+          Map.put(told, "answers", "Pine"),
+          Map.put(told, "secret", true),
+          Map.put(told, "text", String.duplicate("x", 2_049)),
+          Map.put(told, "cut", false)
+        ],
+        do: refute(errors(bad, "coding_question") == [], inspect(bad))
   end
 
   # Each kind's fields are its own: an item holds to the contract only with

@@ -4,6 +4,7 @@ defmodule FermixCoding.Claude.Items do
   in the same form but for a few keys (`row/2`). The live driver, history and the tail
   all read a row here (`FermixCoding.Items`).
   """
+  alias FermixCoding.Answers
   alias FermixCoding.Change
   alias FermixCoding.Checklist
   alias FermixCoding.Claude
@@ -207,9 +208,32 @@ defmodule FermixCoding.Claude.Items do
 
   # What a row says of every block in it.
   defp of_row(row, place) do
-    said = %{at: time(row["timestamp"]), unfinished: unfinished(row)}
+    said = %{at: time(row["timestamp"]), unfinished: unfinished(row), told: told(row)}
     place |> Map.merge(said) |> Map.put(:change, changes(row, place[:dir]))
   end
+
+  # What the owner answered, which Claude Code keeps beside the result of the
+  # step that asked them, the only one in its row.
+  defp told(%{
+         "toolUseResult" => %{"questions" => questions, "answers" => %{} = answers} = told,
+         "message" => %{"content" => [%{"type" => "tool_result"}]}
+       })
+       when is_list(questions) do
+    notes = if is_map(told["annotations"]), do: told["annotations"], else: %{}
+
+    asked =
+      for %{"question" => question} when is_binary(question) and question != "" <- questions do
+        given = answers[question] |> List.wrap() |> Enum.filter(&is_binary/1)
+        %{question: question, answers: given, note: note(notes[question])}
+      end
+
+    if asked == [], do: %{}, else: Answers.of(asked)
+  end
+
+  defp told(_row), do: %{}
+
+  defp note(%{"notes" => note}) when is_binary(note), do: note
+  defp note(_none), do: nil
 
   defp api_error(row) do
     failure =
@@ -267,10 +291,13 @@ defmodule FermixCoding.Claude.Items do
     [item | listed(name, use["input"])]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _, %{unfinished: word, change: files}) do
-    status = if block["is_error"] == true, do: word, else: "completed"
-    step = call(%{kind: "tool_result", status: status}, block["tool_use_id"])
-    [Items.changed(step, files)]
+  # A step that did not end well changed nothing, and nobody answered it.
+  defp block(%{"type" => "tool_result", "is_error" => true} = block, _, %{unfinished: word}),
+    do: [call(%{kind: "tool_result", status: word}, block["tool_use_id"])]
+
+  defp block(%{"type" => "tool_result"} = block, _, %{change: files, told: told}) do
+    step = call(%{kind: "tool_result", status: "completed"}, block["tool_use_id"])
+    [step |> Items.changed(files) |> Map.merge(told)]
   end
 
   defp block(_, _, _), do: []
