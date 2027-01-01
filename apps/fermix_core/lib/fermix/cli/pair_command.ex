@@ -218,36 +218,54 @@ defmodule Fermix.CLI.PairCommand do
 
   defp decide_if_asked(view, _session_id, _io, _deps), do: {:ok, view}
 
-  # Only a phone whose attestation was verified reaches the owner (M51 D3), so
-  # a request without its build role and a verified, locked boot is not one the
-  # daemon can have asked about.
+  # Only a phone whose proof was verified reaches the owner (M51 D3, M19
+  # section 6.5), so a request without what its platform's proof says is not
+  # one the daemon can have asked about.
   defp pairing_request(%{"sas" => sas, "attestation" => %{"sentence" => sentence}} = request)
        when is_binary(sas) and is_binary(sentence) do
     valid? =
       valid_text?(Map.get(request, "device_name")) and
         valid_text?(Map.get(request, "model")) and
         Regex.match?(@sas_pattern, sas) and
-        Map.get(request, "build_role") in @build_roles and
-        Map.get(request, "boot_state") == %{"verified" => true, "locked" => true}
+        proved?(request)
 
     if valid?, do: {:ok, request}, else: {:error, :invalid_pairing_request}
   end
 
   defp pairing_request(_request), do: {:error, :invalid_pairing_request}
 
+  # An iPhone's proof says nothing of its boot, and before iOS 27 names no
+  # build. An Android phone's says its build's role and a verified, locked boot.
+  defp proved?(%{"platform" => "ios"} = request) do
+    Map.get(request, "boot_state") == nil and
+      Map.get(request, "build_role") in [nil | @build_roles]
+  end
+
+  defp proved?(request) do
+    Map.get(request, "build_role") in @build_roles and
+      Map.get(request, "boot_state") == %{"verified" => true, "locked" => true}
+  end
+
   # The human is the comparator: approve only when the phone shows the same
   # six digits. A blank answer or a closed input denies. The build role and the
-  # boot state are what the phone's attestation proved (M51 section 6.2).
+  # boot state are what the phone's proof says (M51 section 6.2, M19 section
+  # 6.5), and the prompt claims neither where it says none.
   defp prompt_approval(request, io) do
     IO.puts(io.stdout, scrub(request["attestation"]["sentence"]))
 
     prompt =
       "#{safe_field(request["model"])} '#{safe_field(request["device_name"])}' requests " <>
-        "pairing (#{request["build_role"]} build). Phone shows #{request["sas"]}. " <>
-        "Secure hardware ✓, bootloader locked ✓. Approve? [y/N] "
+        "pairing#{build_words(request["build_role"])}. Phone shows #{request["sas"]}. " <>
+        "#{boot_words(request["boot_state"])}Approve? [y/N] "
 
     confirm?(io, prompt)
   end
+
+  defp build_words(nil), do: ""
+  defp build_words(role), do: " (#{role} build)"
+
+  defp boot_words(nil), do: ""
+  defp boot_words(_verified_and_locked), do: "Secure hardware ✓, bootloader locked ✓. "
 
   defp confirm?(io, prompt) do
     IO.write(io.stdout, prompt)

@@ -269,7 +269,7 @@ defmodule FermixWebWeb.SetupLive.PhonePairingTest do
 
     test "a failed window ends with the daemon's sentence" do
       sentence =
-        "The phone's secure-hardware proof was refused: only an Android phone can pair."
+        "The phone's proof was refused: it is the proof of another kind of phone than the one it named."
 
       answer =
         {:session, view("failed", %{"failure" => %{"code" => "refused", "sentence" => sentence}})}

@@ -36,3 +36,4 @@
 {"header":{"v":3,"t":"companion_line","seq":6,"channel":6,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiZGljdGF0aW9uX2ZpbmlzaCIsImRpY3RhdGlvbl9pZCI6ImQtcGhvbmUtMSJ9"}
 {"header":{"v":3,"t":"companion_line","seq":3,"channel":7,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiY2xpZW50X2hlbGxvIiwicHJvdG9jb2xfdmVyc2lvbiI6OH0="}
 {"header":{"v":3,"t":"companion_line","seq":4,"channel":7,"index":0,"last":true},"bytes_b64":"eyJ0eXBlIjoiZGljdGF0aW9uX3N0YXJ0IiwiZGljdGF0aW9uX2lkIjoiZC1waG9uZS0yIn0="}
+{"header":{"v":3,"t":"pair_request","seq":1,"device_name":"Owner's iPhone","model":"iPhone17,5","app_version":"1.0.0","platform":"ios","attestation":{"kind":"apple_app_attest","key_id":"nmvvupObVhW97giqusAzc9thEX+1iQbT/qxMh3uVZ0U="}},"bytes_b64":"QVBQTEUtQVBQLUFUVEVTVC1BVFRFU1RBVElPTi1PQkpFQ1Q="}

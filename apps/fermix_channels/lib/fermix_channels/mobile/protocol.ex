@@ -64,6 +64,8 @@ defmodule FermixChannels.Mobile.Protocol do
   @attestation_kinds ~w(android_keymint apple_app_attest)
   @max_attestation_certs 6
   @max_attestation_chain_bytes 16 * 1_024
+  @app_attest_key_id_bytes 32
+  @max_attest_assertion_chars 512
   @max_status_requests 32
   @request_states ~w(accepted running completed failed)
 
@@ -214,9 +216,16 @@ defmodule FermixChannels.Mobile.Protocol do
   @spec max_plaintext_bytes() :: pos_integer()
   def max_plaintext_bytes, do: @max_plaintext_bytes
 
-  @doc "Maximum size of the attestation chain a `pair_request` carries as its raw tail (16 KiB)."
+  @doc """
+  Maximum size of the proof a `pair_request` carries as its raw tail (16 KiB):
+  an Android phone's certificate chain, or an iPhone's attestation object.
+  """
   @spec max_attestation_chain_bytes() :: pos_integer()
   def max_attestation_chain_bytes, do: @max_attestation_chain_bytes
+
+  @doc "The most base64 characters a `hello`'s `attest_assertion` may be (512)."
+  @spec max_attest_assertion_chars() :: pos_integer()
+  def max_attest_assertion_chars, do: @max_attest_assertion_chars
 
   @doc "Maximum JSON size of one logical server event carried as `event_part` frames (1 MiB)."
   @spec max_event_bytes() :: pos_integer()
@@ -760,10 +769,23 @@ defmodule FermixChannels.Mobile.Protocol do
          {:ok, _oldest} <- hello_oldest(payload, payload["protocol_v"]),
          :ok <- optional_positive_u64(payload, "primary_epoch"),
          :ok <- optional_computer_platform(payload),
-         :ok <- optional_hello_caps(payload) do
+         :ok <- optional_hello_caps(payload),
+         :ok <- optional_attest_assertion(payload) do
       optional_relay_list_rev(payload)
     end
   end
+
+  # An iPhone's App Attest assertion for this session, base64 (M19 section
+  # 7.4). The frame bounds it; whether the device needs one, and whether it
+  # verifies, is the session's to decide.
+  defp optional_attest_assertion(%{"attest_assertion" => assertion}) do
+    if is_binary(assertion) and byte_size(assertion) in 1..@max_attest_assertion_chars and
+         match?({:ok, _bytes}, Base.decode64(assertion)),
+       do: :ok,
+       else: {:error, {:invalid_field, "attest_assertion"}}
+  end
+
+  defp optional_attest_assertion(_payload), do: :ok
 
   # What a desktop says of itself (M97 §19.3): `caps.computer.machine_settings`,
   # that it applies the rule that a management setting's id names its
@@ -923,19 +945,42 @@ defmodule FermixChannels.Mobile.Protocol do
     end
   end
 
-  # A pairing presents its secure-hardware attestation: the kind, and the
-  # length of each DER certificate of the chain its raw tail carries, leaf
-  # first. The frame checks its shape; `Mobile.Attestation` verifies it when
-  # the socket reads the `pair_request` (M51 D3).
-  defp validate_attestation(%{"kind" => kind, "cert_lengths" => lengths}) do
+  # A pairing presents its proof, and each kind has its own shape. An Android
+  # phone's names the length of each DER certificate of the chain its raw
+  # tail carries, leaf first, and no key id. An iPhone's names the id of its
+  # App Attest key, 32 bytes as base64, and no lengths: its tail is one CBOR
+  # attestation object. The frame checks the shape; `Mobile.Attestation`
+  # verifies the proof when the socket reads the `pair_request` (M51 D3,
+  # M19 section 7.4).
+  defp validate_attestation(%{"kind" => "android_keymint", "cert_lengths" => lengths} = proof) do
     cond do
-      kind not in @attestation_kinds -> {:error, {:invalid_field, "attestation.kind"}}
+      is_map_key(proof, "key_id") -> {:error, {:invalid_field, "attestation.key_id"}}
       not cert_lengths?(lengths) -> {:error, {:invalid_field, "attestation.cert_lengths"}}
       true -> :ok
     end
   end
 
+  defp validate_attestation(%{"kind" => "apple_app_attest", "key_id" => key_id} = proof) do
+    cond do
+      is_map_key(proof, "cert_lengths") -> {:error, {:invalid_field, "attestation.cert_lengths"}}
+      not app_attest_key_id?(key_id) -> {:error, {:invalid_field, "attestation.key_id"}}
+      true -> :ok
+    end
+  end
+
+  defp validate_attestation(%{"kind" => kind}) when kind not in @attestation_kinds,
+    do: {:error, {:invalid_field, "attestation.kind"}}
+
   defp validate_attestation(_attestation), do: {:error, {:invalid_field, "attestation"}}
+
+  defp app_attest_key_id?(key_id) when is_binary(key_id) do
+    case Base.decode64(key_id) do
+      {:ok, bytes} -> byte_size(bytes) == @app_attest_key_id_bytes
+      :error -> false
+    end
+  end
+
+  defp app_attest_key_id?(_key_id), do: false
 
   defp cert_lengths?(lengths)
        when is_list(lengths) and length(lengths) in 1..@max_attestation_certs,
@@ -943,7 +988,8 @@ defmodule FermixChannels.Mobile.Protocol do
 
   defp cert_lengths?(_lengths), do: false
 
-  # The certificates, cut by their lengths, are the whole tail.
+  # The tail is the whole proof: an Android phone's certificates, cut by
+  # their lengths, or an iPhone's one attestation object.
   defp validate_attestation_chain(%{type: "pair_request", payload: payload}, bytes) do
     size = byte_size(bytes)
 
@@ -951,7 +997,7 @@ defmodule FermixChannels.Mobile.Protocol do
       size > @max_attestation_chain_bytes ->
         {:error, {:attestation_chain_too_large, size, @max_attestation_chain_bytes}}
 
-      Enum.sum(payload["attestation"]["cert_lengths"]) != size ->
+      not whole_tail?(payload["attestation"], size) ->
         {:error, {:invalid_field, "attestation.cert_lengths"}}
 
       true ->
@@ -960,6 +1006,9 @@ defmodule FermixChannels.Mobile.Protocol do
   end
 
   defp validate_attestation_chain(_envelope, _bytes), do: :ok
+
+  defp whole_tail?(%{"cert_lengths" => lengths}, size), do: Enum.sum(lengths) == size
+  defp whole_tail?(_app_attest, _size), do: true
 
   defp validate_server_payload("hello_ack", payload), do: validate_hello_ack(payload)
   defp validate_server_payload("attach_status", payload), do: validate_attach_status(payload)

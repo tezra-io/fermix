@@ -1358,18 +1358,25 @@ Notes that the shapes alone do not carry:
   that opens the window. It carries the one-time secret the phone pairs with, so
   it is never logged, never traced and never retained, and no later read
   repeats it. The pane draws the QR code from it.
-- **Only a phone whose secure hardware the daemon verified reaches the
-  owner.** The phone's key attestation is verified before a request appears
-  (see *Attestation* in the mobile protocol), so a request's
-  `attestation.status` is `verified`, with the daemon's sentence, `build_role`
-  is the role of the key the app is signed with, and `boot_state` is
-  `{verified: true, locked: true}`. A request's `platform` is the phone's own
-  word. A refused proof never reaches the owner: the session ends `failed`
-  with `request` null, a `refused` failure whose sentence names the check that
-  failed, or an `unavailable` failure when Google's attestation service could
-  not be reached. A device paired with a verified attestation carries
-  `platform`, `signer_role` and `boot_state`; one paired before the daemon
-  verified attestation carries them null and keeps working.
+- **Only a phone whose proof the daemon verified reaches the owner.** The
+  phone's attestation is verified before a request appears (see *Attestation*
+  in the mobile protocol), so a request's `attestation.status` is `verified`,
+  with the daemon's sentence. A request's `platform` is the one its proof
+  verified as, `android` or `ios`, never the phone's own word: a phone that
+  names one platform and proves another is refused. An Android phone's
+  `build_role` is the role of the key the app is signed with, and its
+  `boot_state` is `{verified: true, locked: true}`. An iPhone's proof says
+  nothing of its boot, so its `boot_state` is null; its `build_role` is the
+  role of the build its proof names, and null when the proof names none, which
+  the sentence then says. A client draws the sentence as it is and draws
+  nothing for a null. A refused proof never reaches the owner: the session
+  ends `failed` with `request` null, a `refused` failure whose sentence names
+  the check that failed, or an `unavailable` failure when Google's attestation
+  service could not be reached (an iPhone's pairing never asks it). A device
+  paired with a verified attestation carries `platform` and `signer_role`, and
+  an Android phone `boot_state` too; an iPhone's `boot_state` is null, and its
+  `signer_role` is null until its proof names a build. A device paired before
+  the daemon verified attestation carries all three null and keeps working.
 - **`mobile.status`, `mobile.devices.list` and `mobile.devices.revoke` answer
   with the channel off**, so a pane can always read the state and the owner
   can always forget a phone or remove a computer: while the channel is not running the paired

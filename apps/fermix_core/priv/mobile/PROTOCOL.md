@@ -342,10 +342,10 @@ pairing handshake both sides show a six-digit SAS derived exactly as follows:
 A pairing session runs in this order:
 
 1. The phone sends `pair_request` (`seq` 1) within the handshake deadline, 10 s
-   after the upgrade, with its secure-hardware attestation (see *Attestation*
-   below). A peer that finishes the handshake and sends nothing is closed with
-   `1008`, and that counts as a failed pairing attempt from its address.
-2. The daemon verifies the attestation (see *Attestation*); only a phone it
+   after the upgrade, with the proof of its key (see *Attestation* below). A
+   peer that finishes the handshake and sends nothing is closed with `1008`,
+   and that counts as a failed pairing attempt from its address.
+2. The daemon verifies the proof (see *Attestation*); only a phone it
    verified reaches the owner. The owner compares the SAS and decides. A
    pairing window lasts at most 120 seconds. While the owner decides, the
    daemon answers `ping` with `pong` and refuses every other event, so a
@@ -358,13 +358,17 @@ A pairing session runs in this order:
    `primary_epoch` the daemon's primary epoch, the value the newly paired phone
    starts its highest-seen epoch from (see *Primary epoch*). The phone then sends `hello` on the same session (its
    next `seq`) within a fresh 10 s, and the session goes on as a paired one.
+   An iPhone's `hello` carries its assertion here as in every session, made
+   for this pairing handshake (see *Attestation*).
 4. Not approved: `pair_denied{reason}`, then close `4003` with the text
    `pairing <reason>`. `reason` is one word, the one the management protocol
    uses for the same ending: `denied` (the owner said no), `timeout` (the
    window ran out), `cancelled` (the owner closed the window),
-   `device_disconnected` (the phone was gone when the owner approved), or one
-   of the three refusals of *Attestation* below, sent before the owner is asked:
-   `attestation`, `attestation_unavailable` or `platform_unsupported`.
+   `device_disconnected` (the phone was gone when the owner approved), one
+   of the three refusals of *Attestation* below, sent before the owner is asked
+   (`attestation`, `attestation_unavailable` or `platform_unsupported`), or
+   `busy`: another phone's request waits for the owner in this window, and
+   that one goes on (below).
 
 Failed pairing attempts are counted per source: the address of a WebSocket, or
 the endpoint id of a remote stream. A source's fifth failure refuses that
@@ -375,22 +379,35 @@ owner. A window remembers at most 1,024 sources, addresses and endpoint ids
 together; a failure from another source is not counted. A `pair_request` from
 the same phone key as the one waiting replaces it, and the older socket is
 closed with `4001`. A `pair_request` from another phone key while one waits is
-closed with `1002`, whether its attestation verified or not: it gets no
-`pair_denied`, and the waiting request goes on. A phone that was approved but
-never said `hello` can pair again.
+answered `pair_denied{reason: "busy"}` and closed `4003` (`pairing busy`),
+whether its attestation verified or not: the waiting request goes on, the
+window stays open, and nothing is counted against the second phone's source.
+A daemon older than `busy` closed that phone with `1002` and no `pair_denied`.
+A phone that was approved but never said `hello` can pair again.
 
 ### Attestation
 
 `pair_request` names the phone's `platform` (`ios` or `android`) and carries
-its `attestation{kind, cert_lengths[]}`: `kind` is `android_keymint` or
-`apple_app_attest`, and the frame's raw tail is the attestation's DER
-certificate chain, leaf first. `cert_lengths` holds each certificate's length,
-1 to 6 of them, and they sum to the tail, which is at most 16 KiB. A request
-whose chain breaks these bounds is a failed pairing attempt, closed with
-`1002`.
+`attestation`, which says what the frame's raw tail is. The tail is the proof
+of the phone's key, at most 16 KiB:
 
-The daemon verifies the chain before the owner is asked. It pairs only an
-Android phone (`platform` `android`, `kind` `android_keymint`) whose chain:
+| `kind` | `platform` | `attestation` | Raw tail |
+|---|---|---|---|
+| `android_keymint` | `android` | `{kind, cert_lengths[]}` | the Key Attestation DER certificate chain, leaf first. `cert_lengths` holds each certificate's length, 1 to 6 of them, and they sum to the tail |
+| `apple_app_attest` | `ios` | `{kind, key_id}` | the one CBOR attestation object `attestKey` returned, whole, about 6 KiB. `key_id` is the key identifier `generateKey` returned, 32 bytes in standard base64 with padding |
+
+Each kind's field is refused on the other, and so is a kind not in the table.
+A request whose attestation breaks these bounds is a failed pairing attempt,
+closed with `1002`.
+
+The daemon verifies the proof before the owner is asked. The `platform` of
+the device row is the one its proof verified as, never the phone's word: a
+request whose `platform` is not its kind's is refused, and the row's platform
+decides what each later session must show.
+
+#### An Android phone
+
+The daemon pairs only an Android phone whose chain:
 
 1. attests the X25519 key the phone made the pairing handshake with;
 2. leads to one of Google's attestation roots in `attestation_roots.json`. A
@@ -412,7 +429,112 @@ The status list is fetched when a pairing window opens, not when a phone asks,
 and is used for as long as its `cache-control` max-age allows, at most a day.
 A fetch is bounded at 10 s of network silence, 20 s in all and 2 MiB. A
 `pair_request` that arrives while the list is still being fetched waits for it
-at most 10 s.
+at most 10 s. An iPhone's pairing neither reads this list nor waits for it.
+
+An Android phone's attestation is pairing-time evidence: a reconnect is never
+verified again, because its Noise key cannot leave the phone's secure
+hardware. A phone paired before the daemon verified attestation keeps
+working.
+
+#### An iPhone
+
+An iPhone's Noise key is not held in hardware that attests it, so the phone
+proves a second key, made by Apple's App Attest: once at pairing, and again
+in every session.
+
+At pairing the phone makes an App Attest key (`generateKey`) and attests it
+(`attestKey`) with the client data hash
+
+```text
+SHA-256("fermix-mobile-attest-v2" || secret || noise_pk)
+```
+
+where `secret` is the pairing link's 32-byte one-time secret and `noise_pk`
+the 32-byte X25519 static key the phone makes the pairing handshake with. The
+daemon pairs only an iPhone whose attestation object:
+
+1. is Apple's: its `fmt` is `apple-appattest`, and `attStmt.x5c` holds the
+   credential certificate and the intermediate that signed it, two
+   certificates and no more, which lead to
+   the Apple App Attestation Root CA in `attestation_roots.json`
+   (`apple_app_attest`). The root is trusted by its key; every certificate
+   under it must be valid now, and the credential certificate lives three
+   days;
+2. is bound to this pairing: the credential certificate's extension
+   `1.2.840.113635.100.8.2` holds `SHA-256(authData || clientDataHash)`, for
+   the client data hash the daemon makes from this window's secret and the
+   Noise key this handshake authenticated;
+3. names its key: `key_id` is the SHA-256 of the credential certificate's
+   public key as an X9.62 uncompressed point (65 bytes, not its
+   SubjectPublicKeyInfo), a P-256 key, and equals the credential id in
+   `authData`;
+4. is the app's: the RP ID hash in `authData` is the SHA-256 of an App ID
+   (`<Team ID>.<bundle ID>`) listed in `apple_app_ids.json`;
+5. is in an environment that App ID is listed for: the `aaguid` is
+   `appattest` and seven zero bytes for production, `appattestdevelop` or
+   `appattestsandbox` for development. The entry for that environment gives
+   the row its role, `release` or `development`;
+6. names a build that entry allows, when it names one. From iOS 27 `authData`
+   ends with a CBOR map of extensions: `apple_validation_category_01`, a byte
+   string of 4 bytes, little endian (2 TestFlight, 3 signed for development,
+   4 App Store), must be among the entry's `categories`, and
+   `apple_bundle_version_01`, a text, is recorded. An iPhone that names none
+   is judged by its environment alone;
+7. is for a new key: the counter in `authData` is 0, and the key is on no
+   other device row.
+
+`authData` is read by its layout and never by its flags byte: 37 bytes (the
+RP ID hash, the flags, the counter), then in an attestation the `aaguid`, the
+credential id and the key, and then the extensions map when bytes remain. On
+iOS 27 the flags of an assertion say that attested credential data follows,
+and none does.
+
+The row keeps the key, its counter, the App ID, and the entry's role and
+environment, with the category and bundle version when the phone named them.
+
+In every session an iPhone calls `generateAssertion` after the handshake,
+with the client data hash
+
+```text
+SHA-256("fermix-mobile-session-v2" || h)
+```
+
+where `h` is that session's Noise handshake hash, and sends the CBOR
+assertion in `hello.attest_assertion`: standard base64, at most 512
+characters (an iPhone's is about 272). The first `hello` on a pairing session
+carries one too, made with that `IKpsk2` handshake's hash. The daemon serves
+an iPhone's row only when:
+
+1. the signature verifies with the row's key: ECDSA P-256 with SHA-256, over
+   `nonce = SHA-256(authenticatorData || clientDataHash)` as the message, so
+   those bytes are hashed twice;
+2. the RP ID hash is the row's App ID's;
+3. the counter is greater than the row's. It is compared and stored in one
+   step, so of two sessions that show one counter, one is served;
+4. a validation category, when named, is one the row's own entry allows: a
+   TestFlight build replaced by the App Store's is served, and a build signed
+   for development is not served on a `release` row. The category and the
+   bundle version are recorded.
+
+A `hello` that fails one of these, or carries no assertion, is answered
+`error{code: "attestation"}` and closed `4003` with the text
+`attestation refused`, before `hello_ack` and with nothing stored. The row
+stays: the phone is not unpaired, and it pairs again to get a new key. A row
+of any other platform holds no such key; it is served without an assertion,
+and refused the same way when its `hello` carries one. So is a row that
+records no platform, which was paired before pairing asked a phone for any
+proof: it is served on its Noise key as it always was, until the owner
+forgets it. An `ios` row that
+holds no key, written before iPhones paired, is served to no one. The daemon
+takes assertions in the order the phone made them, so a phone says `hello` on
+one session at a time.
+
+App Attest says that a genuine Apple device runs an unmodified build of the
+app, and that each session comes from the phone that paired, whose key never
+leaves its Secure Enclave. It says nothing of the phone's boot or of a
+jailbreak, so an iPhone's pairing request and its row carry no boot state.
+
+#### What cannot pair
 
 A phone that fails is sent `pair_denied{reason}` and closed `4003`, and the
 pairing session ends `failed` with the check that refused it; the owner is
@@ -420,9 +542,9 @@ never asked:
 
 | `reason` | When |
 |---|---|
-| `platform_unsupported` | `platform` is not `android` or `kind` is not `android_keymint`; no iPhone app exists |
-| `attestation` | any of the seven checks above fails |
-| `attestation_unavailable` | the status list is missing, past its max-age, or could not be fetched in time |
+| `platform_unsupported` | this daemon holds no trust for the request's `kind`: a daemon whose `apple_app_ids.json` lists no app pairs no iPhone. A daemon from before iPhones paired answers every iPhone so, and its pairing link names no `phones` (see *Pairing link*) |
+| `attestation` | a check of the phone's platform above fails, or `platform` is not its kind's |
+| `attestation_unavailable` | an Android phone's pairing: the status list is missing, past its max-age, or could not be fetched in time |
 
 An emulator cannot pair: its key is attested at the software level under the
 Android software attestation root, not Google's. Neither can a phone with an
@@ -430,8 +552,13 @@ unlocked bootloader or an unverified system, an app signed by any key but the
 pinned ones (a debug keystore included), or a rebuilt app. Development pairs a
 real, locked phone running a build signed with the `development` key; a build
 signed with the `release` key pairs as a release build.
-Attestation is pairing-time evidence: a reconnect is never verified again, and
-a phone paired before the daemon verified attestation keeps working.
+
+The iOS Simulator cannot pair: App Attest does not run there. Neither can an
+app with another Team ID or bundle ID, which a re-signed app has. An iPhone
+build signed for development pairs as a development build, in Apple's
+development environment. A build a developer signed with the production
+entitlement is in the production environment with category 3, and is refused
+as a release.
 
 The shared deterministic `noise_vectors.json` pins X25519 keys, both handshake
 messages, handshake hashes, SAS values, and the first transport ciphertext for
@@ -456,7 +583,7 @@ The owner's QR code, and the `uri` of the management protocol's
 `mobile.pair.start`, carry one link:
 
 ```text
-fermix://pair?v=2&candidates=<JSON array>&port=<port>&tls_fp=<hex>&gateway_pk=<base64>&secret=<base64>&name=<name>&profile=<profile>
+fermix://pair?v=2&candidates=<JSON array>&port=<port>&tls_fp=<hex>&gateway_pk=<base64>&secret=<base64>&name=<name>&profile=<profile>&phones=<platforms>
 ```
 
 The query is `application/x-www-form-urlencoded`: a space is `+`, and a `+`,
@@ -473,6 +600,7 @@ decoder. An unknown parameter is ignored, so the link can gain one.
 | `secret` | the one-time 32-byte pairing PSK, standard base64 with padding |
 | `name` | the host's name, for the phone to show |
 | `profile` | the daemon's configured profile (`[fermix_core] profile`, `general` unless set), which tells two Fermix homes on one host apart |
+| `phones` | the platforms whose phones this daemon pairs, as `pair_request.platform` names them, joined by `,`: `android,ios`. A link without it is from a daemon that pairs Android phones alone. A phone whose platform is not named says so before it makes a key or connects, and ignores a name it does not know. It guides the phone's words only: the daemon's refusal of a `pair_request` is the check |
 | `iroh` | only while remote reach is ready: the daemon's iroh endpoint id, 64 lowercase hex digits |
 | `relays` | with `iroh`: the relays to reach it through, at most 8, as `host:quic_port` joined by `,`; each is the relay `https://<host>/` with QUIC address discovery on `quic_port` |
 | `relays_rev` | with `iroh`: that list's revision, 16 lowercase hex digits |
@@ -645,7 +773,7 @@ served.
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `hello` | `device_id`, `app_version`, `last_server_seq`, `protocol_v`; `min_protocol_v?`, `relay_list_rev?`, `primary_epoch?`, `platform?`, `caps?` | first paired-session event; `protocol_v` is the newest version the client speaks and `min_protocol_v` the oldest, at most `protocol_v`, absent when it speaks `protocol_v` alone (see *Envelope, ordering, and version negotiation*); `relay_list_rev` is the revision of the relay list the phone holds (see *Remote reach*), 16 lowercase hex digits; `primary_epoch` is the highest primary epoch the phone has seen, absent when it has seen none (see *Primary epoch*); `platform` is a desktop's alone, the system its computer runs, and a phone never sends it (see *A computer's own record*); `caps` is what the client says of itself beyond its version: a phone's `caps.phone.draws`, the block types it draws that are sent by name (see *What a phone draws*), a desktop's `caps.computer` (see *A computer's own record*) |
+| `hello` | `device_id`, `app_version`, `last_server_seq`, `protocol_v`; `min_protocol_v?`, `relay_list_rev?`, `primary_epoch?`, `platform?`, `attest_assertion?`, `caps?` | first paired-session event; `protocol_v` is the newest version the client speaks and `min_protocol_v` the oldest, at most `protocol_v`, absent when it speaks `protocol_v` alone (see *Envelope, ordering, and version negotiation*); `relay_list_rev` is the revision of the relay list the phone holds (see *Remote reach*), 16 lowercase hex digits; `primary_epoch` is the highest primary epoch the phone has seen, absent when it has seen none (see *Primary epoch*); `platform` is a desktop's alone, the system its computer runs, and a phone never sends it (see *A computer's own record*); `attest_assertion` is an iPhone's alone, its App Attest assertion for this session in standard base64, at most 512 characters, sent in every `hello` (see *Attestation*); `caps` is what the client says of itself beyond its version: a phone's `caps.phone.draws`, the block types it draws that are sent by name (see *What a phone draws*), a desktop's `caps.computer` (see *A computer's own record*) |
 | `msg` | `client_msg_id`, `profile_id`, `text`, `attach_ids[]` | text or at least one attachment is required |
 | `attach_begin` | `attach_id`, `kind`, `mime`, `size_bytes`, `sha256`; `name?`, `poster_of?` | SHA-256 is announced before transfer so the host can deduplicate. `kind` is one of `image`, `animation`, `video`, `audio`, `voice`, `document`, `file`; the daemon names the kind from the bytes itself and reads `kind` as a hint. `voice` is a recording the owner made in the app: the daemon treats it as the owner's own words, while `audio` (an audio file attached or forwarded) is treated as content someone else could have written. The row's `media_refs` and every media event name a `voice` upload `audio`. A daemon older than `voice` reads it as no hint and handles the recording as an audio file, so a phone sends `voice` without checking the daemon's version. A still sent with `poster_of` set to a video's `attach_id` is that video's poster frame, not an attachment of its own |
 | `attach_chunk` | `attach_id`, `index` + raw bytes | contiguous zero-based indexes; raw bytes ≤60 KiB |
@@ -660,7 +788,7 @@ served.
 | `ack` | `server_seq` | cumulative cursor of the rows this connection has announced (drawn in an open chat, or notified), never only received; a row at or below it pushes this phone nothing (see *Push notifications*) |
 | `read_state` | `profile_id`, `read_up_to_seq` | monotonic read frontier |
 | `request_status` | `client_msg_ids[]` | 1 to 32 ids of requests this phone sent; see *Requests after a reconnect* |
-| `pair_request` | `device_name`, `model`, `app_version`, `platform`, `attestation{kind, cert_lengths[]}` + raw bytes | first event inside an IKpsk2 pairing session; each text field is ≤128 bytes of valid UTF-8 and must contain no C0/C1/DEL control characters; the raw bytes are the attestation chain (see *Attestation*) |
+| `pair_request` | `device_name`, `model`, `app_version`, `platform`, `attestation{kind, cert_lengths[]}` or `attestation{kind, key_id}` + raw bytes | first event inside an IKpsk2 pairing session; each text field is ≤128 bytes of valid UTF-8 and must contain no C0/C1/DEL control characters; the raw bytes are the proof `attestation` names, an Android phone's certificate chain or an iPhone's attestation object (see *Attestation*) |
 | `unpair` | — | best-effort self-removal; host CLI remains authoritative |
 | `ping` | — | keepalive |
 
@@ -2402,6 +2530,7 @@ parsed.
 | `repeated_hello` | a second `hello` | — | closed `1002` |
 | `unsupported_protocol_version` | a `pair_request` outside the version window, or a `hello` with no version in common with it | `direction`, `client_version`, `min_version`, `max_version` | closed `1002` |
 | `stale_primary` | a `hello` whose `primary_epoch` is greater than this daemon's (see *Primary epoch*) | — | closed `1002` |
+| `attestation` | a `hello` on an iPhone's row with no App Attest assertion or one the daemon refuses, or an assertion on any other row (see *Attestation*) | — | closed `4003` (`attestation refused`) |
 | `request_failed`, `client_message_conflict`, `unsupported_profile` | a request refused or failed after `accepted`, or any refusal with no word of its own | `client_msg_id` for a `msg` or `command` | open |
 | `attachment_unavailable` | a `msg` naming an `attach_id` the daemon no longer holds | `client_msg_id` | open |
 | `invalid_field`, `missing_field` | a field the daemon refuses once the frame decoded, such as a `msg`'s `attach_ids` | `client_msg_id` for a `msg` or `command` | open |
@@ -2434,7 +2563,7 @@ the device has since replaced.
 | `1009` | a message over 65,535 bytes (`mobile frame too large`) | never send one |
 | `1011` | the daemon's socket failed, or the primary's side of a desktop's session, or of a phone's list channel, failed or did not start (`desktop peer failed`) | reconnect |
 | `4001` | `connection replaced`: a newer connection of the same phone, or a pairing request from the same phone key | do not reconnect this connection; the newer one is live |
-| `4003` | `device revoked`, `device unknown` (an `IK` handshake from a key no row holds), `pairing <reason>` after `pair_denied`, `authenticated device mismatch` (the `hello` named another device), `enrollment <reason>` after a refused enrollment, `join <reason>` after `join_denied`, or `move <code>` after a refused move step | do not reconnect with this identity until it pairs again; a candidate, a joining computer or a move's source reads the `error` or the `join_denied` before it |
+| `4003` | `device revoked`, `device unknown` (an `IK` handshake from a key no row holds), `pairing <reason>` after `pair_denied`, `attestation refused` after `error{code: "attestation"}` (the row stays: the phone pairs again, and is not told it was unpaired), `authenticated device mismatch` (the `hello` named another device), `enrollment <reason>` after a refused enrollment, `join <reason>` after `join_denied`, or `move <code>` after a refused move step | do not reconnect with this identity until it pairs again; a candidate, a joining computer or a move's source reads the `error` or the `join_denied` before it |
 
 A connection past its memory bound is dropped with no close frame.
 

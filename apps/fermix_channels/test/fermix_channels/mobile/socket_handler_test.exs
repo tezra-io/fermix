@@ -1,6 +1,7 @@
 defmodule FermixChannels.Mobile.SocketHandlerTest do
   use ExUnit.Case, async: true
 
+  alias FermixChannels.Mobile.AppAttest
   alias FermixChannels.Mobile.Attestation
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.Discovery
@@ -1853,24 +1854,79 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
       assert :ok = SocketHandler.terminate(:attestation, stopped)
     end
 
-    test "an iPhone is refused as an unsupported platform" do
+    # An iPhone's proof is one object (M19 §6.5): the production default
+    # reads it with the trust the engine ships, so a tail that is no
+    # attestation object is refused as an attestation, by name. What a genuine
+    # one does is `iphone_pairing_test.exs`.
+    test "an iPhone's tail that is no attestation object is refused as an attestation" do
       {manager, window} = open_real_window()
 
       event =
-        request_event("chain", %{
+        request_event("not an attestation object", %{
           "platform" => "ios",
-          "attestation" => %{"kind" => "apple_app_attest", "cert_lengths" => [5]}
+          "attestation" => %{
+            "kind" => "apple_app_attest",
+            "key_id" => Base.encode64(<<9::256>>)
+          }
         })
 
-      state = pair_request_state(manager, window, event)
+      state =
+        manager
+        |> pair_request_state(window, event)
+        |> Map.put(
+          :pairing_app_attest_hash,
+          AppAttest.pairing_client_data_hash(window.secret, <<4::256>>)
+        )
 
-      assert {:stop, :platform_unsupported, {4003, "pairing platform_unsupported"}, _frames,
-              _stopped} = SocketHandler.handle_in({"request", opcode: :binary}, state)
+      assert {:stop, :attestation, {4003, "pairing attestation"}, _frames, _stopped} =
+               SocketHandler.handle_in({"request", opcode: :binary}, state)
 
-      assert_received {:sent, %{"t" => "pair_denied", "reason" => "platform_unsupported"}}
+      assert_received {:sent, %{"t" => "pair_denied", "reason" => "attestation"}}
 
-      assert {:ok, %{status: :platform_unsupported, refusal: %{check: :platform}}} =
+      assert {:ok, %{status: :attestation, refusal: %{check: :apple_object}}} =
                PairManager.session(manager, window.session_id)
+    end
+
+    test "the verifier is handed an iPhone's object, its key id and this pairing's hash" do
+      test_pid = self()
+
+      event =
+        request_event("an attestation object", %{
+          "platform" => "ios",
+          "attestation" => %{
+            "kind" => "apple_app_attest",
+            "key_id" => Base.encode64(<<9::256>>)
+          }
+        })
+
+      state =
+        pair_request_state(:pair, %{session_id: "pair-session", secret: <<1::256>>}, event)
+        |> Map.merge(%{
+          pairing_app_attest_hash: AppAttest.pairing_client_data_hash(<<1::256>>, <<4::256>>),
+          verify_pair: fn :pair, "pair-session", evidence ->
+            send(test_pid, {:evidence, evidence})
+            {:error, %{reason: :attestation, check: :apple_chain, detail: :untrusted_root}}
+          end,
+          refuse_pair: fn :pair, "pair-session", refusal ->
+            send(test_pid, {:refused, refusal})
+            :ok
+          end
+        })
+
+      assert {:stop, :attestation, {4003, "pairing attestation"}, _frames, _stopped} =
+               SocketHandler.handle_in({"request", opcode: :binary}, state)
+
+      assert_received {:evidence, evidence}
+
+      assert evidence == %{
+               platform: "ios",
+               kind: "apple_app_attest",
+               key_id: <<9::256>>,
+               object: "an attestation object",
+               client_data_hash: AppAttest.pairing_client_data_hash(<<1::256>>, <<4::256>>)
+             }
+
+      assert_received {:refused, %{reason: :attestation, check: :apple_chain, platform: "ios"}}
     end
 
     test "an unusable status list is attestation_unavailable on both sides" do
@@ -1935,9 +1991,9 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
     end
 
     # A phone waiting for the owner already proved the pairing secret; a
-    # second phone's refused proof cannot end its ceremony, and is closed the
-    # way a second phone always is.
-    test "a refusal the manager declines closes the socket as a failed attempt" do
+    # second phone's refused proof cannot end its ceremony, and is told what
+    # a second phone always is: the window is busy.
+    test "a refusal the manager declines tells the phone the window is busy" do
       test_pid = self()
 
       state =
@@ -1955,17 +2011,16 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
             {:error, :request_pending}
           end,
           record_pair_failure: fn :pair, "pair-session", _peer ->
-            send(test_pid, :failure_recorded)
-            {:ok, 0}
+            flunk("a busy window was counted as a failed handshake")
           end
         })
 
-      assert {:stop, {:pairing_failed, :request_pending}, {1002, "mobile protocol error"}, _state} =
+      assert {:stop, :busy, {4003, "pairing busy"}, _frames, stopped} =
                SocketHandler.handle_in({"request", opcode: :binary}, state)
 
       assert_received {:refused, %{reason: :attestation, check: :chain, platform: "android"}}
-      assert_received :failure_recorded
-      refute_received {:sent, _frame}
+      assert_received {:sent, %{"t" => "pair_denied", "reason" => "busy"}}
+      assert :ok = SocketHandler.terminate(:busy, stopped)
     end
 
     test "a refusal is logged with its reason and never carries the chain or the secret" do
@@ -1985,9 +2040,9 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
     end
 
     # A phone waiting for the owner has proven the pairing secret. Another
-    # phone is then closed as a failed attempt, whether its attestation
-    # verified or not, and the waiting ceremony goes on untouched.
-    test "a second phone, verified or refused, is closed 1002 while the first waits" do
+    # phone is then told the window is busy and closed, whether its
+    # attestation verified or not, and the waiting ceremony goes on untouched.
+    test "a second phone, verified or refused, is told busy while the first waits" do
       {manager, window} = open_real_window()
 
       first =
@@ -2006,8 +2061,10 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
         |> Map.put(:pairing_remote_static, <<6::256>>)
 
       for second <- [verified, refused] do
-        assert {:stop, {:pairing_failed, :request_pending}, {1002, "mobile protocol error"},
-                _state} = SocketHandler.handle_in({"request", opcode: :binary}, second)
+        assert {:stop, :busy, {4003, "pairing busy"}, _frames, _state} =
+                 SocketHandler.handle_in({"request", opcode: :binary}, second)
+
+        assert_received {:sent, %{"t" => "pair_denied", "reason" => "busy"}}
       end
 
       refute_received {:sent, _frame}
@@ -2074,6 +2131,37 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
 
       assert paired.phase == :await_pair_request
       assert paired.pairing_challenge == Attestation.challenge(secret)
+      refute secret in Map.values(paired)
+    end
+
+    # M19 §6.5 check 1: what an iPhone's attestation must be bound to is made
+    # from the window's secret and the Noise key this handshake authenticated.
+    test "the pairing handshake keeps the hash an iPhone's attestation must sign" do
+      secret = :crypto.strong_rand_bytes(32)
+
+      {:ok, state} =
+        init_socket(%{
+          gateway_keypair: %{private: <<1::256>>, public: <<2::256>>},
+          pair_manager: :pair,
+          current_pair: fn :pair, _peer ->
+            {:ok, %{session_id: "pair-session", secret: secret}}
+          end,
+          noise_initialize: fn :responder, :ikpsk2, _opts -> {:ok, :noise} end,
+          noise_read: fn :noise, _wire -> {:ok, <<>>, :noise} end,
+          noise_write: fn :noise, <<>> -> {:ok, "response", :noise} end,
+          noise_remote_static: fn :noise -> {:ok, <<4::256>>} end,
+          noise_sas: fn :noise -> "047291" end
+        })
+
+      assert {:push, {:binary, "response"}, paired} =
+               SocketHandler.handle_in({<<"FXM1", 2, "hello">>, opcode: :binary}, state)
+
+      assert paired.pairing_app_attest_hash ==
+               AppAttest.pairing_client_data_hash(secret, <<4::256>>)
+
+      refute paired.pairing_app_attest_hash ==
+               AppAttest.pairing_client_data_hash(secret, <<5::256>>)
+
       refute secret in Map.values(paired)
     end
   end

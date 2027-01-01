@@ -32,6 +32,8 @@ defmodule FermixChannels.Mobile.Management do
   require Logger
 
   alias Fermix.CLI.TerminalQR
+  alias FermixChannels.Mobile.AppAttest
+  alias FermixChannels.Mobile.Attestation
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Discovery
@@ -74,9 +76,9 @@ defmodule FermixChannels.Mobile.Management do
           platform: String.t(),
           app_version: String.t(),
           sas: String.t(),
-          build_role: :development | :release,
-          boot_state: %{verified: true, locked: true},
-          attestation: :verified
+          build_role: :development | :release | nil,
+          boot_state: %{verified: true, locked: true} | nil,
+          attestation: :verified | :app_attest | {:app_attest, AppAttest.environment()}
         }
   @type session :: %{
           session_id: String.t(),
@@ -727,8 +729,10 @@ defmodule FermixChannels.Mobile.Management do
 
   defp session_failure(_record), do: nil
 
-  # The platform is the phone's own word; the rest is what its verified
-  # attestation proved (M51 D3): no request reaches the owner unverified.
+  # What the phone's verified proof says of it (M51 D3, M19 §6.5): no request
+  # reaches the owner unverified, and the platform is the one its proof
+  # verified as. An Android phone's proof says its boot is verified and
+  # locked; an iPhone's says nothing of its boot.
   defp request_view(nil), do: nil
 
   defp request_view(request) do
@@ -738,11 +742,23 @@ defmodule FermixChannels.Mobile.Management do
       platform: request.platform,
       app_version: request.app_version,
       sas: request.sas,
-      build_role: request.attestation.signer_role,
+      build_role: build_role(request.attestation),
       boot_state: boot_state(request.attestation),
-      attestation: :verified
+      attestation: proof(request.attestation)
     }
   end
+
+  # An iPhone before iOS 27 names no build. Its role then rests on Apple's
+  # environment alone, which a build signed by a developer may set to
+  # production, so the owner is told the environment and no role.
+  defp build_role(%{platform: "ios", validation_category: nil}), do: nil
+  defp build_role(%{signer_role: role}), do: role
+
+  defp proof(%{platform: "ios", validation_category: nil, environment: environment}),
+    do: {:app_attest, environment}
+
+  defp proof(%{platform: "ios"}), do: :app_attest
+  defp proof(_keymint), do: :verified
 
   # Only a verified boot on a locked phone pairs, so a state that is known is
   # that one; a phone paired before attestation was verified has none.
@@ -973,6 +989,8 @@ defmodule FermixChannels.Mobile.Management do
          {:ok, profile} <- profile_label(opts) do
       # Discovery orders candidates best first, so the link keeps the likeliest
       # routes, as hello_ack does, and stays a QR code a phone can scan.
+      # `phones` names the platforms this engine pairs, so a phone of another
+      # kind says so before it connects; the engine's own refusal is the check.
       addresses =
         candidates |> Enum.take(Session.max_candidates()) |> Enum.map(& &1.address)
 
@@ -985,7 +1003,8 @@ defmodule FermixChannels.Mobile.Management do
           {"gateway_pk", Base.encode64(gateway_public)},
           {"secret", Base.encode64(secret)},
           {"name", name},
-          {"profile", profile}
+          {"profile", profile},
+          {"phones", Enum.join(Attestation.platforms(), ",")}
           | remote_params(opts)
         ])
 
@@ -1076,7 +1095,9 @@ defmodule FermixChannels.Mobile.Management do
 
   # Platform, signer role and boot state are what the phone's attestation
   # proved when it was approved; a phone paired before it was verified
-  # carries them empty, and a desktop never has them.
+  # carries them empty, and a desktop never has them. An iPhone's role is
+  # shown by the rule its request was (build_role/1): none until its proof
+  # names a build.
   defp device_row(device) do
     %{
       device_id: value(device, :device_id),
@@ -1084,7 +1105,12 @@ defmodule FermixChannels.Mobile.Management do
       model: value(device, :model),
       kind: Map.get(device, :kind, :phone),
       platform: value(device, :platform),
-      signer_role: value(device, :signer_role),
+      signer_role:
+        build_role(%{
+          platform: value(device, :platform),
+          validation_category: value(device, :app_validation_category),
+          signer_role: value(device, :signer_role)
+        }),
       boot_state:
         boot_state(%{
           boot_state: value(device, :boot_state),

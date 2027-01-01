@@ -23,6 +23,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   will not start on a kernel that cannot. An earlier version will not start on a
   home whose dictation is on the computer: before going back, remove
   `dictation_backend = "local"` from `config.toml`.
+- **Fermix can pair an iPhone.** The iPhone app is not out yet; this is the
+  engine's half. An iPhone proves through Apple's App Attest that it is a
+  genuine Apple device running an official Fermix build, and you then compare
+  the six digits and approve it as you do an Android phone, in the apps, in
+  browser setup or with `fermix pair`. It proves itself again every time it
+  connects, with a key that cannot leave that phone, so a copy of the phone's
+  other keys opens no session. An iPhone's proof says nothing about the
+  phone's boot state, and the request says so by showing none. An Android
+  phone pairs exactly as before.
 
 ### Changed
 
@@ -36,6 +45,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Sentences about it say computer use, where they said your screen, and the
   ones that sent you to This Mac or This computer name the page the setting is on.
 
+- **A second phone is told that another is pairing.** A phone that asked to
+  pair while another waited for your answer was dropped with no reason. It is
+  now told that a pairing is in progress, and the pairing link names the kinds
+  of phone this Fermix pairs.
 - **macOS asks about "Fermix Network", not "fermix-iroh".** With "Reach from
   anywhere" on, or with Always On, macOS may ask whether Fermix's connection
   helper may find devices on local networks. The question, and the list in

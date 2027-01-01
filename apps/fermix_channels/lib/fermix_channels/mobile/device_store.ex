@@ -17,6 +17,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
 
   require Logger
 
+  alias FermixChannels.Mobile.AppAttest
   alias FermixChannels.Mobile.PushRelay
   alias FermixCore.Setup.ConfigStore
 
@@ -37,8 +38,19 @@ defmodule FermixChannels.Mobile.DeviceStore do
     computer did before the flag existed.
 
     `signer_role`, `version_code`, `boot_state` and `device_locked` are what
-    the phone's key attestation proved when it was approved; a phone paired
-    before attestation was verified has them `nil`.
+    an Android phone's key attestation proved when it was approved; a phone
+    paired before attestation was verified has them `nil`.
+
+    An iPhone's App Attest proves other things (M19 section 6.5), and its row
+    holds them instead: `signer_role` as an Android phone's does, `app_id` the
+    app it is (Apple's Team ID, a dot, the bundle ID), `app_attest_pk` its
+    App Attest key (a P-256 SubjectPublicKeyInfo, on no other row),
+    `app_attest_env` the environment the key was made in, and
+    `app_attest_counter` the counter of the last assertion it was served
+    with, which only grows. The four are set together, on an `ios` row
+    alone, with none of an Android phone's `version_code`, `boot_state` or
+    `device_locked`. `app_validation_category` and `app_bundle_version` are
+    what an iPhone on iOS 27 or later says of its build, `nil` before.
     `relay_list_rev` is the relay list revision the device last acknowledged
     in its `hello` (M62 §3.1), `nil` until it names one.
 
@@ -67,6 +79,12 @@ defmodule FermixChannels.Mobile.DeviceStore do
                   version_code: nil,
                   boot_state: nil,
                   device_locked: nil,
+                  app_id: nil,
+                  app_attest_pk: nil,
+                  app_attest_env: nil,
+                  app_attest_counter: nil,
+                  app_validation_category: nil,
+                  app_bundle_version: nil,
                   relay_list_rev: nil,
                   code_notices: nil,
                   backups: nil
@@ -90,6 +108,12 @@ defmodule FermixChannels.Mobile.DeviceStore do
             version_code: non_neg_integer() | nil,
             boot_state: :verified | nil,
             device_locked: true | nil,
+            app_id: String.t() | nil,
+            app_attest_pk: <<_::728>> | nil,
+            app_attest_env: :development | :production | nil,
+            app_attest_counter: non_neg_integer() | nil,
+            app_validation_category: non_neg_integer() | nil,
+            app_bundle_version: String.t() | nil,
             relay_list_rev: String.t() | nil,
             code_notices: 1 | nil,
             backups: boolean() | nil
@@ -115,6 +139,12 @@ defmodule FermixChannels.Mobile.DeviceStore do
     :version_code,
     :boot_state,
     :device_locked,
+    :app_id,
+    :app_attest_pk,
+    :app_attest_env,
+    :app_attest_counter,
+    :app_validation_category,
+    :app_bundle_version,
     :relay_list_rev,
     :code_notices,
     :backups
@@ -128,6 +158,14 @@ defmodule FermixChannels.Mobile.DeviceStore do
   # it (`FermixChannels.Home.MoveWorker`).
   @model_platforms %{"macOS desktop" => "macos", "Linux desktop" => "linux"}
   @signer_roles %{"development" => :development, "release" => :release}
+  @app_attest_envs %{"development" => :development, "production" => :production}
+  # What an iPhone's App Attest key is on its row: set together, or not at all.
+  @app_attest_fields [:app_id, :app_attest_pk, :app_attest_env, :app_attest_counter]
+  # What an iPhone on iOS 27 or later says of its build, beside its key.
+  @app_build_fields [:app_validation_category, :app_bundle_version]
+  # What only an Android phone's key attestation proves.
+  @keymint_fields [:version_code, :boot_state, :device_locked]
+  @max_counter 0xFFFFFFFF
   @kinds %{"phone" => :phone, "desktop" => :desktop}
   # What only a phone has: its push salt and registration, and what its
   # attestation proved. A desktop row carries none of them.
@@ -141,7 +179,13 @@ defmodule FermixChannels.Mobile.DeviceStore do
     :signer_role,
     :version_code,
     :boot_state,
-    :device_locked
+    :device_locked,
+    :app_id,
+    :app_attest_pk,
+    :app_attest_env,
+    :app_attest_counter,
+    :app_validation_category,
+    :app_bundle_version
   ]
   # What only a computer has: whether it keeps the home's backup copies.
   @desktop_only_fields [:backups]
@@ -149,12 +193,16 @@ defmodule FermixChannels.Mobile.DeviceStore do
   # set, or none.
   @subscription_fields [:push_service, :push_p256dh, :push_auth]
   @registration_fields [:push_token | @subscription_fields]
+  # An iPhone's hello moves its counter, and its build when the phone says it.
   @update_fields [
     :name,
     :model,
     :last_seen,
     :relay_list_rev,
     :code_notices,
+    :app_attest_counter,
+    :app_validation_category,
+    :app_bundle_version,
     :platform | @registration_fields
   ]
   @relay_list_rev_regex ~r/\A[0-9a-f]{16}\z/
@@ -228,7 +276,12 @@ defmodule FermixChannels.Mobile.DeviceStore do
   def add_approved(server, attrs) when is_map(attrs),
     do: GenServer.call(server, {:add_approved, attrs})
 
-  @doc "Update mutable device metadata. Identity and creation time are immutable."
+  @doc """
+  Update mutable device metadata. Identity and creation time are immutable.
+  An iPhone's `app_attest_counter` only grows: an update that names one not
+  greater than the row's is refused whole, read and written in one step, so
+  two sockets of one phone cannot both be served with one assertion's counter.
+  """
   @spec update(String.t(), map()) :: result(Device.t())
   def update(device_id, attrs) when is_binary(device_id) and is_map(attrs) do
     update(__MODULE__, device_id, attrs)
@@ -419,6 +472,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
     with {:ok, devices} <- read_devices(root),
          :ok <- reject_duplicate_id(devices, device),
          :ok <- reject_duplicate_noise(devices, device),
+         :ok <- reject_duplicate_app_attest(devices, device),
          :ok <- write_devices(root, [device | devices]) do
       {:ok, device}
     end
@@ -429,6 +483,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
          :ok <- reject_duplicate_id(devices, device),
          {:ok, kept} <- drop_orphan(devices, device),
          :ok <- reject_duplicate_noise(kept, device),
+         :ok <- reject_duplicate_app_attest(kept, device),
          :ok <- write_devices(root, [device | kept]) do
       {:ok, device}
     end
@@ -589,6 +644,12 @@ defmodule FermixChannels.Mobile.DeviceStore do
       version_code: row["version_code"],
       boot_state: decode_boot_state(row["boot_state"]),
       device_locked: row["device_locked"],
+      app_id: row["app_id"],
+      app_attest_pk: decode_optional_base64(row["app_attest_pk"]),
+      app_attest_env: decode_app_attest_env(row["app_attest_env"]),
+      app_attest_counter: row["app_attest_counter"],
+      app_validation_category: row["app_validation_category"],
+      app_bundle_version: row["app_bundle_version"],
       relay_list_rev: row["relay_list_rev"],
       code_notices: row["code_notices"],
       backups: row["backups"]
@@ -659,6 +720,13 @@ defmodule FermixChannels.Mobile.DeviceStore do
   defp decode_boot_state(nil), do: nil
   defp decode_boot_state("verified"), do: :verified
   defp decode_boot_state(value), do: {:decode_error, {:invalid_boot_state, value}}
+
+  defp decode_app_attest_env(nil), do: nil
+
+  defp decode_app_attest_env(value) when is_map_key(@app_attest_envs, value),
+    do: Map.fetch!(@app_attest_envs, value)
+
+  defp decode_app_attest_env(value), do: {:decode_error, {:invalid_app_attest_env, value}}
 
   defp validate_new(attrs) do
     with :ok <- validate_keys(attrs, @required_fields, @optional_fields),
@@ -757,12 +825,60 @@ defmodule FermixChannels.Mobile.DeviceStore do
       not valid_version_code?(attrs[:version_code]) -> invalid_fact(:version_code)
       attrs[:boot_state] not in [nil, :verified] -> invalid_fact(:boot_state)
       attrs[:device_locked] not in [nil, true] -> invalid_fact(:device_locked)
-      true -> :ok
+      true -> validate_app_attest_facts(attrs)
     end
   end
 
   defp valid_version_code?(nil), do: true
   defp valid_version_code?(value), do: is_integer(value) and value >= 0
+
+  # An App Attest key is whole or absent. A row with none carries no build
+  # fact either; a row with one is an iPhone's, with its role, and with none
+  # of what an Android phone's attestation proves.
+  defp validate_app_attest_facts(attrs) do
+    case Enum.split_with(@app_attest_fields, &is_nil(attrs[&1])) do
+      {_all_missing, []} -> absent_fields(attrs, @app_build_fields, :invalid_attestation_fact)
+      {[], _all_set} -> validate_app_attest_key(attrs)
+      {[missing | _rest], _set} -> invalid_fact(missing)
+    end
+  end
+
+  defp validate_app_attest_key(attrs) do
+    cond do
+      attrs[:platform] != "ios" ->
+        invalid_fact(:platform)
+
+      is_nil(attrs[:signer_role]) ->
+        invalid_fact(:signer_role)
+
+      not AppAttest.public_key?(attrs[:app_attest_pk]) ->
+        invalid_fact(:app_attest_pk)
+
+      attrs[:app_attest_env] not in Map.values(@app_attest_envs) ->
+        invalid_fact(:app_attest_env)
+
+      not valid_counter?(attrs[:app_attest_counter]) ->
+        invalid_fact(:app_attest_counter)
+
+      not valid_category?(attrs[:app_validation_category]) ->
+        invalid_fact(:app_validation_category)
+
+      true ->
+        validate_app_texts(attrs)
+    end
+  end
+
+  defp validate_app_texts(attrs) do
+    with :ok <- validate_text(:app_id, attrs[:app_id]),
+         :ok <- validate_optional_text(:app_bundle_version, attrs[:app_bundle_version]) do
+      absent_fields(attrs, @keymint_fields, :invalid_attestation_fact)
+    end
+  end
+
+  defp valid_counter?(value), do: is_integer(value) and value in 0..@max_counter
+
+  defp valid_category?(nil), do: true
+  defp valid_category?(value), do: is_integer(value) and value in 0..@max_counter
 
   defp invalid_fact(field), do: {:error, {:invalid_device, field, :invalid_attestation_fact}}
 
@@ -837,6 +953,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
     updated = struct!(device, updates)
 
     with :ok <- validate_registration_update(device, updates),
+         :ok <- validate_counter_update(device, updates),
          :ok <- validate_text(:name, updated.name),
          :ok <- validate_text(:model, updated.model),
          :ok <- validate_optional_datetime(:last_seen, updated.last_seen),
@@ -858,6 +975,20 @@ defmodule FermixChannels.Mobile.DeviceStore do
       _partial -> {:error, {:invalid_device_update, :partial_push_registration}}
     end
   end
+
+  # An App Attest counter only grows (M19 section 6.5): the row is read and
+  # written inside one call of the serialized store, so of two sessions that
+  # present one counter, or counters out of order, the later is refused here.
+  defp validate_counter_update(_device, updates)
+       when not is_map_key(updates, :app_attest_counter),
+       do: :ok
+
+  defp validate_counter_update(%Device{app_attest_counter: stored}, %{app_attest_counter: new})
+       when is_integer(stored) and is_integer(new) and new > stored,
+       do: :ok
+
+  defp validate_counter_update(_device, _updates),
+    do: {:error, {:invalid_device_update, :app_attest_counter_not_greater}}
 
   # last_seen never moves backwards and never refuses an update: a wall clock
   # that stepped back keeps the later time, and a hello that records it must
@@ -898,9 +1029,20 @@ defmodule FermixChannels.Mobile.DeviceStore do
       else: :ok
   end
 
+  # An App Attest key is one phone's Secure Enclave key: two rows with one
+  # key would be one phone paired twice, or a copy.
+  defp reject_duplicate_app_attest(_devices, %Device{app_attest_pk: nil}), do: :ok
+
+  defp reject_duplicate_app_attest(devices, device) do
+    if Enum.any?(devices, &(&1.app_attest_pk == device.app_attest_pk)),
+      do: {:error, {:duplicate_app_attest_key, device.device_id}},
+      else: :ok
+  end
+
   defp validate_loaded_uniqueness(path, devices) do
     ids = Enum.map(devices, & &1.device_id)
     keys = Enum.map(devices, & &1.noise_pk)
+    app_attest_keys = for %Device{app_attest_pk: key} when not is_nil(key) <- devices, do: key
 
     cond do
       length(Enum.uniq(ids)) != length(ids) ->
@@ -908,6 +1050,9 @@ defmodule FermixChannels.Mobile.DeviceStore do
 
       length(Enum.uniq(keys)) != length(keys) ->
         {:error, {:duplicate_noise_identities_on_disk, path}}
+
+      length(Enum.uniq(app_attest_keys)) != length(app_attest_keys) ->
+        {:error, {:duplicate_app_attest_keys_on_disk, path}}
 
       true ->
         {:ok, Enum.sort_by(devices, & &1.device_id)}
@@ -972,6 +1117,12 @@ defmodule FermixChannels.Mobile.DeviceStore do
     |> maybe_put("version_code", device.version_code)
     |> maybe_put("boot_state", encode_atom(device.boot_state))
     |> maybe_put("device_locked", device.device_locked)
+    |> maybe_put("app_id", device.app_id)
+    |> maybe_put("app_attest_pk", encode_optional_base64(device.app_attest_pk))
+    |> maybe_put("app_attest_env", encode_atom(device.app_attest_env))
+    |> maybe_put("app_attest_counter", device.app_attest_counter)
+    |> maybe_put("app_validation_category", device.app_validation_category)
+    |> maybe_put("app_bundle_version", device.app_bundle_version)
     |> maybe_put("relay_list_rev", device.relay_list_rev)
     |> maybe_put("code_notices", device.code_notices)
     |> maybe_put("backups", device.backups)

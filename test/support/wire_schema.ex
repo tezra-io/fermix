@@ -139,6 +139,10 @@ defmodule FermixTestSupport.WireSchema do
     end)
   end
 
+  defp keyword_errors({"not", schema}, value, root) do
+    if errors(value, schema, root) == [], do: ["matches what it must not"], else: []
+  end
+
   defp keyword_errors(keyword, value, _root), do: value_errors(keyword, value)
 
   defp value_errors({"type", types}, value) when is_list(types) do

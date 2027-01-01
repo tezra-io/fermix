@@ -324,6 +324,65 @@ defmodule Fermix.CLI.PairCommandTest do
     assert stdout =~ "requests pairing (development build)."
   end
 
+  # M19 §6.5: an iPhone's proof says nothing of its boot, so its prompt claims
+  # nothing of it; the daemon's sentence above the prompt says what was proved.
+  test "an iPhone is asked about with its build, and no word on its boot" do
+    sentence = "Genuine Apple device, official Fermix build."
+    {status, stdout, _stderr} = run_pair(asking_script(approved(), iphone(sentence)), "y\n")
+
+    assert status == 0
+    assert stdout =~ sentence
+
+    assert stdout =~
+             "iPhone17,5 'Sam's phone' requests pairing (release build). " <>
+               "Phone shows 481062. Approve? [y/N]"
+
+    refute stdout =~ "bootloader"
+    refute stdout =~ "Secure hardware"
+  end
+
+  # Before iOS 27 an iPhone names no build: the daemon's sentence names
+  # Apple's environment, and the prompt names no role.
+  test "an iPhone that names no build is asked about with no role" do
+    sentence =
+      "Genuine Apple device, official Fermix app, Apple's production environment. " <>
+        "This iPhone does not say which build it runs."
+
+    unnamed = iphone(sentence, %{"build_role" => nil})
+    {status, stdout, _stderr} = run_pair(asking_script(approved(), unnamed), "y\n")
+
+    assert status == 0
+    assert stdout =~ sentence
+
+    assert stdout =~
+             "iPhone17,5 'Sam's phone' requests pairing. Phone shows 481062. Approve? [y/N]"
+
+    refute stdout =~ "build)"
+  end
+
+  # What each platform's proof says is fixed: an iPhone's request that claims
+  # a boot state, or an Android phone's that names no build or no boot, is
+  # not one the daemon can have asked about.
+  for {label, fields} <- [
+        {"an iPhone that claims a boot state",
+         %{"platform" => "ios", "boot_state" => %{"verified" => true, "locked" => true}}},
+        {"an Android phone with no boot state", %{"boot_state" => nil}},
+        {"an Android phone with no build", %{"build_role" => nil}},
+        {"a phone of no platform with no boot state", %{"platform" => nil, "boot_state" => nil}}
+      ] do
+    test "a request whose facts are not its platform's is refused: #{label}" do
+      script =
+        asking_script(approved(), request(unquote(Macro.escape(fields))))
+        |> Map.put("mobile.pair.cancel", [{:ok, view("cancelled", outcome: reason("cancelled"))}])
+
+      {status, stdout, stderr} = run_pair(script, "y\n")
+      assert status == 1
+      refute stdout =~ "Approve?"
+      assert stderr =~ "invalid pairing request"
+      refute_received {:call, "mobile.pair.decide", _params, _opts}
+    end
+  end
+
   # Only a verified phone reaches the owner, so a request without what its
   # attestation proved is not one the daemon can have asked about.
   test "a waiting request without its proof's facts is refused and its window cancelled" do
@@ -528,6 +587,20 @@ defmodule Fermix.CLI.PairCommandTest do
         "attestation" => %{"status" => "verified", "sentence" => @verified}
       },
       fields
+    )
+  end
+
+  defp iphone(sentence, fields \\ %{}) do
+    request(
+      Map.merge(
+        %{
+          "model" => "iPhone17,5",
+          "platform" => "ios",
+          "boot_state" => nil,
+          "attestation" => %{"status" => "verified", "sentence" => sentence}
+        },
+        fields
+      )
     )
   end
 

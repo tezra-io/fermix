@@ -9,6 +9,7 @@ defmodule FermixChannels.Mobile.ManagementTest do
   alias FermixChannels.Mobile.Management
   alias FermixChannels.Mobile.PairManager
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.AppAttest
   alias FermixCore.Computers.Store, as: ComputerStore
   alias FermixTestSupport.SafeRm
 
@@ -55,6 +56,10 @@ defmodule FermixChannels.Mobile.ManagementTest do
     assert query["port"] == "40321"
     assert query["name"] == "workstation"
     assert query["profile"] == "fermix-macos"
+    # The platforms this engine pairs, so a phone of another kind says so
+    # before it connects; an engine that paired Android alone sent none.
+    assert query["phones"] == "android,ios"
+    assert result.uri =~ "&phones=android%2Cios"
     assert Jason.decode!(query["candidates"]) == ["192.168.1.8"]
     assert Base.decode64!(query["gateway_pk"]) == <<1::256>>
     assert Base.decode64!(query["secret"]) == <<3::256>>
@@ -667,17 +672,69 @@ defmodule FermixChannels.Mobile.ManagementTest do
              }
     end
 
+    # M19 §6.5: an iPhone's proof says which app and which Apple device, and
+    # nothing of its boot. From iOS 27 it names its build; before, its role
+    # rests on Apple's environment alone, so the owner is told that and no role.
+    test "get shows an iPhone by what App Attest proved", ctx do
+      for {category, role, environment, build_role, proof} <- [
+            {4, :release, :production, :release, :app_attest},
+            {3, :development, :development, :development, :app_attest},
+            {nil, :release, :production, nil, {:app_attest, :production}},
+            {nil, :development, :development, nil, {:app_attest, :development}}
+          ] do
+        assert {:ok, _started} = Management.pair_start(ctx.opts)
+
+        assert {:ok, _request} =
+                 PairManager.submit_request(ctx.manager, "pair-session", %{
+                   name: "Maya's iPhone",
+                   model: "iPhone17,5",
+                   app_version: "1.0.0",
+                   platform: "ios",
+                   noise_pk: <<5::256>>,
+                   sas: "481062",
+                   attestation: %{
+                     platform: "ios",
+                     signer_role: role,
+                     environment: environment,
+                     app_id: "T3STT34M1D.io.tezra.fermix.test",
+                     app_attest_pk: AppAttest.spki_der(<<4, 7::512>>),
+                     validation_category: category,
+                     bundle_version: if(category, do: "412")
+                   },
+                   socket_pid: self()
+                 })
+
+        assert {:ok, %{state: :awaiting_decision, request: request}} =
+                 Management.pair_get("pair-session", ctx.opts)
+
+        assert request == %{
+                 device_name: "Maya's iPhone",
+                 model: "iPhone17,5",
+                 platform: "ios",
+                 app_version: "1.0.0",
+                 sas: "481062",
+                 build_role: build_role,
+                 boot_state: nil,
+                 attestation: proof
+               }
+
+        assert {:ok, %{state: :denied}} = Management.pair_decide("pair-session", false, ctx.opts)
+      end
+    end
+
     # MILESTONE_51_MANAGEMENT_MOBILE_PAIRING §4: a refused proof never reaches
     # the owner; the session ends failed with the check that refused it, and
     # nothing was asked, so there is no request to show.
     test "a refused attestation ends the session failed, naming its check", ctx do
-      for {reason, check} <- [
-            attestation: :root_of_trust,
-            attestation_unavailable: :revocation,
-            platform_unsupported: :platform
+      for {reason, check, platform} <- [
+            {:attestation, :root_of_trust, "android"},
+            {:attestation_unavailable, :revocation, "android"},
+            {:platform_unsupported, :platform, "android"},
+            {:attestation, :platform, "ios"},
+            {:attestation, :apple_nonce, "ios"}
           ] do
         assert {:ok, _started} = Management.pair_start(ctx.opts)
-        refusal = %{reason: reason, check: check, platform: "android"}
+        refusal = %{reason: reason, check: check, platform: platform}
         assert :ok = PairManager.refuse(ctx.manager, "pair-session", refusal)
 
         assert {:ok, view} = Management.pair_get("pair-session", ctx.opts)
@@ -687,6 +744,27 @@ defmodule FermixChannels.Mobile.ManagementTest do
         assert view.outcome == nil
         assert view.ttl_ms == nil
       end
+    end
+
+    # The app reads a sentence for a refused proof, and core holds one per
+    # check: a check with none would fail the view the owner is waiting on.
+    test "every check that can refuse a proof has a sentence for the owner", ctx do
+      alias FermixChannels.Mobile.Attestation
+      alias FermixCore.Management.Mobile, as: Wire
+
+      for check <- Attestation.checks() do
+        assert {:ok, _started} = Management.pair_start(ctx.opts)
+        refusal = %{reason: :attestation, check: check, platform: "ios"}
+        assert :ok = PairManager.refuse(ctx.manager, "pair-session", refusal)
+
+        assert {:ok, %{"state" => "failed", "failure" => failure}} =
+                 Wire.pair_get("pair-session", [provider: Management] ++ ctx.opts)
+
+        assert %{"code" => "refused", "sentence" => sentence} = failure
+        assert sentence in Wire.sentences()
+      end
+
+      assert length(Attestation.checks()) == 14
     end
 
     test "approve ends approved with the new device id and keeps who was approved", ctx do
@@ -1121,6 +1199,40 @@ defmodule FermixChannels.Mobile.ManagementTest do
       assert row.platform == "android"
       assert row.signer_role == :release
       assert row.boot_state == %{verified: true, locked: true}
+    end
+
+    test "a paired iPhone shows its platform and role, and no boot state or key" do
+      iphone =
+        "44444444-4444-4444-8444-444444444444"
+        |> device(~U[2026-11-03 14:00:00Z], nil)
+        |> Map.merge(%{
+          platform: "ios",
+          signer_role: :release,
+          app_id: "T3STT34M1D.io.tezra.fermix.test",
+          app_attest_pk: AppAttest.spki_der(<<4, 7::512>>),
+          app_attest_env: :production,
+          app_attest_counter: 12,
+          app_validation_category: 4,
+          app_bundle_version: "412"
+        })
+
+      assert {:ok, [row]} =
+               Management.devices_list(
+                 serving_opts(list_devices: fn :store -> {:ok, [iphone]} end)
+               )
+
+      assert {row.platform, row.signer_role, row.boot_state} == {"ios", :release, nil}
+      refute Enum.any?(Map.keys(row), &String.starts_with?(Atom.to_string(&1), "app_"))
+
+      # Its proof named no build: the list shows no role, as the request did.
+      unnamed = %{iphone | app_validation_category: nil}
+
+      assert {:ok, [row]} =
+               Management.devices_list(
+                 serving_opts(list_devices: fn :store -> {:ok, [unnamed]} end)
+               )
+
+      assert {row.platform, row.signer_role, row.boot_state} == {"ios", nil, nil}
     end
 
     test "at most 64 rows are listed" do

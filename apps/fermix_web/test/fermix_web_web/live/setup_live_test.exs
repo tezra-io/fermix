@@ -3633,7 +3633,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       html = open_pairing(view)
 
       assert_received {:phone_call, :start, []}
-      assert html =~ "On your Android phone, open Fermix and scan this code."
+      assert html =~ "On your phone, open Fermix and scan this code."
       assert html =~ ~s(aria-label="Pairing code for your phone")
       assert html =~ "Expires in 1:52"
       refute html =~ "fermix://pair"
@@ -3726,7 +3726,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
       assert_received {:phone_switch, true}
       assert_received {:phone_call, :start, []}
-      assert html =~ "On your Android phone, open Fermix and scan this code."
+      assert html =~ "On your phone, open Fermix and scan this code."
     end
 
     test "a channel that is on but not running offers the setup's own Restart", %{conn: conn} do
@@ -3837,7 +3837,7 @@ defmodule FermixWebWeb.SetupLiveTest do
 
       html = view |> element(~s(button[phx-click="phone_start_over"])) |> render_click()
       assert_received {:phone_call, :cancel, ["s-elsewhere"]}
-      assert html =~ "On your Android phone, open Fermix and scan this code."
+      assert html =~ "On your phone, open Fermix and scan this code."
     end
 
     test "an expired code says how long codes last", %{conn: conn} do

@@ -171,6 +171,7 @@
         "relay_list_rev": {"type": "string", "pattern": "^[0-9a-f]{16}$", "description": "The revision of the relay list this phone has stored (M62); absent means none."},
         "primary_epoch": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615, "description": "The highest primary epoch this phone has seen from this pairing (M75); absent when it has seen none. A daemon at a lower epoch refuses the hello with stale_primary."},
         "platform": {"enum": ["macos", "linux"], "description": "The system a desktop engine's computer runs (M97): a desktop always sends it, a phone never does, and an engine older than the computer record leaves it out. Any other value is a malformed frame."},
+        "attest_assertion": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[A-Za-z0-9+/]+={0,2}$", "description": "An iPhone's App Attest assertion for this session, the CBOR object generateAssertion returned, in base64 (PROTOCOL.md, Attestation): signed by the key the phone paired with, over SHA-256 of the label fermix-mobile-session-v2 and this session's Noise handshake hash. An iPhone sends it in every hello, the first one on its pairing session included, and is refused without it (error attestation, close 4003 attestation refused). Any other device leaves it out, and is refused the same way when it sends one."},
         "caps": {"type": "object", "description": "What the sender says of itself beyond its version. A desktop engine's computer.machine_settings is true where it applies the rule that a management setting's id names its machine (M97 §19, D28), absent from an older desktop's hello. A phone's phone.draws names the block types it draws that are sent by name (PROTOCOL.md, What a phone draws), at most 32 names of this pattern as a phone sends it. The engine reads more than that, so a later phone keeps its chat: it reads the first 32 entries and skips an entry it cannot read, then reads choices and email_drafts and ignores every other name, the four types protocol 3 carries by version among them, and any other key of phone. Only a phone that is not an object, or a draws that is not a list, refuses the hello invalid_field (caps.phone). A desktop's session reads no phone, and hello_ack echoes nothing of it.", "properties": {"computer": {"type": "object", "properties": {"machine_settings": {"type": "boolean"}}}, "phone": {"type": "object", "properties": {"draws": {"type": "array", "maxItems": 32, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}}}}}}
       }
     },
@@ -259,7 +260,7 @@
     "pair_request": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true,
       "required": ["v", "t", "seq", "device_name", "model", "app_version", "platform", "attestation"],
-      "description": "The raw tail is the attestation's DER certificate chain, leaf first, at most x-max-attestation-chain-bytes: attestation.cert_lengths cut it, and sum to its length.",
+      "description": "The raw tail is the proof attestation names, at most x-max-attestation-chain-bytes. For android_keymint it is the DER certificate chain, leaf first: attestation.cert_lengths cut it, and sum to its length. For apple_app_attest it is the one CBOR attestation object attestKey returned, whole. platform is the one the proof is for (android for android_keymint, ios for apple_app_attest); a request that names the other is refused.",
       "x-max-attestation-chain-bytes": 16384,
       "properties": {
         "t": {"const": "pair_request"}, "device_name": {"type": "string", "minLength": 1, "maxLength": 128}, "model": {"type": "string", "minLength": 1, "maxLength": 128}, "app_version": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -268,10 +269,21 @@
       }
     },
     "attestation": {
-      "type": "object", "required": ["kind", "cert_lengths"],
+      "description": "What the raw tail is, by kind. An Android phone's Key Attestation names the length of each certificate of its chain. An iPhone's App Attest names its key: key_id is the key identifier generateKey returned, the SHA-256 of the key's X9.62 point, 32 bytes in base64. Each kind's field is refused on the other.",
+      "oneOf": [{"$ref": "#/$defs/keymintAttestation"}, {"$ref": "#/$defs/appAttestAttestation"}]
+    },
+    "keymintAttestation": {
+      "type": "object", "required": ["kind", "cert_lengths"], "not": {"required": ["key_id"]},
       "properties": {
-        "kind": {"enum": ["android_keymint", "apple_app_attest"]},
+        "kind": {"const": "android_keymint"},
         "cert_lengths": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "integer", "minimum": 1}}
+      }
+    },
+    "appAttestAttestation": {
+      "type": "object", "required": ["kind", "key_id"], "not": {"required": ["cert_lengths"]},
+      "properties": {
+        "kind": {"const": "apple_app_attest"},
+        "key_id": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"}
       }
     },
     "unpair": {"allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq"], "properties": {"t": {"const": "unpair"}}},
@@ -569,7 +581,8 @@
     },
     "pair_denied": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "reason"],
-      "properties": {"t": {"const": "pair_denied"}, "reason": {"enum": ["denied", "timeout", "cancelled", "device_disconnected", "attestation", "attestation_unavailable", "platform_unsupported"]}}
+      "description": "Why this phone's pairing ended. Every reason but busy is also how the window ended; busy ends this phone's attempt alone, because another phone's request waits for the owner in the window.",
+      "properties": {"t": {"const": "pair_denied"}, "reason": {"enum": ["denied", "timeout", "cancelled", "device_disconnected", "attestation", "attestation_unavailable", "platform_unsupported", "busy"]}}
     },
     "error": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "code", "message"],
@@ -879,7 +892,7 @@
     "pairingLink": {
       "type": "object",
       "x-uri-prefix": "fermix://pair?",
-      "description": "The query of a fermix://pair link, decoded as application/x-www-form-urlencoded. Not a frame: the owner's QR code carries it. An unknown parameter is ignored. iroh, relays and relays_rev come together, only from a daemon whose remote reach is ready.",
+      "description": "The query of a fermix://pair link, decoded as application/x-www-form-urlencoded. Not a frame: the owner's QR code carries it. An unknown parameter is ignored. iroh, relays and relays_rev come together, only from a daemon whose remote reach is ready. phones names the platforms this daemon pairs; a link without it is from a daemon that pairs Android phones alone.",
       "required": ["v", "candidates", "port", "tls_fp", "gateway_pk", "secret", "name", "profile"],
       "allOf": [
         {"if": {"required": ["iroh"]}, "then": {"required": ["relays", "relays_rev"]}},
@@ -900,7 +913,8 @@
         "profile": {"type": "string", "minLength": 1},
         "iroh": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "relays": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:[1-9][0-9]{0,4}(,[a-z0-9]([a-z0-9.-]*[a-z0-9])?:[1-9][0-9]{0,4}){0,7}$"},
-        "relays_rev": {"type": "string", "pattern": "^[0-9a-f]{16}$"}
+        "relays_rev": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+        "phones": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,15}(,[a-z][a-z0-9_]{0,15}){0,7}$", "description": "The platforms whose phones this daemon pairs, as pair_request.platform names them, separated by commas: android,ios. A phone whose platform is not among them says so before it connects; a name it does not know it ignores. The daemon's own refusal of a pair_request stays the check."}
       }
     }
   },

@@ -1722,9 +1722,9 @@ fires after the turn already closed. Both go through `FermixChannels.Telemetry`
 attestation | attestation_unavailable | platform_unsupported`
 (`cancelled`: the window closed before a decision, by an owner's cancel, a
 dropped `fermix pair` connection or a failed setup; `device_disconnected`: the
-phone was gone when the owner approved; the last three: the phone's key
-attestation was refused, Google's status list could not be used, or the phone
-is not Android, each ending the window before the owner was asked), and
+phone was gone when the owner approved; the last three: the phone's proof was
+refused, Google's status list could not be used, or the engine pairs no phone
+of that kind, each ending the window before the owner was asked), and
 `emit_push(channel, status, duration_us)` with `status ∈ sent | failed` —
 emitting `[:fermix, :channel, :pair]` / `[:fermix, :channel, :push]`
 (`count: 1` + `duration_us`; `channel`/`status` metadata, atoms only). The

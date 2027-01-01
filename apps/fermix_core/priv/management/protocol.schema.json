@@ -3873,7 +3873,7 @@
     },
     "pairingRequest": {
       "type": "object",
-      "description": "The phone waiting for a decision: the sanitized copy of what it sent, each string at most 128 bytes, plus what the daemon verified. `sas` is the six digits the operator compares with the phone before approving.",
+      "description": "The phone waiting for a decision: the sanitized copy of what it sent, each string at most 128 bytes, plus what the daemon verified. `sas` is the six digits the operator compares with the phone before approving. `platform` is the one the phone's proof verified as. An iPhone's `boot_state` is null, and its `build_role` is null when its proof names no build.",
       "required": [
         "device_name",
         "model",
@@ -4055,7 +4055,7 @@
     },
     "mobileDevice": {
       "type": "object",
-      "description": "A paired device: a phone, or a computer of the home (kind desktop). A computer's platform is its system, macos or linux, null before it said; it has no signer role, boot state or push registration of its own.",
+      "description": "A paired device: a phone, or a computer of the home (kind desktop). A computer's platform is its system, macos or linux, null before it said; it has no signer role, boot state or push registration of its own. An iPhone has no boot state, and no signer role until its proof names a build.",
       "required": [
         "device_id",
         "name",

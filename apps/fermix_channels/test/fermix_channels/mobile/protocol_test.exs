@@ -556,10 +556,6 @@ defmodule FermixChannels.Mobile.ProtocolTest do
 
   test "an attestation is bounded as the phone bounds it" do
     valid = %{"kind" => "android_keymint", "cert_lengths" => [1]}
-    apple = pair_request_fields([1]) |> put_in(["attestation", "kind"], "apple_app_attest")
-
-    assert {:ok, _event} =
-             Protocol.decode_client_frame(client_frame("pair_request", 1, apple, "x"))
 
     for {attestation, field} <- [
           {%{valid | "kind" => "tpm"}, "attestation.kind"},
@@ -587,6 +583,96 @@ defmodule FermixChannels.Mobile.ProtocolTest do
 
     assert {:ok, _event} =
              Protocol.decode_client_frame(client_frame("pair_request", 1, fields, longest))
+  end
+
+  # M19 §7.4: each kind of proof has its own shape. An iPhone names the id of
+  # its App Attest key and sends one CBOR attestation object as the tail; an
+  # Android phone names its certificates' lengths. Neither carries the other's
+  # field.
+  test "an iPhone's pair_request carries its key id and one attestation object" do
+    key_id = Base.encode64(:binary.copy(<<7>>, 32))
+    object = :binary.copy("o", 5_500)
+
+    fields =
+      pair_request_fields([1])
+      |> Map.put("platform", "ios")
+      |> Map.put("attestation", %{"kind" => "apple_app_attest", "key_id" => key_id})
+
+    assert {:ok,
+            %{
+              type: "pair_request",
+              bytes: ^object,
+              payload: %{"platform" => "ios", "attestation" => %{"key_id" => ^key_id}}
+            }} = Protocol.decode_client_frame(client_frame("pair_request", 1, fields, object))
+
+    assert {:error, {:missing_field, "bytes"}} =
+             Protocol.decode_client_frame(client_frame("pair_request", 1, fields))
+
+    longest = :binary.copy("o", 16_384)
+
+    assert {:ok, _event} =
+             Protocol.decode_client_frame(client_frame("pair_request", 1, fields, longest))
+
+    assert {:error, {:attestation_chain_too_large, 16_385, 16_384}} =
+             Protocol.decode_client_frame(client_frame("pair_request", 1, fields, longest <> "o"))
+  end
+
+  test "each kind of attestation refuses the other kind's field" do
+    key_id = Base.encode64(:binary.copy(<<7>>, 32))
+    apple = %{"kind" => "apple_app_attest", "key_id" => key_id}
+    android = %{"kind" => "android_keymint", "cert_lengths" => [1]}
+
+    for {attestation, field} <- [
+          {Map.put(apple, "cert_lengths", [1]), "attestation.cert_lengths"},
+          {Map.delete(apple, "key_id"), "attestation"},
+          {%{apple | "key_id" => Base.encode64(:binary.copy(<<7>>, 31))}, "attestation.key_id"},
+          {%{apple | "key_id" => Base.encode64(:binary.copy(<<7>>, 33))}, "attestation.key_id"},
+          {%{apple | "key_id" => "not base64!"}, "attestation.key_id"},
+          {%{apple | "key_id" => 7}, "attestation.key_id"},
+          {Map.put(android, "key_id", key_id), "attestation.key_id"},
+          {Map.delete(android, "cert_lengths"), "attestation"}
+        ] do
+      fields = Map.put(pair_request_fields([1]), "attestation", attestation)
+
+      assert {:error, {:invalid_field, ^field}} =
+               Protocol.decode_client_frame(client_frame("pair_request", 1, fields, "x")),
+             inspect(attestation)
+    end
+  end
+
+  # M19 §7.4: an iPhone's session proof rides in its hello, base64, at most
+  # 512 characters. The frame bounds it; the session verifies it.
+  test "a hello may carry an App Attest assertion, bounded" do
+    hello = %{
+      "device_id" => "device-1",
+      "app_version" => "1.0",
+      "last_server_seq" => 0,
+      "protocol_v" => 2
+    }
+
+    assertion = Base.encode64(:binary.copy(<<1>>, 150))
+    longest = Base.encode64(:binary.copy(<<1>>, 384))
+    assert byte_size(longest) == Protocol.max_attest_assertion_chars()
+
+    for value <- [assertion, longest] do
+      assert {:ok, %{payload: %{"attest_assertion" => ^value}}} =
+               Protocol.decode_client_frame(
+                 client_frame("hello", 1, Map.put(hello, "attest_assertion", value))
+               )
+    end
+
+    assert {:ok, %{payload: payload}} =
+             Protocol.decode_client_frame(client_frame("hello", 1, hello))
+
+    refute is_map_key(payload, "attest_assertion")
+
+    for value <- ["", "not base64!", 7, nil, Base.encode64(:binary.copy(<<1>>, 385))] do
+      assert {:error, {:invalid_field, "attest_assertion"}} =
+               Protocol.decode_client_frame(
+                 client_frame("hello", 1, Map.put(hello, "attest_assertion", value))
+               ),
+             inspect(value)
+    end
   end
 
   test "pair_approved gives the phone its 32-byte push salt" do

@@ -4,6 +4,7 @@ defmodule FermixChannels.Mobile.PairManagerTest do
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Identity
   alias FermixChannels.Mobile.PairManager
+  alias FermixChannels.Test.AppAttest
 
   @ttl_ms 120_000
 
@@ -1022,6 +1023,165 @@ defmodule FermixChannels.Mobile.PairManagerTest do
       assert :ok = PairManager.cancel(manager, "pair-2")
       assert {:ok, %{session_id: "pair-2", status: :cancelled}} = PairManager.latest(manager)
     end
+  end
+
+  # M19 §6.5: an iPhone reaches the owner with what its App Attest proved, and
+  # its row holds that: the platform its proof verified as, its App Attest key
+  # at counter zero, and nothing an Android phone's attestation proves.
+  describe "an iPhone" do
+    test "is approved into a row of its own facts", ctx do
+      assert {:ok, _window} = PairManager.open(ctx.manager)
+      facts = app_attest_facts()
+
+      assert {:ok, %{platform: "ios", attestation: ^facts}} =
+               submit(ctx, %{platform: "ios", attestation: facts})
+
+      assert {:ok, approved} = PairManager.approve(ctx.manager, "pair-session")
+      assert approved.persisted
+
+      assert_receive {:device_persisted, persisted}
+
+      assert persisted == %{
+               device_id: "device-id",
+               name: "Sujeeth's iPhone",
+               model: "iPhone17,1",
+               noise_pk: <<4::256>>,
+               push_token: nil,
+               created_at: ~U[2026-08-12 20:00:00Z],
+               last_seen: nil,
+               apns_key_salt: <<3::256>>,
+               platform: "ios",
+               signer_role: :release,
+               app_id: "T3STT34M1D.io.tezra.fermix.test",
+               app_attest_pk: facts.app_attest_pk,
+               app_attest_env: :production,
+               app_attest_counter: 0,
+               app_validation_category: 4,
+               app_bundle_version: "412"
+             }
+
+      assert_receive {:pair_facts, :approved,
+                      %{platform: :ios, attestation: :verified, signer_role: :release}}
+    end
+
+    test "before iOS 27 it names no build, and its row says none", ctx do
+      assert {:ok, _window} = PairManager.open(ctx.manager)
+      facts = %{app_attest_facts() | validation_category: nil, bundle_version: nil}
+
+      assert {:ok, _request} = submit(ctx, %{platform: "ios", attestation: facts})
+      assert {:ok, _approved} = PairManager.approve(ctx.manager, "pair-session")
+
+      assert_receive {:device_persisted,
+                      %{app_validation_category: nil, app_bundle_version: nil} = persisted}
+
+      refute Map.has_key?(persisted, :boot_state)
+      refute Map.has_key?(persisted, :device_locked)
+      refute Map.has_key?(persisted, :version_code)
+    end
+
+    test "its row is one the device store takes", ctx do
+      root = Path.join(System.tmp_dir!(), "fermix-pair-ios-#{System.unique_integer([:positive])}")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(root) end)
+
+      opts =
+        Keyword.merge(ctx.opts,
+          name: :"pair_manager_#{System.unique_integer([:positive])}",
+          device_id_generator: fn -> "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" end,
+          persist_device: fn device -> DeviceStore.add_approved(device, root: root) end
+        )
+
+      manager = start_supervised!({PairManager, opts}, id: :ios_store_manager)
+      assert {:ok, %{session_id: session_id}} = PairManager.open(manager)
+      facts = app_attest_facts()
+
+      assert {:ok, _request} =
+               PairManager.submit_request(
+                 manager,
+                 session_id,
+                 request_attrs(%{platform: "ios", attestation: facts})
+               )
+
+      assert {:ok, %DeviceStore.Device{} = device} = PairManager.approve(manager, session_id)
+      assert {:ok, [^device]} = DeviceStore.list(root: root)
+      assert {device.platform, device.signer_role} == {"ios", :release}
+      assert {device.app_attest_pk, device.app_attest_counter} == {facts.app_attest_pk, 0}
+      assert {device.boot_state, device.device_locked, device.version_code} == {nil, nil, nil}
+    end
+
+    # The row's platform is the one the proof verified as: facts for one
+    # platform never ride a request that names the other, and an iPhone's
+    # facts never carry what an Android phone's prove.
+    test "facts that are not exactly an iPhone's are refused at intake", ctx do
+      assert {:ok, _window} = PairManager.open(ctx.manager)
+      ios = app_attest_facts()
+
+      for {platform, attestation} <- [
+            {"android", ios},
+            {"ios", facts()},
+            {"ios", %{facts() | platform: "ios"}},
+            {"ios", %{ios | platform: "android"}},
+            {"ios", Map.put(ios, :boot_state, :verified)},
+            {"ios", Map.delete(ios, :app_attest_pk)},
+            {"ios", %{ios | signer_role: :stranger}},
+            {"ios", %{ios | environment: :sandbox}},
+            {"ios", %{ios | validation_category: "4"}},
+            {"ios", %{ios | app_id: nil}}
+          ] do
+        assert {:error, {:invalid_pair_request, :attestation}} =
+                 submit(ctx, %{platform: platform, attestation: attestation}),
+               inspect({platform, attestation})
+      end
+
+      assert {:ok, %{request: nil}} = PairManager.current(ctx.manager)
+    end
+
+    test "a refused attestation ends the window and is counted as an iPhone's", ctx do
+      assert {:ok, _window} = PairManager.open(ctx.manager)
+
+      refused = %{reason: :attestation, check: :apple_nonce, platform: "ios"}
+      assert :ok = PairManager.refuse(ctx.manager, "pair-session", refused)
+
+      assert {:ok, %{status: :attestation, refusal: %{reason: :attestation, check: :apple_nonce}}} =
+               PairManager.session(ctx.manager, "pair-session")
+
+      assert_receive {:pair_facts, :attestation,
+                      %{platform: :ios, attestation: :refused, signer_role: nil}}
+
+      refute_receive {:device_persisted, _device}
+    end
+
+    # E10: one request waits at a time, on either platform.
+    test "another phone key while one waits is told the window is taken", ctx do
+      assert {:ok, _window} = PairManager.open(ctx.manager)
+      assert {:ok, _request} = submit(ctx, %{platform: "ios", attestation: app_attest_facts()})
+
+      assert {:error, :request_pending} = submit(ctx, %{noise_pk: <<9::256>>, sas: "333333"})
+
+      assert {:error, :request_pending} =
+               submit(ctx, %{
+                 platform: "ios",
+                 attestation: app_attest_facts(),
+                 noise_pk: <<8::256>>,
+                 sas: "444444"
+               })
+
+      assert {:ok, %{status: :awaiting_decision, request: %{platform: "ios", sas: "047291"}}} =
+               PairManager.session(ctx.manager, "pair-session")
+    end
+  end
+
+  defp app_attest_facts do
+    {point, _private} = :crypto.generate_key(:ecdh, :prime256v1)
+
+    %{
+      platform: "ios",
+      signer_role: :release,
+      environment: :production,
+      app_id: "T3STT34M1D.io.tezra.fermix.test",
+      app_attest_pk: AppAttest.spki_der(point),
+      validation_category: 4,
+      bundle_version: "412"
+    }
   end
 
   defp advance(ctx, ms), do: Agent.update(ctx.clock, &(&1 + ms))

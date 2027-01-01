@@ -147,6 +147,39 @@ defmodule FermixCore.Management.MobileTest do
       assert request["boot_state"] == %{"verified" => true, "locked" => false}
     end
 
+    # M19 §6.5: an iPhone's proof says nothing of its boot, and before iOS 27
+    # it names no build, so the owner then reads Apple's environment and no role.
+    test "an iPhone's request says what App Attest proved, and no more" do
+      for {proof, build_role, sentence} <- [
+            {:app_attest, :release, "Genuine Apple device, official Fermix build."},
+            {:app_attest, :development, "Genuine Apple device, official Fermix build."},
+            {{:app_attest, :production}, nil,
+             "Genuine Apple device, official Fermix app, Apple's production environment. " <>
+               "This iPhone does not say which build it runs."},
+            {{:app_attest, :development}, nil,
+             "Genuine Apple device, official Fermix app, Apple's development environment. " <>
+               "This iPhone does not say which build it runs."}
+          ] do
+        iphone =
+          Map.merge(request(), %{
+            platform: "ios",
+            build_role: build_role,
+            boot_state: nil,
+            attestation: proof
+          })
+
+        session = session(:awaiting_decision, request: iphone)
+        assert {:ok, %{"request" => request}} = Mobile.pair_get(@session_id, fake({:ok, session}))
+
+        assert request["platform"] == "ios"
+        assert request["build_role"] == if(build_role, do: Atom.to_string(build_role))
+        assert request["boot_state"] == nil
+        assert request["attestation"] == %{"status" => "verified", "sentence" => sentence}
+        assert sentence in Mobile.sentences()
+        refute sentence =~ "bootloader"
+      end
+    end
+
     test "an approved session names the paired device and keeps the request" do
       session =
         session(:approved, ttl_ms: nil, request: request(), outcome: %{device_id: @device_id})
@@ -189,8 +222,22 @@ defmodule FermixCore.Management.MobileTest do
          refused <> "the app is not an official Fermix build."},
         {%{reason: :attestation, check: :revocation}, "refused",
          refused <> "Google revoked one of its certificates, or one has expired."},
+        {%{reason: :attestation, check: :platform}, "refused",
+         "The phone's proof was refused: it is the proof of another kind of phone than the one it named."},
         {%{reason: :platform_unsupported, check: :platform}, "refused",
-         refused <> "only an Android phone can pair."},
+         "This Fermix does not pair that kind of phone."},
+        {%{reason: :attestation, check: :apple_object}, "refused",
+         "The iPhone's proof was refused: it is not one that Apple's App Attest makes."},
+        {%{reason: :attestation, check: :apple_chain}, "refused",
+         "The iPhone's proof was refused: it is not signed by Apple's App Attest root, or its certificate is not valid now."},
+        {%{reason: :attestation, check: :apple_nonce}, "refused",
+         "The iPhone's proof was refused: it was not made for this pairing."},
+        {%{reason: :attestation, check: :apple_key}, "refused",
+         "The iPhone's proof was refused: the key it proves is not the key it named, or is paired already."},
+        {%{reason: :attestation, check: :apple_application}, "refused",
+         "The iPhone's proof was refused: the app is not an official Fermix build."},
+        {%{reason: :attestation, check: :apple_counter}, "refused",
+         "The iPhone's proof was refused: its key was used before this pairing."},
         {%{reason: :attestation_unavailable, check: :revocation}, "unavailable",
          "Google's attestation service could not be reached."}
       ]
@@ -606,6 +653,9 @@ defmodule FermixCore.Management.MobileTest do
              "The pairing window could not be opened. See the daemon log.",
              "The phone disconnected before you decided. Start pairing again.",
              "Secure hardware, locked bootloader, official Fermix build.",
+             "Genuine Apple device, official Fermix build.",
+             "Genuine Apple device, official Fermix app, Apple's production environment. This iPhone does not say which build it runs.",
+             "Genuine Apple device, official Fermix app, Apple's development environment. This iPhone does not say which build it runs.",
              "The phone's secure-hardware proof was refused: the key it proved is not the key it connected with.",
              "The phone's secure-hardware proof was refused: it is not signed by Google's attestation root.",
              "The phone's secure-hardware proof was refused: its key was not made in the phone's secure hardware for this use.",
@@ -613,7 +663,14 @@ defmodule FermixCore.Management.MobileTest do
              "The phone's secure-hardware proof was refused: the phone's bootloader is unlocked or its system is not verified.",
              "The phone's secure-hardware proof was refused: the app is not an official Fermix build.",
              "The phone's secure-hardware proof was refused: Google revoked one of its certificates, or one has expired.",
-             "The phone's secure-hardware proof was refused: only an Android phone can pair.",
+             "The phone's proof was refused: it is the proof of another kind of phone than the one it named.",
+             "The iPhone's proof was refused: it is not one that Apple's App Attest makes.",
+             "The iPhone's proof was refused: it is not signed by Apple's App Attest root, or its certificate is not valid now.",
+             "The iPhone's proof was refused: it was not made for this pairing.",
+             "The iPhone's proof was refused: the key it proves is not the key it named, or is paired already.",
+             "The iPhone's proof was refused: the app is not an official Fermix build.",
+             "The iPhone's proof was refused: its key was used before this pairing.",
+             "This Fermix does not pair that kind of phone.",
              "Google's attestation service could not be reached.",
              "No phone is waiting for a decision.",
              "No paired phone has that id.",

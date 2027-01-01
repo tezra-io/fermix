@@ -61,10 +61,20 @@ defmodule FermixCore.Management.Mobile do
   @device_store_sentence "The paired-device list could not be read. See the daemon log."
   @start_sentence "The pairing window could not be opened. See the daemon log."
   @disconnected_sentence "The phone disconnected before you decided. Start pairing again."
-  # A phone reaches the owner only once its key attestation is verified
-  # (M51 D3); a refused one ends the session naming the check that refused it,
-  # one sentence per check of M51 section 6.2.
+  # A phone reaches the owner only once its proof is verified (M51 D3, M19
+  # section 6.5); a refused one ends the session naming the check that
+  # refused it, one sentence per check of M51 section 6.2 and of M19 section
+  # 6.5. An iPhone's proof says nothing of its boot, and before iOS 27 it
+  # names no build: then the owner reads Apple's environment and no role,
+  # since a build signed by a developer may be in the production one.
   @verified_attestation_sentence "Secure hardware, locked bootloader, official Fermix build."
+  @app_attest_sentence "Genuine Apple device, official Fermix build."
+  @app_attest_environment_sentences [
+    production:
+      "Genuine Apple device, official Fermix app, Apple's production environment. This iPhone does not say which build it runs.",
+    development:
+      "Genuine Apple device, official Fermix app, Apple's development environment. This iPhone does not say which build it runs."
+  ]
   @refused_sentences [
     key:
       "The phone's secure-hardware proof was refused: the key it proved is not the key it connected with.",
@@ -79,8 +89,18 @@ defmodule FermixCore.Management.Mobile do
       "The phone's secure-hardware proof was refused: the app is not an official Fermix build.",
     revocation:
       "The phone's secure-hardware proof was refused: Google revoked one of its certificates, or one has expired.",
-    platform: "The phone's secure-hardware proof was refused: only an Android phone can pair."
+    platform:
+      "The phone's proof was refused: it is the proof of another kind of phone than the one it named.",
+    apple_object: "The iPhone's proof was refused: it is not one that Apple's App Attest makes.",
+    apple_chain:
+      "The iPhone's proof was refused: it is not signed by Apple's App Attest root, or its certificate is not valid now.",
+    apple_nonce: "The iPhone's proof was refused: it was not made for this pairing.",
+    apple_key:
+      "The iPhone's proof was refused: the key it proves is not the key it named, or is paired already.",
+    apple_application: "The iPhone's proof was refused: the app is not an official Fermix build.",
+    apple_counter: "The iPhone's proof was refused: its key was used before this pairing."
   ]
+  @unsupported_platform_sentence "This Fermix does not pair that kind of phone."
   @unavailable_attestation_sentence "Google's attestation service could not be reached."
   @no_request_sentence "No phone is waiting for a decision."
   @unknown_device_sentence "No paired phone has that id."
@@ -116,10 +136,13 @@ defmodule FermixCore.Management.Mobile do
       @device_store_sentence,
       @start_sentence,
       @disconnected_sentence,
-      @verified_attestation_sentence
+      @verified_attestation_sentence,
+      @app_attest_sentence
     ] ++
+      Keyword.values(@app_attest_environment_sentences) ++
       Keyword.values(@refused_sentences) ++
       [
+        @unsupported_platform_sentence,
         @unavailable_attestation_sentence,
         @no_request_sentence,
         @unknown_device_sentence,
@@ -417,8 +440,13 @@ defmodule FermixCore.Management.Mobile do
 
   # Only a verified phone reaches the owner: any other attestation on a
   # request is a defect between the two apps, refused loudly.
-  defp attestation(:verified),
-    do: %{"status" => "verified", "sentence" => @verified_attestation_sentence}
+  defp attestation(:verified), do: verified(@verified_attestation_sentence)
+  defp attestation(:app_attest), do: verified(@app_attest_sentence)
+
+  defp attestation({:app_attest, environment}),
+    do: verified(Keyword.fetch!(@app_attest_environment_sentences, environment))
+
+  defp verified(sentence), do: %{"status" => "verified", "sentence" => sentence}
 
   defp outcome_view(nil), do: nil
 
@@ -436,10 +464,11 @@ defmodule FermixCore.Management.Mobile do
   defp failure_view(%{reason: :attestation_unavailable}),
     do: failure("unavailable", @unavailable_attestation_sentence)
 
-  defp failure_view(%{reason: reason, check: check})
-       when reason in [:attestation, :platform_unsupported] do
-    failure("refused", Keyword.fetch!(@refused_sentences, check))
-  end
+  defp failure_view(%{reason: :platform_unsupported}),
+    do: failure("refused", @unsupported_platform_sentence)
+
+  defp failure_view(%{reason: :attestation, check: check}),
+    do: failure("refused", Keyword.fetch!(@refused_sentences, check))
 
   defp failure(code, sentence), do: %{"code" => code, "sentence" => sentence}
 

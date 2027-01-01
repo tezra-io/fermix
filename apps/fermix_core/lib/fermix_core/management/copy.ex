@@ -252,7 +252,8 @@ defmodule FermixCore.Management.Copy do
     "Chromium",
     "Chrome",
     "Google",
-    "Android",
+    # Apple's name for the proof an iPhone pairs with.
+    "App Attest",
     "Node.js",
     "Atom",
     # The robot's own pairing prompt, its Matches confirm and its Forget

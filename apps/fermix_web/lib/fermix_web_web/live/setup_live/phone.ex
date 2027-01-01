@@ -579,7 +579,7 @@ defmodule FermixWebWeb.SetupLive.Phone do
     assigns = assign(assigns, scan: scan)
 
     ~H"""
-    <p class="text-sm">On your Android phone, open Fermix and scan this code.</p>
+    <p class="text-sm">On your phone, open Fermix and scan this code.</p>
     <div class="grid place-items-center">
       <div class="rounded-box bg-white p-3">
         <.code link={@scan.link} />

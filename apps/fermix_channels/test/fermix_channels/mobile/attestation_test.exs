@@ -336,15 +336,15 @@ defmodule FermixChannels.Mobile.AttestationTest do
                Attestation.verify(evidence, Chain.trust(chain), ctx.now)
     end
 
+    # The row's platform comes from the proof that verified, so a phone that
+    # names another platform is refused, whatever its chain says (M19 §6.5
+    # check 8). The iPhone's side of this is in `AppAttestTest`.
     test "a platform that disagrees with its attestation's kind is refused", ctx do
       chain = Chain.chain(ctx.pairing)
+      evidence = Chain.evidence(chain, ctx.pairing, %{platform: "ios"})
 
-      for {platform, kind} <- [{"android", "apple_app_attest"}, {"ios", "android_keymint"}] do
-        evidence = Chain.evidence(chain, ctx.pairing, %{platform: platform, kind: kind})
-
-        assert {:error, %{reason: :platform_unsupported}} =
-                 Attestation.verify(evidence, Chain.trust(chain), ctx.now)
-      end
+      assert {:error, %{reason: :attestation, check: :platform}} =
+               Attestation.verify(evidence, Chain.trust(chain), ctx.now)
     end
   end
 

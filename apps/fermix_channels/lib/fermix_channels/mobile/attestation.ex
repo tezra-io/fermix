@@ -1,15 +1,23 @@
 defmodule FermixChannels.Mobile.Attestation do
   @moduledoc """
-  Verifies the Android key attestation a phone presents with its
-  `pair_request` (M51 D3, section 6.2), before the owner is asked.
+  Verifies the attestation a phone presents with its `pair_request`, before
+  the owner is asked: one front, `verify/3`, with a checker behind it for each
+  kind of proof. An Android phone's key attestation (M51 D3, section 6.2) is
+  checked here; an iPhone's App Attest attestation by `Mobile.AppAttest`
+  (M19 section 6.5). Each gives the same kind of answer: the facts the owner
+  is shown, or the one check that failed.
 
-  `verify/3` is pure: it takes the evidence, the trust inputs and the time, and
-  returns the facts the owner is shown or the one check that failed. The checks
-  run in order: the platform; the chain to a pinned Google root, every other
-  certificate valid at the given time; the attested key is the handshake key; a
-  KeyMint key generated in secure hardware for key agreement; the challenge of
-  this pairing window; a locked bootloader with verified boot; the official
-  app; no certificate on Google's status list.
+  The kind of the proof decides the checker, and the platform the phone names
+  must be that kind's own: a phone that names another is refused, so a row's
+  platform always comes from the proof that was verified, never from the
+  phone's word. A kind this build lists no app for is `platform_unsupported`.
+
+  `verify/3` is pure: it takes the evidence, the trust inputs and the time.
+  An Android phone's checks run in order: the chain to a pinned Google root,
+  every other certificate valid at the given time; the attested key is the
+  handshake key; a KeyMint key generated in secure hardware for key agreement;
+  the challenge of this pairing window; a locked bootloader with verified
+  boot; the official app; no certificate on Google's status list.
 
   The trust inputs live in the export directory,
   `fermix_core/priv/mobile/attestation_roots.json` and `android_signers.json`,
@@ -22,6 +30,7 @@ defmodule FermixChannels.Mobile.Attestation do
 
   require Record
 
+  alias FermixChannels.Mobile.AppAttest
   alias FermixCore.Net.Egress
   alias FermixCore.Net.Guard
   alias FermixCore.Net.TimeoutPolicy
@@ -119,6 +128,7 @@ defmodule FermixChannels.Mobile.Attestation do
           | :root_of_trust
           | :application
           | :revocation
+          | AppAttest.check()
   @type reason :: :attestation | :attestation_unavailable | :platform_unsupported
   @typedoc "Why a check refused, for the log: a reason, never the phone's bytes."
   @type detail :: atom() | {atom(), term()}
@@ -126,7 +136,8 @@ defmodule FermixChannels.Mobile.Attestation do
   @type status_error :: :status_list_missing | :status_list_stale | :status_list_wait_timeout
   @type root :: %{der: binary(), otp: tuple()}
 
-  @type evidence :: %{
+  @typedoc "What an Android phone's `pair_request` gives its checker."
+  @type keymint_evidence :: %{
           platform: String.t(),
           kind: String.t(),
           cert_lengths: [pos_integer()],
@@ -135,14 +146,34 @@ defmodule FermixChannels.Mobile.Attestation do
           challenge: binary()
         }
 
-  @type trust :: %{
+  @typedoc """
+  What a `pair_request` gives `verify/3`: the platform the phone names, the
+  kind of its proof, and what that kind's checker reads.
+  """
+  @type evidence ::
+          keymint_evidence()
+          | %{
+              platform: String.t(),
+              kind: String.t(),
+              key_id: binary(),
+              object: binary(),
+              client_data_hash: binary()
+            }
+
+  @type keymint_trust :: %{
           roots: [root()],
           package: String.t(),
           signers: %{binary() => role()},
           statuses: {:ok, MapSet.t(String.t())} | {:error, status_error()}
         }
+  @type trust :: keymint_trust() | AppAttest.trust()
 
-  @type facts :: %{
+  @typedoc """
+  What a verified Android attestation found. An iPhone's facts are
+  `AppAttest.facts()`: both name the `platform` and the `signer_role`, and
+  each then says only what its own proof proves.
+  """
+  @type keymint_facts :: %{
           platform: String.t(),
           security_level: :trusted_environment | :strongbox,
           signer_role: role(),
@@ -150,6 +181,7 @@ defmodule FermixChannels.Mobile.Attestation do
           boot_state: :verified,
           device_locked: true
         }
+  @type facts :: keymint_facts() | AppAttest.facts()
 
   @doc "The challenge a phone's key must attest: SHA-256 of the label and the pairing secret."
   @spec challenge(binary()) :: binary()
@@ -157,24 +189,51 @@ defmodule FermixChannels.Mobile.Attestation do
     do: :crypto.hash(:sha256, @challenge_label <> secret)
 
   @doc """
-  Verifies `evidence` against `trust` at `now`. A refusal names the check that
-  failed and a detail for the log: the reader's own reason, or what
-  `:public_key` raised (the exception's module, `:if_clause`, or `:asn1_exit`
-  for its ASN.1 runtime's exit). A
-  status list that cannot be used is `attestation_unavailable`, an iPhone or a
-  mismatched kind `platform_unsupported`.
+  Verifies `evidence` against `trust` at `now`, with the checker of its kind.
+  A refusal names the check that failed and a detail for the log: the reader's
+  own reason, or what `:public_key` raised (the exception's module,
+  `:if_clause`, or `:asn1_exit` for its ASN.1 runtime's exit). A status list
+  that cannot be used is `attestation_unavailable`, which only an Android
+  phone can meet; a platform that is not its proof's own is `attestation`; a
+  kind `trust` lists no app for is `platform_unsupported`.
   """
   @spec verify(evidence(), trust(), DateTime.t()) :: {:ok, facts()} | {:error, refusal()}
-  def verify(
-        %{platform: platform, kind: kind, cert_lengths: lengths, chain: chain} = evidence,
-        %{roots: roots, package: package, signers: signers} = trust,
-        %DateTime{} = now
-      )
-      when is_binary(platform) and is_binary(kind) and is_list(lengths) and is_binary(chain) and
-             is_binary(evidence.noise_pk) and is_binary(evidence.challenge) and is_list(roots) and
-             is_binary(package) and is_map(signers) do
-    with :ok <- check_platform(platform, kind),
-         {:ok, [{_leaf_der, leaf} | _issuers] = certs} <- split_chain(lengths, chain),
+  def verify(%{platform: platform, kind: kind} = evidence, %{} = trust, %DateTime{} = now)
+      when is_binary(platform) and is_binary(kind) do
+    case check_platform(platform, kind, trust) do
+      {:ok, :android_keymint} -> verify_keymint(evidence, trust, now)
+      {:ok, :apple_app_attest} -> AppAttest.verify_attestation(evidence, trust, now)
+      {:error, refusal} -> {:error, refusal}
+    end
+  end
+
+  @doc """
+  The phones this build pairs, each by the platform its proof is for: an
+  Android phone always, an iPhone while `apple_app_ids.json` lists the app.
+  """
+  @spec platforms() :: [String.t(), ...]
+  def platforms, do: ["android" | AppAttest.platforms()]
+
+  @doc """
+  Every check a phone's proof can be refused by, either platform's. Each has
+  a sentence the owner reads when a pairing ends on it
+  (`FermixCore.Management.Mobile`).
+  """
+  @spec checks() :: [check(), ...]
+  def checks do
+    ~w(platform chain key key_properties challenge root_of_trust application revocation)a ++
+      AppAttest.checks()
+  end
+
+  defp verify_keymint(
+         %{cert_lengths: lengths, chain: chain} = evidence,
+         %{roots: roots, package: package, signers: signers} = trust,
+         now
+       )
+       when is_list(lengths) and is_binary(chain) and is_binary(evidence.noise_pk) and
+              is_binary(evidence.challenge) and is_list(roots) and is_binary(package) and
+              is_map(signers) do
+    with {:ok, [{_leaf_der, leaf} | _issuers] = certs} <- split_chain(lengths, chain),
          :ok <- check_chain(certs, roots, now),
          :ok <- check_key(leaf, evidence.noise_pk),
          {:ok, description} <- check_key_properties(leaf),
@@ -244,10 +303,24 @@ defmodule FermixChannels.Mobile.Attestation do
 
   # -- checks ---------------------------------------------------------------
 
-  defp check_platform("android", "android_keymint"), do: :ok
+  defp check_platform("android", "android_keymint", _trust), do: {:ok, :android_keymint}
 
-  defp check_platform(_platform, _kind),
-    do: {:error, %{reason: :platform_unsupported, check: :platform, detail: :not_android}}
+  defp check_platform(_platform, "android_keymint", _trust),
+    do: refuse(:platform, :not_the_proofs_platform)
+
+  # An iPhone pairs only while the trust inputs list its app (M19 section 7.4).
+  defp check_platform(platform, "apple_app_attest", trust) do
+    cond do
+      Map.get(trust, :app_ids, []) == [] -> unsupported(:no_app_listed)
+      platform == "ios" -> {:ok, :apple_app_attest}
+      true -> refuse(:platform, :not_the_proofs_platform)
+    end
+  end
+
+  defp check_platform(_platform, _kind, _trust), do: unsupported(:unknown_kind)
+
+  defp unsupported(detail),
+    do: {:error, %{reason: :platform_unsupported, check: :platform, detail: detail}}
 
   defp split_chain(lengths, chain) do
     if length(lengths) in 1..@max_certificates and

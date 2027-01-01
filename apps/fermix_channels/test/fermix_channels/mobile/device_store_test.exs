@@ -3,6 +3,7 @@ defmodule FermixChannels.Mobile.DeviceStoreTest do
 
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.DeviceStore.Device
+  alias FermixChannels.Test.AppAttest
 
   setup do
     root = Path.join(System.tmp_dir!(), "fermix-mobile-devices-#{unique_id()}")
@@ -534,6 +535,231 @@ defmodule FermixChannels.Mobile.DeviceStoreTest do
     refute File.exists?(Path.join(root, "mobile"))
   end
 
+  # M19 §6.5 and §7.4: an iPhone's row holds what its App Attest proved, never
+  # what an Android phone's key attestation proves, and its App Attest key is
+  # on no other row.
+  describe "an iPhone's App Attest facts" do
+    test "persist and read back", %{root: root} do
+      facts = app_attested()
+      attrs = Map.merge(device_attrs(), facts)
+
+      assert {:ok, added} = DeviceStore.add(attrs, root: root)
+      assert {:ok, [^added]} = DeviceStore.list(root: root)
+      assert Map.take(added, Map.keys(facts)) == facts
+      assert {added.version_code, added.boot_state, added.device_locked} == {nil, nil, nil}
+
+      toml = File.read!(Path.join(root, "mobile/devices.toml"))
+      assert toml =~ ~s(platform = "ios")
+      assert toml =~ ~s(signer_role = "release")
+      assert toml =~ ~s(app_id = "T3STT34M1D.io.tezra.fermix.test")
+      assert toml =~ ~s(app_attest_pk = "#{Base.encode64(facts.app_attest_pk)}")
+      assert toml =~ ~s(app_attest_env = "production")
+      assert toml =~ "app_attest_counter = 0"
+      assert toml =~ "app_validation_category = 4"
+      assert toml =~ ~s(app_bundle_version = "412")
+      refute toml =~ "boot_state"
+      refute toml =~ "device_locked"
+    end
+
+    test "an iPhone before iOS 27 names no build, and the row says none", %{root: root} do
+      facts = Map.drop(app_attested(), [:app_validation_category, :app_bundle_version])
+
+      assert {:ok, added} = DeviceStore.add(Map.merge(device_attrs(), facts), root: root)
+      assert {added.app_validation_category, added.app_bundle_version} == {nil, nil}
+
+      toml = File.read!(Path.join(root, "mobile/devices.toml"))
+      refute toml =~ "app_validation_category"
+      refute toml =~ "app_bundle_version"
+      assert {:ok, [^added]} = DeviceStore.list(root: root)
+    end
+
+    test "a key already on another row is refused, at add and at approval", %{root: root} do
+      facts = app_attested()
+      assert {:ok, first} = DeviceStore.add(Map.merge(device_attrs(), facts), root: root)
+      second = Map.merge(device_attrs(), facts)
+
+      assert {:error, {:duplicate_app_attest_key, second.device_id}} ==
+               DeviceStore.add(second, root: root)
+
+      assert {:error, {:duplicate_app_attest_key, second.device_id}} ==
+               DeviceStore.add_approved(second, root: root)
+
+      assert {:ok, [^first]} = DeviceStore.list(root: root)
+
+      # Another key pairs beside it.
+      other = Map.merge(device_attrs(), app_attested())
+      assert {:ok, _added} = DeviceStore.add_approved(other, root: root)
+    end
+
+    test "two rows with one key on disk fail loudly", %{root: root} do
+      facts = app_attested()
+      assert {:ok, _first} = DeviceStore.add(Map.merge(device_attrs(), facts), root: root)
+      path = Path.join(root, "mobile/devices.toml")
+      toml = File.read!(path)
+
+      copy =
+        toml
+        |> String.replace(~r/device_id = "[^"]+"/, ~s(device_id = "#{uuid()}"))
+        |> String.replace(
+          ~r/noise_pk = "[^"]+"/,
+          ~s(noise_pk = "#{Base.encode64(:crypto.strong_rand_bytes(32))}")
+        )
+
+      File.write!(path, toml <> "\n" <> copy)
+
+      assert {:error, {:duplicate_app_attest_keys_on_disk, ^path}} = DeviceStore.list(root: root)
+    end
+
+    test "the counter only grows, and an update that does not grow it changes nothing",
+         %{root: root} do
+      assert {:ok, device} =
+               DeviceStore.add(Map.merge(device_attrs(), app_attested()), root: root)
+
+      seen_at = ~U[2026-12-31 09:00:00Z]
+
+      assert {:ok, %Device{app_attest_counter: 5, last_seen: ^seen_at}} =
+               DeviceStore.update(
+                 device.device_id,
+                 %{app_attest_counter: 5, last_seen: seen_at},
+                 root: root
+               )
+
+      later = ~U[2026-12-31 11:00:00Z]
+
+      for counter <- [5, 4, 0, -1, nil, "6", 4_294_967_296] do
+        assert {:error, reason} =
+                 DeviceStore.update(
+                   device.device_id,
+                   %{app_attest_counter: counter, last_seen: later},
+                   root: root
+                 )
+
+        assert reason in [
+                 {:invalid_device_update, :app_attest_counter_not_greater},
+                 {:invalid_device, :app_attest_counter, :invalid_attestation_fact}
+               ]
+      end
+
+      assert {:ok, %Device{app_attest_counter: 5, last_seen: ^seen_at}} =
+               DeviceStore.fetch(device.device_id, root: root)
+
+      assert {:ok, %Device{app_attest_counter: 4_294_967_295}} =
+               DeviceStore.update(device.device_id, %{app_attest_counter: 4_294_967_295},
+                 root: root
+               )
+    end
+
+    # Trap 7 of the pairing brief: two sockets of one phone at once. The store
+    # is one process, so the two updates run one after the other, and exactly
+    # one of two sessions that present the same counter is served.
+    test "of two updates with one counter at once, one is refused", %{root: root} do
+      name = :"device-store-#{unique_id()}"
+      store = start_supervised!({DeviceStore, root: root, name: name})
+
+      assert {:ok, device} = DeviceStore.add(store, Map.merge(device_attrs(), app_attested()))
+
+      results =
+        1..8
+        |> Enum.map(fn _socket ->
+          Task.async(fn ->
+            DeviceStore.update(store, device.device_id, %{app_attest_counter: 1})
+          end)
+        end)
+        |> Task.await_many()
+
+      assert Enum.count(results, &match?({:ok, %Device{app_attest_counter: 1}}, &1)) == 1
+
+      assert Enum.count(
+               results,
+               &(&1 == {:error, {:invalid_device_update, :app_attest_counter_not_greater}})
+             ) == 7
+    end
+
+    test "a hello records the build the phone names", %{root: root} do
+      facts = Map.drop(app_attested(), [:app_validation_category, :app_bundle_version])
+      assert {:ok, device} = DeviceStore.add(Map.merge(device_attrs(), facts), root: root)
+
+      assert {:ok, updated} =
+               DeviceStore.update(
+                 device.device_id,
+                 %{app_attest_counter: 1, app_validation_category: 2, app_bundle_version: "413"},
+                 root: root
+               )
+
+      assert {updated.app_validation_category, updated.app_bundle_version} == {2, "413"}
+      assert {:ok, ^updated} = DeviceStore.fetch(device.device_id, root: root)
+    end
+
+    test "a row without an App Attest key takes no counter and no build", %{root: root} do
+      assert {:ok, android} = DeviceStore.add(Map.merge(device_attrs(), attested()), root: root)
+      assert {:ok, unlabelled} = DeviceStore.add(device_attrs(), root: root)
+
+      for device <- [android, unlabelled] do
+        assert {:error, {:invalid_device_update, :app_attest_counter_not_greater}} =
+                 DeviceStore.update(device.device_id, %{app_attest_counter: 1}, root: root)
+
+        assert {:error, {:invalid_device, :app_bundle_version, :invalid_attestation_fact}} =
+                 DeviceStore.update(device.device_id, %{app_bundle_version: "413"}, root: root)
+      end
+    end
+
+    test "the key is whole or absent, and is an iPhone's alone", %{root: root} do
+      facts = app_attested()
+
+      for {change, field} <- [
+            {&Map.delete(&1, :app_attest_pk), :app_attest_pk},
+            {&Map.delete(&1, :app_attest_counter), :app_attest_counter},
+            {&Map.delete(&1, :app_attest_env), :app_attest_env},
+            {&Map.delete(&1, :app_id), :app_id},
+            {&Map.put(&1, :platform, "android"), :platform},
+            {&Map.delete(&1, :platform), :platform},
+            {&Map.delete(&1, :signer_role), :signer_role},
+            {&Map.put(&1, :app_attest_pk, :crypto.strong_rand_bytes(91)), :app_attest_pk},
+            {&Map.put(&1, :app_attest_pk, :crypto.strong_rand_bytes(65)), :app_attest_pk},
+            {&Map.put(&1, :app_attest_env, :sandbox), :app_attest_env},
+            {&Map.put(&1, :app_attest_counter, -1), :app_attest_counter},
+            {&Map.put(&1, :app_validation_category, -1), :app_validation_category},
+            {&Map.put(&1, :app_validation_category, "4"), :app_validation_category},
+            {&Map.put(&1, :app_bundle_version, ""), :app_bundle_version},
+            {&Map.put(&1, :app_id, ""), :app_id},
+            {&Map.put(&1, :boot_state, :verified), :boot_state},
+            {&Map.put(&1, :device_locked, true), :device_locked},
+            {&Map.put(&1, :version_code, 42), :version_code}
+          ] do
+        attrs = Map.merge(device_attrs(), change.(facts))
+
+        assert {:error, {:invalid_device, ^field, _reason}} = DeviceStore.add(attrs, root: root),
+               inspect(field)
+      end
+
+      refute File.exists?(Path.join(root, "mobile"))
+    end
+
+    test "an iPhone row with no App Attest key loads: the session decides what it may do",
+         %{root: root} do
+      write_rows(root, ~s(platform = "ios"\n))
+
+      assert {:ok, [%Device{platform: "ios", app_attest_pk: nil, app_attest_counter: nil}]} =
+               DeviceStore.list(root: root)
+    end
+
+    test "a desktop holds none of them", %{root: root} do
+      for {field, value} <- Map.drop(app_attested(), [:platform, :signer_role]) do
+        attrs = Map.put(desktop_attrs(), field, value)
+
+        assert {:error, {:invalid_device, ^field, :desktop_field}} =
+                 DeviceStore.add(attrs, root: root)
+      end
+    end
+
+    test "a broken environment or key on disk fails loudly", %{root: root} do
+      for extra <- [~s(app_attest_env = "sandbox"\n), ~s(app_attest_pk = "not base64!"\n)] do
+        path = write_rows(root, extra)
+        assert {:error, {:invalid_device_row, ^path, 0, _reason}} = DeviceStore.list(root: root)
+      end
+    end
+  end
+
   # M75 §3: a desktop is a device row of its own kind, with none of a phone's
   # push or attestation fields.
   describe "the desktop kind" do
@@ -825,6 +1051,23 @@ defmodule FermixChannels.Mobile.DeviceStoreTest do
       version_code: 42,
       boot_state: :verified,
       device_locked: true
+    }
+  end
+
+  # What a verified App Attest attestation proves of an App Store build on
+  # iOS 27, with a key of its own.
+  defp app_attested do
+    {point, _private} = :crypto.generate_key(:ecdh, :prime256v1)
+
+    %{
+      platform: "ios",
+      signer_role: :release,
+      app_id: "T3STT34M1D.io.tezra.fermix.test",
+      app_attest_pk: AppAttest.spki_der(point),
+      app_attest_env: :production,
+      app_attest_counter: 0,
+      app_validation_category: 4,
+      app_bundle_version: "412"
     }
   end
 

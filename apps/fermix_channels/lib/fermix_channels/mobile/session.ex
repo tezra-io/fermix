@@ -75,6 +75,28 @@ defmodule FermixChannels.Mobile.Session do
   (`hello_ack`, `pair_approved`). The rail may be running all the while, for
   a computer.
 
+  ## A phone's proof
+
+  A `pair_request` is verified before the owner is asked (`Mobile.Attestation`,
+  the one front of both kinds of proof): the platform the phone names must be
+  its proof's, and an iPhone's App Attest key must be on no other device row.
+  A second phone that asks while one waits for the owner is told
+  `pair_denied{reason: "busy"}` and closed `4003` (`pairing busy`), whether
+  its proof verified or not, and no failed pairing is counted for it.
+
+  A row whose platform is `ios` is served only to a `hello` that carries an
+  App Attest assertion over this session's handshake hash
+  (`hello.attest_assertion`, M19 section 6.5), the first `hello` on the
+  pairing socket included. It is verified against the row's key before
+  `hello_ack`, and its counter is stored by the write that records the
+  `hello`, which refuses a counter no greater than the row's, so two sessions
+  cannot be served by one assertion. A missing or refused assertion is
+  answered `error{code: "attestation"}` and closed `4003` (`attestation
+  refused`), and the row stays. A row of any other platform, or one that
+  records none (paired before pairing asked a phone for any proof), is served
+  without an assertion as it always was, and refused the same way when it
+  sends one.
+
   ## A phone's call
 
   A phone's call channel (M87; `call_open`, `call_line`, `call_audio`,
@@ -182,6 +204,7 @@ defmodule FermixChannels.Mobile.Session do
   alias FermixChannels.Desktop.Supervisor, as: DesktopSupervisor
   alias FermixChannels.Gateway.Commands.Registry, as: CommandRegistry
   alias FermixChannels.Home.EnrollmentResponder
+  alias FermixChannels.Mobile.AppAttest
   alias FermixChannels.Mobile.Attestation
   alias FermixChannels.Mobile.Call
   alias FermixChannels.Mobile.DeviceRegistry
@@ -701,10 +724,12 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:encode_server, fn type, payload, seq, bytes, version ->
       Protocol.encode_server_event(type, payload, seq, bytes, version: version)
     end)
+    |> Map.put_new(:noise_handshake_hash, &Noise.handshake_hash/1)
     |> Map.put_new(:find_device, &DeviceStore.find_by_noise_pk/2)
+    |> Map.put_new(:list_devices, &DeviceStore.list/1)
     |> Map.put_new(:update_device, &DeviceStore.update/3)
     |> Map.put_new(:current_pair, &PairManager.current/2)
-    |> Map.put_new(:verify_pair, &verify_pair/3)
+    |> put_attestation_dependencies()
     |> Map.put_new(:refuse_pair, &PairManager.refuse/3)
     |> Map.put_new(:submit_pair, &PairManager.submit_request/3)
     |> Map.put_new(:record_pair_failure, &PairManager.record_failure/3)
@@ -724,6 +749,14 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:record_engine_version, engine_recorder(state.identity_root))
     |> put_peer_dependencies()
     |> put_call_dependencies()
+  end
+
+  # Apple's root and the app ids an iPhone may pair as were embedded when the
+  # checker compiled (`AppAttest.trust/0`); a pairing and every session of an
+  # iPhone read the same ones.
+  defp put_attestation_dependencies(state) do
+    state = Map.put_new(state, :app_attest_trust, AppAttest.trust())
+    Map.put_new(state, :verify_pair, &verify_pair(&1, &2, &3, state.app_attest_trust))
   end
 
   # A device's call: its `Mobile.Call`, found in the session's registry of
@@ -917,7 +950,8 @@ defmodule FermixChannels.Mobile.Session do
        pairing_session_id: pairing.session_id,
        pairing_remote_static: remote_static,
        pairing_sas: sas,
-       pairing_challenge: Attestation.challenge(pairing.secret)
+       pairing_challenge: Attestation.challenge(pairing.secret),
+       pairing_app_attest_hash: AppAttest.pairing_client_data_hash(pairing.secret, remote_static)
      })
      |> scrub_identity_source()
      |> mark_session_start()}
@@ -965,6 +999,9 @@ defmodule FermixChannels.Mobile.Session do
       {:error, {:stale_primary, mine, theirs}, state} ->
         refuse_stale_primary(mine, theirs, state)
 
+      {:error, {:attestation_refused, check, detail}, state} ->
+        refuse_assertion(check, detail, state)
+
       {:error, {:desktop_peer_not_started, reason}, state} ->
         desktop_peer_failed(reason, state)
 
@@ -999,6 +1036,30 @@ defmodule FermixChannels.Mobile.Session do
     case encode_event("error", payload, <<>>, state) do
       {:ok, frames, state} -> {:stop, :stale_primary, {1002, "stale primary"}, frames, state}
       {:error, reason, state} -> protocol_error(reason, state)
+    end
+  end
+
+  # M19 §6.5: an iPhone whose session assertion is missing or refused is told
+  # so by name and closed 4003, and served nothing: no device update, no
+  # registry entry, no hello_ack. Its row stays, so the app asks its owner to
+  # pair again and never says it was unpaired.
+  defp refuse_assertion(check, detail, state) do
+    Logger.warning(
+      "mobile hello refused for device #{value(state.authenticated_device, :device_id)}: " <>
+        "its App Attest assertion (#{check}: #{inspect(detail)})"
+    )
+
+    payload = %{
+      "code" => "attestation",
+      "message" => "This session's App Attest assertion was refused: pair this phone again"
+    }
+
+    case encode_event("error", payload, <<>>, state) do
+      {:ok, frames, state} ->
+        {:stop, :attestation_refused, {4003, "attestation refused"}, frames, state}
+
+      {:error, _encode_reason, state} ->
+        {:stop, :attestation_refused, {4003, "attestation refused"}, state}
     end
   end
 
@@ -1254,7 +1315,9 @@ defmodule FermixChannels.Mobile.Session do
 
     if payload["device_id"] == authenticated_id do
       with :ok <- current_primary(payload["primary_epoch"], state),
-           {:ok, state} <- persist_hello(state, authenticated_id, hello_facts(payload, state)) do
+           {:ok, asserted} <- session_assertion(payload["attest_assertion"], state),
+           facts = Map.merge(hello_facts(payload, state), asserted),
+           {:ok, state} <- persist_hello(state, authenticated_id, facts) do
         attach_authenticated(event, state, authenticated_id)
       end
     else
@@ -1263,6 +1326,63 @@ defmodule FermixChannels.Mobile.Session do
   end
 
   defp accept_hello(_event, state), do: {:error, :hello_required, state}
+
+  # M19 §6.5: an iPhone's row is served only to the phone that holds the App
+  # Attest key it paired with, which signs for this session's handshake with a
+  # counter that grew. The platform the row's own proof verified as decides:
+  # a row of any other platform, or of none (paired before pairing asked for
+  # a proof), holds no such key, and an assertion sent for one is refused too.
+  defp session_assertion(assertion, state) do
+    case {value(state.authenticated_device, :platform), assertion} do
+      {"ios", encoded} when is_binary(encoded) -> verify_assertion(encoded, state)
+      {"ios", nil} -> assertion_refused(:apple_assertion, :missing, state)
+      {_other, nil} -> {:ok, %{}}
+      {_other, _sent} -> assertion_refused(:apple_assertion, :not_an_iphones_row, state)
+    end
+  end
+
+  # What a good assertion moves on the row, written with the hello's other
+  # facts: the counter, and the build the phone now runs when it names one.
+  defp verify_assertion(encoded, state) do
+    with {:ok, key} <- app_attest_key(state.authenticated_device),
+         {:ok, assertion} <- Base.decode64(encoded),
+         hash = AppAttest.session_client_data_hash(state.noise_handshake_hash.(state.noise)),
+         {:ok, asserted} <-
+           AppAttest.verify_assertion(assertion, key, hash, state.app_attest_trust.app_ids) do
+      {:ok, asserted_facts(asserted)}
+    else
+      {:error, %{check: check, detail: detail}} -> assertion_refused(check, detail, state)
+      :error -> assertion_refused(:apple_assertion, :not_base64, state)
+    end
+  end
+
+  # An iPhone before iOS 27 names no build, and the row keeps what it knew.
+  defp asserted_facts(asserted) do
+    %{app_attest_counter: asserted.counter}
+    |> maybe_put(:app_validation_category, asserted.validation_category)
+    |> maybe_put(:app_bundle_version, asserted.bundle_version)
+  end
+
+  # A row that says it is an iPhone's and holds no key was not made by a
+  # pairing this engine verified; it is served to no one.
+  defp app_attest_key(device) do
+    case value(device, :app_attest_pk) do
+      key when is_binary(key) ->
+        {:ok,
+         %{
+           public_key: key,
+           app_id: value(device, :app_id),
+           role: value(device, :signer_role),
+           counter: value(device, :app_attest_counter)
+         }}
+
+      nil ->
+        {:error, %{check: :apple_key, detail: :no_key_on_the_row}}
+    end
+  end
+
+  defp assertion_refused(check, detail, state),
+    do: {:error, {:attestation_refused, check, detail}, state}
 
   # A desktop's engine version, for the home's record of its computers, which
   # says where each stands against this server (M97 §3.4). It never refuses
@@ -1399,6 +1519,11 @@ defmodule FermixChannels.Mobile.Session do
       {:ok, device} ->
         :ok = acknowledge_relays(previous, value(device, :relay_list_rev), state)
         {:ok, %{state | authenticated_device: device}}
+
+      # The store compares and stores the counter in one step, so of two
+      # sessions that showed one assertion's counter, one is served.
+      {:error, {:invalid_device_update, :app_attest_counter_not_greater}} ->
+        assertion_refused(:apple_counter, :not_greater, state)
 
       {:error, reason} ->
         {:error, {:last_seen_update_failed, reason}, state}
@@ -1673,20 +1798,39 @@ defmodule FermixChannels.Mobile.Session do
     end
   end
 
-  # M51 D3: the phone's key attestation is verified before the owner hears of
-  # the phone. A refusal ends the session: the pairing manager closes the
-  # window as failed and the phone is told why.
+  # M51 D3, M19 §6.5: the phone's proof of its key is verified before the
+  # owner hears of the phone. A refusal ends the session: the pairing manager
+  # closes the window as failed and the phone is told why.
   defp pair_request_reply(%{type: "pair_request", payload: payload} = event, state) do
     evidence = attestation_evidence(event, state)
 
-    case state.verify_pair.(state.pair_manager, state.pairing_session_id, evidence) do
-      {:ok, facts} -> submit_pair_request(payload, facts, state)
+    with {:ok, facts} <-
+           state.verify_pair.(state.pair_manager, state.pairing_session_id, evidence),
+         :ok <- unshared_app_attest_key(facts, state) do
+      submit_pair_request(payload, facts, state)
+    else
       {:error, %{reason: _reason} = refusal} -> refuse_pair_request(refusal, payload, state)
       {:error, reason} -> pairing_error(reason, state)
     end
   end
 
   defp pair_request_reply(_event, state), do: pairing_error(:pair_request_required, state)
+
+  # An iPhone's proof is one object, bound to this window's secret and to the
+  # Noise key this handshake authenticated; an Android phone's is a chain,
+  # bound to the same two.
+  defp attestation_evidence(
+         %{payload: %{"attestation" => %{"kind" => "apple_app_attest"} = sent} = payload} = event,
+         state
+       ) do
+    %{
+      platform: payload["platform"],
+      kind: "apple_app_attest",
+      key_id: Base.decode64!(sent["key_id"]),
+      object: event.bytes,
+      client_data_hash: state.pairing_app_attest_hash
+    }
+  end
 
   defp attestation_evidence(%{payload: payload, bytes: chain}, state) do
     %{
@@ -1699,12 +1843,39 @@ defmodule FermixChannels.Mobile.Session do
     }
   end
 
-  # The pinned roots and signers were embedded when the verifier compiled;
-  # Google's status list comes from the pairing manager for each pairing.
-  defp verify_pair(manager, session_id, evidence) do
+  # The pinned roots, signers and app ids were embedded when the verifiers
+  # compiled. Google's status list comes from the pairing manager for each
+  # pairing of an Android phone; an iPhone's pairing never asks for it.
+  defp verify_pair(manager, session_id, %{kind: "android_keymint"} = evidence, _app_attest) do
     with {:ok, statuses} <- pairing_statuses(manager, session_id) do
       trust = Map.merge(Attestation.signers(), %{roots: Attestation.roots(), statuses: statuses})
       Attestation.verify(evidence, trust, DateTime.utc_now())
+    end
+  end
+
+  defp verify_pair(_manager, _session_id, evidence, app_attest),
+    do: Attestation.verify(evidence, app_attest, DateTime.utc_now())
+
+  # M19 §6.5 check 7: the key an iPhone pairs with is on no other row. The
+  # store refuses a second row for it too; this refusal comes before the owner
+  # is asked about a phone that could not be added.
+  defp unshared_app_attest_key(%{app_attest_pk: key}, state) do
+    case state.list_devices.(state.device_store) do
+      {:ok, devices} -> app_attest_key_on_no_row(devices, key)
+      {:error, reason} -> {:error, {:devices_unreadable, reason}}
+    end
+  end
+
+  defp unshared_app_attest_key(_facts, _state), do: :ok
+
+  defp app_attest_key_on_no_row(devices, key) do
+    case Enum.find(devices, &(value(&1, :app_attest_pk) == key)) do
+      nil ->
+        :ok
+
+      device ->
+        detail = {:key_already_paired, value(device, :device_id)}
+        {:error, %{reason: :attestation, check: :apple_key, detail: detail}}
     end
   end
 
@@ -1727,9 +1898,20 @@ defmodule FermixChannels.Mobile.Session do
         state = %{state | pair_failure_recorded?: true}
         send_event_then_stop("pair_denied", payload, reason, state)
 
+      {:error, :request_pending} ->
+        pairing_busy(state)
+
       {:error, failure} ->
         pairing_error(failure, state)
     end
+  end
+
+  # Another phone's request waits for the owner. This phone is told the window
+  # is taken and its socket closes; the waiting request goes on, and nothing
+  # is counted against the window.
+  defp pairing_busy(state) do
+    state = %{state | pair_failure_recorded?: true}
+    send_event_then_stop("pair_denied", %{"reason" => "busy"}, :busy, state)
   end
 
   defp submit_pair_request(payload, facts, state) do
@@ -1746,6 +1928,7 @@ defmodule FermixChannels.Mobile.Session do
 
     case state.submit_pair.(state.pair_manager, state.pairing_session_id, attrs) do
       {:ok, _request} -> {:ok, stop_handshake_deadline(%{state | phase: :await_pair_decision})}
+      {:error, :request_pending} -> pairing_busy(state)
       {:error, reason} -> pairing_error(reason, state)
     end
   end

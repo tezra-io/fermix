@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "description": "The iPhone app Fermix pairs: its App ID (Apple's Team ID, a dot, the bundle ID), once for each build it may be, with the App Attest environment that build's key must have been made in and the validation categories it may carry. Apple's categories: 2 TestFlight, 3 signed for development, 4 App Store. An iPhone that names no category (before iOS 27) is judged by its environment alone.",
+  "entries": [
+    {
+      "role": "release",
+      "app_id": "54A57TH9BJ.io.tezra.fermix",
+      "environment": "production",
+      "categories": [2, 4],
+      "added": "2026-12-31"
+    },
+    {
+      "role": "development",
+      "app_id": "54A57TH9BJ.io.tezra.fermix",
+      "environment": "development",
+      "categories": [3],
+      "added": "2026-12-31"
+    }
+  ]
+}

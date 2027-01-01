@@ -2,6 +2,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   use ExUnit.Case, async: true
 
   alias FermixChannels.Companion.Trips, as: CompanionTrips
+  alias FermixChannels.Mobile.AppAttest
   alias FermixChannels.Mobile.Attestation
   alias FermixChannels.Mobile.CallAudio
   alias FermixChannels.Mobile.Chunks
@@ -38,6 +39,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   @companion_schema_path Application.app_dir(:fermix_core, "priv/companion/protocol.schema.json")
   @attestation_roots Path.join(@priv_dir, "attestation_roots.json")
   @android_signers Path.join(@priv_dir, "android_signers.json")
+  @apple_app_ids Path.join(@priv_dir, "apple_app_ids.json")
   # The reasons this primary gives for a call's end and for serving none: the
   # wire carries any string, and these are the ones documented.
   @call_endings ~w(ended lost link_too_slow revoked unknown_call)
@@ -51,10 +53,11 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     "denied" => ["Denied.", "Not sent: the command was not approved."]
   }
 
-  # M51 §7: the trust inputs a phone's attestation is verified against are
-  # exported, and a changed byte in either is a changed contract.
-  @attestation_roots_sha256 "1c8f9da8b5a13da216198541d276e424c6a73c72af9fa3433f43e096100ae5ed"
+  # M51 §7, M19 §7.4: the trust inputs a phone's proof is verified against are
+  # exported, and a changed byte in any of them is a changed contract.
+  @attestation_roots_sha256 "8997da24562d71e13562bf8e733d24273d497152e0c884d4b1a634dc02156908"
   @android_signers_sha256 "c44618046c5f1c4e65638b7fe7717ab8c24107c83d7bf70a3269f6f66b93d57e"
+  @apple_app_ids_sha256 "0ca56a5a1b6cce98e9417ad96b211a35bfa413577abd28c2ad78d7f2cbd7564e"
 
   setup_all do
     %{
@@ -129,8 +132,83 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert "platform" in request["required"] and "attestation" in request["required"]
     assert request["properties"]["platform"]["enum"] == ~w(ios android)
     assert request["x-max-attestation-chain-bytes"] == Protocol.max_attestation_chain_bytes()
-    assert defs["attestation"]["properties"]["cert_lengths"]["maxItems"] == 6
+
+    assert defs["attestation"]["oneOf"] ==
+             [WireSchema.ref("keymintAttestation"), WireSchema.ref("appAttestAttestation")]
+
+    keymint = defs["keymintAttestation"]
+    app_attest = defs["appAttestAttestation"]
+    assert keymint["properties"]["kind"] == %{"const" => "android_keymint"}
+    assert keymint["properties"]["cert_lengths"]["maxItems"] == 6
+    assert app_attest["properties"]["kind"] == %{"const" => "apple_app_attest"}
+    assert app_attest["required"] == ~w(kind key_id)
     assert "push_salt" in defs["pair_approved"]["required"]
+  end
+
+  # M19 §7.4 (E1): each kind of proof names its own field, and the other
+  # kind's is refused, by the schema a phone vendors and by the codec alike.
+  test "the schema and the codec read each kind of attestation alike", %{schema: schema} do
+    [%{"header" => android}, %{"header" => iphone}] =
+      @client_binary_fixtures |> jsonl() |> Enum.filter(&(&1["header"]["t"] == "pair_request"))
+
+    assert android["attestation"]["kind"] == "android_keymint"
+    assert iphone["attestation"] |> Map.keys() |> Enum.sort() == ~w(key_id kind)
+    assert {iphone["platform"], iphone["attestation"]["kind"]} == {"ios", "apple_app_attest"}
+    assert byte_size(Base.decode64!(iphone["attestation"]["key_id"])) == 32
+
+    tail = :binary.copy("a", 12)
+    key_id = iphone["attestation"]["key_id"]
+
+    for {attestation, legal?} <- [
+          {%{"kind" => "android_keymint", "cert_lengths" => [12]}, true},
+          {%{"kind" => "apple_app_attest", "key_id" => key_id}, true},
+          # A field neither side knows is carried and ignored, as everywhere
+          # on this wire; only the other kind's own field is refused.
+          {%{"kind" => "android_keymint", "cert_lengths" => [12], "later" => 1}, true},
+          {%{"kind" => "apple_app_attest", "key_id" => key_id, "later" => 1}, true},
+          {%{"kind" => "android_keymint", "cert_lengths" => [12], "key_id" => key_id}, false},
+          {%{"kind" => "apple_app_attest", "key_id" => key_id, "cert_lengths" => [12]}, false},
+          {%{"kind" => "apple_app_attest"}, false},
+          {%{"kind" => "android_keymint"}, false},
+          {%{"kind" => "apple_app_attest", "key_id" => Base.encode64(<<1::248>>)}, false},
+          {%{
+             "kind" => "apple_app_attest",
+             "key_id" => "not base64 not base64 not base64 not base64="
+           }, false},
+          {%{"kind" => "windows_hello", "key_id" => key_id}, false}
+        ] do
+      header = %{iphone | "attestation" => attestation}
+
+      assert WireSchema.errors(header, WireSchema.ref("clientEvent"), schema) == [] == legal?,
+             "the schema on #{inspect(attestation)}"
+
+      assert match?({:ok, _event}, Protocol.decode_client_frame(frame(header, tail))) == legal?,
+             "the codec on #{inspect(attestation)}"
+    end
+  end
+
+  # M19 §7.4 (E2): an iPhone's assertion rides its hello, bounded.
+  test "the schema publishes a hello's assertion as the codec reads it", %{schema: schema} do
+    assertion = schema["$defs"]["hello"]["properties"]["attest_assertion"]
+    assert assertion["maxLength"] == Protocol.max_attest_assertion_chars()
+    refute "attest_assertion" in schema["$defs"]["hello"]["required"]
+
+    hello = Enum.find(jsonl(@client_fixtures), &is_map_key(&1, "attest_assertion"))
+    assert {:ok, _assertion} = Base.decode64(hello["attest_assertion"])
+    assert byte_size(hello["attest_assertion"]) in 256..Protocol.max_attest_assertion_chars()
+
+    for {value, legal?} <- [
+          {hello["attest_assertion"], true},
+          {String.duplicate("AAAA", 128), true},
+          {String.duplicate("AAAA", 129), false},
+          {"", false},
+          {"not base64!", false}
+        ] do
+      header = %{hello | "attest_assertion" => value}
+
+      assert WireSchema.errors(header, WireSchema.ref("clientEvent"), schema) == [] == legal?
+      assert match?({:ok, _event}, Protocol.decode_client_frame(frame(header))) == legal?
+    end
   end
 
   # D1(b) and D1(e): every error message is bounded, and every list of
@@ -183,7 +261,10 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
       ]
       |> Enum.map(&(&1 |> PairManager.outcome_reason() |> Atom.to_string()))
 
-    assert schema["$defs"]["pair_denied"]["properties"]["reason"]["enum"] == sent
+    # `busy` ends one phone's attempt and no window: another phone's request
+    # waits for the owner, and goes on (M1 §7.4, E10).
+    assert schema["$defs"]["pair_denied"]["properties"]["reason"]["enum"] == sent ++ ["busy"]
+    assert %{"t" => "pair_denied"} = Enum.find(jsonl(@server_fixtures), &(&1["reason"] == "busy"))
     assert "timeout" in sent
   end
 
@@ -192,6 +273,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   test "the attestation trust inputs are the pinned bytes, read by the verifier" do
     assert sha256_file(@attestation_roots) == @attestation_roots_sha256
     assert sha256_file(@android_signers) == @android_signers_sha256
+    assert sha256_file(@apple_app_ids) == @apple_app_ids_sha256
 
     roots = @attestation_roots |> File.read!() |> Jason.decode!()
     assert roots["source"] == "https://android.googleapis.com/attestation/root"
@@ -210,6 +292,67 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
              end)
            ) ==
              Enum.sort(Enum.map(signers["signers"], &{&1["sha256"], &1["role"]}))
+  end
+
+  # Apple's root sits beside Google's, under a key of its own, and the apps an
+  # iPhone may pair as are a file of their own: the checker reads both when it
+  # compiles, and these are the bytes it read.
+  test "an iPhone's trust inputs are the pinned bytes, read by its checker" do
+    roots = @attestation_roots |> File.read!() |> Jason.decode!()
+    apple = roots["apple_app_attest"]
+
+    assert apple["source"] ==
+             "https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem"
+
+    assert [%{"sha256" => digest, "pem" => pem}] = apple["roots"]
+    assert Enum.map(AppAttest.roots(), &sha256(&1.der)) == [digest]
+    assert [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(pem)
+    assert sha256(der) == digest
+    refute digest in Enum.map(roots["roots"], & &1["sha256"])
+
+    listed = @apple_app_ids |> File.read!() |> Jason.decode!()
+
+    assert AppAttest.app_ids() ==
+             Enum.map(listed["entries"], fn entry ->
+               %{
+                 role: String.to_existing_atom(entry["role"]),
+                 app_id: entry["app_id"],
+                 environment: String.to_existing_atom(entry["environment"]),
+                 categories: entry["categories"]
+               }
+             end)
+
+    # A release is a TestFlight or App Store build in the production
+    # environment, and never a build signed for development.
+    assert [
+             %{role: :release, environment: :production, categories: [2, 4]},
+             %{role: :development, environment: :development, categories: [3]}
+           ] = AppAttest.app_ids()
+
+    assert AppAttest.platforms() == ["ios"]
+  end
+
+  test "documentation tells an iPhone how it pairs and how each session is served", %{
+    protocol: protocol
+  } do
+    for told <- [
+          "apple_app_attest",
+          "apple_app_ids.json",
+          ~s|SHA-256("fermix-mobile-attest-v2" \|\| secret \|\| noise_pk)|,
+          ~s|SHA-256("fermix-mobile-session-v2" \|\| h)|,
+          "hashed twice",
+          "never by its flags byte",
+          "`attestation refused`",
+          ~s|`pair_denied{reason: "busy"}`|,
+          "`pairing busy`",
+          "one session at a time",
+          "The iOS Simulator cannot pair",
+          "A link without it is from a daemon that pairs Android phones alone"
+        ] do
+      assert protocol =~ told, "PROTOCOL.md does not say: #{told}"
+    end
+
+    refute protocol =~ "no iPhone app exists"
   end
 
   test "documentation tells an operator what cannot pair", %{protocol: protocol} do
@@ -1536,6 +1679,33 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
         refute WireSchema.errors(Map.delete(query, field), WireSchema.ref("pairingLink"), schema) ==
                  [],
                "a pairing link without #{field} was accepted"
+      end
+    end
+
+    # A link names the platforms its daemon pairs, so a phone of another
+    # kind says so before it connects. A daemon from before iPhones paired
+    # named none, and its link is still one a phone reads.
+    test "a link names the phones its daemon pairs, and an older link names none", %{
+      schema: schema
+    } do
+      for %{"query" => query} <- jsonl(@pairing_links) do
+        assert query["phones"] == Enum.join(Attestation.platforms(), ",")
+        assert query["phones"] == "android,ios"
+
+        assert WireSchema.errors(
+                 Map.delete(query, "phones"),
+                 WireSchema.ref("pairingLink"),
+                 schema
+               ) ==
+                 []
+
+        for unreadable <- ["", "android,", "Android", "android ios", ",ios"] do
+          refute WireSchema.errors(
+                   Map.put(query, "phones", unreadable),
+                   WireSchema.ref("pairingLink"),
+                   schema
+                 ) == []
+        end
       end
     end
 

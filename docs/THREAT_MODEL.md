@@ -89,7 +89,9 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 ### Phones
 
 - The phone listener stays closed until the owner first pairs a phone.
-- A pairing link works once and for two minutes. The phone must prove that its key is held in secure hardware, and the owner then compares six digits and approves it.
+- A pairing link works once and for two minutes. The phone must first prove what it is, and the owner then compares six digits and approves it.
+- An Android phone proves that its key is held in secure hardware, that its system is verified and its bootloader locked, and that the app is an official Fermix build.
+- An iPhone proves through Apple's App Attest that it is a genuine Apple device running an official Fermix build. It proves this again every time it connects, with a key that cannot leave that phone, so a copy of the phone's other keys opens no session.
 - The connection is encrypted from Fermix to the phone. A relay sees addresses, sizes and times, never the content. Push notifications are encrypted to the phone's own key.
 - A phone the owner has forgotten is refused.
 
@@ -143,3 +145,8 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 17. **Restoring without the server.** When a server has not answered for ten minutes, the owner can bring their Fermix back from a backup copy. They must first say that the server is gone, because Fermix cannot check that. If the server still runs, two Fermixes answer the same chats.
 18. **GitHub** publishes our releases. The signature check catches a changed file, not a takeover of GitHub itself.
 19. **fermix.ai, for a first install.** The first install of an Always On server and the Linux installer the owner runs by hand trust the website alone. So does the first update of a server that was set up with release 0.20.0.
+20. **Apple, for what an iPhone is.** An iPhone's proof says nothing about the phone's system, so a jailbroken iPhone that runs the official app can pair, and Fermix cannot tell. An iPhone before iOS 27 also does not say which build of the app it runs. The owner is told so before approving, and is shown Apple's environment and no build.
+
+### Phones
+
+21. **A phone paired before Fermix asked for a proof.** Its row names no platform. It is served on its key alone, with no proof at pairing and none when it connects, until the owner forgets it.

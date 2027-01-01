@@ -18,11 +18,18 @@ defmodule FermixChannels.Mobile.PairManager do
   that polls can still read how the ceremony ended: at most eight records,
   none older than five minutes on the injected clock.
 
-  Only a phone whose key attestation was verified reaches the owner (M51 D3):
-  its request carries what the verification found, and a refused attestation
-  ends the window (`refuse/3`). Google's attestation status list is fetched
-  here when a window opens, beside the manager and bounded in time, and is
-  used for as long as its max-age allows (`attestation_statuses/2`).
+  Only a phone whose attestation was verified reaches the owner (M51 D3, M19
+  section 6.5): its request carries what the verification found, an Android
+  phone's facts or an iPhone's, and a refused attestation ends the window
+  (`refuse/3`). The device row's platform is the one the proof verified as.
+  Google's attestation status list is fetched here when a window opens,
+  beside the manager and bounded in time, and is used for as long as its
+  max-age allows (`attestation_statuses/2`); only an Android phone's pairing
+  reads it.
+
+  One request waits at a time. A `pair_request` from another phone key while
+  one waits is `{:error, :request_pending}`, which the socket tells that
+  phone as `busy`; the waiting request goes on.
   """
 
   use GenServer
@@ -61,21 +68,18 @@ defmodule FermixChannels.Mobile.PairManager do
   @refusal_reasons [:attestation, :attestation_unavailable, :platform_unsupported]
   @security_levels [:trusted_environment, :strongbox]
   @signer_roles [:development, :release]
+  @app_attest_environments [:development, :production]
   # A pairing request waits at most this long for a status list fetch already
   # running; the fetch itself is stopped at its deadline.
   @status_wait_ms 10_000
   @status_fetch_deadline_ms 20_000
 
   @type session_id :: String.t()
-  @typedoc "What a verified attestation found (`Mobile.Attestation.verify/3`)."
-  @type attestation :: %{
-          platform: String.t(),
-          security_level: :trusted_environment | :strongbox,
-          signer_role: :development | :release,
-          version_code: non_neg_integer(),
-          boot_state: :verified,
-          device_locked: true
-        }
+  @typedoc """
+  What a verified attestation found (`Mobile.Attestation.verify/3`): an
+  Android phone's facts or an iPhone's. Both name the platform and the role.
+  """
+  @type attestation :: Attestation.keymint_facts() | Attestation.facts()
   @type request :: %{
           name: String.t(),
           model: String.t(),
@@ -789,23 +793,50 @@ defmodule FermixChannels.Mobile.PairManager do
   end
 
   # The socket verified the phone's attestation before submitting; a request
-  # without its verified facts never reaches the owner.
+  # without its verified facts never reaches the owner. Each platform has its
+  # own facts, exactly: an Android phone's say its boot is verified and
+  # locked, and an iPhone's say nothing of its boot.
   defp validate_attestation(
          %{
-           platform: platform,
+           platform: "android",
            security_level: level,
            signer_role: role,
            version_code: version_code,
            boot_state: :verified,
            device_locked: true
          } = attestation,
-         platform
+         "android"
        )
        when map_size(attestation) == 6 and level in @security_levels and role in @signer_roles and
               is_integer(version_code) and version_code >= 0,
        do: :ok
 
+  defp validate_attestation(
+         %{
+           platform: "ios",
+           signer_role: role,
+           environment: environment,
+           app_id: app_id,
+           app_attest_pk: key,
+           validation_category: category,
+           bundle_version: bundle_version
+         } = attestation,
+         "ios"
+       )
+       when map_size(attestation) == 7 and role in @signer_roles and
+              environment in @app_attest_environments and is_binary(app_id) and is_binary(key),
+       do: validate_named_build(category, bundle_version)
+
   defp validate_attestation(_attestation, _platform),
+    do: {:error, {:invalid_pair_request, :attestation}}
+
+  # What an iPhone's proof says of the build only when the system names one.
+  defp validate_named_build(category, bundle_version)
+       when (is_nil(category) or (is_integer(category) and category >= 0)) and
+              (is_nil(bundle_version) or is_binary(bundle_version)),
+       do: :ok
+
+  defp validate_named_build(_category, _bundle_version),
     do: {:error, {:invalid_pair_request, :attestation}}
 
   # Device-supplied text is rendered in the operator's SAS approval prompt, so
@@ -849,24 +880,48 @@ defmodule FermixChannels.Mobile.PairManager do
          {:ok, salt} <- generated_bytes(state.salt_generator, 32),
          %DateTime{} = now <- state.wall_clock.() do
       {:ok,
-       %{
-         device_id: device_id,
-         name: request.name,
-         model: request.model,
-         noise_pk: request.noise_pk,
-         push_token: nil,
-         created_at: now,
-         last_seen: nil,
-         apns_key_salt: salt,
-         platform: request.platform,
-         signer_role: request.attestation.signer_role,
-         version_code: request.attestation.version_code,
-         boot_state: request.attestation.boot_state,
-         device_locked: request.attestation.device_locked
-       }}
+       Map.merge(
+         %{
+           device_id: device_id,
+           name: request.name,
+           model: request.model,
+           noise_pk: request.noise_pk,
+           push_token: nil,
+           created_at: now,
+           last_seen: nil,
+           apns_key_salt: salt
+         },
+         attested_fields(request.attestation)
+       )}
     else
       other -> {:error, {:invalid_pair_dependency, other}}
     end
+  end
+
+  # What the row keeps of the proof: the platform it verified as, the role,
+  # and what that platform's proof says and no other's. An iPhone's App Attest
+  # key starts at the counter its attestation proved, zero.
+  defp attested_fields(%{platform: "android"} = facts) do
+    %{
+      platform: "android",
+      signer_role: facts.signer_role,
+      version_code: facts.version_code,
+      boot_state: facts.boot_state,
+      device_locked: facts.device_locked
+    }
+  end
+
+  defp attested_fields(%{platform: "ios"} = facts) do
+    %{
+      platform: "ios",
+      signer_role: facts.signer_role,
+      app_id: facts.app_id,
+      app_attest_pk: facts.app_attest_pk,
+      app_attest_env: facts.environment,
+      app_attest_counter: 0,
+      app_validation_category: facts.validation_category,
+      app_bundle_version: facts.bundle_version
+    }
   end
 
   defp persist_device(attrs, state) do
