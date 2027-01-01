@@ -46,7 +46,8 @@
 (*    it holds up no Send, so the session rests as with nothing running    *)
 (*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2),     *)
 (*    and any unload ends it with the process. Nor does the word that the  *)
-(*    CLI lost the tools to message other sessions wake it;                *)
+(*    CLI lost the tools to message other sessions wake it, or what it     *)
+(*    says of the owner's plan: its idle time runs on;                     *)
 (*  - the engine's own stop (live.ex engine_stopping/1): it ends a turn as *)
 (*    the owner's Stop does and unloads a kept session as a revoke does,   *)
 (*    after which the store admits nothing until the next start;           *)
@@ -76,15 +77,15 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 20cdbf162248
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 0ea913388e7b
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 946cafa9db07
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 776131d0c4ec
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 8829b5bdc7df
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ f443457111d6
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ c97a3982f6a3
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
