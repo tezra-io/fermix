@@ -326,7 +326,14 @@ defmodule FermixChannels.Mobile.Listener do
         num_connections: @num_connections,
         read_timeout: @read_timeout_ms,
         handshake_timeout: TlsTransport.handshake_timeout_ms(),
-        transport_module: TlsTransport
+        transport_module: TlsTransport,
+        # A session that stops gives its own reason with the close it sends
+        # (a revoked phone, a refused proof, a replaced connection). Without
+        # this the connection's process exits with that reason as a crash: an
+        # error-level report that prints the reason whole and the last bytes
+        # read, for an everyday answer the session has already logged by name.
+        # An exception raised in a handler is reported as before.
+        silent_terminate_on_error: true
       ],
       http_1_options: @http_1_options,
       http_2_options: [enabled: false],

@@ -128,6 +128,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   still cut one off; the ones after it wait.
 - **A command whose reader is gone ends.** `fermix devices | head -1`, say, printed
   its line and then never ended.
+- **A phone that is turned away no longer reads as a crash in the log.** When
+  Fermix closed a phone's connection for a reason of its own (a phone you
+  removed, a key it does not know, a newer connection from the same phone, a
+  pairing you denied), the log got an error-level crash report beside the line
+  that names the reason. The line stays and the report is gone. A real fault in
+  a phone's session is reported as before.
 
 ## [0.23.0] - 2026-12-30
 
