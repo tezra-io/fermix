@@ -10,11 +10,15 @@ defmodule FermixCore.Coding.Usage do
 
   An answer that could not be read is `:unreadable`. It has no limit and no number, whatever
   was read before it.
+
+  An app hears of it only when it says that it draws it (`told_to?/1`). For any other no harness
+  is asked.
   """
 
   # Close to a limit, for a harness that does not mark its own.
   @close 75
   @marks [:ok, :close, :used_up]
+  @mark_words Enum.map(@marks, &Atom.to_string/1)
   # More limits than any plan has. An answer with more is none that Fermix knows.
   @most 32
   # Longer than any name of a model.
@@ -125,6 +129,13 @@ defmodule FermixCore.Coding.Usage do
   defp drawn(%{state: _} = usage), do: Map.delete(usage, :read_at)
 
   @doc """
+  Whether the app of `scope` draws what is left of a plan, which it says in its hello
+  (`usage_v`), and its home says for it to a linked computer.
+  """
+  @spec told_to?(%{required(:opts) => keyword(), optional(atom()) => term()}) :: boolean()
+  def told_to?(%{opts: opts}) when is_list(opts), do: Keyword.get(opts, :draws_usage, false)
+
+  @doc """
   What an app is told of it. `ids` answers which model rows of the same answer go by any of
   the program's names it is given; without it, as on a harness's entry, no row is named.
   """
@@ -135,6 +146,37 @@ defmodule FermixCore.Coding.Usage do
   def told(%{state: :read, read_at: at, limits: limits}, ids)
       when is_nil(ids) or is_function(ids, 1),
       do: %{state: :read, read_at: at, limits: Enum.map(limits, &line(&1, ids))}
+
+  @doc """
+  Whether `said` is what `told/1` makes, as a linked computer's JSON brings it: an app is passed
+  that computer's words only in the form its own computer would use, with nothing beside it.
+  """
+  @spec told?(term()) :: boolean()
+  def told?(%{"state" => "unreadable", "read_at" => at} = said),
+    do: map_size(said) == 2 and seconds?(at)
+
+  def told?(%{"state" => "read", "read_at" => at, "limits" => limits} = said),
+    do:
+      map_size(said) == 3 and seconds?(at) and is_list(limits) and length(limits) <= @most and
+        Enum.all?(limits, &line?/1)
+
+  def told?(_other), do: false
+
+  defp line?(%{"length" => length, "used" => used, "mark" => mark} = line) do
+    more = Map.drop(line, ~w(length used mark))
+
+    words?(length) and used in 0..100 and mark in @mark_words and
+      Enum.all?(more, fn
+        {"opens_at", at} -> seconds?(at)
+        {"model", label} -> words?(label)
+        _other -> false
+      end)
+  end
+
+  defp line?(_other), do: false
+
+  defp words?(words), do: is_binary(words) and byte_size(words) in 1..@label_bytes
+  defp seconds?(at), do: is_integer(at) and at >= 0
 
   defp line(limit, ids) do
     opens = if limit.opens_at, do: %{opens_at: limit.opens_at}, else: %{}

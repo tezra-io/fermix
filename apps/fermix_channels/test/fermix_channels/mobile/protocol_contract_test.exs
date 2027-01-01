@@ -2236,7 +2236,15 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     for word <- ["agents?", "{vendor, state}"], do: assert(description =~ word, word)
     [_before, section] = String.split(protocol, "### Linked execution", parts: 2)
     [section, _after] = String.split(section, "\n### ", parts: 2)
-    for word <- ~w(`agents` `knows` coding_offer.json), do: assert(section =~ word, word)
+    words = ~w(`agents` `knows` `usage_v` coding_offer.json)
+    for word <- words, do: assert(section =~ word, word)
+  end
+
+  test "a computer says beside its Code detail that it takes an app's word on usage",
+       %{schema: schema, protocol: protocol} do
+    assert {:ok, [%{id: "coding", usage_v: 1}]} = @coding_offer |> File.read!() |> Offers.decode()
+    assert protocol =~ "| `usage_v?` |"
+    assert get_in(schema, ~w($defs offers description)) =~ "usage_v?"
   end
 
   test "a phone's word that it can start a session of any harness is 1 and nothing else",
@@ -2246,6 +2254,15 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert errors.(%{"version" => 2, "notices_v" => 1, "agents_v" => 1}) == []
     refute errors.(%{"version" => 2, "agents_v" => 2}) == []
     assert protocol =~ "`agents_v = 1` alongside `version = 2`"
+  end
+
+  test "a phone's word that it draws what is left of a plan is 1 and nothing else",
+       %{schema: schema, protocol: protocol} do
+    coding = &%{"commands" => [], "max_media_bytes" => 1, "coding" => &1}
+    errors = &WireSchema.errors(coding.(&1), WireSchema.ref("caps"), schema)
+    assert errors.(%{"version" => 2, "agents_v" => 1, "usage_v" => 1}) == []
+    refute errors.(%{"version" => 2, "usage_v" => 2}) == []
+    assert protocol =~ "`usage_v = 1` alongside `version = 2`"
   end
 
   test "every chunked run in the binary fixtures reassembles within its bound" do

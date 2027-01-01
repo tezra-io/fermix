@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   @moduledoc """
   A linked computer that has a harness beside the first two, and what its home hears of it.
-  Both ends are the real ones, with JSON between them as on the link, but for the home that
-  still runs engine 0.23.0 (`Released`).
+  Both ends are the real ones, with JSON between them as on the link, but for the home or the
+  computer that still runs engine 0.23.0 (`Released`).
   """
   use ExUnit.Case, async: true
 
@@ -34,18 +34,33 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
   @device "6f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
   @phone %{device: "phone", client: :phone, role: :primary, caller: :independent, owner: "main"}
+  # What an app says of itself that starts a session of any harness and draws what is left.
+  @draws [every_harness: true, draws_usage: true]
 
   defmodule Released do
     @moduledoc """
     The home's side of a Code link as engine 0.23.0 shipped it: what it reads of an offer
     (`Computers.Offers`, `Executor.Link`), what it sends with a request (`Home.Route`), and
-    which changes it takes in (`Home.Sync`, `Memory.Repo.CodingNotices`). Each check is that
-    engine's own, so none may be brought up to date with this one's.
+    which changes it takes in (`Home.Sync`, `Memory.Repo.CodingNotices`). Of a computer's side,
+    what it offers and what it takes of a request (`Computers.Capabilities.Coding`). Each check
+    is that engine's own, so none may be brought up to date with this one's.
     """
     alias FermixCore.Coding.Protocol
 
     @fields ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at recap)a
     @most 9_007_199_254_740_991
+    @words ~w(home actor stream client device peer_id project_grant request)
+    @offered ~w(id state sentence detail helper roots home)
+
+    # What a computer of it sends in place of this engine's `payload`.
+    def offer(payload) do
+      %{"offers" => items} = offers = Jason.decode!(payload)
+      Jason.encode!(%{offers | "offers" => Enum.map(items, &Map.take(&1, @offered))})
+    end
+
+    # A request with any word beside these is refused there, whatever the word.
+    def takes?(args),
+      do: map_size(args) == length(@words) and Enum.all?(@words, &(&1 in Map.keys(args)))
 
     def offers(payload) do
       %{"v" => 1, "offers" => items} = Jason.decode!(payload)
@@ -268,7 +283,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     # An account is signed in where its harness runs, so each computer asks its own.
     test "shows what is left of each plan as the computer it is signed in to says", ctx do
       ctx = planned(ctx, 41)
-      {s, hello} = opened(ctx, [every_harness: true] ++ at_home(ctx, 12))
+      {s, hello} = opened(ctx, @draws ++ at_home(ctx, 12))
 
       for {computer, share} <- Enum.zip(hello.targets, [12, 41]) do
         every = Map.new(~w(claude codex paper), &{&1, share})
@@ -282,7 +297,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
 
     test "shows none for a computer that is away, whatever it said before", ctx do
-      {s, hello} = ctx |> planned(41) |> opened(every_harness: true)
+      {s, hello} = ctx |> planned(41) |> opened(@draws)
       assert %{"paper" => 41} = s |> continue!(hello) |> used()
       assert {:ok, [studio]} = s.opts[:computers].()
       off = fn -> {:ok, [%{studio | connected: false}]} end
@@ -297,28 +312,78 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
 
     test "shows it beside the choices of a harness there too", ctx do
-      row = %{model: "crane", label: "Crane", efforts: [], default: true, overflow: false}
-
-      host = %{
-        version: "3.1.4",
-        binary: "/bin/cat",
-        config: %{},
-        default_model: nil,
-        models: [row]
-      }
-
-      ctx = put_in(ctx.coding[:inspect_agent], fn _task, _opts -> {:ok, host} end)
-
-      {s, hello} =
-        ctx |> planned(41, %{label: "Crane", names: ["crane"]}) |> opened(every_harness: true)
-
+      ctx = ctx |> choices() |> planned(41, %{label: "Crane", names: ["crane"]})
+      {s, hello} = opened(ctx, @draws)
       continue!(s, hello)
-      there = listed!(ctx, s, List.last(hello.targets))
-      assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
-      draft = %{"folder_id" => folder.folder_id, "agent" => "paper"}
-      assert {:ok, view} = Route.call(there, request(there, "options", draft))
+      view = options!(ctx, listed!(ctx, s, List.last(hello.targets)))
       assert %{"models" => [%{"id" => crane}], "usage" => %{"limits" => [limit]}} = view
       assert %{"model" => "Crane", "model_ids" => [^crane], "used" => 41} = limit
+    end
+
+    # The words of one request are its own app's, so another's brings nothing here.
+    test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
+      ctx = ctx |> choices() |> unanswered()
+      {s, hello} = opened(ctx, every_harness: true)
+      there = hello.targets |> List.last() |> target()
+      assert %{"agents" => agents} = continue!(s, hello)
+      assert {:ok, %{"agents" => ^agents}} = Service.call(s, request(s, "refresh", there))
+      check = request(s, "check", Map.put(there, "agent", "paper"))
+      assert {:ok, agent} = Service.call(s, check)
+      view = options!(ctx, listed!(ctx, s, List.last(hello.targets)))
+      assert %{"models" => [%{}]} = view
+      for said <- [agent, view | agents], do: refute(is_map_key(said, "usage"))
+      assert [_, _, _, _ | _] = sent = sent_args()
+      for args <- sent, do: refute(is_map_key(args, "usage_v"))
+      unasked!(ctx)
+    end
+
+    # The app said it, and this computer would refuse a request that says it too.
+    test "sends an older computer no word on usage, and has its answer without", ctx do
+      ctx = ctx |> unanswered() |> Map.put(:older, true)
+      ctx = put_in(ctx.coding[:harnesses], [Harness.Codex, Harness.Claude])
+      {s, hello} = opened(ctx, @draws)
+      there = hello.targets |> List.last() |> target()
+      assert %{"agents" => [%{}, %{}] = agents} = continue!(s, hello)
+      assert {:ok, %{"agents" => ^agents}} = Service.call(s, request(s, "refresh", there))
+      check = request(s, "check", Map.put(there, "agent", "codex"))
+      assert {:ok, agent} = Service.call(s, check)
+      for said <- [agent | agents], do: refute(is_map_key(said, "usage"))
+      assert length(sent_args()) >= 3
+      unasked!(ctx)
+    end
+
+    # Each change once, with the numbers, and the last with none: that account is gone.
+    test "is told what is left there as it changes, and when nothing is held", ctx do
+      signed_in = start_supervised!({Agent, fn -> {signed_in(%{billing: :subscription}), 41} end})
+      left = fn _vendor, _opts -> {:ok, [week(Agent.get(signed_in, &elem(&1, 1)), nil)]} end
+      check = fn vendor, opts -> Agent.get(signed_in, &elem(&1, 0)).(vendor, opts) end
+      ctx = update_in(ctx.coding, &Keyword.merge(&1, [check: check] ++ CodingDriver.usage(left)))
+      {s, hello} = opened(ctx, @draws)
+      assert %{"paper" => 41} = s |> continue!(hello) |> used()
+      assert {:ok, there} = Route.select(s, List.last(hello.targets).executor_id)
+      assert {:ok, 0, rev, false} = Sync.follow(there, nil)
+
+      # An app of the home hears what its computers say from here on.
+      {:ok, _} = Registry.register(ctx.clients, {:index, s.home, "main"}, :desktop)
+      id = there.executor_id
+      paper = hello.targets |> List.last() |> target() |> Map.put("agent", "paper")
+      again = fn -> Service.call(s, request(s, "check", paper)) end
+
+      :ok = Agent.update(signed_in, &put_elem(&1, 1, 58))
+      assert {:ok, %{"usage" => told}} = again.()
+      assert {:ok, 0, rev, false} = Sync.follow(there, rev)
+      assert_received {:coding_usage, ^id, "paper", ^told}
+      assert %{"state" => "read", "limits" => [%{"used" => 58, "length" => "Week"}]} = told
+
+      # The same numbers again are no change.
+      assert {:ok, %{"usage" => _}} = again.()
+      away = fn vendor, _opts -> %{vendor: vendor, state: :login_required, ready: false} end
+      :ok = Agent.update(signed_in, &put_elem(&1, 0, away))
+      assert {:ok, gone} = again.()
+      refute is_map_key(gone, "usage")
+      assert {:ok, 0, _rev, false} = Sync.follow(there, rev)
+      assert_received {:coding_usage, ^id, "paper", nil}
+      refute_received {:coding_usage, _, _, _}
     end
 
     test "tells it to an app that knows the first two only as those two", ctx do
@@ -451,6 +516,22 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
   end
 
+  test "a request whose word on usage is not this version's is refused" do
+    type = "coding_refresh"
+    bound = %{"type" => type, "executor_id" => "studio", "binding_revision" => 1}
+    args = Released.args("home", @device, Map.merge(asked(type), bound))
+    op = Coding.operation(type)
+    assert Released.takes?(args)
+    refute Released.takes?(Map.put(args, "usage_v", 1))
+
+    assert Coding.validate(op, args) == :ok
+    assert Coding.validate(op, Map.put(args, "usage_v", 1)) == :ok
+    assert Coding.validate(op, Map.merge(args, %{"usage_v" => 1, "knows" => ["codex"]})) == :ok
+
+    for odd <- [2, 0, "1", true, %{}],
+        do: assert({:error, _} = Coding.validate(op, Map.put(args, "usage_v", odd)))
+  end
+
   # What a home says of them comes over the link, so it is held to its form.
   test "a request whose word on the harnesses its home knows is no list of names is refused" do
     type = "coding_refresh"
@@ -493,13 +574,15 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert told.("Update it.") == Map.put(quiet, "vendor_message", "Update it.")
     end
 
-    # An app built before it passes over it too.
-    test "hands on what is left of a plan, and loses nothing else", ctx do
-      released!(ctx, "coding_continue")
-      check = &released!(&1, "coding_check", %{"agent" => "codex"})
-      assert {%{"state" => "read"}, rest} = ctx |> planned(41) |> check.() |> Map.pop("usage")
-      plain = put_in(ctx.coding[:check], signed_in(%{billing: :api}))
-      assert Map.delete(check.(plain), "billing") == Map.delete(rest, "billing")
+    # None of its apps draws it, and it says so by saying nothing.
+    test "has no harness asked what is left of its plan, and waits for none", ctx do
+      ctx = unanswered(ctx)
+      %{"agents" => linked} = released!(ctx, "coding_continue")
+      %{"agents" => looked} = released!(ctx, "coding_refresh")
+      agent = released!(ctx, "coding_check", %{"agent" => "codex"})
+      assert %{"ready" => true, "billing" => "subscription"} = agent
+      for said <- [agent | linked ++ looked], do: refute(is_map_key(said, "usage"))
+      unasked!(ctx)
     end
 
     # It holds the page's first refused change, and every later one behind it, for good.
@@ -513,6 +596,14 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert {:ok, {9, kept}} = drained(ctx, held)
       assert kept == [{"result", "x1"}, {"result", "c1"}, {"result", "x2"}]
     end
+  end
+
+  # The choices of a new turn of Paper in a folder there.
+  defp options!(ctx, there) do
+    assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
+    draft = %{"folder_id" => folder.folder_id, "agent" => "paper"}
+    assert {:ok, view} = Route.call(there, request(there, "options", draft))
+    view
   end
 
   # The scope `s` bound to that computer, with a session of each harness on it that another
@@ -688,12 +779,15 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     %{home: start_supervised!(child), home_store: store}
   end
 
+  # One that is `older` runs engine 0.23.0.
   defp opened(ctx, more) do
-    assert {:ok, offers} = Offers.decode(payload(ctx))
+    sent = if ctx[:older], do: Released.offer(payload(ctx)), else: payload(ctx)
+    assert {:ok, offers} = Offers.decode(sent)
     studio = %{device_id: @device, name: "Studio", connected: true, offers: offers}
     test = self()
 
     invoke = fn %{device_id: device}, Coding, op, args, _actor, _opts ->
+      if ctx[:older], do: assert(Released.takes?(args))
       send(test, {:asked, args})
       answer = ran(ctx, op, args)
       send(test, {:answered, answer})
@@ -741,9 +835,49 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     do: update_in(ctx.coding, &Keyword.merge(&1, plan(share, model)))
 
   defp plan(share, model) do
-    week = %{minutes: 10_080, model: model, used: share, opens_at: nil, mark: :ok}
     check = signed_in(%{billing: :subscription})
-    [check: check] ++ CodingDriver.usage(fn _vendor, _opts -> {:ok, [week]} end)
+    [check: check] ++ CodingDriver.usage(fn _vendor, _opts -> {:ok, [week(share, model)]} end)
+  end
+
+  defp week(share, model),
+    do: %{minutes: 10_080, model: model, used: share, opens_at: nil, mark: :ok}
+
+  # A computer whose harnesses have a plan, tell the test when they are asked of it, and never
+  # answer that.
+  defp unanswered(ctx) do
+    test = self()
+
+    usage =
+      CodingDriver.usage(fn vendor, _opts ->
+        send(test, {:asked_of_its_plan, vendor})
+        Process.sleep(:infinity)
+      end)
+
+    check = signed_in(%{billing: :subscription})
+    update_in(ctx.coding, &Keyword.merge(&1, [check: check] ++ usage))
+  end
+
+  # A question starts in a process of its own, after its owner has noted it.
+  defp unasked!(ctx) do
+    assert %{questions: none, held: none} = :sys.get_state(ctx.coding[:usage_check])
+    assert none == %{}
+    refute_received {:asked_of_its_plan, _}
+  end
+
+  # A computer whose harnesses have one model to choose.
+  defp choices(ctx) do
+    row = %{model: "crane", label: "Crane", efforts: [], default: true, overflow: false}
+    host = %{version: "3.1.4", binary: "/bin/cat", config: %{}, default_model: nil, models: [row]}
+    put_in(ctx.coding[:inspect_agent], fn _task, _opts -> {:ok, host} end)
+  end
+
+  # What every request so far said to that computer.
+  defp sent_args(sent \\ []) do
+    receive do
+      {:asked, args} -> sent_args([args | sent])
+    after
+      0 -> sent
+    end
   end
 
   defp signed_in(more) do

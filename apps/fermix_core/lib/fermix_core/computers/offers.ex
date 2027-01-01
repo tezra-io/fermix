@@ -38,7 +38,10 @@ defmodule FermixCore.Computers.Offers do
       for on this computer, one absolute path as a root is;
     * `agents`, when present (the `coding` offer: the harnesses its detail has
       no room for, `Coding.Executor.Link`), 1 to #{32} of `{vendor, state}`,
-      each `^[a-z][a-z0-9_]{0,31}$` and each `vendor` named once.
+      each `^[a-z][a-z0-9_]{0,31}$` and each `vendor` named once;
+    * `usage_v`, when present (the `coding` offer: a request may say that its app
+      draws what is left of a harness's plan, `Coding.Usage`), the version of that
+      word, 1 or more.
 
   An id this engine has no module for is kept as it came: a newer computer
   may offer more, and the home lists only what it was told.
@@ -83,7 +86,8 @@ defmodule FermixCore.Computers.Offers do
           optional(:helper) => %{actions: [String.t()], input_methods: [String.t()]},
           optional(:roots) => [String.t(), ...],
           optional(:home) => String.t(),
-          optional(:agents) => [agent(), ...]
+          optional(:agents) => [agent(), ...],
+          optional(:usage_v) => pos_integer()
         }
 
   @typedoc "A harness of an offer's `agents`, and what a look at it found."
@@ -254,6 +258,7 @@ defmodule FermixCore.Computers.Offers do
     |> put_some("roots", Map.get(offer, :roots))
     |> put_some("home", Map.get(offer, :home))
     |> put_some("agents", agents_wire(Map.get(offer, :agents)))
+    |> put_some("usage_v", Map.get(offer, :usage_v))
   end
 
   defp agents_wire(nil), do: nil
@@ -309,8 +314,9 @@ defmodule FermixCore.Computers.Offers do
          {:ok, helper} <- helper(Map.get(item, "helper")),
          {:ok, roots} <- roots(Map.get(item, "roots")),
          {:ok, home} <- home(Map.get(item, "home")),
-         {:ok, agents} <- agents(Map.get(item, "agents")) do
-      more = [helper: helper, roots: roots, home: home, agents: agents]
+         {:ok, agents} <- agents(Map.get(item, "agents")),
+         {:ok, usage_v} <- usage_v(Map.get(item, "usage_v")) do
+      more = [helper: helper, roots: roots, home: home, agents: agents, usage_v: usage_v]
       offer = %{id: id, state: state, sentence: sentence, detail: detail}
       {:ok, Enum.reduce(more, offer, fn {key, value}, offer -> put_some(offer, key, value) end)}
     end
@@ -366,6 +372,11 @@ defmodule FermixCore.Computers.Offers do
          {:error,
           "its agents are not 1 to #{@max_agents} harnesses, each named once with its state"}
   end
+
+  defp usage_v(version) when is_nil(version) or (is_integer(version) and version > 0),
+    do: {:ok, version}
+
+  defp usage_v(_other), do: {:error, "its usage_v is not a version, 1 or more"}
 
   defp names?(list, min, max) when is_list(list),
     do:

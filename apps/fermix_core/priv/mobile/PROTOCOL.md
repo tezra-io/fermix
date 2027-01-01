@@ -1964,6 +1964,7 @@ computer's record; a phone sends none of it.
 | `roots?` | the folders files and commands reach on this computer (`files`, while on: its sandbox's roots in its mode, the workspace and the folders allowed there), which the primary tells the model and names when it refuses a path outside them: 1 to 32 absolute paths, each 1 to 1,024 bytes of UTF-8 with no control character; a folder the wire cannot carry is left out by the computer, and only the first 32 are sent; absent from a computer older than it, which the primary reads as folders it was not told |
 | `home?` | beside `roots`, the folder a path's `~` stands for on this computer (its account's home, which every file and command tool resolves `~` and `~/…` against there): one absolute path, as a root is; the primary says a folder under it from `~`, with the computer's name, so the account's name stays out of what the model reads; absent from a computer older than it, whose folders are said whole |
 | `agents?` | the harnesses the computer has beside the two its `detail` has a digit for (`coding`, while on; see *Linked execution*): 1 to 32 of `{vendor, state}`, both `^[a-z][a-z0-9_]{0,31}$`, each `vendor` named once; absent from a computer that has no other, and from one older than it |
+| `usage_v?` | that a request may say its app draws what is left of a harness's plan (`coding`, while on; see *Linked execution*): `1`, an integer of 1 or more; a fact of the computer's engine, decided by no setting; absent from a computer older than it |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2646,7 +2647,21 @@ names of the harnesses this home knows; any other computer would refuse the
 word. Where a request has none, the computer takes its home to know `codex` and
 `claude` alone, says nothing of another when asked which harnesses it has, and
 sends a change of another's session as one of kind `forgotten`, so that the
-home takes in each number in its turn. The executor verifies the home epoch, link, revision and local
+home takes in each number in its turn.
+
+What is left of a harness's plan is read on the computer that has the harness, and
+only for an app that draws it (`usage_v` in the companion `PROTOCOL.md`). So a
+computer that takes that word says `usage_v: 1` in its offer, whatever harnesses it
+has. To one that does, and for an app that said `usage_v = 1`, the home adds
+`usage_v: 1` to the invocation, beside `knows`. Any other computer would refuse the
+word, and is asked as before. Where a request has none, the computer asks no harness
+of a plan, puts no `usage` in the answer and does not wait for one. When what it holds
+of a plan changes, its next `watch` answer has a signal `{kind: "usage", agent,
+usage?}`, the newest for each harness, with the `usage` of the app's frame and none
+where nothing is held any more. The home sends each of its apps that draws it the
+frame `coding_usage_changed`, and takes no `usage` of another form.
+
+The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
 `answer`, `cancel` and `watch` act on that same executor. Dropping an
@@ -2678,6 +2693,11 @@ A phone that can start a session of any harness the Code hello names includes
 value on `hello_ack`, and repeats `agents_v = 1` on the Code companion hello.
 Without it that hello names `codex` and `claude` alone (companion `PROTOCOL.md`,
 *The harnesses an app is told of*).
+
+A phone that draws what is left of the owner's plan with each harness includes
+`usage_v = 1` alongside `version = 2` in the same place, and repeats it in the same
+way. Without it the phone is sent nothing of a plan, and no harness is asked of one
+for it (companion `PROTOCOL.md`, *Agent choices and login*).
 
 ### Code alerts
 

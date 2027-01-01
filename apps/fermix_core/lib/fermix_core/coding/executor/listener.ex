@@ -2,7 +2,7 @@ defmodule FermixCore.Coding.Executor.Listener do
   @moduledoc """
   What this computer has to tell a linked home beside its journal: that the
   list changed, a turn's words, where a view or a tail stands, that a tail
-  ended, that choices changed. The home asks with one standing watch after
+  ended, that choices changed, what is left of a plan. The home asks with one standing watch after
   another (`Executor.Sync`), and a watch that listened for itself would miss
   what is said between two of them. This process listens from the home's first
   watch on, keeps the newest signal of each kind and subject, and gives them to
@@ -137,6 +137,11 @@ defmodule FermixCore.Coding.Executor.Listener do
   defp signal({:coding_options, id, agent, folder}, id),
     do: %{kind: "options", agent: agent, folder: folder}
 
+  defp signal({:coding_usage, id, agent, nil}, id), do: %{kind: "usage", agent: agent}
+
+  defp signal({:coding_usage, id, agent, usage}, id),
+    do: %{kind: "usage", agent: agent, usage: usage}
+
   defp signal(_other, _id), do: nil
 
   # A signal that comes again is told once, where it came last.
@@ -145,8 +150,9 @@ defmodule FermixCore.Coding.Executor.Listener do
     [Enum.reduce(before, signal, &positions/2) | others]
   end
 
-  # A position is of its session, or of its tail, wherever that stands now.
-  defp subject(signal), do: Map.drop(signal, [:positions, :seq])
+  # A position is of its session, or of its tail, wherever that stands now. What is left of a
+  # plan is its harness's, however much that is now.
+  defp subject(signal), do: Map.drop(signal, [:positions, :seq, :usage])
 
   defp positions(%{positions: before}, %{positions: now} = signal),
     do: %{signal | positions: Map.merge(before, now)}

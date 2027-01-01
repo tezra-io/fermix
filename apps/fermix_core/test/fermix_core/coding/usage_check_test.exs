@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.UsageCheckTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Coding.Executor.UsageCheck
+  alias FermixCore.Coding.Usage
 
   @key {"home", "main", "claude"}
   @start 1_800_000_000
@@ -55,14 +56,19 @@ defmodule FermixCore.Coding.UsageCheckTest do
     Agent.update(ctx.clock, &(&1 + seconds))
   end
 
-  # What a view of `folder` is given, with that account found for it.
-  defp shown(ctx, folder \\ "folder", found \\ plan("work"), key \\ @key) do
-    scope = %{home: "home", owner: "main", executor_id: "lab", opts: ctx.opts}
-    UsageCheck.shown(key, found, [], %{scope: scope, folder_id: folder})
-  end
+  # Whose computer is asked, as the scope of its app says it.
+  defp scope(ctx, {home, owner, _vendor} \\ @key),
+    do: %{home: home, owner: owner, executor_id: "lab", opts: ctx.opts}
+
+  # What a view is given, with that account found for it.
+  defp shown(ctx, found \\ plan("work"), key \\ @key),
+    do: UsageCheck.shown(key, found, [], scope(ctx, key))
 
   defp beside(ctx, check \\ fn -> plan("work") end, key \\ @key),
-    do: key |> UsageCheck.beside([], ctx.opts, check) |> tap(fn _ -> done(ctx) end)
+    do: key |> UsageCheck.beside([], scope(ctx, key), check) |> tap(fn _ -> done(ctx) end)
+
+  # What an app is told of `limits`, read at that time.
+  defp drawn(limits, at \\ @start), do: Usage.told(Usage.read(limits, at))
 
   # A refresh whose account check ends only once the test lets it, with what the test found.
   defp checking(ctx) do
@@ -89,9 +95,9 @@ defmodule FermixCore.Coding.UsageCheckTest do
   end
 
   defp again(ctx, check \\ fn -> plan("work") end),
-    do: @key |> UsageCheck.again([], ctx.opts, check) |> tap(fn _ -> done(ctx) end)
+    do: @key |> UsageCheck.again([], scope(ctx), check) |> tap(fn _ -> done(ctx) end)
 
-  # A refresh has its answer before the server has told the folders of it.
+  # A refresh has its answer before the server has told the apps of it.
   defp done(ctx), do: :sys.get_state(ctx.server)
 
   # A harness that answers each question only once the test lets it.
@@ -156,7 +162,8 @@ defmodule FermixCore.Coding.UsageCheckTest do
       assert shown(ctx) == nil
       settled(ctx)
       assert_received {:question, "claude"}
-      assert_received {:coding_options, "lab", "claude", "folder"}
+      told = drawn([week(40)])
+      assert_received {:coding_usage, "lab", "claude", ^told}
       assert shown(ctx) == %{state: :read, read_at: @start, limits: [week(40)]}
       refute_received {:question, _}
     end
@@ -194,13 +201,13 @@ defmodule FermixCore.Coding.UsageCheckTest do
 
     test "asks one question however many there are", ctx do
       slow = held(ctx)
-      for folder <- ~w(a b a c), do: assert(shown(slow, folder) == nil)
+      for _view <- 1..4, do: assert(shown(slow) == nil)
       assert_receive {:asking, asked}
       assert under_way(ctx) == 1
       ended(ctx, asked, {:answer, {:ok, [week(40)]}})
       refute_received {:asking, _}
-      for folder <- ~w(a b c), do: assert_received({:coding_options, _, _, ^folder})
-      refute_received {:coding_options, _, _, _}
+      assert_received {:coding_usage, _, _, _}
+      refute_received {:coding_usage, _, _, _}
     end
 
     # A clock that was set back leaves an answer from the future, which is no fresher.
@@ -216,57 +223,73 @@ defmodule FermixCore.Coding.UsageCheckTest do
   end
 
   describe "the apps are told" do
-    # Both look before the harness has answered, so both are given none.
+    # An answer is held, and they were told of it.
     setup ctx do
-      slow = held(ctx)
-      for folder <- ~w(a b), do: assert(shown(slow, folder) == nil)
-      assert_receive {:asking, asked}
-      ended(ctx, asked, {:answer, {:ok, [week(40)]}})
-      for folder <- ~w(a b), do: assert_received({:coding_options, _, _, ^folder})
-      for folder <- ~w(a b), do: assert(%{limits: [_]} = shown(ctx, folder))
+      assert shown(ctx) == nil
+      settled(ctx)
+      assert_received {:question, _}
+      assert_received {:coding_usage, _, _, _}
       :ok
     end
 
     test "only when what they draw differs, and not for a newer time alone", ctx do
       later(ctx, 61)
-      assert %{read_at: @start} = shown(ctx, "a")
+      assert %{read_at: @start} = shown(ctx)
       settled(ctx)
-      assert %{read_at: at} = shown(ctx, "a")
+      assert %{read_at: at} = shown(ctx)
       assert at == @start + 61
-      refute_received {:coding_options, _, _, _}
+      refute_received {:coding_usage, _, _, _}
 
       later(ctx, 61)
       set(ctx.answer, {:ok, [week(80, %{mark: :close})]})
-      assert %{limits: [%{used: 40}]} = shown(ctx, "a")
+      assert %{limits: [%{used: 40}]} = shown(ctx)
       settled(ctx)
-      # The folder that did not ask this time still shows the old number.
-      for folder <- ~w(a b), do: assert_received({:coding_options, "lab", "claude", ^folder})
-      refute_received {:coding_options, _, _, _}
+      told = drawn([week(80, %{mark: :close})], @start + 122)
+      assert_received {:coding_usage, "lab", "claude", ^told}
+      refute_received {:coding_usage, _, _, _}
     end
 
     # Each app that was told reads again, and that asks nothing and tells nobody.
     test "so one question never brings a second", ctx do
       later(ctx, 61)
       set(ctx.answer, {:ok, [week(80)]})
-      shown(ctx, "a")
+      shown(ctx)
       settled(ctx)
       assert_received {:question, _}
-
-      for folder <- ~w(a b) do
-        assert_received {:coding_options, _, _, ^folder}
-        assert %{limits: [%{used: 80}]} = shown(ctx, folder)
-      end
-
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 80}]}}
+      for _app <- 1..2, do: assert(%{limits: [%{used: 80}]} = shown(ctx))
       assert under_way(ctx) == 0
       refute_received {:question, _}
-      refute_received {:coding_options, _, _, _}
+      refute_received {:coding_usage, _, _, _}
     end
 
     test "of what a refresh brought too", ctx do
       later(ctx, 61)
       set(ctx.answer, {:ok, [week(99)]})
       assert {_found, %{limits: [%{used: 99}]}} = beside(ctx)
-      for folder <- ~w(a b), do: assert_received({:coding_options, _, _, ^folder})
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 99}]}}
+      refute_received {:coding_usage, _, _, _}
+    end
+
+    # A sign-out drops it, and nothing is drawn in its place.
+    test "once that nothing is held any more", ctx do
+      for _twice <- 1..2, do: :ok = UsageCheck.forget(@key, ctx.opts)
+      done(ctx)
+      assert_received {:coding_usage, "lab", "claude", nil}
+      refute_received {:coding_usage, _, _, _}
+
+      assert {_, nil} = beside(ctx, fn -> %{ready: false, state: :signed_out} end)
+      refute_received {:coding_usage, _, _, _}
+      refute_received {:question, _}
+    end
+
+    # It is of a plan, and never of a folder's choices.
+    test "by a word of its own, and never to read their choices again", ctx do
+      later(ctx, 61)
+      set(ctx.answer, {:ok, [week(99)]})
+      beside(ctx)
+      :ok = UsageCheck.forget(@key, ctx.opts)
+      done(ctx)
       refute_received {:coding_options, _, _, _}
     end
   end
@@ -372,7 +395,7 @@ defmodule FermixCore.Coding.UsageCheckTest do
 
         assert {^found, nil} = beside(ctx, check)
         assert {^found, nil} = again(ctx, check)
-        assert shown(ctx, "folder", found) == nil
+        assert shown(ctx, found) == nil
         assert :sys.get_state(ctx.server).questions == %{}
       end
 
@@ -387,7 +410,7 @@ defmodule FermixCore.Coding.UsageCheckTest do
       await_waiting(ctx)
       ended(ctx, asked, {:answer, {:ok, [week(40)]}})
       assert {_, %{limits: [%{used: 40}]}} = Task.await(refresh, 10_000)
-      assert_received {:coding_options, _, _, "folder"}
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 40}]}}
 
       later(ctx, 61)
       {refresh, checker} = checking(slow)
@@ -395,13 +418,13 @@ defmodule FermixCore.Coding.UsageCheckTest do
       assert %{limits: [%{used: 40}]} = shown(slow)
       ended(ctx, asked, {:answer, {:ok, [week(70)]}})
       # Whose numbers they are is not known before the check has ended.
-      refute_received {:coding_options, _, _, _}
+      refute_received {:coding_usage, _, _, _}
       assert %{limits: [%{used: 40}]} = shown(slow)
       refute_received {:asking, _}
 
       send(checker, {:checked, plan("work")})
       assert {_, %{limits: [%{used: 70}]}} = Task.await(refresh, 10_000)
-      assert_received {:coding_options, _, _, "folder"}
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 70}]}}
       refute_received {:asking, _}
     end
 
@@ -469,6 +492,7 @@ defmodule FermixCore.Coding.UsageCheckTest do
   describe "a question with no answer" do
     setup ctx do
       stale(ctx)
+      assert_received {:coding_usage, _, _, _}
       :ok
     end
 
@@ -488,9 +512,8 @@ defmodule FermixCore.Coding.UsageCheckTest do
 
       assert log =~ "usage for claude could not be read at get_usage: :cli_exited"
       assert_received {:question, _}
-      assert_received {:coding_options, _, _, "folder"}
-      at = @start + 122
-      unreadable = %{state: :unreadable, read_at: at}
+      unreadable = %{state: :unreadable, read_at: @start + 122}
+      assert_received {:coding_usage, _, _, ^unreadable}
 
       assert capture_log(fn ->
                assert shown(ctx) == unreadable
@@ -498,7 +521,7 @@ defmodule FermixCore.Coding.UsageCheckTest do
              end) =~ ~r/\A\s*\z/
 
       refute_received {:question, _}
-      refute_received {:coding_options, _, _, _}
+      refute_received {:coding_usage, _, _, _}
     end
 
     test "is logged as it fails, and not again as its refresh ends", ctx do
@@ -546,26 +569,31 @@ defmodule FermixCore.Coding.UsageCheckTest do
     test "is never shown the numbers of the one before it", ctx do
       assert {_, %{limits: [_]}} = beside(ctx)
       assert_received {:question, _}
-      assert shown(ctx, "folder", plan("home")) == nil
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 40}]}}
+      set(ctx.answer, {:ok, [week(5)]})
+      assert shown(ctx, plan("home")) == nil
+      # Nothing is held of it yet, and then there is: the apps are told each.
+      assert_received {:coding_usage, _, _, nil}
       settled(ctx)
       assert_received {:question, _}
-      assert_received {:coding_options, _, _, "folder"}
-      assert %{limits: [_]} = shown(ctx, "folder", plan("home"))
-      assert shown(ctx, "folder", plan("work")) == nil
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 5}]}}
+      refute_received {:coding_usage, _, _, _}
+      assert %{limits: [%{used: 5}]} = shown(ctx, plan("home"))
+      assert shown(ctx, plan("work")) == nil
     end
 
     test "has the question of the one before it count for nothing", ctx do
       slow = held(ctx)
       assert shown(slow) == nil
       assert_receive {:asking, old}
-      assert shown(slow, "folder", plan("home")) == nil
+      assert shown(slow, plan("home")) == nil
       assert_receive {:asking, new}
       send(new, {:answer, {:ok, [week(5)]}})
       settled(ctx)
       heard()
       send(old, {:answer, {:ok, [week(95)]}})
       assert_receive :taken_in
-      assert %{limits: [%{used: 5}]} = shown(slow, "folder", plan("home"))
+      assert %{limits: [%{used: 5}]} = shown(slow, plan("home"))
     end
 
     test "found by a refresh is asked about, whatever is held of the one before it", ctx do
@@ -622,16 +650,16 @@ defmodule FermixCore.Coding.UsageCheckTest do
           {"home", "other", "claude"}
         ] do
       {_, _, vendor} = key
-      assert shown(ctx, "folder", plan("work"), key) == nil
+      assert shown(ctx, plan("work"), key) == nil
       assert_receive {:question, ^vendor}
     end
   end
 
   test "a harness that has no such question is asked nothing and has none", ctx do
     key = {"home", "main", "pencil"}
-    assert shown(ctx, "folder", plan("work"), key) == nil
+    assert shown(ctx, plan("work"), key) == nil
     assert beside(ctx, fn -> plan("work") end, key) == {plan("work"), nil}
-    assert UsageCheck.again(key, [], ctx.opts, fn -> plan("work") end) == {plan("work"), nil}
+    assert UsageCheck.again(key, [], scope(ctx), fn -> plan("work") end) == {plan("work"), nil}
     assert under_way(ctx) == 0
     refute_received {:question, _}
   end

@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.Executor.UsageCheck do
   @moduledoc """
   The one owner of what each coding harness last said is left of the owner's plan
-  (`c:FermixCore.Coding.Harness.usage/2`), with the time it said so. Every app reads it here,
-  whichever answer brings it: a harness's entry, or its choices for a turn.
+  (`c:FermixCore.Coding.Harness.usage/2`), with the time it said so. Every app that draws it
+  (`Usage.told_to?/1`) reads it here, whichever answer brings it: a harness's entry, or its
+  choices for a turn. On behalf of any other app nothing here runs.
 
   A harness is asked only when something shows the answer, and what is held is older than a
   minute. A view of its choices (`shown/4`) gets what is held at once, with the harness asked
@@ -20,12 +21,13 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
 
   The process never waits for a harness: a question is a task, one at a time for each harness
   however many ask, with a limit of its own. One that failed is held too, as unreadable, with
-  nothing of the answer before it. When a new answer draws another thing than a folder's view was
-  given (`Usage.same?/2`), that folder is told (`coding_options`), once. It then asks again and
-  gets what is held, so one question never brings a second. All of it lives in memory alone.
+  nothing of the answer before it. When what is held draws something else than before
+  (`Usage.same?/2`), that it went included, the owner's apps are told once (`coding_usage`), with
+  the numbers. So none has to ask for them, and one question never brings a second. All of it
+  lives in memory alone.
 
-  `opts` takes `:usage_check` (this process), `:ask_usage` (`Host.usage/2`) and `:usage_ms`, a
-  test's own limit for a question.
+  The `opts` of a scope take `:usage_check` (this process), `:ask_usage` (`Host.usage/2`) and
+  `:usage_ms`, a test's own limit for a question.
   """
   use GenServer
   require Logger
@@ -44,25 +46,34 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   @typedoc "The home, the owner and the harness, as `AccountCheck` names a sign-in."
   @type key :: {String.t(), String.t(), String.t()}
 
+  @typedoc "The access an app asks with, whose home and owner are those of the key."
+  @type scope :: %{
+          required(:home) => String.t(),
+          required(:owner) => String.t(),
+          required(:executor_id) => String.t(),
+          required(:opts) => keyword(),
+          optional(atom()) => term()
+        }
+
   defguardp is_key(key) when is_tuple(key) and tuple_size(key) == 3
+  defguardp is_scope(scope) when is_map_key(scope, :executor_id) and is_list(scope.opts)
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @doc """
-  What is held for the account `found`, for a view of the harness's choices in a folder, which is
-  told once that no longer holds. nil is an account not asked about yet, or one without a plan.
+  What is held for the account `found`, for a view of the harness's choices. nil is an account not
+  asked about yet, or one without a plan.
   """
-  @spec shown(key(), map(), keyword(), %{scope: map(), folder_id: String.t()}) ::
-          Usage.t() | nil
-  def shown(key, found, vendor_opts, %{scope: scope, folder_id: folder})
-      when is_key(key) and is_map(found) and is_list(vendor_opts) and is_binary(folder) do
+  @spec shown(key(), map(), keyword(), scope()) :: Usage.t() | nil
+  def shown(key, found, vendor_opts, scope)
+      when is_key(key) and is_map(found) and is_list(vendor_opts) and is_scope(scope) do
     account = if asked?(key), do: account(found)
 
     if account do
-      question = question(key, vendor_opts, scope.opts)
-      GenServer.call(server(scope.opts), {:shown, key, account, question, told(scope, folder)})
+      question = question(key, vendor_opts, scope)
+      GenServer.call(server(scope.opts), {:shown, key, account, question})
     end
   end
 
@@ -71,28 +82,30 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   than a minute old the harness is asked while `check` runs. Where nothing is held, or it is of
   another account than `check` finds, the harness is asked after it.
   """
-  @spec beside(key(), keyword(), keyword(), (-> map())) :: {map(), Usage.t() | nil}
-  def beside(key, vendor_opts, opts, check)
-      when is_key(key) and is_list(vendor_opts) and is_list(opts) and is_function(check, 0) do
-    if asked?(key),
-      do: :ok = GenServer.call(server(opts), {:ahead, key, question(key, vendor_opts, opts)})
+  @spec beside(key(), keyword(), scope(), (-> map())) :: {map(), Usage.t() | nil}
+  def beside(key, vendor_opts, scope, check)
+      when is_key(key) and is_list(vendor_opts) and is_scope(scope) and is_function(check, 0) do
+    if asked?(key) do
+      ahead = {:ahead, key, question(key, vendor_opts, scope)}
+      :ok = GenServer.call(server(scope.opts), ahead)
+    end
 
-    claimed(key, check.(), vendor_opts, opts, :held)
+    claimed(key, check.(), vendor_opts, scope, :held)
   end
 
   @doc """
   The same for the owner's own check: the harness is asked whatever is held, and always after
   `check`. An app sends that check again and again during a sign-in.
   """
-  @spec again(key(), keyword(), keyword(), (-> map())) :: {map(), Usage.t() | nil}
-  def again(key, vendor_opts, opts, check)
-      when is_key(key) and is_list(vendor_opts) and is_list(opts) and is_function(check, 0),
-      do: claimed(key, check.(), vendor_opts, opts, :new)
+  @spec again(key(), keyword(), scope(), (-> map())) :: {map(), Usage.t() | nil}
+  def again(key, vendor_opts, scope, check)
+      when is_key(key) and is_list(vendor_opts) and is_scope(scope) and is_function(check, 0),
+      do: claimed(key, check.(), vendor_opts, scope, :new)
 
-  defp claimed(key, found, vendor_opts, opts, enough) do
+  defp claimed(key, found, vendor_opts, scope, enough) do
     if asked?(key) do
-      claim = {:claim, key, account(found), question(key, vendor_opts, opts), enough}
-      {found, GenServer.call(server(opts), claim, :infinity)}
+      claim = {:claim, key, account(found), question(key, vendor_opts, scope), enough}
+      {found, GenServer.call(server(scope.opts), claim, :infinity)}
     else
       {found, nil}
     end
@@ -111,14 +124,12 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   defp account(%{ready: true, billing: :subscription, account_id: id}) when is_binary(id), do: id
   defp account(_none), do: nil
 
-  # Whom a view's answer went to, as the frame that says it changed names it.
-  defp told(%{home: home, owner: owner, executor_id: id, opts: opts}, folder),
-    do: {%{home: home, owner: owner, opts: Keyword.take(opts, [:registry])}, id, folder}
-
-  defp question({_home, _owner, vendor}, vendor_opts, opts) do
+  # How its harness is asked, and where a change of what it says is told.
+  defp question({home, owner, vendor}, vendor_opts, %{executor_id: id, opts: opts}) do
     ask = Keyword.get(opts, :ask_usage, &Host.usage/2)
     limit = Keyword.get(opts, :usage_ms, @answer_ms)
-    fn -> within(fn -> ask.(vendor, vendor_opts) end, limit) end
+    to = {%{home: home, owner: owner, opts: Keyword.take(opts, [:registry])}, id}
+    %{ask: fn -> within(fn -> ask.(vendor, vendor_opts) end, limit) end, to: to}
   end
 
   # The harness's program ends with the process that asked it (`WorkerManager`).
@@ -134,25 +145,22 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
 
   # `held` has the last answer of each key with the account it is of. `questions` has the one
   # under way, whose `account` is nil until a refresh has found it. Its `usage` is the answer,
-  # with the time it came, and waits there for that. `given` is what each folder's view was last
-  # given.
+  # with the time it came, and waits there for that. Both keep where a change is told (`to`).
   @impl true
   def init(opts) do
     {:ok,
      %{
        held: %{},
        questions: %{},
-       given: %{},
        now: Keyword.get(opts, :now, fn -> System.os_time(:second) end),
        task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor)
      }}
   end
 
   @impl true
-  def handle_call({:shown, key, account, question, told}, {asker, _tag}, state) do
+  def handle_call({:shown, key, account, question}, {asker, _tag}, state) do
     state = only(state, key, account)
     usage = state.held[key][:usage]
-    state = put_in(state.given[key], Map.put(state.given[key] || %{}, told, usage))
 
     if fresh?(state, key),
       do: {:reply, usage, state},
@@ -231,12 +239,12 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   defp forgotten(state, key) do
     {question, questions} = Map.pop(state.questions, key)
     if question, do: Enum.each(question.waiting, &GenServer.reply(&1, nil))
-    %{state | questions: questions, held: Map.delete(state.held, key)}
+    held(%{state | questions: questions}, key, nil)
   end
 
-  defp asking(state, key, account, question, asker) do
-    task = Task.Supervisor.async_nolink(state.task_supervisor, question)
-    asked = %{ref: task.ref, account: account, asker: asker, waiting: [], usage: nil}
+  defp asking(state, key, account, %{ask: ask, to: to}, asker) do
+    task = Task.Supervisor.async_nolink(state.task_supervisor, ask)
+    asked = %{ref: task.ref, account: account, asker: asker, waiting: [], usage: nil, to: to}
     put_in(state.questions[key], asked)
   end
 
@@ -262,8 +270,10 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
        do: put_in(state.questions[key], question)
 
   defp settled(state, key, %{account: account, usage: usage} = question) do
+    state = %{state | questions: Map.delete(state.questions, key)}
+    state = held(state, key, %{account: account, usage: usage, to: question.to})
     Enum.each(question.waiting, &GenServer.reply(&1, usage))
-    taken(%{state | questions: Map.delete(state.questions, key)}, key, account, usage)
+    state
   end
 
   defp usage(_key, {:ok, limits}, now), do: Usage.read(limits, now)
@@ -276,17 +286,16 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
     Usage.unreadable(now)
   end
 
-  # The one place an answer is taken in, whoever brought it: it is held for that account, and
-  # every folder whose view shows another thing reads its choices again.
-  defp taken(state, key, account, usage) do
-    {same, other} =
-      Map.split_with(state.given[key] || %{}, fn {_told, was} -> Usage.same?(was, usage) end)
-
-    Enum.each(Map.keys(other), &tell(&1, key))
-    held = Map.put(state.held, key, %{account: account, usage: usage})
-    %{state | held: held, given: Map.put(state.given, key, same)}
+  # The one place what is held changes, whatever changed it: `now` is held in its place, or
+  # nothing where that is nil. The owner's apps are told where they draw something else for it.
+  defp held(state, key, now) do
+    was = state.held[key]
+    unless Usage.same?(was[:usage], now[:usage]), do: tell(key, (now || was).to, now[:usage])
+    %{state | held: if(now, do: Map.put(state.held, key, now), else: Map.delete(state.held, key))}
   end
 
-  defp tell({scope, executor_id, folder}, {_home, _owner, vendor}),
-    do: :ok = Activity.announce(scope, {:coding_options, executor_id, vendor, folder})
+  defp tell({_home, _owner, vendor}, {scope, executor_id}, usage) do
+    told = if usage, do: Usage.told(usage)
+    :ok = Activity.announce(scope, {:coding_usage, executor_id, vendor, told})
+  end
 end

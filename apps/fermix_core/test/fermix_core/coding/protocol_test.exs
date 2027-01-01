@@ -541,6 +541,23 @@ defmodule FermixCore.Coding.ProtocolTest do
         do: refute(errors.(put_in(frame, ["caps", "coding", "agents_v"], 2)) == [])
   end
 
+  test "an app's word that it draws what is left of a plan is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_usage.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code] = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    assert %{"coding" => %{"usage_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "usage_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "usage_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "usage_v"], 2)) == [])
+  end
+
   test "local and linked errors agree and never include a raw path or a vendor diagnostic" do
     local = Protocol.error("req", {:workspace_locked, "/home/someone/private"})
     linked = Protocol.error("req", {:linked, "workspace_locked"})

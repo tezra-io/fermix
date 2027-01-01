@@ -104,7 +104,7 @@ defmodule FermixCore.Coding.WireContractTest do
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
   @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
-                 coding_inbox_changed coding_options_changed coding_targets)
+                 coding_inbox_changed coding_options_changed coding_usage_changed coding_targets)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
     "coding_destination" => "coding_grant_result",
@@ -183,7 +183,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 88
+    assert length(replies) == 90
 
     for frame <- replies do
       case frame do
@@ -1488,11 +1488,11 @@ defmodule FermixCore.Coding.WireRepliesTest do
   end
 
   # The scope of a computer whose harnesses answer `answer` of the owner's plan, each at the
-  # time the examples were read.
+  # time the examples were read, for an app that draws that.
   defp planned(s, answer) do
     check = {UsageCheck, name: nil, now: fn -> 1_797_400_000 end}
     check = start_supervised!(Supervisor.child_spec(check, id: make_ref()))
-    opts = [usage_check: check, ask_usage: fn _vendor, _opts -> answer end]
+    opts = [draws_usage: true, usage_check: check, ask_usage: fn _vendor, _opts -> answer end]
     %{s | opts: Keyword.merge(s.opts, opts)}
   end
 
@@ -1515,9 +1515,19 @@ defmodule FermixCore.Coding.WireRepliesTest do
     s = planned(%{ctx.s | opts: Keyword.put(ctx.s.opts, :check, check)}, {:ok, plan()})
     draft = %{"agent" => "claude", "folder_id" => folder}
     before = held(call(s, "options", draft), "coding_options_result", "r28")
-    assert_receive {:coding_options, _, "claude", ^folder}
+    assert_receive {:coding_usage, host, "claude", told}
     options = held(call(s, "options", draft), "coding_options_result", "r89")
     assert Map.delete(options, "usage") == before
+
+    # The frame that says so has the same numbers, and no rows, which are of those choices.
+    frame = %{type: "coding_usage_changed", executor_id: host, agent: "claude", coding_v: 2}
+    frame = Protocol.wire(frame)
+    assert [read, gone] = for(%{"type" => "coding_usage_changed"} = f <- @golden, do: f)
+    assert canonical(Map.put(frame, "usage", Protocol.wire(told))) == canonical(read)
+    assert canonical(frame) == canonical(gone)
+    numbers = Enum.map(options["usage"]["limits"], &Map.delete(&1, "model_ids"))
+    assert Protocol.wire(told) == %{options["usage"] | "limits" => numbers}
+    for odd <- [nil, %{}], do: refute(errors(Map.put(read, "usage", odd), read["type"]) == [])
 
     assert %{"models" => [%{"id" => meadow} | _], "usage" => %{"limits" => limits}} = options
     assert Enum.map(limits, & &1["model_ids"]) == [nil, [meadow], []]

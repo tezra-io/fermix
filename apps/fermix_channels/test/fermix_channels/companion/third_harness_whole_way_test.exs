@@ -46,6 +46,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
   case "${1-}" in
     --version) echo "paper 3.1.4"; exit 0 ;;
     who) echo "folder@example.test"; exit 0 ;;
+    left) cat "$HOME/left"; exit 0 ;;
   esac
   printf '%s\n' "$PWD" "$@" >> "$HOME/ran"
   say() { printf '%s\n' "$1"; printf '%s\n' "$1" >> "$HOME/.paper/sheets/s-1.sheet"; }
@@ -65,6 +66,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     File.mkdir_p!(Path.join(root, ".paper/sheets"))
     File.write!(Path.join(root, ".paper/token"), "invented")
+    File.write!(Path.join(root, "left"), "20\n")
     File.write!(Path.join(root, "paper"), @program)
     File.chmod!(Path.join(root, "paper"), 0o755)
     {_, 0} = System.cmd("mkfifo", [Path.join(root, "gate")])
@@ -116,11 +118,12 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
 
   # What an owner does in an app, and what the app is sent for it, on the computer `name`.
   defp whole_way!(ctx, name) do
-    app = hello!(ctx, name, %{agents_v: 1, notices_v: 1})
+    app = hello!(ctx, name, %{agents_v: 1, notices_v: 1, usage_v: 1})
     assert {"paper", "Paper Harness"} in app.agents
     assert "paper" in continue!(app)
     ready = ask(app, "check", %{"agent" => "paper"})
     assert %{"vendor" => "paper", "ready" => true, "version" => "3.1.4"} = ready
+    assert %{"limits" => [%{"length" => "Day", "used" => 20, "mark" => "ok"}]} = ready["usage"]
     assert %{"entries" => []} = ask(app, "inbox")
 
     id = start!(app, "Fold a crane")
@@ -134,6 +137,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
 
     read!(ctx, app, id)
     listed!(app, id)
+    drawn!(ctx, app)
 
     # An app that says nothing of other harnesses starts none of it, and has its session.
     plain = hello!(ctx, name, %{})
@@ -142,6 +146,24 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     listed!(plain, id)
     assert %{"agent" => "paper", "title" => title} = ask(plain, "open", %{"task_id" => id})
     assert title =~ "Fold a crane"
+
+    # It draws no plan either, so there is none for it.
+    File.write!(Path.join(ctx.root, "left"), "90\n")
+    assert %{"ready" => true} = ready = ask(plain, "check", %{"agent" => "paper"})
+    refute is_map_key(ready, "usage")
+    unasked = for %{"type" => type} <- Process.get(plain.socket, []), do: type
+    for type <- ~w(coding_usage_changed coding_options_changed), do: refute(type in unasked)
+  end
+
+  # More of its plan is used, and the app that draws it is told so beside its answer.
+  defp drawn!(ctx, app) do
+    File.write!(Path.join(ctx.root, "left"), "80\n")
+    assert %{"usage" => usage} = ask(app, "check", %{"agent" => "paper"})
+    assert %{"limits" => [%{"used" => 80, "mark" => "close"}]} = usage
+    told = frame!(app, &(&1["type"] == "coding_usage_changed" and &1["usage"] == usage))
+    assert WireSchema.errors(told, WireSchema.ref("coding_usage_changed"), @schema) == []
+    assert %{"agent" => "paper", "executor_id" => id} = told
+    assert id == app.executor_id
   end
 
   # A new session in the folder, with whatever its menus have, as an owner picks it.
@@ -327,7 +349,7 @@ defmodule FermixChannels.Companion.ThirdHarnessWholeWayTest do
     given =
       [worker: ctx.worker]
       |> CodingDriver.options()
-      |> Keyword.drop([:prepare, :holds, :registry])
+      |> Keyword.drop([:prepare, :holds, :registry, :ask_usage])
 
     index =
       start_supervised!(

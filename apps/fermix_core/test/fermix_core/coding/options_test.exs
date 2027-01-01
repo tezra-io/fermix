@@ -387,7 +387,7 @@ defmodule FermixCore.Coding.OptionsTest do
     first = ctx.req
     # The plan is read behind the first look, and every page has it from then on.
     assert {:ok, _menu} = Options.describe(target, first)
-    assert_receive {:coding_options, _, "codex", _folder}
+    assert_receive {:coding_usage, _, "codex", %{limits: [_]}}
     assert {:ok, %{next_cursor: after_first} = one} = Options.describe(target, first)
     assert is_binary(after_first)
     assert byte_size(Jason.encode!(one)) < 32_000
@@ -791,7 +791,8 @@ defmodule FermixCore.Coding.OptionsTest do
     assert_received {:asked, "codex"}
   end
 
-  # The scope of an account with a plan, whose harness answers `limits` of it.
+  # The scope of an account with a plan, whose harness answers `limits` of it, for an app that
+  # draws that.
   defp planned(s, limits) do
     registry = :"options_usage_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
@@ -799,6 +800,7 @@ defmodule FermixCore.Coding.OptionsTest do
     test = self()
 
     more = [
+      draws_usage: true,
       registry: registry,
       usage_check: start_supervised!({UsageCheck, name: nil, now: fn -> 1_900_000_000 end}),
       ask_usage: fn vendor, _ -> send(test, {:usage_asked, vendor}) && {:ok, limits} end,
@@ -829,8 +831,9 @@ defmodule FermixCore.Coding.OptionsTest do
     # A menu waits for no harness: the numbers come behind it, and the apps are told.
     assert {:ok, before} = Options.describe(s, req)
     refute Map.has_key?(before, :usage)
-    folder = ctx.task.folder_id
-    assert_receive {:coding_options, _, "claude", ^folder}
+    assert_receive {:coding_usage, _, "claude", %{state: :read, limits: told}}
+    # An app that lists the harnesses has no rows to name.
+    refute Enum.any?(told, &is_map_key(&1, :model_ids))
     assert {:ok, view} = Options.describe(s, req)
     assert [%{id: id}] = view.models
 
@@ -850,7 +853,25 @@ defmodule FermixCore.Coding.OptionsTest do
     assert view.policy_revision == before.policy_revision
     assert_received {:usage_asked, "claude"}
     refute_received {:usage_asked, _}
+    refute_received {:coding_usage, _, _, _}
     refute_received {:coding_options, _, _, _}
+  end
+
+  test "an app that draws no plan has none in its choices, and asks for none", ctx do
+    s = planned(ctx.scope, [week(nil, 41, :ok)])
+    plain = %{s | opts: Keyword.delete(s.opts, :draws_usage)}
+    assert {:ok, before} = Options.describe(plain, ctx.req)
+    assert :sys.get_state(s.opts[:usage_check]).questions == %{}
+    refute_received {:usage_asked, _}
+
+    # What another app had asked is none of its business either.
+    assert {:ok, ^before} = Options.describe(s, ctx.req)
+    assert_receive {:coding_usage, _, "codex", _}
+    assert_received {:usage_asked, "codex"}
+    assert {:ok, %{usage: _}} = Options.describe(s, ctx.req)
+    assert {:ok, ^before} = Options.describe(plain, ctx.req)
+    refute_received {:usage_asked, _}
+    refute Map.has_key?(before, :usage)
   end
 
   test "only a view asks what is left of a plan: a Send and a saved choice do not", ctx do
@@ -895,7 +916,6 @@ defmodule FermixCore.Coding.OptionsTest do
       vendor_opts: vendor
     ]
 
-    more = more ++ CodingDriver.usage()
     opts = s.opts |> Keyword.drop([:inspect_agent, :check, :profile_mark]) |> Keyword.merge(more)
     %{s | opts: opts}
   end
@@ -982,9 +1002,7 @@ defmodule FermixCore.Coding.OptionsTest do
       task = %{ctx.task | agent: agent}
       assert {:ok, view} = Options.describe(s, req)
       assert starts(home) == ~w(account settings version)
-      # Its second read can have what is left of the plan, which was asked behind the first.
-      assert {:ok, again} = Options.describe(s, req)
-      assert Map.delete(again, :usage) == view
+      assert {:ok, ^view} = Options.describe(s, req)
       checked_behind(s)
       assert starts(home) == account
       assert {:ok, %{argv: [_ | _]}, _facts, _login} = Options.prepare(task, first(view), s)

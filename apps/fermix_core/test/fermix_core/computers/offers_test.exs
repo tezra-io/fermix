@@ -145,6 +145,29 @@ defmodule FermixCore.Computers.OffersTest do
       end
     end
 
+    # A computer refuses a request with a word it does not know, so its home sends the one that
+    # its app draws what is left of a plan only to a computer that says it takes it.
+    test "Code says that it takes an app's word on usage, and says so always" do
+      facts = @mac |> Facts.read() |> Map.put(:coding, "2.studio.1.21")
+      [offer] = Offers.compute([FermixCore.Computers.Offers.Coding], @all_on, facts)
+      assert %{id: "coding", state: :on, usage_v: 1} = offer
+      refute is_map_key(offer, :agents)
+      assert {:ok, payload, _rev} = Offers.encode([offer])
+      assert {:ok, [^offer]} = Offers.decode(payload)
+      assert %{"offers" => [%{"usage_v" => 1} = sent]} = Jason.decode!(payload)
+
+      # A later engine's own number is that engine's: this one reads it and goes by its 1 alone.
+      for version <- [2, 7],
+          payload = Jason.encode!(%{"v" => 1, "offers" => [%{sent | "usage_v" => version}]}),
+          do: assert({:ok, [%{usage_v: ^version}]} = Offers.decode(payload))
+
+      for wrong <- [0, -1, 1.5, "1", true, %{}, [1]] do
+        payload = Jason.encode!(%{"v" => 1, "offers" => [%{sent | "usage_v" => wrong}]})
+        assert {:error, {:invalid_offers, why}} = Offers.decode(payload)
+        assert why =~ "its usage_v is not"
+      end
+    end
+
     test "a screen whose helper said nothing yet carries no helper" do
       facts = Facts.read(Keyword.merge(@mac, screen: %{actions: [], input_methods: []}))
       [offer] = Offers.compute([FermixCore.Computers.Offers.ComputerUse], @all_on, facts)

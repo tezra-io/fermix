@@ -1680,8 +1680,8 @@ defmodule FermixChannels.Mobile.Session do
 
   defp put_code(state, %{payload: hello}) do
     code = code_enabled?(hello, state)
-    every = code and get_in(hello, ["caps", "coding", "agents_v"]) == 1
-    Map.merge(state, %{coding?: code, every_harness?: every})
+    said = for key <- ~w(agents_v usage_v), code and hello["caps"]["coding"][key] == 1, do: key
+    Map.merge(state, %{coding?: code, code_words: Map.new(said, &{&1, 1})})
   end
 
   defp code_enabled?(hello, state) do
@@ -1704,9 +1704,8 @@ defmodule FermixChannels.Mobile.Session do
   defp phone_families(state), do: state.phone_families
 
   defp code_capability(caps, %{coding?: true} = s) do
-    versions = %{"version" => CodingProtocol.version()}
+    versions = Map.put(s.code_words, "version", CodingProtocol.version())
     versions = if notice_pairing(s), do: Map.put(versions, "notices_v", 1), else: versions
-    versions = if s.every_harness?, do: Map.put(versions, "agents_v", 1), else: versions
     Map.put(caps, "coding", versions)
   end
 

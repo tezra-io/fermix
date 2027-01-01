@@ -182,10 +182,18 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     refute inspect(response) =~ "noise_pk"
   end
 
-  test "a phone that can start a session of any harness is told so back, and no other is", ctx do
+  # That it can start a session of any harness, and that it draws what is left of a plan.
+  test "what a phone says it can do in Code is told back, and nothing of what it does not say",
+       ctx do
     code_ready!(ctx)
 
-    for {more, taken} <- [{%{"agents_v" => 1}, %{"agents_v" => 1}}, {%{}, %{}}] do
+    for {more, taken} <- [
+          {%{"agents_v" => 1}, %{"agents_v" => 1}},
+          {%{"usage_v" => 1}, %{"usage_v" => 1}},
+          {%{"agents_v" => 1, "usage_v" => 1}, %{"agents_v" => 1, "usage_v" => 1}},
+          {%{"usage_v" => 2}, %{}},
+          {%{}, %{}}
+        ] do
       asked = Map.put(more, "version", 2)
 
       {_driver, _client, ack} =

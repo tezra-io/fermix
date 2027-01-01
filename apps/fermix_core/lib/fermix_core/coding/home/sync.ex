@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Home.Sync do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Recaps
+  alias FermixCore.Coding.Usage
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
 
@@ -204,6 +205,15 @@ defmodule FermixCore.Coding.Home.Sync do
        when is_binary(folder) and byte_size(folder) in 1..128 do
     if Harnesses.member?(agent),
       do: Activity.announce(s, {:coding_options, s.executor_id, agent, folder}),
+      else: :quiet
+  end
+
+  # With none, nothing is held there any more.
+  defp relay(s, %{"kind" => "usage", "agent" => agent} = signal) do
+    usage = signal["usage"]
+
+    if Harnesses.member?(agent) and (not is_map_key(signal, "usage") or Usage.told?(usage)),
+      do: Activity.announce(s, {:coding_usage, s.executor_id, agent, usage}),
       else: :quiet
   end
 

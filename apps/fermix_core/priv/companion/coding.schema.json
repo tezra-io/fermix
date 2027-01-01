@@ -4694,6 +4694,35 @@
         }
       }
     },
+    "coding_usage_changed": {
+      "description": "What is held of a harness's plan draws something else than before. Sent to an app whose hello has `usage_v` alone. It changes no choice.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "coding_v",
+        "executor_id",
+        "agent"
+      ],
+      "properties": {
+        "type": {
+          "const": "coding_usage_changed"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "usage": {
+          "$ref": "#/$defs/coding_usage"
+        }
+      }
+    },
     "coding_files_result": {
       "type": "object",
       "additionalProperties": false,

@@ -222,6 +222,73 @@ defmodule FermixCore.Coding.SyncTest do
     refute_received {:coding_options, _, _, _}
   end
 
+  # It is said as JSON, so what reaches the apps is held to the form they are told.
+  test "what is left of a plan on a linked computer reaches the owner's apps, and nothing beside it",
+       ctx do
+    week = %{"length" => "Week", "used" => 81, "mark" => "close", "opens_at" => 1_800_300_000}
+    meadow = %{"length" => "5 hours", "model" => "Meadow", "used" => 4, "mark" => "ok"}
+    read = %{"state" => "read", "read_at" => 1_800_000_000, "limits" => [week, meadow]}
+    unreadable = Map.delete(%{read | "state" => "unreadable"}, "limits")
+    said = %{"kind" => "usage", "agent" => "claude"}
+
+    for usage <- [read, %{read | "limits" => []}, unreadable] do
+      assert {:ok, 0, 1, false} = pulled(ctx, [Map.put(said, "usage", usage)])
+      assert_received {:coding_usage, "lab", "claude", ^usage}
+    end
+
+    assert {:ok, 0, 1, false} = pulled(ctx, [said])
+    assert_received {:coding_usage, "lab", "claude", nil}
+
+    odd = [
+      7,
+      %{},
+      Map.delete(read, "read_at"),
+      Map.put(read, "account", "gardener@example.test"),
+      Map.put(unreadable, "limits", []),
+      %{read | "read_at" => -1},
+      %{read | "limits" => %{}},
+      %{read | "limits" => List.duplicate(week, 33)}
+    ]
+
+    limits = [
+      7,
+      Map.delete(week, "mark"),
+      %{week | "mark" => "full"},
+      %{week | "used" => 101},
+      %{week | "used" => 4.5},
+      %{week | "opens_at" => nil},
+      %{week | "length" => ""},
+      %{week | "length" => String.duplicate("w", 201)},
+      Map.put(week, "model", 7),
+      Map.put(week, "model_ids", ["row"]),
+      Map.put(week, "spent", 12)
+    ]
+
+    for usage <- odd ++ Enum.map(limits, &%{read | "limits" => [week, &1]}),
+        do: assert({:ok, 0, 1, false} = pulled(ctx, [Map.put(said, "usage", usage)]))
+
+    assert {:ok, 0, 1, false} = pulled(ctx, [%{said | "agent" => "another"}])
+    refute_received {:coding_usage, _, _, _}
+  end
+
+  # The newest is what is left, whatever was said between two watches.
+  test "what is left of a plan goes back once for each harness, as it was said last", ctx do
+    watch = watching(ctx, 1)
+    assert_receive {:waiting, pid}
+    share = &%{state: :read, read_at: 1_800_000_000, limits: [%{used: &1}]}
+    say = &(:ok = Activity.announce(ctx.lab, {:coding_usage, "lab", &1, &2}))
+    for used <- [10, 20], do: say.("codex", share.(used))
+    say.("claude", share.(30))
+    say.("claude", nil)
+    send(pid, :go)
+    assert {:ok, %{signals: signals}} = Task.await(watch, 10_000)
+
+    assert signals == [
+             %{kind: "usage", agent: "codex", usage: share.(20)},
+             %{kind: "usage", agent: "claude"}
+           ]
+  end
+
   test "every signal there is goes back in one answer, each once", ctx do
     watch = watching(ctx, 1)
     assert_receive {:waiting, pid}

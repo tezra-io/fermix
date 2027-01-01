@@ -1713,6 +1713,11 @@ reads for the first two and offers the others beside it, and a home that reads t
 with its requests which harnesses it knows (`Executor.Link`). A home that does not is told
 no change of another (`Store.Journal`): it would refuse one, and with it every change after.
 
+What is left of a harness's plan is read for an app that draws it, which says so in the same
+hello (`usage_v`, `Coding.Usage.told_to?/1`). For any other app no harness is asked, no answer
+waits and no frame goes out. A linked computer's offer says that it takes the word, and only
+then does the home repeat it with such an app's requests (`Home.Route`).
+
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; no

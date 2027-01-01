@@ -22,6 +22,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Usage
 
   @in_flight 8
   @budget 4_194_304
@@ -42,7 +43,7 @@ defmodule FermixChannels.Companion.CodeChannel do
     if Protocol.offered?(caps, :companion, version) and Protocol.available?(state.coding_opts) and
          state.move_in_progress.() == :none do
       taken =
-        for key <- ~w(notices_v agents_v),
+        for key <- ~w(notices_v agents_v usage_v),
             caps["coding"][key] == 1,
             into: %{"version" => Protocol.version()},
             do: {key, 1}
@@ -57,17 +58,17 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   @doc """
   Open the scope for the app whose hello is `asked`: with alerts where it has `notices_v`,
-  and with every harness there is where its `agents_v` says it can start a session of any
-  (`Home.Service`).
+  with every harness there is where its `agents_v` says it can start a session of any
+  (`Home.Service`), and with what is left of a harness's plan where its `usage_v` says it
+  draws that (`Coding.Usage`).
   """
   @spec open(map(), pos_integer(), pos_integer(), map()) :: {:ok, map()} | {:error, term()}
   def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, asked)
       when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) and
              is_map(asked) do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
-    every = asked["agents_v"] == 1
-    opts = Keyword.merge(state.coding_opts, epoch: epoch, every_harness: every)
-    opts = attachments(opts, state)
+    said = [every_harness: asked["agents_v"] == 1, draws_usage: asked["usage_v"] == 1]
+    opts = state.coding_opts |> Keyword.merge([epoch: epoch] ++ said) |> attachments(state)
 
     # A computer that comes or goes while the hello is made is looked at after.
     with true <- Protocol.available?(opts),
@@ -293,6 +294,16 @@ defmodule FermixChannels.Companion.CodeChannel do
     if permitted?(state, host) do
       frame = %{type: "coding_options_changed", executor_id: host}
       emit(state, Map.merge(frame, %{agent: agent, folder_id: folder}))
+    else
+      {:noreply, state}
+    end
+  end
+
+  # It changes no choice, so an app that does not draw it is told of nothing.
+  def handle_info({:coding_usage, host, agent, usage}, %{code: %{scope: scope}} = state) do
+    if Usage.told_to?(scope) and permitted?(state, host) do
+      frame = %{type: "coding_usage_changed", executor_id: host, agent: agent}
+      emit(state, if(usage, do: Map.put(frame, :usage, usage), else: frame))
     else
       {:noreply, state}
     end

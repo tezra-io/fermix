@@ -88,7 +88,7 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
     test "is told what is left of the plan of any harness that can say so", ctx do
       opts = Keyword.delete(ctx.opts, :ask_usage)
       opts = Keyword.update!(opts, :harnesses, &(&1 ++ [PencilHarness]))
-      {s, _hello} = opened(%{ctx | opts: opts}, every_harness: true)
+      {s, _hello} = opened(%{ctx | opts: opts}, every_harness: true, draws_usage: true)
       s = ThirdHarness.computer(s, s.opts[:os_home], "exit 1", worker: s.opts[:worker])
       check = &Service.call(s, request(s, "check", %{"agent" => &1}))
       assert {:ok, %{"ready" => true, "usage" => usage} = paper} = check.("paper")

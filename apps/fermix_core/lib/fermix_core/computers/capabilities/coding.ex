@@ -79,10 +79,12 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   @impl true
   def validate(op, %{"request" => %{"type" => type} = req} = args) when is_binary(type) do
-    sent = Map.delete(args, "knows")
+    sent = Map.drop(args, ["knows", "usage_v"])
 
     if map_size(sent) == length(@fields) and valid?(sent) and knows?(args["knows"]) and
-         valid_operation?(op, req) and operation(type) == op, do: :ok, else: invalid()
+         args["usage_v"] in [nil, 1] and valid_operation?(op, req) and operation(type) == op,
+       do: :ok,
+       else: invalid()
   end
 
   def validate(_op, _args), do: invalid()

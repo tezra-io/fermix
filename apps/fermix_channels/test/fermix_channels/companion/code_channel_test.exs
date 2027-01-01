@@ -41,6 +41,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
           |> String.split("\n", trim: true)
           |> Enum.map(&Jason.decode!/1)
 
+  # The frames a stream is sent without having asked, which each test holds to their schema.
+  @unasked ~w(coding_targets coding_inbox_changed coding_notice coding_options_changed
+              coding_usage_changed)
+
   defp result(reply, name) do
     assert WireSchema.errors(reply["result"], WireSchema.ref(name), @schema) == [], name
     reply
@@ -224,6 +228,21 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     start_supervised!({Endpoint, opts})
 
+    %{
+      socket: socket!(path),
+      endpoint: opts,
+      registry: registry,
+      opts: coding,
+      store: store,
+      home: home,
+      tasks: tasks,
+      connections: connections,
+      linked: linked
+    }
+  end
+
+  # One app's connection to the home.
+  defp socket!(path) do
     {:ok, socket} =
       :gen_tcp.connect({:local, String.to_charlist(path)}, 0, [
         :binary,
@@ -233,17 +252,17 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       ])
 
     on_exit(fn -> :gen_tcp.close(socket) end)
+    socket
+  end
 
-    %{
-      socket: socket,
-      registry: registry,
-      opts: coding,
-      store: store,
-      home: home,
-      tasks: tasks,
-      connections: connections,
-      linked: linked
-    }
+  # Another app of the owner's, on a device of its own, whose door is beside the first one's.
+  defp beside(ctx, device) do
+    path = Path.join(System.tmp_dir!(), "fermix-code-#{System.unique_integer([:positive])}.sock")
+    on_exit(fn -> SafeRm.rm(path) end)
+    connection = Keyword.put(ctx.endpoint[:connection_opts], :code_device, {:phone, device})
+    opts = Keyword.merge(ctx.endpoint, socket_path: path, connection_opts: connection)
+    start_supervised!({Endpoint, opts}, id: device)
+    %{ctx | socket: socket!(path)}
   end
 
   # Whether a linked computer acknowledges a Continue, which one on `:hold` does
@@ -483,7 +502,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
     frame = Jason.decode!(line)
 
-    if frame["type"] in ~w(coding_targets coding_inbox_changed coding_notice coding_options_changed),
+    if frame["type"] in @unasked,
       do: assert(WireSchema.errors(frame, WireSchema.ref(frame["type"]), @schema) == [])
 
     frame
@@ -609,7 +628,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   for {said, more, taken} <- [
         {"it can start a session of any harness", %{agents_v: 1}, %{"agents_v" => 1}},
         {"nothing of the harnesses it can start", %{}, %{}},
-        {"it in words this home does not read", %{agents_v: 2}, %{}}
+        {"it in words this home does not read", %{agents_v: 2}, %{}},
+        {"it draws what is left of a plan", %{usage_v: 1}, %{"usage_v" => 1}},
+        {"that in words this home does not read", %{usage_v: 2}, %{}}
       ] do
     test "an app that says #{said} is told what was taken of it", ctx do
       caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
@@ -1253,6 +1274,75 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     :sys.replace_state(connection, &%{&1 | move_in_progress: fn -> :none end})
     :ok = Activity.announce(scope, {:coding_options, host, "claude", "folder_02"})
     assert %{"agent" => "claude", "folder_id" => "folder_02"} = frame!(ctx)
+  end
+
+  # What is held changed: the app that draws it gets the numbers, which change no choice. The
+  # other, on the same home and with the same folder open, is sent nothing for it.
+  test "what is left of a plan goes to the stream that draws it, and the other is sent nothing",
+       ctx do
+    draws = continued(ctx, %{usage_v: 1})
+    plain = ctx |> beside("orchard-phone") |> continued(%{})
+    other = ctx |> beside("meadow-phone") |> continued(%{usage_v: 2})
+    %{executor_id: host, scope: scope, connection: connection} = draws
+    told = &Activity.announce(scope, {:coding_usage, host, "claude", &1})
+
+    :ok = told.(left(22))
+    assert %{"executor_id" => ^host} = golden_frame(frame!(draws))
+
+    # No longer held, as of an account that is no longer signed in.
+    :ok = told.(nil)
+    gone = frame!(draws)
+    assert gone["type"] == "coding_usage_changed" and not is_map_key(gone, "usage")
+    assert gone["agent"] == "claude" and gone["executor_id"] == host
+
+    settled = :sys.replace_state(connection, &%{&1 | move_in_progress: fn -> :moving end})
+    assert settled.move_in_progress.() == :moving
+    :ok = told.(left(23))
+    :sys.replace_state(connection, &%{&1 | move_in_progress: fn -> :none end})
+    :ok = Activity.announce(scope, {:coding_usage, "elsewhere", "claude", left(24)})
+
+    # The next thing each is told is what every app is.
+    :ok = Activity.announce(scope, {:coding_options, host, "claude", "folder_01"})
+
+    for app <- [draws, plain, other],
+        do: assert(%{"type" => "coding_options_changed"} = frame!(app))
+  end
+
+  # What is left as an app is told of it: the contract's golden where that share is 22.
+  defp left(used) do
+    %{
+      state: "read",
+      read_at: 1_797_400_000,
+      limits: [
+        %{length: "5 hours", used: used, mark: "ok", opens_at: 1_797_412_000},
+        %{length: "Week", used: 81, mark: "close", opens_at: 1_797_800_000, model: "Meadow"},
+        %{length: "Week", used: 100, mark: "used_up", model: "Fern"}
+      ]
+    }
+  end
+
+  # An app whose owner continued with this computer, and the connection it has.
+  defp continued(ctx, more) do
+    before = Registry.lookup(ctx.registry, {:code, "main"})
+    said = %{type: "client_hello", scope: "code", coding_v: 2, protocol_version: 8}
+    %{"targets" => [target], "action_window" => window} = send_request(ctx, Map.merge(said, more))
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"}) -- before
+
+    continue(ctx, %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 2,
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    })
+
+    Map.merge(ctx, %{
+      connection: connection,
+      executor_id: target["executor_id"],
+      scope: :sys.get_state(connection).code.scope
+    })
   end
 
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",

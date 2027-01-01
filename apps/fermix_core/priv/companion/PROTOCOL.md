@@ -1967,9 +1967,10 @@ daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cpr_
 Both apps use the same companion 8 scope and Code revision 2, negotiated
 separately from the chat and list vocabularies. On the normal desktop
 `client_hello` offer `caps.coding.version = 2` and optionally
-`caps.coding.notices_v = 1` and `caps.coding.agents_v = 1` (*The harnesses an
-app is told of*). A primary that can serve Code echoes the
-supported selection on `server_hello`. A phone offers the same capability
+`caps.coding.notices_v = 1`, `caps.coding.agents_v = 1` (*The harnesses an
+app is told of*) and `caps.coding.usage_v = 1` (*Agent choices and login*). A
+primary that can serve Code echoes the supported selection on `server_hello`. A
+phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
 the client keeps its existing channels and sends no Code operations.
 This exchange starts no scan or provider. Open a separate Code stream
@@ -2074,7 +2075,7 @@ the computer's `executor_id`, its `total_memory_bytes` and
 `checked_at` in Unix seconds, with, when known, `version`, and once signed
 in `billing` and, when known, `account_label` and `expires_at`. One whose CLI
 refused to run can have a `vendor_message`, and one signed in with a plan has
-its `usage` (*Agent choices and login*).
+its `usage`, for an app that draws it (*Agent choices and login*).
 `recovery` says how an account is signed in on that computer, from the app
 (`device_code`) or there (`host`), and never that it has to be: a `ready`
 agent carries it too. Offer a sign-in by `state`: for `missing_login`,
@@ -2248,7 +2249,9 @@ the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_targets`,
-`coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
+`coding_notice`, `coding_inbox_changed`, `coding_options_changed` and
+`coding_usage_changed` frames (the last has one with the numbers and one with
+nothing held) and
 for the status, children, options (one for each agent, one for a harness
 without menus, and one with what is left of the plan), files, changed files,
 preview, blob, projects, folders, inbox (a page, the changes after a cursor and
@@ -2561,6 +2564,11 @@ the `client_hello` of the Code stream. An app that does not say so is told of
 `coding_refresh_result`, and in `default_agent`. Nothing else is held back from
 it: the sessions, alerts and recaps of every harness reach every app, each with
 its `agent`. See `fixtures/coding_harnesses.jsonl`.
+
+`usage_v = 1` says that this app draws what is left of the owner's plan with each
+harness (`usage`, in *Agent choices and login*). It is offered, echoed and repeated
+in the same way, and stands by itself: an app can have either word without the other.
+See `fixtures/coding_usage.jsonl`.
 
 ### List changes
 
@@ -3085,9 +3093,7 @@ another account or none, `coding_options_changed` names the `executor_id`, the
 folder, for a session there too, before the menu is used. That read answers
 for the account signed in now, or with the error a Send would get, such as
 `signed_out`. Missing the frame is safe: a
-choice from the old menu answers `stale_options`. The frame comes too when what
-is left of the plan draws something else than the last read gave (`usage`,
-below), and then every choice stays good. A turn that fails with
+choice from the old menu answers `stale_options`. A turn that fails with
 `model_unavailable` or `incompatible` shows the answer was wrong, so the
 computer drops it: read the options again after one.
 
@@ -3182,8 +3188,11 @@ the check just made. `coding_hello` and `coding_targets` carry none, and no
 notice and no push does. A linked computer's come from that computer: one of an
 older engine sends none, and a home of an older engine passes them on to the app.
 
-An agent can add `usage`: what its harness says is left of the owner's plan, in
-the harness's own numbers. Fermix adds nothing up and estimates nothing. `state`
+To an app that says `usage_v = 1` an agent can add `usage`: what its harness says is
+left of the owner's plan, in the harness's own numbers. For any other app none of what
+follows happens: no harness is asked of a plan on its behalf, no answer to it has
+`usage` or takes longer for it, and it is sent no frame of it. Fermix adds nothing up
+and estimates nothing. `state`
 is `read`, or `unreadable` where the harness gave no answer, or one that Fermix
 does not know. An unreadable one has no `limits`: draw no number, also none of an
 earlier answer, and say that it could not be read. `read_at` is when, in Unix
@@ -3214,18 +3223,20 @@ never show it beside the chosen one.
 in, where the account pays for what it uses (`billing` `api`), and from the options
 until the harness has answered for the first time. `coding_hello`,
 `coding_targets` and the agent of a finished sign-in carry none. A linked
-computer's is of the account signed in there: one of an older engine sends none,
-and a home of an older engine passes it on to the app.
+computer's is of the account signed in there. One of an older engine sends none, and
+so does one whose home is of an older engine: that home has no app that said
+`usage_v`, and no word for it on the link.
 
 A harness is asked only as one of these requests comes in, and only about an account
 that is signed in with a plan. It is asked one question at a time, and its last answer
 is kept for the next. There is no timer, so an app that shows the numbers sends the
 request:
 
-- `coding_options` for the chosen agent, as the menu of harnesses opens. It waits for
-  no harness: it gives what is kept, and where that is more than a minute old, or
-  nothing is, the harness is asked behind it. `coding_options_changed` comes only where
-  the new answer draws something else, never for a later `read_at` alone.
+- `coding_options` for the chosen agent: as the message box that has the menu of
+  harnesses is shown, when another harness is picked, and when it comes back on show
+  with choices a minute old or older. It waits for no harness: it gives what is kept,
+  and where that is more than a minute old, or nothing is, the harness is asked behind
+  it.
 - `coding_refresh` as a page that lists the harnesses opens. It takes what is kept
   for up to a minute, and else asks and waits up to 20 seconds for the answer. Where
   an older answer is kept it asks beside the account check, and where none is, after
@@ -3235,6 +3246,21 @@ request:
 
 None of them fails for it: a question that failed, or took longer, is `unreadable`
 there.
+
+Whenever what is kept of a harness's plan draws something else than before,
+`coding_usage_changed` names the `executor_id` and the `agent`, with the new `usage`
+as an agent has it, without `model_ids`. It comes once for each change, whoever asked,
+the first answer included, and never for a later `read_at` alone. It has no `usage`
+where nothing is kept any more, as when that account is signed out or another one is
+found: take the numbers away. An app that refreshed gets the answer and the frame,
+with the same numbers, in either order.
+
+Draw the frame's `usage` on that agent's row, and where the app shows what is left
+for that agent. For a message box with that agent chosen, read `coding_options` again:
+it gives the same numbers with their `model_ids`. Meanwhile the choices stay on screen
+and Send stays as it is, for the frame changes no choice and no `policy_revision`.
+Where such a read is under way already, read once more after it. A missed frame is
+safe: the next request brings the same.
 
 When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask

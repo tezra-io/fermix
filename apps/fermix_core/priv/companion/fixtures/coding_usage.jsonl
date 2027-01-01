@@ -1,0 +1,3 @@
+{"type":"client_hello","protocol_version":8,"caps":{"coding":{"version":2,"notices_v":1,"agents_v":1,"usage_v":1}}}
+{"type":"server_hello","min_version":7,"max_version":9,"primary_epoch":3,"role":"primary","caps":{"coding":{"version":2,"notices_v":1,"agents_v":1,"usage_v":1}}}
+{"type":"client_hello","protocol_version":8,"scope":"code","coding_v":2,"agents_v":1,"usage_v":1}

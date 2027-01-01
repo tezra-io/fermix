@@ -242,7 +242,8 @@ defmodule FermixCore.Coding.ServiceTest do
     ]
   }
 
-  # The scope whose harnesses answer, of their plans, what `answers` has for each.
+  # The scope of an app that draws what is left of a plan, whose harnesses answer, of theirs,
+  # what `answers` has for each.
   defp planned(scope, answers) do
     test = self()
     usage = start_supervised!({UsageCheck, name: nil, now: fn -> 1_900_000_000 end})
@@ -252,7 +253,8 @@ defmodule FermixCore.Coding.ServiceTest do
       Map.fetch!(answers, vendor)
     end
 
-    %{scope | opts: Keyword.merge(scope.opts, usage_check: usage, ask_usage: ask)}
+    more = [draws_usage: true, usage_check: usage, ask_usage: ask]
+    %{scope | opts: Keyword.merge(scope.opts, more)}
   end
 
   test "a harness's entry says what is left of its plan, in each answer that has it", ctx do
@@ -300,6 +302,55 @@ defmodule FermixCore.Coding.ServiceTest do
     # Nobody is signed in to the other, so it was not asked.
     assert_received {:usage_asked, "codex"}
     refute_received {:usage_asked, _}
+  end
+
+  # The question of its plan never ends, so an answer that waited for it would not come: what
+  # was held before is a minute old and older, and the owner's own check asks whatever is held.
+  test "an app that draws no plan asks no harness of one, waits for none and is told none",
+       ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    test = self()
+    registry = :"code_service_told_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, scope.home, scope.owner}, :phone)
+    clock = start_supervised!({Agent, fn -> 1_900_000_000 end})
+    usage = start_supervised!({UsageCheck, name: nil, now: fn -> Agent.get(clock, & &1) end})
+    check = fn vendor, _ -> Map.put(@planned, :vendor, vendor) end
+    more = [registry: registry, usage_check: usage, check: check]
+    s = %{scope | opts: Keyword.merge(scope.opts, more)}
+    drawing = [draws_usage: true, ask_usage: fn _vendor, _opts -> {:ok, [@week]} end]
+    drawing = %{s | opts: Keyword.merge(s.opts, drawing)}
+    assert {:ok, %{"agents" => agents}} = Service.call(drawing, request(s, "coding_refresh"))
+    for agent <- agents, do: assert(is_map_key(agent, "usage"))
+    held = :sys.get_state(usage)
+    for vendor <- ~w(claude codex), do: assert_received({:coding_usage, _, ^vendor, %{}})
+    Agent.update(clock, &(&1 + 3_600))
+
+    never = fn vendor, _opts ->
+      send(test, {:usage_asked, vendor})
+      receive do: (:never -> :ok)
+    end
+
+    s = %{s | opts: Keyword.put(s.opts, :ask_usage, never)}
+    consent = %{"action_window" => hello.action_window, "expected_rev" => 0}
+
+    for {type, more} <- [
+          {"coding_continue", consent},
+          {"coding_refresh", %{}},
+          {"coding_check", %{"agent" => "codex"}}
+        ] do
+      assert {:ok, answer} = Service.call(s, request(s, type, more))
+
+      for agent <- answer["agents"] || [answer] do
+        assert %{"ready" => true, "billing" => "subscription"} = agent
+        refute Map.has_key?(agent, "usage"), type
+      end
+    end
+
+    assert :sys.get_state(usage) == held
+    refute_received {:usage_asked, _}
+    refute_received {:coding_usage, _, _, _}
   end
 
   # Neither check ever answers, so only the bound can end them, however slow the

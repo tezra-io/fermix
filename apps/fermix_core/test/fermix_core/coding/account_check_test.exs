@@ -177,19 +177,24 @@ defmodule FermixCore.Coding.AccountCheckTest do
   # What is left of a plan is one account's (`UsageCheck`).
   test "what is left of its plan is forgotten with a sign-in, and with one found changed", ctx do
     usage = start_supervised!({UsageCheck, name: nil})
+    lab = %{home: "home", owner: "main", executor_id: "lab"}
     week = %{minutes: 10_080, model: nil, used: 40, opens_at: nil, mark: :ok}
     ctx = put_in(ctx.opts[:usage_check], usage)
     ctx = put_in(ctx.opts[:ask_usage], fn _vendor, _opts -> {:ok, [week]} end)
     work = Map.put(ready("work"), :billing, :subscription)
 
+    scope = Map.put(lab, :opts, ctx.opts)
+
     read = fn ->
-      assert {_, %{limits: [^week]}} = UsageCheck.beside(@claude, [], ctx.opts, fn -> work end)
+      assert {_, %{limits: [^week]}} = UsageCheck.beside(@claude, [], scope, fn -> work end)
       assert map_size(:sys.get_state(usage).held) == 1
+      assert_received {:coding_usage, "lab", "claude", %{limits: [_]}}
     end
 
     read.()
     assert :ok = AccountCheck.forget(@claude, ctx.opts)
     assert :sys.get_state(usage).held == %{}
+    assert_received {:coding_usage, "lab", "claude", nil}
 
     read.()
     assert %{account_id: "work"} = shown(ctx, @claude)
@@ -198,6 +203,8 @@ defmodule FermixCore.Coding.AccountCheckTest do
     settled(ctx)
     assert_received {:coding_options, "lab", "claude", "folder"}
     assert :sys.get_state(usage).held == %{}
+    assert_received {:coding_usage, "lab", "claude", nil}
+    refute_received {:coding_usage, _, _, _}
   end
 
   # A turn does not wait for its word that the CLI is signed out to be taken

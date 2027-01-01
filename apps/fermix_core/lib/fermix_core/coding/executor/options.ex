@@ -57,15 +57,15 @@ defmodule FermixCore.Coding.Executor.Options do
     end
   end
 
-  # What is left of the plan is shown beside the choices and is none of them: the key of the
-  # choices does not rest on it, and what acts on them never asks for it.
+  # What is left of the plan is shown beside the choices, to an app that draws it, and is none
+  # of them: the key of the choices does not rest on it, and what acts on them never asks for it.
   defp used(s, t, info) do
-    view = %{scope: s, folder_id: t.folder_id}
+    key = {s.home, s.owner, t.agent}
+    usage = if Usage.told_to?(s), do: UsageCheck.shown(key, info.login, vendor_opts(s), s)
 
-    case UsageCheck.shown({s.home, s.owner, t.agent}, info.login, vendor_opts(s), view) do
-      nil -> info.view
-      usage -> Map.put(info.view, :usage, Usage.told(usage, &rows(info, &1)))
-    end
+    if usage,
+      do: Map.put(info.view, :usage, Usage.told(usage, &rows(info, &1))),
+      else: info.view
   end
 
   # The menu's own IDs of the rows that run any of these models.

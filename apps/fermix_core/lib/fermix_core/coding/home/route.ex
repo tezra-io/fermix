@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Home.Route do
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Usage
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Outcome
@@ -239,7 +240,8 @@ defmodule FermixCore.Coding.Home.Route do
       "request" => req
     }
 
-    args = Map.merge(args, knows(Map.get(peer, :offers, [])))
+    offers = Map.get(peer, :offers, [])
+    args = args |> Map.merge(knows(offers)) |> Map.merge(draws_usage(s, offers))
     op = Coding.operation(req["type"])
 
     opts =
@@ -262,6 +264,13 @@ defmodule FermixCore.Coding.Home.Route do
   defp knows(offers) do
     if Enum.any?(offers, &match?(%{id: "coding", agents: [_ | _]}, &1)),
       do: %{"knows" => Enum.map(Harnesses.all(), & &1.name())},
+      else: %{}
+  end
+
+  # Nor is one told that the app draws what is left of a plan, unless it says it takes that.
+  defp draws_usage(s, offers) do
+    if Usage.told_to?(s) and Enum.any?(offers, &match?(%{id: "coding", usage_v: 1}, &1)),
+      do: %{"usage_v" => 1},
       else: %{}
   end
 

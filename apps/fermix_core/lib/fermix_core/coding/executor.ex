@@ -413,7 +413,8 @@ defmodule FermixCore.Coding.Executor do
   # Each agent is asked in a process of its own, which takes in what that agent
   # answers, so neither waits for the other or loses to its fault. The reply
   # says every agent asked; it is an error only once no answer was taken in. What is left
-  # of its plan is read by `read`, which runs its check.
+  # of its plan is read by `read`, which runs its check. For an app that draws none, the
+  # check is all that runs.
   defp activate(scope, vendors, read) do
     supervisor = Keyword.get(scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
 
@@ -443,7 +444,8 @@ defmodule FermixCore.Coding.Executor do
     key = {scope.home, scope.owner, vendor}
     vendor_opts = Keyword.get(scope.opts, :vendor_opts, [])
     check = fn -> AccountCheck.ask(key, vendor_opts, scope.opts) end
-    {found, usage} = read.(key, vendor_opts, scope.opts, check)
+    draws? = Usage.told_to?(scope)
+    {found, usage} = if draws?, do: read.(key, vendor_opts, scope, check), else: {check.(), nil}
     info = Challenge.surface(found, scope.opts)
 
     if scope.authorized?.(),

@@ -35,7 +35,6 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodeNotices
-  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
@@ -83,27 +82,25 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
       home = SafeRm.make_tmp_dir!("third-harness-refresh")
       on_exit(fn -> SafeRm.rm_rf!(home) end)
 
-      opts = [
-        harnesses: @here,
-        index: index,
-        task_supervisor: tasks,
-        vendor_opts: [
-          home: home,
-          codex_home: home,
-          claude_config_dir: home,
-          find_executable: fn _ -> nil end
-        ],
-        account_check: checks,
-        total_memory_bytes: 8_000_000_000
-      ]
-
       scope = %{
         home: "home",
         owner: "owner",
         executor_id: "lab",
         store: store,
         authorized?: fn -> true end,
-        opts: opts ++ CodingDriver.usage()
+        opts: [
+          harnesses: @here,
+          index: index,
+          task_supervisor: tasks,
+          vendor_opts: [
+            home: home,
+            codex_home: home,
+            claude_config_dir: home,
+            find_executable: fn _ -> nil end
+          ],
+          account_check: checks,
+          total_memory_bytes: 8_000_000_000
+        ]
       }
 
       assert {:ok, %{agents: agents}} = Executor.call(scope, %{"type" => "coding_refresh"})
@@ -205,6 +202,13 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
       assert {:ok, _, _, _} = followed(ctx, signals: Enum.map(~w(cursor paper), options))
       assert_received {:coding_options, "lab", "paper", "orchard"}
       refute_received {:coding_options, "lab", "cursor", "orchard"}
+    end
+
+    test "to what is left of its plan reaches them too", ctx do
+      usage = &%{"kind" => "usage", "agent" => &1}
+      assert {:ok, _, _, _} = followed(ctx, signals: Enum.map(~w(cursor paper), usage))
+      assert_received {:coding_usage, "lab", "paper", nil}
+      refute_received {:coding_usage, _, _, _}
     end
 
     test "to its sign-in are kept as a notice until it signs in", ctx do
