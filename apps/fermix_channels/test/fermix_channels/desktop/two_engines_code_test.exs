@@ -44,7 +44,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
          name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: local}
       )
 
-    driver = if context[:execution], do: CodingDriver.options(), else: []
+    driver = if context[:execution], do: CodingDriver.options(), else: CodingDriver.usage()
     index = observer(target, driver)
 
     check = fn vendor, _ ->

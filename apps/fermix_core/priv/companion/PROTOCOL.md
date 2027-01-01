@@ -2073,7 +2073,8 @@ the computer's `executor_id`, its `total_memory_bytes` and
 `vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
 `checked_at` in Unix seconds, with, when known, `version`, and once signed
 in `billing` and, when known, `account_label` and `expires_at`. One whose CLI
-refused to run can have a `vendor_message` (*Agent choices and login*).
+refused to run can have a `vendor_message`, and one signed in with a plan has
+its `usage` (*Agent choices and login*).
 `recovery` says how an account is signed in on that computer, from the app
 (`device_code`) or there (`host`), and never that it has to be: a `ready`
 agent carries it too. Offer a sign-in by `state`: for `missing_login`,
@@ -2248,15 +2249,16 @@ transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_targets`,
 `coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
-for the status, children, options (one for each agent, and one for a harness
-without menus), files, changed files,
+for the status, children, options (one for each agent, one for a harness
+without menus, and one with what is left of the plan), files, changed files,
 preview, blob, projects, folders, inbox (a page, the changes after a cursor and
 one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
 (`coding_login_begin` and `coding_login_status` have one more for a sign-in in
 the browser, the status has another for the agent once signed in, and
-`coding_check` has one more for a CLI that refused to run), each held to a closed schema of its own
+`coding_check` has one more for a CLI that refused to run and one for a plan
+that could not be read), each held to a closed schema of its own
 (`coding_status_result` and so on, `coding_decision_card` for the card,
 `coding_notice_row` for a `coding_notice` reply and `coding_grant_result` for
 a `coding_destination` one).
@@ -3083,7 +3085,9 @@ another account or none, `coding_options_changed` names the `executor_id`, the
 folder, for a session there too, before the menu is used. That read answers
 for the account signed in now, or with the error a Send would get, such as
 `signed_out`. Missing the frame is safe: a
-choice from the old menu answers `stale_options`. A turn that fails with
+choice from the old menu answers `stale_options`. The frame comes too when what
+is left of the plan draws something else than the last read gave (`usage`,
+below), and then every choice stays good. A turn that fails with
 `model_unavailable` or `incompatible` shows the answer was wrong, so the
 computer drops it: read the options again after one.
 
@@ -3177,6 +3181,60 @@ is ready. Each of these requests asks the CLI again, so the words are those of
 the check just made. `coding_hello` and `coding_targets` carry none, and no
 notice and no push does. A linked computer's come from that computer: one of an
 older engine sends none, and a home of an older engine passes them on to the app.
+
+An agent can add `usage`: what its harness says is left of the owner's plan, in
+the harness's own numbers. Fermix adds nothing up and estimates nothing. `state`
+is `read`, or `unreadable` where the harness gave no answer, or one that Fermix
+does not know. An unreadable one has no `limits`: draw no number, also none of an
+earlier answer, and say that it could not be read. `read_at` is when, in Unix
+seconds. Each of the `limits` has:
+
+- `length`, the length of time it covers, in words to show as they are (`5 hours`,
+  `Week`);
+- `model`, the shown name of the one model, or the one family, that it is for. It
+  is left out where the limit counts for every model;
+- `used`, the share used, of 100;
+- `opens_at`, when it opens again, where the harness says so;
+- `mark`: `ok`, `close`, or `used_up` where the harness will not go on. Go by the
+  mark and never by `used`: each harness marks its limits by a rule of its own, and
+  a full one that paid use carries on past is `close`.
+
+No turn is refused, held or changed for any of it.
+
+It comes on the `agents` of `coding_continue_result` and `coding_refresh_result`,
+on the one agent a `coding_check` answers, and on `coding_options_result`, for the
+agent whose choices it gives, on every page of them. There alone a limit with a
+`model` has `model_ids` too: the `id` of each model row it counts for, whichever
+page that row is on, and none where the harness does not say which. A limit counts
+for the chosen model when it has no `model`, or when its `model_ids` has the `id`
+of the chosen row. Any other counts for another model: list it by its name, and
+never show it beside the chosen one.
+
+`usage` is left out where the harness has no such question, where nobody is signed
+in, where the account pays for what it uses (`billing` `api`), and from the options
+until the harness has answered for the first time. `coding_hello`,
+`coding_targets` and the agent of a finished sign-in carry none. A linked
+computer's is of the account signed in there: one of an older engine sends none,
+and a home of an older engine passes it on to the app.
+
+A harness is asked only as one of these requests comes in, and only about an account
+that is signed in with a plan. It is asked one question at a time, and its last answer
+is kept for the next. There is no timer, so an app that shows the numbers sends the
+request:
+
+- `coding_options` for the chosen agent, as the menu of harnesses opens. It waits for
+  no harness: it gives what is kept, and where that is more than a minute old, or
+  nothing is, the harness is asked behind it. `coding_options_changed` comes only where
+  the new answer draws something else, never for a later `read_at` alone.
+- `coding_refresh` as a page that lists the harnesses opens. It takes what is kept
+  for up to a minute, and else asks and waits up to 20 seconds for the answer. Where
+  an older answer is kept it asks beside the account check, and where none is, after
+  it. `coding_continue` does the same.
+- `coding_check` for the owner's own "check again". It asks whatever is kept, after
+  the account check.
+
+None of them fails for it: a question that failed, or took longer, is `unreadable`
+there.
 
 When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask

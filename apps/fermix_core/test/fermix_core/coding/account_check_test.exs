@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.AccountCheckTest do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixTestSupport.SafeRm
 
   @key {"home", "main", "codex"}
@@ -171,6 +172,32 @@ defmodule FermixCore.Coding.AccountCheckTest do
     assert {:asked, _} = current(ctx)
     assert :ok = AccountCheck.forget(@key, ctx.opts)
     assert {:asked, _} = current(ctx)
+  end
+
+  # What is left of a plan is one account's (`UsageCheck`).
+  test "what is left of its plan is forgotten with a sign-in, and with one found changed", ctx do
+    usage = start_supervised!({UsageCheck, name: nil})
+    week = %{minutes: 10_080, model: nil, used: 40, opens_at: nil, mark: :ok}
+    ctx = put_in(ctx.opts[:usage_check], usage)
+    ctx = put_in(ctx.opts[:ask_usage], fn _vendor, _opts -> {:ok, [week]} end)
+    work = Map.put(ready("work"), :billing, :subscription)
+
+    read = fn ->
+      assert {_, %{limits: [^week]}} = UsageCheck.beside(@claude, [], ctx.opts, fn -> work end)
+      assert map_size(:sys.get_state(usage).held) == 1
+    end
+
+    read.()
+    assert :ok = AccountCheck.forget(@claude, ctx.opts)
+    assert :sys.get_state(usage).held == %{}
+
+    read.()
+    assert %{account_id: "work"} = shown(ctx, @claude)
+    set(ctx.answer, ready("home"))
+    assert %{account_id: "work"} = shown(ctx, @claude)
+    settled(ctx)
+    assert_received {:coding_options, "lab", "claude", "folder"}
+    assert :sys.get_state(usage).held == %{}
   end
 
   # A turn does not wait for its word that the CLI is signed out to be taken

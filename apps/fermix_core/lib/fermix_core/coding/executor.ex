@@ -27,9 +27,11 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Executor.TerminalCards
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Usage
   alias FermixCore.Harness.MachineStore
 
   # Families of the contract's request types (`Protocol.types/0`), each
@@ -92,7 +94,7 @@ defmodule FermixCore.Coding.Executor do
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_continue"}) do
-    with {:ok, agents} <- activate(scope, offered(scope)) do
+    with {:ok, agents} <- activate(scope, offered(scope), &UsageCheck.beside/4) do
       {:ok, Map.put(facts(scope, agents), :continued, true)}
     end
   end
@@ -101,13 +103,13 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_check", "agent" => vendor}) do
     with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
-         {:ok, [agent]} <- activate(scope, [vendor]),
+         {:ok, [agent]} <- activate(scope, [vendor], &UsageCheck.again/4),
          do: {:ok, agent}
   end
 
   def call(scope, %{"type" => "coding_refresh"}) do
     with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
-         {:ok, agents} <- activate(scope, offered(scope)),
+         {:ok, agents} <- activate(scope, offered(scope), &UsageCheck.beside/4),
          do: {:ok, facts(scope, agents)}
   end
 
@@ -410,8 +412,9 @@ defmodule FermixCore.Coding.Executor do
 
   # Each agent is asked in a process of its own, which takes in what that agent
   # answers, so neither waits for the other or loses to its fault. The reply
-  # says every agent asked; it is an error only once no answer was taken in.
-  defp activate(scope, vendors) do
+  # says every agent asked; it is an error only once no answer was taken in. What is left
+  # of its plan is read by `read`, which runs its check.
+  defp activate(scope, vendors, read) do
     supervisor = Keyword.get(scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
 
     opts = [
@@ -422,7 +425,7 @@ defmodule FermixCore.Coding.Executor do
 
     taken =
       supervisor
-      |> Task.Supervisor.async_stream_nolink(vendors, &taken_in(scope, &1), opts)
+      |> Task.Supervisor.async_stream_nolink(vendors, &taken_in(scope, &1, read), opts)
       |> Enum.zip_with(vendors, &answer/2)
 
     faults = for {:error, reason, _unread} <- taken, do: reason
@@ -436,16 +439,20 @@ defmodule FermixCore.Coding.Executor do
 
   # The owner's own check always asks the CLI, whatever answer is kept. So what a CLI said
   # as it refused (`vendor_message`) is of this check: it is answered, and recorded nowhere.
-  defp taken_in(scope, vendor) do
-    info =
-      {scope.home, scope.owner, vendor}
-      |> AccountCheck.ask(Keyword.get(scope.opts, :vendor_opts, []), scope.opts)
-      |> Challenge.surface(scope.opts)
+  defp taken_in(scope, vendor, read) do
+    key = {scope.home, scope.owner, vendor}
+    vendor_opts = Keyword.get(scope.opts, :vendor_opts, [])
+    check = fn -> AccountCheck.ask(key, vendor_opts, scope.opts) end
+    {found, usage} = read.(key, vendor_opts, scope.opts, check)
+    info = Challenge.surface(found, scope.opts)
 
     if scope.authorized?.(),
-      do: {record(scope, info), Map.delete(info, :account_id)},
+      do: {record(scope, info), info |> Map.delete(:account_id) |> used(usage)},
       else: {{:error, :not_authorized}, info}
   end
+
+  defp used(info, nil), do: info
+  defp used(info, usage), do: Map.put(info, :usage, Usage.told(usage))
 
   defp answer({:ok, {:ok, info}}, _vendor), do: {:ok, info}
 

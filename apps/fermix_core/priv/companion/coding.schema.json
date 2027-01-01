@@ -4410,6 +4410,9 @@
         "ultracode": {
           "type": "boolean"
         },
+        "usage": {
+          "$ref": "#/$defs/coding_usage"
+        },
         "effective_model": {
           "anyOf": [
             {
@@ -6086,6 +6089,115 @@
         ]
       }
     },
+    "coding_usage": {
+      "description": "What a harness says is left of the owner's plan. Left out where it has no such question, where no plan is signed in to it, and before it was first asked.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "read_at",
+            "limits"
+          ],
+          "properties": {
+            "state": {
+              "const": "read"
+            },
+            "read_at": {
+              "description": "When the harness said it, in Unix seconds.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "limits": {
+              "description": "In the harness's own order. Empty where its plan has none.",
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/$defs/coding_usage_limit"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "read_at"
+          ],
+          "properties": {
+            "state": {
+              "const": "unreadable"
+            },
+            "read_at": {
+              "description": "When it could not be read, in Unix seconds.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "coding_usage_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "length",
+        "used",
+        "mark"
+      ],
+      "properties": {
+        "length": {
+          "description": "The length of time it covers, in words to show as they are.",
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "description": "The shown name of the model, or of the family of models, that it is for. Left out where it counts for every model.",
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 200
+        },
+        "model_ids": {
+          "description": "In `coding_options_result` alone, and there on every limit with a `model`: the `id` of each model row it counts for. Empty where the harness does not say which.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "used": {
+          "description": "The share used, of 100.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "opens_at": {
+          "description": "When it opens again, in Unix seconds. Left out where the harness does not say.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "mark": {
+          "description": "Whether the harness still goes on, and whether the limit is close. Go by this, never by `used`.",
+          "enum": [
+            "ok",
+            "close",
+            "used_up"
+          ]
+        }
+      },
+      "if": {
+        "required": [
+          "model_ids"
+        ]
+      },
+      "then": {
+        "required": [
+          "model"
+        ]
+      }
+    },
     "coding_agent_state": {
       "enum": [
         "ready",
@@ -6159,6 +6271,9 @@
           "type": "string",
           "minLength": 1,
           "x-max-bytes": 500
+        },
+        "usage": {
+          "$ref": "#/$defs/coding_usage"
         },
         "attachments": {
           "description": "On a harness whose turns take no files. Left out where they do.",

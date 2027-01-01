@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.Executor.ClaudeHost do
   @moduledoc """
   Ask Claude Code which account model choices and native mode apply on
-  the executor, name a session in Claude Code itself, and ask a copy of one
-  a side question. None of them sends a user message. What it starts on a
+  the executor and what is left of the owner's plan, name a session in Claude
+  Code itself, and ask a copy of one a side question. None of them sends a
+  user message. What it starts on a
   session, a turn's launch too, runs that session as it last ran, with telemetry
   off where the owner had it off (`ClaudeFlags`).
   """
@@ -34,6 +35,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # A rename's whole session: initialize and rename_session at their reply
   # wait, then the close.
   @rename_ms 2 * @reply_ms + 5_000
+  # The whole question of what is left of the plan: initialize and get_usage at
+  # their reply wait, then the close.
+  @usage_ms 2 * @reply_ms + 5_000
 
   # Claude Code waits for the commands it left running only while its process
   # stays, and Fermix ends that with the turn.
@@ -114,6 +118,42 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
            --permission-prompt-tool stdio --permission-prompts host --permission-mode manual
            --fork-session --no-session-persistence --strict-mcp-config)
   @copied %{crossSessionInbound: "refuse", disableAllHooks: true}
+
+  @doc """
+  What Claude Code says is left of the owner's plan, whole, for `ClaudeUsage` to read: its
+  `get_usage`, the answer behind its own `/usage`. It sends no message, and what it starts for
+  this keeps no session and runs none of the owner's hooks and servers. A failed step comes back
+  named for the caller's log.
+  """
+  @spec usage(Path.t(), keyword()) :: {:ok, term()} | {:error, {String.t(), term()}}
+  def usage(exe, opts) when is_binary(exe) and is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    argv =
+      @argv ++
+        ~w(--no-session-persistence --strict-mcp-config --settings) ++ [Jason.encode!(@copied)]
+
+    with {:ok, spec} <- opened(Native.setup("claude", exe, argv, opts)),
+         limits = %{max_output_bytes: 8_388_608, timeout_ms: @usage_ms},
+         asking = Map.merge(spec, Map.put(limits, :mode, "account")),
+         {:ok, stream} <- opened(WorkerManager.start(asking, worker)) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        plan_usage(%{stream: stream, monitor: mon, rest: ""})
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  # Without what it makes of the owner's habits, which it would read their sessions for.
+  defp plan_usage(conn) do
+    with {:ok, _, next} <- step("initialize", request(conn, "initialize")),
+         {:ok, answer, _} <-
+           step("get_usage", request(next, "get_usage", %{skip_behaviors: true})),
+         do: {:ok, answer}
+  end
 
   @doc """
   What a session's agent answers `question`, with the whole session in view and

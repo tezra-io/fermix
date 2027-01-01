@@ -21,6 +21,7 @@ defmodule FermixTestSupport.PaperHarness do
   alias FermixCore.Coding.Executor.HistoryRecord
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Store.Segments
+  alias FermixCore.Coding.Usage
   alias FermixCore.Harness.Identity
 
   @ends %{
@@ -89,6 +90,19 @@ defmodule FermixTestSupport.PaperHarness do
       email: email,
       expires: nil
     }
+  end
+
+  # `paper left` says how much of the day's paper is used, in percent.
+  @impl true
+  def usage(program, opts) do
+    with {:ok, spec} <- Native.setup(name(), program, ["left"], opts),
+         {:ok, %{exit: 0, stdout: said}} <- Native.run(spec, opts),
+         {used, "\n"} <- Integer.parse(said) do
+      {:ok, [%{minutes: 1_440, model: nil, used: used, opens_at: nil, mark: Usage.mark(used)}]}
+    else
+      {:error, reason} -> {:error, {"left", reason}}
+      _ -> {:error, {"left", :unreadable_answer}}
+    end
   end
 
   # Not the word the shipped harnesses use, so what runs is seen to be what it names.

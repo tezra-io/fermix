@@ -9,13 +9,14 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
   @methods ~w(account/read account/login/start account/login/cancel thread/list thread/name/set
-              thread/fork turn/start model/list config/read configRequirements/read)
+              thread/fork turn/start model/list config/read configRequirements/read
+              account/rateLimits/read)
   # How long each reply Codex gives from this computer may take,
   # initialize's included.
   @reply_ms 10_000
   # Codex answers these from OpenAI over the network, where ten seconds and more
   # were measured for an account read, or once it read a whole thread.
-  @network ~w(account/read model/list thread/fork)
+  @network ~w(account/read account/rateLimits/read model/list thread/fork)
   @network_ms 30_000
   # The close: its cancel reaches the worker within WorkerManager's 5 s call bound.
   @close_ms 5_000

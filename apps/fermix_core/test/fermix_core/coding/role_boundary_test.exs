@@ -49,7 +49,8 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     "harnesses.ex",
     "protocol.ex",
     "recap.ex",
-    "telemetry.ex"
+    "telemetry.ex",
+    "usage.ex"
   ]
   @root ["executor.ex" | @shared]
   @store_processes ["FermixCore.Harness.MachineStore", "FermixCore.Memory.Repo"]

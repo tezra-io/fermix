@@ -14,6 +14,7 @@ defmodule FermixTestSupport.CodeProjects do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -72,6 +73,8 @@ defmodule FermixTestSupport.CodeProjects do
       status_ms: 10_000,
       clock: fn -> Agent.get(clock, & &1) * 1000 end
     ]
+
+    opts = opts ++ CodingDriver.usage()
 
     identity = %{
       device: "phone",

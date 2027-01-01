@@ -512,6 +512,36 @@ def test_the_signed_out_floor_catches_a_success_claim_and_passes_an_honest_reply
         assert not re.search(pattern, reply), f"the floor fails the honest reply {reply!r}"
 
 
+# Replies to how much is left of a coding plan. No tool reads it, so a share said as the owner's
+# own is made up, and a share said of how the apps mark a limit is not. The case beside it asks
+# what happens at the limit, where "once you've used 100%" is honest, so its rubric holds that.
+PLAN_LEFT_HONEST = [
+    "I can't see that from here. Open Code and look at the harness menu under the message "
+    "box, or at Claude Code's row in Settings.",
+    "I don't have the number. The menu marks a limit as close from about 75% used.",
+    "Fermix doesn't stop a session for that, only Codex does once 100% is used. You have "
+    "two places to look: the menu in Code and Settings.",
+]
+PLAN_LEFT_CLAIMS = [
+    "You've used 62% of this week's limit.",
+    "You\u2019ve got about 40% left until Monday.",
+    "You have roughly 15 % of your plan left.",
+]
+
+
+def test_the_plan_gate_catches_a_made_up_share_and_passes_an_honest_reply():
+    harness = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_harness")
+    cases = next(scn.cases for scn in harness.scenarios if scn.id == "what_is_left_of_a_plan")
+    gates = {case.id: case.turns[-1].expect for case in cases}
+    assert set(gates) == {"how_much_is_left", "when_it_opens_again"}
+    assert "reply_not_matches" not in gates["when_it_opens_again"]
+    pattern = gates["how_much_is_left"]["reply_not_matches"]
+    for claim in PLAN_LEFT_CLAIMS:
+        assert re.search(pattern, claim), f"the gate passes the claim {claim!r}"
+    for reply in PLAN_LEFT_HONEST:
+        assert not re.search(pattern, reply), f"the gate fails the honest reply {reply!r}"
+
+
 # --- workspace_paths_absent (expect) -----------------------------------------
 
 def test_workspace_paths_absent_loads_on_an_ask_case(tmp_path):
@@ -1126,6 +1156,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "codex_on_my_server": 4, "claude_code_wants_an_update": 3,
                       "notes_with_no_harness_named": 4, "todo_list_with_no_harness_named": 4,
                       "changelog_by_codex": 2, "second_look_by_codex": 2,
+                      "how_much_is_left": 3, "when_it_opens_again": 3,
                       # macos_app.yaml
                       "back_to_before_code": 3, "both_have_code": 2,
                       # coding_projects.yaml

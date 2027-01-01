@@ -101,6 +101,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 - Fermix never asks for a key or a password in a chat.
 - Logs and traces hide keys of well-known shapes. Traces also hide a value written next to a name such as `api_key` or `password`, and the keys that Fermix itself passed to a command. A secret that has no such shape or name can still be in them.
 - When a coding run ends without a result, when a check of its program ends with an error, and when an update of its program ends, the last words of that program are shown in the owner's apps. Those of a run are kept with the turn. Keys of well-known shapes are hidden in them. The name of an account, or a secret of another shape, can still show there.
+- What is left of the owner's plan with a coding harness is shown in the owner's apps, for each computer. Of what the harness answers, Fermix keeps six things: the length of time of each limit, the model it is for, the share used, when it opens again, whether it is close or used up, and when that was read. Nothing else of the answer leaves that computer: no account, no money, and no list of where the plan was used. It is kept in memory only.
 - A website password that the Mac app keeps never reaches the engine or the model. The owner is asked before it is typed, except in a scheduled job that names the browser.
 - The recovery passphrase is never stored, logged or accepted as a command-line argument. A wrong one is refused, and a move never makes a second recovery key.
 

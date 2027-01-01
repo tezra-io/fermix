@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
+  alias FermixTestSupport.PencilHarness
   alias FermixTestSupport.ThirdHarness
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
@@ -80,6 +81,26 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
         assert errors(agent, "coding_check_result") == []
         assert takes_none([agent]) == %{name => words}
       end
+    end
+
+    # Its module answers the question, and that is all it took: nothing else in the tree
+    # knows that it has a plan. Pencil's answers none.
+    test "is told what is left of the plan of any harness that can say so", ctx do
+      opts = Keyword.delete(ctx.opts, :ask_usage)
+      opts = Keyword.update!(opts, :harnesses, &(&1 ++ [PencilHarness]))
+      {s, _hello} = opened(%{ctx | opts: opts}, every_harness: true)
+      s = ThirdHarness.computer(s, s.opts[:os_home], "exit 1", worker: s.opts[:worker])
+      check = &Service.call(s, request(s, "check", %{"agent" => &1}))
+      assert {:ok, %{"ready" => true, "usage" => usage} = paper} = check.("paper")
+      assert errors(paper, "coding_check_result") == []
+      assert %{"state" => "read", "read_at" => at, "limits" => [day]} = usage
+      assert is_integer(at)
+      assert day == %{"length" => "Day", "used" => 80, "mark" => "close"}
+      menus = &ThirdHarness.options!(s, %{"agent" => &1, "folder_id" => ctx.c.folder})
+      assert menus.("paper")["usage"] == usage
+
+      assert {:ok, %{"ready" => true} = pencil} = check.("pencil")
+      for view <- [pencil, menus.("pencil")], do: refute(is_map_key(view, "usage"))
     end
 
     test "starts one of the third", ctx do

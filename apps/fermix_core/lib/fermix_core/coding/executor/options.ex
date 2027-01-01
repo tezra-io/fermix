@@ -15,10 +15,12 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
+  alias FermixCore.Coding.Usage
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
@@ -51,8 +53,24 @@ defmodule FermixCore.Coding.Executor.Options do
   def describe(s, req) when is_map(s) and is_map(req) do
     with {:ok, task} <- target(s, req),
          {:ok, info} <- look(s, task, &shown/2) do
-      page(info.view, req["cursor"])
+      page(used(s, task, info), req["cursor"])
     end
+  end
+
+  # What is left of the plan is shown beside the choices and is none of them: the key of the
+  # choices does not rest on it, and what acts on them never asks for it.
+  defp used(s, t, info) do
+    view = %{scope: s, folder_id: t.folder_id}
+
+    case UsageCheck.shown({s.home, s.owner, t.agent}, info.login, vendor_opts(s), view) do
+      nil -> info.view
+      usage -> Map.put(info.view, :usage, Usage.told(usage, &rows(info, &1)))
+    end
+  end
+
+  # The menu's own IDs of the rows that run any of these models.
+  defp rows(%{view: view, host: host}, names) do
+    for row <- host.models, runs?(row, names), do: view.policy_revision |> model(row) |> elem(0)
   end
 
   # Continue after an offered, policy-bound model handle. A different
@@ -142,7 +160,7 @@ defmodule FermixCore.Coding.Executor.Options do
       opts = Keyword.put(vendor_opts(s), :session_tools, tools)
 
       with {:ok, plan} <- Provider.plan(t, info.host, selected, opts),
-           do: {:ok, Map.put(plan, :session_tools, tools), info.host, info.login}
+           do: {:ok, Map.put(plan, :session_tools, tools), info.host, info.login[:account_id]}
     end
   end
 
@@ -337,7 +355,7 @@ defmodule FermixCore.Coding.Executor.Options do
          {:ok, named} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
          :ok <- renamed(s, named),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent}) do
-      {:ok, Map.put(build(s, t, host, pref, rev, files), :login, login[:account_id])}
+      {:ok, Map.put(build(s, t, host, pref, rev, files), :login, login)}
     end
   end
 

@@ -132,7 +132,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       enabled?: fn -> ctx[:off] != true end
     ]
 
-    coding = coding ++ Map.get(ctx, :coding, [])
+    coding = coding ++ CodingDriver.usage() ++ Map.get(ctx, :coding, [])
 
     # A linked computer answers nothing, at once or when the test lets it. A
     # Continue is told apart, and the test says which are acknowledged, in turn.

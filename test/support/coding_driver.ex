@@ -4,6 +4,7 @@ defmodule FermixTestSupport.CodingDriver do
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Protocol
@@ -53,7 +54,18 @@ defmodule FermixTestSupport.CodingDriver do
       # (`Shown.fresh/3`): the CLI of the machine the test runs on never starts.
       holds: fn _harness, _opts -> {:error, :agent_list_unavailable} end,
       total_memory_bytes: 2_147_483_648
-    ] ++ listening()
+    ] ++ listening() ++ usage()
+  end
+
+  @doc """
+  The owner of what is left of each plan (`Coding.Executor.UsageCheck`), one of the test's own.
+  A harness is asked through `answer`, and by default says that its plan has no limit: the
+  CLI of the machine the test runs on never starts.
+  """
+  @spec usage((String.t(), keyword() -> term())) :: keyword()
+  def usage(answer \\ fn _vendor, _opts -> {:ok, []} end) when is_function(answer, 2) do
+    check = Supervisor.child_spec({UsageCheck, name: nil}, id: make_ref())
+    [usage_check: start_supervised!(check), ask_usage: answer]
   end
 
   @doc "What this computer listens for a linked home with (`Coding.Executor.Listener`)."

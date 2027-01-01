@@ -156,7 +156,7 @@ Deeper detail loads on demand with `skill_view(name: "self-knowledge", file: "<n
 - `web` — choosing between `web_search`, `web_fetch`, `browser` and `place_search`, search backends and the degrade, and the place-search rules.
 - `browser` — the managed browser and its limits, launching Chrome on macOS and on Linux, the person's own tab (`selected_tab`), and installing the extension and bridge.
 - `skills` — skill loading and trust, and skill curation with every `/skills` subcommand.
-- `code_sessions` — interactive sessions, computers, projects, login, native permissions, notifications and project status.
+- `code_sessions` — interactive sessions, computers, projects, login, what is left of a plan, native permissions, notifications and project status.
 - `coding_harness` — consent and turning it on, posture and watched vendor config, and runs and durable delivery.
 - `plugins` — what the agent sees, credential failures, the rails and auth kinds, access-sensitive commands, hosted MCP, and the operator CLI.
 - `acp` — driving Fermix from Zed or Buzz: turning it on, wiring a client, remembered identities, what is absent, and failures.

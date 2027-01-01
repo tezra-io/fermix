@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor.Host do
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Usage
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Vendors
 
@@ -72,6 +73,20 @@ defmodule FermixCore.Coding.Executor.Host do
       end
 
     Map.put(result, :checked_at, System.system_time(:second))
+  end
+
+  @doc """
+  What the CLI says is left of the owner's plan (`c:FermixCore.Coding.Harness.usage/2`), or
+  the step that failed and why, in Fermix's own terms.
+  """
+  @spec usage(String.t(), keyword()) ::
+          {:ok, [Usage.limit()]} | {:error, {step :: String.t(), reason :: term()}}
+  def usage(vendor, opts) when is_binary(vendor) and is_list(opts) do
+    case {Keyword.get(opts, :deployment, :owner), Vendors.binary(vendor, opts)} do
+      {:managed, _} -> {:error, {"program", :not_permitted}}
+      {:owner, {:error, reason}} -> {:error, {"program", reason}}
+      {:owner, {:ok, program}} -> Harnesses.fetch!(vendor).usage(program, opts)
+    end
   end
 
   @spec passive(String.t(), keyword()) :: map()

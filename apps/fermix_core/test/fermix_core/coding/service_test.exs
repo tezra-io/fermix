@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.ServiceTest do
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Service
@@ -15,6 +16,7 @@ defmodule FermixCore.Coding.ServiceTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -51,6 +53,8 @@ defmodule FermixCore.Coding.ServiceTest do
       computer_name: "Garden VM",
       epoch: 1
     ]
+
+    opts = opts ++ CodingDriver.usage()
 
     identity = %{
       device: "phone",
@@ -219,6 +223,83 @@ defmodule FermixCore.Coding.ServiceTest do
       for agent <- answer["agents"] || [answer],
           do: assert({type, Map.take(agent, ["vendor_message"])} == {type, words})
     end
+  end
+
+  @planned Map.put(@ready, :billing, :subscription)
+  @week %{minutes: 10_080, model: nil, used: 41, opens_at: 1_900_300_000, mark: :ok}
+  @told %{
+    "state" => "read",
+    "read_at" => 1_900_000_000,
+    "limits" => [
+      %{"length" => "Week", "used" => 41, "opens_at" => 1_900_300_000, "mark" => "ok"},
+      %{
+        "length" => "5 hours",
+        "model" => "Meadow",
+        "used" => 100,
+        "opens_at" => 1_900_300_000,
+        "mark" => "used_up"
+      }
+    ]
+  }
+
+  # The scope whose harnesses answer, of their plans, what `answers` has for each.
+  defp planned(scope, answers) do
+    test = self()
+    usage = start_supervised!({UsageCheck, name: nil, now: fn -> 1_900_000_000 end})
+
+    ask = fn vendor, _opts ->
+      send(test, {:usage_asked, vendor})
+      Map.fetch!(answers, vendor)
+    end
+
+    %{scope | opts: Keyword.merge(scope.opts, usage_check: usage, ask_usage: ask)}
+  end
+
+  test "a harness's entry says what is left of its plan, in each answer that has it", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    meadow = %{@week | minutes: 300, model: %{label: "Meadow", names: ["m"]}, used: 100}
+    limits = {:ok, [@week, %{meadow | mark: :used_up}]}
+    s = planned(scope, %{"codex" => limits, "claude" => limits})
+    check = fn vendor, _ -> Map.put(@planned, :vendor, vendor) end
+    s = %{s | opts: Keyword.put(s.opts, :check, check)}
+    consent = %{"action_window" => hello.action_window, "expected_rev" => 0}
+
+    for {type, more} <- [
+          {"coding_continue", consent},
+          {"coding_refresh", %{}},
+          {"coding_check", %{"agent" => "codex"}}
+        ] do
+      assert {:ok, answer} = Service.call(s, request(s, type, more))
+      for agent <- answer["agents"] || [answer], do: assert(agent["usage"] == @told, type)
+    end
+
+    # The first asked each once, the second found both read, and the third always asks.
+    for vendor <- ~w(claude codex codex), do: assert_received({:usage_asked, ^vendor})
+    refute_received {:usage_asked, _}
+  end
+
+  @tag :capture_log
+  test "a harness with no answer of its plan has its entry all the same", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    failed = {:error, {"usage", :unreadable_answer}}
+    s = planned(scope, %{"codex" => failed, "claude" => {:ok, [@week]}})
+    unpaid = %{ready: false, state: :signed_out, recovery: :host}
+
+    check = fn
+      "codex", _ -> Map.put(@planned, :vendor, "codex")
+      "claude", _ -> Map.put(unpaid, :vendor, "claude")
+    end
+
+    s = %{s | opts: Keyword.put(s.opts, :check, check)}
+    assert {:ok, %{"agents" => agents}} = Service.call(s, request(s, "coding_refresh"))
+    assert [%{"state" => "signed_out"} = claude, %{"ready" => true} = codex] = agents
+    refute Map.has_key?(claude, "usage")
+    assert codex["usage"] == %{"state" => "unreadable", "read_at" => 1_900_000_000}
+    # Nobody is signed in to the other, so it was not asked.
+    assert_received {:usage_asked, "codex"}
+    refute_received {:usage_asked, _}
   end
 
   # Neither check ever answers, so only the bound can end them, however slow the

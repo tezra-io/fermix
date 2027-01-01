@@ -17,7 +17,8 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   where nothing proves it the CLI is asked behind it. When the kept answer no
   longer stands once that check has ended, every folder given it is told
   (`coding_options`), and what its CLI said meanwhile, for whichever account,
-  is dropped (`AgentFacts.forget/2`). Nothing is checked with nobody asking.
+  is dropped (`AgentFacts.forget/2`, `UsageCheck.forget/2`). Nothing is checked
+  with nobody asking.
 
   The process never waits for a CLI: a check behind a view is a task, one at a
   time for each sign-in however many views ask. Answers count in the order
@@ -38,6 +39,7 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
 
@@ -124,7 +126,8 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
   # Whom a view's answer went to, as the frame that takes it back names it.
   defp told(%{home: home, owner: owner, executor_id: id, opts: opts}, folder) do
-    scope = %{home: home, owner: owner, opts: Keyword.take(opts, [:registry, :agent_facts])}
+    kept = Keyword.take(opts, [:registry, :agent_facts, :usage_check])
+    scope = %{home: home, owner: owner, opts: kept}
     {scope, id, folder}
   end
 
@@ -153,12 +156,13 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
     do: Keyword.get(opts, :check, &Host.check/2).(vendor, vendor_opts)
 
   @doc """
-  Drops the kept answer of `key`: a turn found the CLI not signed in. It counts
-  from now, not from when it is taken in, so a check that begins after it is
-  the newer of the two.
+  Drops the kept answer of `key`, and with it what was left of its plan: a turn
+  found the CLI not signed in. It counts from now, not from when it is taken in,
+  so a check that begins after it is the newer of the two.
   """
   @spec forget(key(), keyword()) :: :ok
   def forget(key, opts) when is_key(key) and is_list(opts) do
+    :ok = UsageCheck.forget(key, opts)
     GenServer.cast(server(opts), {:forget, known!(key), now()})
   end
 
@@ -311,6 +315,7 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
     Enum.each(taken_back, fn {scope, executor_id, folder} ->
       :ok = AgentFacts.forget(key, scope.opts)
+      :ok = UsageCheck.forget(key, scope.opts)
       :ok = Activity.announce(scope, {:coding_options, executor_id, vendor, folder})
     end)
   end

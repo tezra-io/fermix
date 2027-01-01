@@ -141,18 +141,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     store = CodingStore.start!()
     :ok = linked(root)
     tasks = start_supervised!(Task.Supervisor)
-
-    index =
-      start_supervised!(
-        {Index,
-         name: nil,
-         store: store,
-         enabled?: fn -> true end,
-         watch: fn _ -> {:ok, []} end,
-         profile_mark: fn _ -> :fixture end,
-         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end}
-      )
-
+    index = index!(store)
     found = fn v, _ -> %{vendor: v, state: :login_found, ready: false, recovery: :host} end
     check = fn v, _ -> %{vendor: v, state: :ready, ready: true, account_id: "account"} end
 
@@ -175,8 +164,22 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       total_memory_bytes: 8_589_934_592
     ]
 
-    more = [registry: registry!(:there)] ++ CodingDriver.listening()
+    more = [registry: registry!(:there)] ++ CodingDriver.listening() ++ CodingDriver.usage()
     %{root: root, store: store, clients: registry!(:here), coding: coding ++ more}
+  end
+
+  # What a computer knows of its harnesses' sessions: none, and it looks for none.
+  defp index!(store) do
+    index =
+      {Index,
+       name: nil,
+       store: store,
+       enabled?: fn -> true end,
+       watch: fn _ -> {:ok, []} end,
+       profile_mark: fn _ -> :fixture end,
+       scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end}
+
+    start_supervised!(Supervisor.child_spec(index, id: make_ref()))
   end
 
   # Whom one end tells of a change.
@@ -187,7 +190,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   end
 
   describe "a home of this engine" do
-    setup ctx, do: %{home: home!(ctx)}
+    setup ctx, do: home!(ctx)
 
     test "is told of a linked computer's third harness, and knows it by its name", ctx do
       {s, hello} = opened(ctx, every_harness: true)
@@ -260,6 +263,62 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       {s, hello} = ctx |> refusing(nil) |> opened([])
       assert %{"agents" => [_claude, codex]} = continue!(s, hello)
       assert codex == %{"vendor" => "codex", "state" => "unverified", "ready" => false}
+    end
+
+    # An account is signed in where its harness runs, so each computer asks its own.
+    test "shows what is left of each plan as the computer it is signed in to says", ctx do
+      ctx = planned(ctx, 41)
+      {s, hello} = opened(ctx, [every_harness: true] ++ at_home(ctx, 12))
+
+      for {computer, share} <- Enum.zip(hello.targets, [12, 41]) do
+        every = Map.new(~w(claude codex paper), &{&1, share})
+        assert s |> continue!(%{targets: [computer]}) |> used() == every
+        assert {:ok, view} = Service.call(s, request(s, "refresh", target(computer)))
+        assert used(view) == every
+        check = request(s, "check", Map.put(target(computer), "agent", "paper"))
+        assert {:ok, agent} = Service.call(s, check)
+        assert used(%{"agents" => [agent]}) == %{"paper" => share}
+      end
+    end
+
+    test "shows none for a computer that is away, whatever it said before", ctx do
+      {s, hello} = ctx |> planned(41) |> opened(every_harness: true)
+      assert %{"paper" => 41} = s |> continue!(hello) |> used()
+      assert {:ok, [studio]} = s.opts[:computers].()
+      off = fn -> {:ok, [%{studio | connected: false}]} end
+      s = %{s | opts: Keyword.put(s.opts, :computers, off)}
+      assert {:ok, _scope, %{targets: [_own, %{online: false} = away]}} = Service.targets(s)
+      refute Enum.any?(away.agents, &is_map_key(&1, :usage))
+
+      for {ask, more} <- [{"refresh", %{}}, {"check", %{"agent" => "paper"}}] do
+        sent = request(s, ask, Map.merge(target(away), more))
+        assert {:error, _reason} = Service.call(s, sent)
+      end
+    end
+
+    test "shows it beside the choices of a harness there too", ctx do
+      row = %{model: "crane", label: "Crane", efforts: [], default: true, overflow: false}
+
+      host = %{
+        version: "3.1.4",
+        binary: "/bin/cat",
+        config: %{},
+        default_model: nil,
+        models: [row]
+      }
+
+      ctx = put_in(ctx.coding[:inspect_agent], fn _task, _opts -> {:ok, host} end)
+
+      {s, hello} =
+        ctx |> planned(41, %{label: "Crane", names: ["crane"]}) |> opened(every_harness: true)
+
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
+      draft = %{"folder_id" => folder.folder_id, "agent" => "paper"}
+      assert {:ok, view} = Route.call(there, request(there, "options", draft))
+      assert %{"models" => [%{"id" => crane}], "usage" => %{"limits" => [limit]}} = view
+      assert %{"model" => "Crane", "model_ids" => [^crane], "used" => 41} = limit
     end
 
     test "tells it to an app that knows the first two only as those two", ctx do
@@ -432,6 +491,15 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert %{"vendor" => "codex", "state" => "unverified"} = quiet = told.(nil)
       refute is_map_key(quiet, "vendor_message")
       assert told.("Update it.") == Map.put(quiet, "vendor_message", "Update it.")
+    end
+
+    # An app built before it passes over it too.
+    test "hands on what is left of a plan, and loses nothing else", ctx do
+      released!(ctx, "coding_continue")
+      check = &released!(&1, "coding_check", %{"agent" => "codex"})
+      assert {%{"state" => "read"}, rest} = ctx |> planned(41) |> check.() |> Map.pop("usage")
+      plain = put_in(ctx.coding[:check], signed_in(%{billing: :api}))
+      assert Map.delete(check.(plain), "billing") == Map.delete(rest, "billing")
     end
 
     # It holds the page's first refused change, and every later one behind it, for good.
@@ -615,11 +683,9 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
   defp home!(ctx) do
     path = Path.join(ctx.root, "home.db")
-
-    child =
-      {Repo, name: nil, enabled: true, coding_store: CodingStore.start!(), database_path: path}
-
-    start_supervised!(child)
+    store = CodingStore.start!()
+    child = {Repo, name: nil, enabled: true, coding_store: store, database_path: path}
+    %{home: start_supervised!(child), home_store: store}
   end
 
   defp opened(ctx, more) do
@@ -651,7 +717,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   end
 
   defp continue!(s, hello) do
-    target = hello.targets |> List.last() |> Map.take([:executor_id, :binding_revision]) |> json()
+    target = hello.targets |> List.last() |> target()
     ask = request(s, "continue", Map.put(target, "expected_rev", 0))
     assert {:ok, view} = Service.call(s, ask)
     view
@@ -669,6 +735,44 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
 
   defp said(nil), do: %{}
   defp said(words), do: %{vendor_message: words}
+
+  # A computer whose harnesses are signed in with a plan, `share` of its week used.
+  defp planned(ctx, share, model \\ nil),
+    do: update_in(ctx.coding, &Keyword.merge(&1, plan(share, model)))
+
+  defp plan(share, model) do
+    week = %{minutes: 10_080, model: model, used: share, opens_at: nil, mark: :ok}
+    check = signed_in(%{billing: :subscription})
+    [check: check] ++ CodingDriver.usage(fn _vendor, _opts -> {:ok, [week]} end)
+  end
+
+  defp signed_in(more) do
+    found = %{state: :ready, ready: true, account_id: "account"}
+    fn vendor, _opts -> found |> Map.merge(more) |> Map.put(:vendor, vendor) end
+  end
+
+  # What the home's own computer, whose plan is another account's, runs with.
+  defp at_home(ctx, share) do
+    checks = Supervisor.child_spec({AccountCheck, name: nil}, id: :checks_here)
+
+    [
+      index: index!(ctx.home_store),
+      task_supervisor: ctx.coding[:task_supervisor],
+      account_check: start_supervised!(checks),
+      harnesses: [Harness.Codex, Harness.Claude, PaperHarness],
+      vendor_opts: [find_executable: fn _ -> nil end],
+      total_memory_bytes: 8_589_934_592
+    ] ++ plan(share, nil)
+  end
+
+  # By its harness's name, the share used of each plan that `view` tells of.
+  defp used(%{"agents" => agents}) do
+    for %{"vendor" => vendor, "usage" => %{"limits" => [%{"used" => share}]}} <- agents,
+        into: %{},
+        do: {vendor, share}
+  end
+
+  defp target(target), do: target |> Map.take([:executor_id, :binding_revision]) |> json()
 
   # What the released home asks for, and the page it is given.
   defp released!(ctx, type, fields \\ %{}) do

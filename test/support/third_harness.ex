@@ -10,11 +10,13 @@ defmodule FermixTestSupport.ThirdHarness do
 
   alias FermixCore.Coding.Home.Service
 
-  # What the program answers before a turn. Only Pencil is asked what is in its case.
+  # What the program answers before a turn. Only Paper is asked what is left of its plan, and
+  # only Pencil what is in its case.
   @answers ~S"""
   case "${1-}" in
     --version) echo "a program 3.1.4"; exit 0 ;;
     who) echo "folder@example.test"; exit 0 ;;
+    left) echo 80; exit 0 ;;
     case) cat "$HOME/case.json"; exit 0 ;;
   esac
   """

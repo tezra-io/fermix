@@ -32,6 +32,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other keys opens no session. An iPhone's proof says nothing about the
   phone's boot state, and the request says so by showing none. An Android
   phone pairs exactly as before.
+- **How much of your plan is left, in Code.** Codex, Claude Code and Antigravity
+  each know how much of your plan is used and when it opens again. Fermix now
+  tells its apps, for each computer, so they can show it where you choose the
+  harness and in Settings. The apps show it once they are updated; this is the
+  engine's half. The numbers are the harness's own, read with no model called.
+  Fermix asks only while an app shows them, once a minute at most, and when you
+  press **Check again**. A plan that could not be read shows no number, and
+  nothing is ever stopped because of one: only the harness refuses a message.
+  What a harness says beside its limits, such as your account, your spending and
+  where you used the plan, stays on that computer.
 
 ### Changed
 

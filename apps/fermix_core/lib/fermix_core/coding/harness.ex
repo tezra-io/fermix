@@ -50,6 +50,7 @@ defmodule FermixCore.Coding.Harness do
     * `c:terminal_children/0`: what it asks in a terminal can be answered from an app.
     * `c:login/2`, or `c:terminal_login/0` where only its own command signs it in: an app can
       sign it in.
+    * `c:usage/2`: it says what is left of the owner's plan, which the apps show beside its name.
     * `c:settings/0`, `c:rule_files/0` and `c:title_from/0`, each alone: settings of its own, where
       it saves a rule, and when it titles a session itself.
 
@@ -438,6 +439,18 @@ defmodule FermixCore.Coding.Harness do
               {:ok, account()} | {:error, {step :: String.t(), reason :: term()}}
 
   @doc """
+  What is left of the owner's plan with it, as `program` says now with no model called? Each
+  limit in the one form (`t:FermixCore.Coding.Usage.limit/0`), and its marks are decided here,
+  where its own words are known: that it will not go on, or that paid use carries on. An answer
+  that it does not know is an error and no guess, with the step the question failed at and why,
+  in Fermix's own terms and with none of the program's output. It is asked only for an account
+  that has a plan (`billing: :subscription`).
+  """
+  @callback usage(program :: Path.t(), opts :: keyword()) ::
+              {:ok, [FermixCore.Coding.Usage.limit()]}
+              | {:error, {step :: String.t(), reason :: term()}}
+
+  @doc """
   How does an app sign it in? By `opts[:method]`: with a `:device_code`, unless told,
   or in the `:browser`. It runs in a process of its own, gives `show` the challenge
   once there is one, and answers when the sign-in has ended: who is signed in now, as
@@ -711,7 +724,8 @@ defmodule FermixCore.Coding.Harness do
   @callback evidence(session :: map(), turn :: String.t() | nil, opts :: keyword()) ::
               {:ok, evidence()} | {:error, term()}
 
-  @optional_callbacks login: 2,
+  @optional_callbacks usage: 2,
+                      login: 2,
                       terminal_login: 0,
                       update_command: 0,
                       source: 0,

@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Supervisor, as: CodingSupervisor
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
@@ -125,7 +126,8 @@ defmodule FermixCore.Coding.AdmissionTest do
     index = Enum.find(rest, &(&1.id == FermixCore.Coding.Executor.Index))
     refute match?({FermixCore.Coding.Executor.Index, :start_link, _}, index.start)
     # A Send takes a kept answer whether or not discovery runs.
-    for owner <- [AccountCheck, AgentFacts], do: assert(owner in Enum.map(rest, & &1.id))
+    owners = [AccountCheck, UsageCheck, AgentFacts]
+    for owner <- owners, do: assert(owner in Enum.map(rest, & &1.id))
     # What waited over a restart is handed over whether or not discovery runs,
     # and only once a Codex session it starts would have its tools.
     assert [SessionDoor, Delivery] =

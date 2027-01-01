@@ -36,7 +36,8 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   # that owns them.
   @own %{
     "antigravity" => [
-      @executor <> "antigravity_account.ex"
+      @executor <> "antigravity_account.ex",
+      @executor <> "antigravity_usage.ex"
     ],
     "claude" => [
       @executor <> "claude_account.ex",
@@ -53,6 +54,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @executor <> "claude_terminal_supervisor.ex",
       @executor <> "claude_terminal_switch.ex",
       @executor <> "claude_transcript.ex",
+      @executor <> "claude_usage.ex",
       # Its own switch (`ClaudeTerminalSwitch`), as a row an app draws and as a card of the
       # setup page.
       @core <> "management/settings/terminal_requests.ex",
@@ -72,6 +74,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
       @executor <> "codex_reader.ex",
       @executor <> "codex_rpc.ex",
       @executor <> "codex_source.ex",
+      @executor <> "codex_usage.ex",
       @executor <> "codex_watch.ex",
       @worker <> "codex.ex",
       @worker <> "codex/"

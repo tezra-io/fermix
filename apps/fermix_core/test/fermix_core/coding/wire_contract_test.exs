@@ -95,7 +95,9 @@ defmodule FermixCore.Coding.WireContractTest do
     "r85" => "coding_history_result",
     "r86" => "coding_live_result",
     "r87" => "coding_options_result",
-    "r88" => "coding_check_result"
+    "r88" => "coding_check_result",
+    "r89" => "coding_options_result",
+    "r90" => "coding_check_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -181,7 +183,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 86
+    assert length(replies) == 88
 
     for frame <- replies do
       case frame do
@@ -1043,6 +1045,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Service
@@ -1482,6 +1485,49 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     refute errors(Map.put(projects, "projects", [%{"name" => "x"}]), "coding_projects_result") ==
              []
+  end
+
+  # The scope of a computer whose harnesses answer `answer` of the owner's plan, each at the
+  # time the examples were read.
+  defp planned(s, answer) do
+    check = {UsageCheck, name: nil, now: fn -> 1_797_400_000 end}
+    check = start_supervised!(Supervisor.child_spec(check, id: make_ref()))
+    opts = [usage_check: check, ask_usage: fn _vendor, _opts -> answer end]
+    %{s | opts: Keyword.merge(s.opts, opts)}
+  end
+
+  # A plan with a limit for every model, one for the models it names and one for a model that
+  # its harness names in words alone.
+  defp plan do
+    limit = %{minutes: 10_080, model: nil, used: 81, opens_at: 1_797_800_000, mark: :close}
+
+    [
+      %{limit | minutes: 300, used: 22, opens_at: 1_797_412_000, mark: :ok},
+      %{limit | model: %{label: "Meadow", names: ["meadow-5-2"]}},
+      %{limit | model: %{label: "Fern", names: []}, used: 100, opens_at: nil, mark: :used_up}
+    ]
+  end
+
+  test "what is left of a plan rides the options as their schema and golden say", ctx do
+    {folder, _page, _grant} = granted(ctx.s)
+    signed_in = %{account_id: "userA", ready: true, state: :ready, billing: :subscription}
+    check = fn vendor, _opts -> Map.put(signed_in, :vendor, vendor) end
+    s = planned(%{ctx.s | opts: Keyword.put(ctx.s.opts, :check, check)}, {:ok, plan()})
+    draft = %{"agent" => "claude", "folder_id" => folder}
+    before = held(call(s, "options", draft), "coding_options_result", "r28")
+    assert_receive {:coding_options, _, "claude", ^folder}
+    options = held(call(s, "options", draft), "coding_options_result", "r89")
+    assert Map.delete(options, "usage") == before
+
+    assert %{"models" => [%{"id" => meadow} | _], "usage" => %{"limits" => limits}} = options
+    assert Enum.map(limits, & &1["model_ids"]) == [nil, [meadow], []]
+    strict(options["usage"], "coding_usage", ~w(model model_ids opens_at))
+
+    # It has no number where it could not be read, and names rows only for a model it names.
+    unreadable = %{"state" => "unreadable", "read_at" => 1_797_400_000}
+    assert errors(unreadable, "coding_usage") == []
+    refute errors(Map.put(unreadable, "limits", []), "coding_usage") == []
+    refute errors(Map.delete(Enum.at(limits, 1), "model"), "coding_usage_limit") == []
   end
 
   test "the options of a harness with no menus hold to their schema and golden", ctx do
@@ -2087,8 +2133,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # The clock stamps each check, so its golden and the reply are compared
   # at one time.
   test "an agent's check and a Refresh hold to their schemas and goldens", ctx do
-    s = checked(ctx)
-    known = ~w(account_label billing checked_at expires_at recovery version)
+    s = ctx |> checked() |> planned({:ok, plan()})
+    known = ~w(account_label billing checked_at expires_at model opens_at recovery usage version)
     timed = &%{&1 | "checked_at" => 1_797_400_000}
     agent = timed.(call(s, "check", %{"agent" => "claude"}))
     exact(agent, "coding_check_result", "r33", known)
@@ -2096,10 +2142,21 @@ defmodule FermixCore.Coding.WireRepliesTest do
     refreshed = update_in(call(s, "refresh", %{}), ["agents", Access.all()], timed)
     exact(refreshed, "coding_refresh_result", "r34", known ++ limits)
     assert agent in refreshed["agents"]
+    # A model's rows are named beside those rows alone.
+    for limit <- agent["usage"]["limits"], do: refute(Map.has_key?(limit, "model_ids"))
 
     # A computer whose memory cannot be read says so in place of its limits.
     unread = %{"code_capacity_error" => "code_capacity_unavailable"}
     assert errors(Map.merge(Map.drop(refreshed, limits), unread), "coding_refresh_result") == []
+  end
+
+  @tag :capture_log
+  test "a check that could not read what is left of the plan holds to its schema and golden",
+       ctx do
+    s = ctx |> checked() |> planned({:error, {"get_usage", :unknown_form}})
+    agent = %{call(s, "check", %{"agent" => "claude"}) | "checked_at" => 1_797_400_000}
+    known = ~w(account_label billing checked_at expires_at recovery usage version)
+    exact(agent, "coding_check_result", "r90", known)
   end
 
   # A CLI that does not run until it is updated says so as it ends.

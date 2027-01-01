@@ -138,6 +138,13 @@ defmodule FermixCore.Coding.HarnessesTest do
           do: assert(can.(question) == ~w(claude))
     end
 
+    test "is told of what is left of the owner's plan too" do
+      answers = &Harnesses.can?(&1, :usage)
+
+      assert Enum.filter(~w(codex claude antigravity paper pencil), answers) ==
+               ~w(codex claude antigravity paper)
+    end
+
     test "is said in a session's row by the part of its permissions it shows first" do
       codex = %{"sandbox" => "read-only", "approval" => "on-request"}
       assert Harnesses.mode("codex", codex) == "read-only"

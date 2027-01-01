@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Harness.Codex do
   alias FermixCore.Coding.Executor.CodexLogin
   alias FermixCore.Coding.Executor.CodexPermissions
   alias FermixCore.Coding.Executor.CodexSource
+  alias FermixCore.Coding.Executor.CodexUsage
   alias FermixCore.Coding.Executor.CodexWatch
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Harness.Config
@@ -75,6 +76,10 @@ defmodule FermixCore.Coding.Harness.Codex do
   @impl true
   def account(program, opts) when is_binary(program) and is_list(opts),
     do: CodexAccount.ask(program, opts)
+
+  @impl true
+  def usage(program, opts) when is_binary(program) and is_list(opts),
+    do: CodexUsage.ask(program, opts)
 
   @impl true
   def update_command, do: ["update"]

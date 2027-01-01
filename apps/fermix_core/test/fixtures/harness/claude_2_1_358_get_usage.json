@@ -1,0 +1,125 @@
+{
+  "session": {
+    "total_cost_usd": 3.57,
+    "total_api_duration_ms": 90210,
+    "total_duration_ms": 120340,
+    "total_lines_added": 12,
+    "total_lines_removed": 5,
+    "model_usage": {}
+  },
+  "subscription_type": "invented-tier",
+  "rate_limits_available": true,
+  "rate_limits": {
+    "five_hour": null,
+    "seven_day": {
+      "utilization": 41,
+      "utilization_precise": 40.6,
+      "resets_at": "2027-03-04T09:00:00+00:00",
+      "limit_dollars": null,
+      "used_dollars": null,
+      "remaining_dollars": null,
+      "locked_reason": null
+    },
+    "seven_day_opus": null,
+    "extra_usage": {
+      "is_enabled": false,
+      "monthly_limit": 54321,
+      "used_credits": 1234,
+      "utilization": 2,
+      "currency": "XTS",
+      "decimal_places": 2,
+      "disabled_reason": "invented_reason",
+      "user_disabled": false,
+      "spend_limit_reached": false,
+      "credits_can_pay": "no",
+      "credits_ever_enabled": true,
+      "daily": null,
+      "weekly": null
+    },
+    "limits": [
+      {
+        "kind": "session",
+        "group": "session",
+        "percent": 12,
+        "severity": "normal",
+        "resets_at": "2027-03-01T15:00:00+00:00",
+        "scope": null,
+        "is_active": false,
+        "percent_precise": 11.2
+      },
+      {
+        "kind": "weekly_all",
+        "group": "weekly",
+        "percent": 41,
+        "severity": "normal",
+        "resets_at": "2027-03-04T09:00:00+00:00",
+        "scope": null,
+        "is_active": false,
+        "percent_precise": 40.6
+      },
+      {
+        "kind": "weekly_scoped",
+        "group": "weekly",
+        "percent": 78,
+        "severity": "warning",
+        "resets_at": "2027-03-04T09:00:00+00:00",
+        "scope": {
+          "model": {
+            "id": null,
+            "display_name": "Meadow"
+          },
+          "surface": null
+        },
+        "is_active": true,
+        "percent_precise": 77.1,
+        "scope_key": "opaque-scope-7"
+      }
+    ],
+    "meter": {
+      "show_from": 70,
+      "warning": 75,
+      "critical": 90
+    },
+    "spend": {
+      "used": {
+        "amount_minor": 1234,
+        "currency": "XTS",
+        "exponent": 2
+      },
+      "limit": {
+        "amount_minor": 54321,
+        "currency": "XTS",
+        "exponent": 2
+      },
+      "percent": 2,
+      "severity": "normal",
+      "enabled": false
+    },
+    "seven_day_breakdown": {
+      "as_of": "2027-03-01T10:00:00+00:00",
+      "window_started_at": "2027-02-25T09:00:00+00:00",
+      "rows": [
+        {
+          "key": "potting_bench",
+          "display_name": "Potting Bench",
+          "percent": 66,
+          "percent_of_limit": 27
+        },
+        {
+          "key": "seed_shelf",
+          "display_name": "Seed Shelf",
+          "percent": 34,
+          "percent_of_limit": 14
+        }
+      ]
+    },
+    "model_scoped": [
+      {
+        "display_name": "Meadow",
+        "utilization": 78,
+        "utilization_precise": 77.1,
+        "resets_at": "2027-03-04T09:00:00+00:00"
+      }
+    ]
+  }
+}

@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.TerminalRequests
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.MachineStore
@@ -73,6 +74,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
        strategy: :one_for_one, name: FermixCore.Coding.Replays, max_children: 16},
       Login,
       AccountCheck,
+      UsageCheck,
       AgentFacts,
       # Before the deliveries, which start turns that may be Codex's.
       SessionDoor,

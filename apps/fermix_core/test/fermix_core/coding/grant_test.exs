@@ -57,6 +57,7 @@ defmodule FermixCore.Coding.GrantTest do
         epoch: 1
       ]
 
+      opts = opts ++ CodingDriver.usage()
       who = %{device: "ph", client: :phone, caller: :independent, role: :primary, owner: "main"}
       {:ok, scope, _hello} = Service.open(Map.put(who, :pairing, "pair-1"), opts)
       go_on = CodingDriver.request(scope, "continue", %{"expected_rev" => 0})

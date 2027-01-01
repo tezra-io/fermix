@@ -7,10 +7,12 @@ defmodule FermixCore.Coding.OptionsTest do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -381,7 +383,11 @@ defmodule FermixCore.Coding.OptionsTest do
           }
 
     target = adjusted(ctx.scope, %{models: rows})
+    target = planned(target, [week(%{label: "Model", names: ["model-120"]}, 41, :ok)])
     first = ctx.req
+    # The plan is read behind the first look, and every page has it from then on.
+    assert {:ok, _menu} = Options.describe(target, first)
+    assert_receive {:coding_options, _, "codex", _folder}
     assert {:ok, %{next_cursor: after_first} = one} = Options.describe(target, first)
     assert is_binary(after_first)
     assert byte_size(Jason.encode!(one)) < 32_000
@@ -393,6 +399,7 @@ defmodule FermixCore.Coding.OptionsTest do
       Enum.reduce_while(1..12, {[], nil}, fn _, {ids, cursor} ->
         assert {:ok, v} = Options.describe(target, Map.put(first, "cursor", cursor))
         assert v.policy_revision == one.policy_revision
+        assert v.usage == one.usage
         assert byte_size(Jason.encode!(v)) < 32_000
 
         {if(v.next_cursor, do: :cont, else: :halt),
@@ -400,6 +407,9 @@ defmodule FermixCore.Coding.OptionsTest do
       end)
 
     assert length(Enum.uniq(keys)) == 120
+    # A limit names its model's row, whichever page that is on.
+    assert [%{model_ids: [named]}] = one.usage.limits
+    assert named == List.last(keys)
 
     send =
       Map.merge(first, %{"model_id" => List.last(keys), "policy_revision" => one.policy_revision})
@@ -781,6 +791,80 @@ defmodule FermixCore.Coding.OptionsTest do
     assert_received {:asked, "codex"}
   end
 
+  # The scope of an account with a plan, whose harness answers `limits` of it.
+  defp planned(s, limits) do
+    registry = :"options_usage_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, s.home, s.owner}, :desktop)
+    test = self()
+
+    more = [
+      registry: registry,
+      usage_check: start_supervised!({UsageCheck, name: nil, now: fn -> 1_900_000_000 end}),
+      ask_usage: fn vendor, _ -> send(test, {:usage_asked, vendor}) && {:ok, limits} end,
+      check: fn v, _ ->
+        %{vendor: v, ready: true, state: :ready, billing: :subscription, account_id: "acct"}
+      end
+    ]
+
+    %{s | opts: Keyword.merge(s.opts, more)}
+  end
+
+  defp week(model, used, mark),
+    do: %{minutes: 10_080, model: model, used: used, opens_at: 1_900_300_000, mark: mark}
+
+  # Claude Code's rows go by an alias and by the model it resolves to.
+  test "what is left of the plan comes with the choices, and names the rows a limit counts for",
+       ctx do
+    s =
+      planned(ctx.scope, [
+        week(nil, 41, :ok),
+        week(%{label: "Meadow", names: ["actual"]}, 78, :close),
+        week(%{label: "Meadow", names: ["alias", "another"]}, 79, :close),
+        week(%{label: "Fern", names: ["another"]}, 90, :close),
+        week(%{label: "Moss", names: []}, 100, :used_up)
+      ])
+
+    req = %{ctx.req | "agent" => "claude"}
+    # A menu waits for no harness: the numbers come behind it, and the apps are told.
+    assert {:ok, before} = Options.describe(s, req)
+    refute Map.has_key?(before, :usage)
+    folder = ctx.task.folder_id
+    assert_receive {:coding_options, _, "claude", ^folder}
+    assert {:ok, view} = Options.describe(s, req)
+    assert [%{id: id}] = view.models
+
+    assert %{state: :read, read_at: 1_900_000_000, limits: limits} = view.usage
+    every = %{length: "Week", used: 41, mark: :ok, opens_at: 1_900_300_000}
+    assert hd(limits) == every
+
+    assert for(l <- limits, do: {l[:model], l[:model_ids], l.mark}) == [
+             {nil, nil, :ok},
+             {"Meadow", [id], :close},
+             {"Meadow", [id], :close},
+             {"Fern", [], :close},
+             {"Moss", [], :used_up}
+           ]
+
+    # It is no choice: a Send on the view from before it came goes through.
+    assert view.policy_revision == before.policy_revision
+    assert_received {:usage_asked, "claude"}
+    refute_received {:usage_asked, _}
+    refute_received {:coding_options, _, _, _}
+  end
+
+  test "only a view asks what is left of a plan: a Send and a saved choice do not", ctx do
+    s = planned(ctx.scope, [week(nil, 41, :ok)])
+    # The view is given by another owner, so that this one holds nothing.
+    other = Keyword.merge(s.opts, CodingDriver.usage())
+    {:ok, view} = Options.describe(%{s | opts: other}, ctx.req)
+    on = %{"policy_revision" => view.policy_revision, "permission_id" => hd(view.permissions).id}
+    save = Map.merge(ctx.req, Map.put(on, "expected_rev", 0))
+    assert {:ok, _plan, _host, _login} = Options.prepare(ctx.task, on, s)
+    assert {:ok, %{revision: 1}} = Options.save(s, save)
+    refute_received {:usage_asked, _}
+  end
+
   # The scope whose CLIs are the scripts below, found, checked and probed as
   # installed ones are. Each start of one adds its arguments to `starts`.
   defp installed(s, home) do
@@ -811,6 +895,7 @@ defmodule FermixCore.Coding.OptionsTest do
       vendor_opts: vendor
     ]
 
+    more = more ++ CodingDriver.usage()
     opts = s.opts |> Keyword.drop([:inspect_agent, :check, :profile_mark]) |> Keyword.merge(more)
     %{s | opts: opts}
   end
@@ -897,7 +982,9 @@ defmodule FermixCore.Coding.OptionsTest do
       task = %{ctx.task | agent: agent}
       assert {:ok, view} = Options.describe(s, req)
       assert starts(home) == ~w(account settings version)
-      assert {:ok, ^view} = Options.describe(s, req)
+      # Its second read can have what is left of the plan, which was asked behind the first.
+      assert {:ok, again} = Options.describe(s, req)
+      assert Map.delete(again, :usage) == view
       checked_behind(s)
       assert starts(home) == account
       assert {:ok, %{argv: [_ | _]}, _facts, _login} = Options.prepare(task, first(view), s)

@@ -19,6 +19,9 @@ terminal-outcome matrix against real vendor output.
 | `claude_2_1_353_interactive_refused.jsonl` | Code's interactive `claude` (`ClaudeHost`'s arguments, stream-json in and out), an unexpired sign-in the API refused | 1 |
 | `claude_2_1_353_initialize_models.json` | the `models` array, as captured, of the `initialize` answer of Code's interactive `claude` in a clean environment: five aliases, then nine pinned ids with `overflow: true` | not recorded |
 | `claude_2_1_353_transcript_login_expired.jsonl` | the row Code's interactive `claude` saved in its session transcript for an expired sign-in it could not refresh (one line) | 1 |
+| `claude_2_1_358_get_usage.json` | what Code's interactive `claude` answers to the control request `get_usage` with `skip_behaviors: true` | not recorded |
+| `codex_0_180_0_rate_limits.json` | what `codex app-server` answers to `account/rateLimits/read` | not recorded |
+| `antigravity_1_6_7_usage.json` | what `agy usage --json` prints | not recorded |
 
 ## Recorded from
 
@@ -90,6 +93,12 @@ throwaway paths name no person, the credentials were invented and never appear
 in the output, and no account, email or organization is in them. The saved
 transcript row keeps every key and value Claude Code wrote except its ids,
 timestamp and working folder, which are invented.
+The three answers on what is left of a plan (`*_get_usage.json`, `*_rate_limits.json`
+and `*_usage.json`) are no recordings: they have the keys, types and nesting of a real
+answer of that version, and every name, share, amount and time in them is invented.
+Claude Code's leaves out keys that had no value in the real one and that nothing reads.
+Codex's has invented members in the owner's own limit and in the reset credits, which were
+empty there, so that a test sees if a reader lets one through.
 
 ## Protocol facts these recordings establish (asserted by the tests)
 

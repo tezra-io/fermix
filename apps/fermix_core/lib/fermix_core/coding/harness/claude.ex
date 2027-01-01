@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Harness.Claude do
   alias FermixCore.Coding.Executor.ClaudeSource
   alias FermixCore.Coding.Executor.ClaudeTerminalSupervisor
   alias FermixCore.Coding.Executor.ClaudeTranscript
+  alias FermixCore.Coding.Executor.ClaudeUsage
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Vendors
@@ -93,6 +94,10 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def account(program, opts) when is_binary(program) and is_list(opts),
     do: ClaudeAccount.ask(program, opts)
+
+  @impl true
+  def usage(program, opts) when is_binary(program) and is_list(opts),
+    do: ClaudeUsage.ask(program, opts)
 
   @impl true
   def terminal_login, do: ["auth", "login"]

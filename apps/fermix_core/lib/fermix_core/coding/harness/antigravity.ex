@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   @behaviour FermixCore.Coding.Harness
 
   alias FermixCore.Coding.Executor.AntigravityAccount
+  alias FermixCore.Coding.Executor.AntigravityUsage
   alias FermixCore.Coding.Executor.LockFiles
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.ProgramSessions
@@ -61,6 +62,10 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   @impl true
   def account(program, opts) when is_binary(program) and is_list(opts),
     do: AntigravityAccount.ask(program, opts)
+
+  @impl true
+  def usage(program, opts) when is_binary(program) and is_list(opts),
+    do: AntigravityUsage.ask(program, opts)
 
   @impl true
   def terminal_login, do: ["login"]
