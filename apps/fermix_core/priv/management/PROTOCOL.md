@@ -208,7 +208,8 @@ primary's, exactly as its own socket would give it.
   `details.sentence` `<server name> runs an older Fermix, which takes its
   own sandbox and coding settings only on the server. It updates on its
   own.`, and a request the rule made the server's that is no setting
-  (`coding_agents.check`, `capabilities.install.start` for `meetbot` or
+  (`coding_agents.check`, `coding_agents.update`,
+  `capabilities.install.start` for `meetbot` or
   `local_stt`, `setup.detect` whose every target is the home's) with
   `unavailable`, `details.capability` `settings`, `details.sentence`
   `<server name> runs an older Fermix, which does this only on the server
@@ -230,7 +231,8 @@ primary's, exactly as its own socket would give it.
   its sandbox among them: use the Fermix app or the setup page.` (`computer` keeps its own sentence, above). After a move the
   notetaker, the local speech-to-text and the coding harnesses run on the
   server: `capabilities.install.start` for `meetbot` or `local_stt`,
-  `coding_agents.check`, and `setup.detect` whose every target is the
+  `coding_agents.check`, `coding_agents.update`, and `setup.detect` whose
+  every target is the
   home's (`existing_primary`, the provider the home's settings chose,
   `claude_code`, `codex_cli`, `ollama`, `harness_vendors`, `meetbot`) are
   the server's. Meetings run there too: the server joins Zoom meetings where
@@ -1141,6 +1143,7 @@ daemon onto anything else.
 | `secret.clear` | `id` | Forgets one secret: the keyring item, the reference that reads it, and the value in force. Answers with the environment variable still in use, if any. Placed as `secret.set`. Minimum version `2`. |
 | `setup.detect` | `targets` | One row per target asked for: whether this Mac already has it, and a short detail where there is one. The harness target also reports vendor installation, version and sign-in state (`auth`, and `signed_out` once a run there failed to sign in), with guidance. The `meetbot` target reports whether both halves of the meeting notetaker are installed, its detail carries the state of the notetaker's Google sign-in as a sentence, and `signed_in` carries the same state as a boolean, null while the notetaker is absent. Only the `meetbot` row carries `available`: false where Google Meet cannot run on the machine that answers (an Always On server, M97 D24), its `detail` then Google Meet's sentence there in place of the sign-in's ("Google Meet is not available on your server yet: the notetaker needs a Google sign-in on a computer with a screen.", then "Zoom meetings work on your server." where the server's Zoom app is set up, else "Zoom meetings work on your server once Zoom is set up."), and true everywhere else; `present` and `signed_in` are read as they are either way (`setup_detect_server`). `available` came after the method, so an older engine's row has none, which a client reads as true. The `local_stt` target is speech on the computer (M129): `present` when its sidecar and the Speech language's pack are both installed, `detail` null, and `available` whether the machine that answers has a build for it at all. A client that finds `local` chosen in the Voice section's dictation or voice note row and this row absent where `available` is true starts `capabilities.install.start` for `local_stt`, as on a new computer; where `available` is false it starts nothing, since the install could only refuse. The target came after the method: an older engine refuses a request that names it (`invalid_params` on `targets`), so a client asks it in a request of its own. Never a credential value. On a linked computer a request whose every target is the home's (`existing_primary`, `claude_code`, `codex_cli`, `ollama`, `harness_vendors`, `meetbot`, `local_stt`) is the server's, any other this computer's (*After a move*). Minimum version `2`. |
 | `coding_agents.check` | `vendors` (optional: a list of harness names, each at most once; every harness when absent) | Check again for this computer's coding harnesses: the owner's word that they signed in again. The sign-in marks of the agents it names (an agent whose last run here failed to sign in, `signed_out` in `setup.detect`) are cleared on this computer, and the answer is `{results}` with the one `harness_vendors` row `setup.detect` answers, read again. A client calls it only when `hello` lists it, and `setup.detect` otherwise. Refusals: a parameter it does not take, `vendors` that is not such a list, or a name in it that is no harness of this engine's, is `invalid_params` with `field`; sign-in marks this computer cannot read are `unavailable` {`capability`: `coding_agents`, `sentence`: "Fermix could not read the coding harnesses' sign-in marks here, so none was cleared."}, and nothing is cleared. On a linked computer it is the server's (M97 §19, D28: the coding harnesses the server runs, *After a move*); this computer's own coding facts are not drawn there. Minimum version `2`. |
+| `coding_agents.update` | `vendor` (a harness name), `coding_v` (`1`), `executor_id` | Runs the harness's own update command on the computer it names, on the owner's press of Update. A job of the kind `harness_update` whose `target` is the harness; no other parameter is taken, so nothing in the request says what runs. An owner decision. A client calls it only when `hello` lists it and the harness's row has `update_confirm` (*Updating a harness*). On a linked computer it is the server's, as `coding_agents.check` is. Minimum version `2`. |
 | `providers.set_primary` | `provider` | Makes one configured provider the primary and answers with the restart state and any change the operator did not type. Minimum version `2`. |
 | `providers.models.list` | `provider`, `live`, `query`, `cursor`, `limit` | One page of models, from the catalog this build ships or from the provider's own live listing, with the cursor for the next page. Minimum version `2`. |
 | `providers.probe.start` | `provider` | Starts a metered call against the provider. A job; the result carries the model and the latency. Minimum version `2`. |
@@ -1274,25 +1277,28 @@ Notes that the shapes alone do not carry:
   `capability_install` 900000 ms, `meetings_signin` 660000 ms,
   `computer_use_grant` 120000 ms, `browser_install` 900000 ms, `imessage_grant`
   120000 ms, `imessage_policy_confirm` 180000 ms, `mcp_check` 75000 ms,
-  `home_restore` 900000 ms. At most 4 jobs run at once, at most one per
-  kind and name (`busy` beyond either), and at most 16 finished jobs are
-  retained, none older than 600000 ms. A `job_id` this daemon does not retain
-  answers `unknown_job`. A job that is stopped (cancelled, past its budget, or
-  never minting the value its start waits for) stays `running` until its run
-  has stopped, at most 5 s more, and holds its place against `busy` until then;
-  it then finishes `cancelled`, `timed_out` or `failed`. Restore here's job
-  (`home_restore`) is ended by the daemon itself once its run is over,
-  however it ended, before it finishes: its request in the move back's record
-  is taken back then (at most 35 s more), so a job read as finished never
-  left a restore said to run.
-- **`target` names what an install installs.** A `capability_install`'s
+  `home_restore` 900000 ms, `harness_update` 600000 ms. At most 4 jobs run at
+  once, at most one per kind and name (`busy` beyond either), and at most 16
+  finished jobs are retained, none older than 600000 ms. A `job_id` this daemon
+  does not retain answers `unknown_job`. A job that is stopped (cancelled, past
+  its budget, or never minting the value its start waits for) stays `running`
+  until its run has stopped, at most 5 s more, and holds its place against
+  `busy` until then; it then finishes `cancelled`, `timed_out` or `failed`.
+  Restore here's job (`home_restore`) is ended by the daemon itself once its
+  run is over, however it ended, before it finishes: its request in the move
+  back's record is taken back then (at most 35 s more), so a job read as
+  finished never left a restore said to run.
+- **`target` names what an install installs, or an update updates.** A
+  `capability_install`'s
   view carries the target its `capabilities.install.start` was given
   (`computer_use_sidecar`, `meetbot`, `local_stt` or `imessage_helper`), a
-  `browser_install`'s `browser`, and every other kind's is null. It is stored
+  `browser_install`'s `browser`, a `harness_update`'s the harness's name
+  (an open list, as `vendor` is), and every other kind's is null. It is stored
   when the job starts and kept in every later view (`job.get`, `job.list`,
   `job.cancel`), so a client finds the job its own row started by kind and
   target: Voice's on-device speech model and Meetings' notetaker both start
-  a `capability_install`, and a linked computer's `job.list` adds its own
+  a `capability_install`, each harness's row starts a `harness_update`, and a
+  linked computer's `job.list` adds its own
   installs to the server's. `target` came after the job view: a client reads
   a missing one as null.
 - **`phase` is display copy, never a state.** It names the current step from a
@@ -1306,7 +1312,7 @@ Notes that the shapes alone do not carry:
   `verifying`; `meetings_signin`: `awaiting_signin`; `computer_use_grant`: none;
   `browser_install`: `sidecar_downloading`, `downloading`; `imessage_grant`: none;
   `imessage_policy_confirm`: none; `mcp_check`: `connecting`, `listing`;
-  `home_restore`: none.
+  `home_restore`: none; `harness_update`: `updating`, `checking`.
   `status` is the state a client switches on. A terminal job clears its phase
   unless it `failed` or `timed_out`, where the step it stopped in is part of the
   diagnosis. A run that reports a phase outside its vocabulary fails the job:
@@ -1471,6 +1477,11 @@ Notes that the shapes alone do not carry:
   and authenticates nobody: it stops a model's own command from approving a
   mandate, answering a proposal or switching mandates back on. Every cue read
   stays open, and so does every other secret and settings section.
+- **Updating a coding harness is the owner's decision too.** It replaces a
+  program the owner's own terminal runs, so `coding_agents.update` answers
+  `unavailable` {`capability`: `coding_agents`, `sentence`: "Only the owner can
+  update a coding CLI: use the Fermix app."} to the same callers.
+  `coding_agents.check` stays open.
 - **Every Always On step and setting the recovery passphrase are the
   owner's decisions (M75, Always On setup §6).** `home.act` (a code lets a
   server take this home; a review reads every keychain secret the move would
@@ -2349,9 +2360,13 @@ Notes that the shapes alone do not carry:
   its last run here ended because the vendor could not sign in, and the mark
   clears on a run of it that works, a change to its sign-in file, or
   `coding_agents.check`; an engine that cannot read its marks leaves the field
-  out. Guidance is nullable and at most 512 characters, and names a marked
-  agent and how to sign in again. Neither binary paths nor credential values
-  are returned.
+  out. An optional nullable `update_confirm`, at most 512 characters, says two
+  things at once: that this harness can be updated from an app, and the one
+  sentence to ask the owner before `coding_agents.update` is sent. It is null
+  where the harness is not installed or names no update command, and an engine
+  from before it leaves it out, which a client reads as null. Guidance is
+  nullable and at most 512 characters, and names a marked agent and how to sign
+  in again. Neither binary paths nor credential values are returned.
 - **Notetaker detection is both halves plus the sign-in.** The `meetbot` target
   is present only when the notetaker's sidecar and its browser are both
   installed: half an install can neither sign in nor join a meeting. Its
@@ -2962,9 +2977,10 @@ one, is `details.sentence`. Six codes carry one:
   decision: the phone's, "Only the owner can pair or forget a phone; run this
   from your own terminal.", the accessories', "Only the owner can set up or
   control StackChan: use the Fermix app or your own terminal.", the cues', "Only the owner can change cues: use
-  the Fermix app or your own terminal.", the home's, "Only the owner can
-  move Fermix or set its recovery passphrase: use the Fermix app or your own
-  terminal.", and this computer's switches', "Only the person at this
+  the Fermix app or your own terminal.", a coding harness's update, "Only the
+  owner can update a coding CLI: use the Fermix app.", the home's, "Only the
+  owner can move Fermix or set its recovery passphrase: use the Fermix app or
+  your own terminal.", and this computer's switches', "Only the person at this
   computer can change what Fermix on your server may use on it: use the
   Fermix app or the setup page." And when the cues cannot reach their records, with the cues'
   sentence for why: memory is off, or the records could not be read.
@@ -3108,12 +3124,57 @@ workspace or masked account label where known (never an account id: Code
 follows whatever account the CLI is signed in to), installed CLI version,
 billing type, supported recovery method (null where none applies, as for a
 CLI Fermix could not verify or a worker that is unavailable), evidence
-timestamp and the execution computer's measured memory and limit. A failed memory read
+timestamp and the execution computer's measured memory and limit. A CLI that
+ended with an error, or ended before it answered, adds `vendor_message`: the
+last thing it wrote, its keys hidden, at most 500 bytes with the end kept
+(`coding_agents_check_refused`: a CLI that does not run until it is updated
+says so there). A client shows it as the vendor's words, beside what it draws
+for `state`; a CLI that ended well has none, also where Fermix could not read
+its answer. A failed memory read
 yields `code_capacity_unavailable`. Fermix sets no version limit on an
 installed CLI and no longer sends `unsupported_cli`. A login file is only evidence of a
 saved profile. Only successful native checks clear corresponding sign-out
 marks. Installation remains a prerequisite on the named computer. No
 installer URL, command, bearer token or login challenge is accepted here.
+
+### Updating a harness
+
+Fermix updates no coding CLI by itself. A harness can name one update command
+of its own, whose words are fixed in the engine, and `coding_agents.update`
+runs it once for the owner's press. **Draw the button only where `hello` lists
+the request and the harness's row in `harness_vendors` has `update_confirm`**,
+and ask that sentence once before the request is sent. The request has three
+parameters, all required: the harness, `coding_v: 1` and the `executor_id` of
+the computer its row belongs to.
+
+- **The answer is a job at once**, of the kind `harness_update`. Its `phase` is
+  `updating` while the command runs and `checking` while the harness is checked
+  after it. There is one for each harness: a second press is `busy`
+  {`operation`: `harness_update`}, and a client that finds a running one in
+  `job.list` follows it by its `target`. `job.cancel`, or the end of its ten
+  minutes, stops the command and what it started before the job ends. A
+  process whose own parent has already ended is out of that reach and can go
+  on.
+- **The `result` is the row of a check**: what `coding.agents` of a
+  `coding_agents.check` with `coding_v: 1` has for this harness, as flat fields,
+  and beside them `update_message`, the last thing the command said, with its
+  keys hidden, at most 500 bytes with the end kept, and left out where it said
+  nothing. A command that found nothing newer ends well too, and its words are
+  what says so. It is not the harness's row in `harness_vendors`: read
+  `setup.detect` again afterwards, as after an install.
+- **A command that ends badly fails the job** with `code` `unavailable`, as an
+  install whose installer ended badly, and one sentence that holds the last
+  thing the command said where it said anything
+  (`job_get_coding_update_failed`). Nothing else is tried. One that ended well
+  and could not be checked fails too, and says that it ran.
+- **Refusals start nothing.** A parameter it does not take, one left out or one
+  of the wrong form, and a name that is no harness of this engine's, are
+  `invalid_params` with `field`. `unavailable` {`capability`: `coding_agents`,
+  `sentence`} is a computer that is not this one ("Check the selected computer
+  and try again."), a CLI that is not installed ("Install the coding CLI on the
+  selected computer and check again."), a harness that names no update command,
+  and a caller that is not the owner. The last is judged on the computer where
+  the request is made, before a linked one sends it to its server.
 
 On a linked computer, a local app may also select the `computer` section
 with `coding_v = 1`. The `computer_coding` toggle starts off and applies

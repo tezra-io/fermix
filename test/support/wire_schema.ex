@@ -12,7 +12,7 @@ defmodule FermixTestSupport.WireSchema do
   """
 
   @inert_keywords ~w($schema $id $defs title description contentMediaType)
-  @checked_elsewhere ~w(if then contentSchema additionalProperties)
+  @checked_elsewhere ~w(if then else contentSchema additionalProperties)
 
   @doc """
   The problems `value` has against `schema`, resolving `$ref`s in `root`.
@@ -22,19 +22,26 @@ defmodule FermixTestSupport.WireSchema do
   def errors(value, schema, root) when is_map(schema) and is_map(root) do
     conditional_errors(schema, value, root) ++
       content_errors(schema, value, root) ++
-      extra_fields(schema, value) ++
+      extra_fields(schema, value, root) ++
       Enum.flat_map(Map.drop(schema, @checked_elsewhere), &keyword_errors(&1, value, root))
   end
 
-  defp extra_fields(%{"additionalProperties" => false} = schema, value) when is_map(value) do
-    allowed = Map.keys(Map.get(schema, "properties", %{}))
-    Enum.map(Map.keys(value) -- allowed, &"unexpected #{&1}")
+  defp extra_fields(%{"additionalProperties" => false} = schema, value, _root)
+       when is_map(value) do
+    Enum.map(Map.keys(unnamed(schema, value)), &"unexpected #{&1}")
   end
 
-  defp extra_fields(%{"additionalProperties" => extra}, _value) when not is_boolean(extra),
-    do: raise(ArgumentError, "unsupported additionalProperties schema")
+  defp extra_fields(%{"additionalProperties" => extra} = schema, value, root)
+       when is_map(extra) and is_map(value) do
+    for {key, sub} <- unnamed(schema, value),
+        problem <- errors(sub, extra, root),
+        do: "#{key}: #{problem}"
+  end
 
-  defp extra_fields(_schema, _value), do: []
+  defp extra_fields(_schema, _value, _root), do: []
+
+  defp unnamed(schema, value),
+    do: Map.drop(value, Map.keys(Map.get(schema, "properties", %{})))
 
   @doc "A `$ref` to one of the root's `$defs`."
   @spec ref(String.t()) :: map()
@@ -81,8 +88,9 @@ defmodule FermixTestSupport.WireSchema do
 
   defp null_typed_paths(key, value, path), do: null_typed_paths(value, "#{path}/#{key}")
 
-  defp conditional_errors(%{"if" => condition, "then" => branch}, value, root) do
-    if errors(value, condition, root) == [], do: errors(value, branch, root), else: []
+  defp conditional_errors(%{"if" => condition} = schema, value, root) do
+    branch = if errors(value, condition, root) == [], do: "then", else: "else"
+    errors(value, Map.get(schema, branch, %{}), root)
   end
 
   defp conditional_errors(_schema, _value, _root), do: []
@@ -208,13 +216,17 @@ defmodule FermixTestSupport.WireSchema do
     if length(value) <= max, do: [], else: ["more than #{max} items"]
   end
 
+  defp bound_errors({"maxProperties", max}, value) when is_map(value) do
+    if map_size(value) <= max, do: [], else: ["more than #{max} fields"]
+  end
+
   defp bound_errors(keyword, _value), do: inapplicable(keyword)
 
   # A keyword that does not apply to this value's type passes it; one outside
   # the vocabulary is refused.
   defp inapplicable({keyword, _constraint})
        when keyword in ~w(required properties items minItems maxItems uniqueItems minLength maxLength
-                          pattern minimum maximum x-max-bytes),
+                          pattern minimum maximum maxProperties x-max-bytes),
        do: []
 
   defp inapplicable({keyword, _constraint}) do

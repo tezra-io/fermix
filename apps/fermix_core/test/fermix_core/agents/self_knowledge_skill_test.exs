@@ -5,6 +5,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.Agents.SkillRegistry
   alias FermixCore.Checklists.Access, as: ChecklistAccess
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
@@ -1506,6 +1507,38 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
 
     assert File.read!(config_reference_path()) =~ label
     assert File.read!(self_knowledge_path()) =~ label
+  end
+
+  # M127: who updates a coding CLI, with what, and what a stopped update can leave. The
+  # commands are the harnesses' own, so the next one's is asked for here too.
+  test "documents how the owner updates a coding CLI" do
+    sessions = File.read!(reference_path("code_sessions"))
+
+    [updating] =
+      Regex.run(~r/^- \*\*Updating a CLI\.\*\*.*$/m, sessions) ||
+        flunk("the skill says nothing on updating a CLI")
+
+    for name <- Harnesses.names(), Harnesses.can?(name, :update_command) do
+      harness = Harnesses.fetch!(name)
+      command = Enum.join([harness.profile().program | harness.update_command()], " ")
+      assert updating =~ "`#{command}`", "the skill does not name #{command}"
+    end
+
+    for required <- [
+          "Fermix never updates one by itself",
+          "Only the owner starts an update: no tool does",
+          "never run an update command for them",
+          "**Update** beside **Check again**",
+          "may be interrupted",
+          "through that package manager",
+          "a program whose own parent has already ended",
+          "`fermix upgrade` updates Fermix alone"
+        ],
+        do: assert(updating =~ required, required)
+
+    assert sessions =~ "until it is updated says so in its own words"
+    assert File.read!(self_knowledge_path()) =~ "never updates a coding CLI by itself"
+    assert File.read!(reference_path("coding_harness")) =~ "Updating a CLI"
   end
 
   # The row of the harness's settings and the section on `machine.toml` each

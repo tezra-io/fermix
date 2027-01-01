@@ -50,6 +50,7 @@ defmodule FermixCore.Management.Detect do
   alias FermixCore.Transcription.Local
 
   @targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot local_stt)
+  @another_computer "Check the selected computer and try again."
   @not_cleared "Fermix could not read the coding harnesses' sign-in marks here, so none was " <>
                  "cleared."
 
@@ -98,11 +99,17 @@ defmodule FermixCore.Management.Detect do
   @spec check_code([String.t()], String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def check_code(vendors, executor, opts)
       when is_list(vendors) and is_binary(executor) and is_list(opts) do
-    coding = Keyword.get(opts, :coding, [])
+    with :ok <- named_here(executor, opts),
+         do: checked_vendors(vendors, executor, Keyword.get(opts, :coding, []), opts)
+  end
 
-    case executor_id(coding) do
-      {:ok, ^executor} -> checked_vendors(vendors, executor, coding, opts)
-      _ -> {:error, {:unavailable, "coding_agents", "Check the selected computer and try again."}}
+  @doc "Whether `executor` names this computer: a row an app drew before a move can name another."
+  @spec named_here(String.t(), keyword()) ::
+          :ok | {:error, {:unavailable, String.t(), String.t()}}
+  def named_here(executor, opts) when is_binary(executor) and is_list(opts) do
+    case executor_id(Keyword.get(opts, :coding, [])) do
+      {:ok, ^executor} -> :ok
+      _another_or_unread -> {:error, {:unavailable, "coding_agents", @another_computer}}
     end
   end
 
@@ -134,7 +141,8 @@ defmodule FermixCore.Management.Detect do
 
   defp coding_status(executor, agents, opts) do
     attrs =
-      ~w(vendor ready state recovery checked_at billing expires_at version account_label)a
+      ~w(vendor ready state recovery checked_at billing expires_at version account_label
+         vendor_message)a
 
     public =
       Enum.map(agents, fn row ->
@@ -308,9 +316,21 @@ defmodule FermixCore.Management.Detect do
       "vendor" => Harnesses.known!(vendor),
       "installed" => installed,
       "version" => bounded_version(version),
-      "auth" => Atom.to_string(auth)
+      "auth" => Atom.to_string(auth),
+      "update_confirm" => if(installed, do: update_confirm(vendor))
     }
     |> put_signed_out(auth, marks)
+  end
+
+  # What an app asks the owner once before it sends `coding_agents.update`. A
+  # row without it has no Update: its harness names no command of its own, or
+  # is not installed. A CLI at work does not refuse its update, and Codex's
+  # own help says of its background server that an update can interrupt it.
+  defp update_confirm(vendor) do
+    if Harnesses.can?(vendor, :update_command) do
+      "Updating #{Harnesses.fetch!(vendor).label()} may interrupt sessions that are working " <>
+        "on that computer."
+    end
   end
 
   defp put_signed_out(row, _auth, :unknown), do: row
@@ -350,7 +370,9 @@ defmodule FermixCore.Management.Detect do
   @doc "Every sentence `setup.detect` and `coding_agents.check` can say, for `Management.CopyTest`."
   @spec sentences() :: [String.t()]
   def sentences do
-    [no_cli(), @not_cleared | Enum.map(["this Mac", "this computer"], &on_a_computer/1)] ++
+    [no_cli(), @not_cleared, @another_computer] ++
+      Enum.map(["this Mac", "this computer"], &on_a_computer/1) ++
+      Enum.reject(Enum.map(Harnesses.names(), &update_confirm/1), &is_nil/1) ++
       SignIn.sentences()
   end
 

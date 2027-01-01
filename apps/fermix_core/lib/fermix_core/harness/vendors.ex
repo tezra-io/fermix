@@ -184,7 +184,8 @@ defmodule FermixCore.Harness.Vendors do
       {:ok, line}
     else
       {:error, reason} -> {:error, reason}
-      _ -> {:error, :unverified_cli}
+      {:ok, ended} -> {:error, Native.unanswered(:unverified_cli, ended)}
+      nil -> {:error, :unverified_cli}
     end
   end
 

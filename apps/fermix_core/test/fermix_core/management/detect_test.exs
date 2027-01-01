@@ -145,14 +145,16 @@ defmodule FermixCore.Management.DetectTest do
                "installed" => false,
                "version" => nil,
                "auth" => "absent",
-               "signed_out" => false
+               "signed_out" => false,
+               "update_confirm" => nil
              },
              %{
                "vendor" => "codex",
                "installed" => true,
                "version" => "codex 1.2",
                "auth" => "authenticated",
-               "signed_out" => false
+               "signed_out" => false,
+               "update_confirm" => update_confirm("codex")
              }
            ]
 
@@ -302,6 +304,55 @@ defmodule FermixCore.Management.DetectTest do
 
     account = FermixTestSupport.WireSchema.ref("codingAccount")
     assert FermixTestSupport.WireSchema.errors(hd(wire["agents"]), account, schema) == []
+  end
+
+  # M127: a CLI that ends with an error says why in its own words, and the row of its check
+  # carries them (`coding_agents_check_refused`).
+  test "a check's row carries what a CLI that refused to run said last, as its golden has it" do
+    told = golden("success", "coding_agents_check_refused")["response"]["result"]
+    [%{"vendor_message" => said, "checked_at" => at}] = told["coding"]["agents"]
+
+    check = fn "claude", _opts ->
+      %{vendor: "claude", state: :unverified, ready: false, recovery: nil}
+      |> Map.merge(%{checked_at: at, vendor_message: said})
+    end
+
+    detected = %{
+      "antigravity" => %{
+        vendor: "antigravity",
+        available?: false,
+        version: nil,
+        auth: :absent
+      },
+      "claude" => %{vendor: "claude", available?: true, version: nil, auth: :authenticated},
+      "codex" => %{vendor: "codex", available?: false, version: nil, auth: :absent}
+    }
+
+    options = [
+      probes: Keyword.put(probes(), :harness_vendors, fn -> detected end),
+      sign_in: [
+        path: Path.join(System.tmp_dir!(), "fermix-absent-#{System.unique_integer()}.db")
+      ],
+      coding: [check: check, total_memory_bytes: 8_589_934_592, executor_id: "studio"]
+    ]
+
+    ask = golden("requests", "coding_agents_check_refused")["frame"]
+    request = %{request_id: "r", protocol_version: 2, method: ask["method"]}
+
+    assert {:ok, answer} =
+             Router.route(Map.put(request, :params, ask["params"]), operation_opts: options)
+
+    assert answer |> Jason.encode!() |> Jason.decode!() == told
+
+    schema =
+      Application.app_dir(:fermix_core, "priv/management/protocol.schema.json")
+      |> File.read!()
+      |> Jason.decode!()
+
+    assert errors(told["coding"], "codingStatus", schema) == []
+
+    for row <- hd(told["results"])["vendors"],
+        do: assert(errors(row, "harnessVendor", schema) == [])
   end
 
   # The three lists of harness names are open: the harness list is the check, not the schema.
@@ -514,9 +565,15 @@ defmodule FermixCore.Management.DetectTest do
         "installed" => true,
         "version" => nil,
         "auth" => "absent",
-        "signed_out" => false
+        "signed_out" => false,
+        "update_confirm" => update_confirm(vendor)
       }
     end)
+  end
+
+  defp update_confirm(vendor) do
+    label = %{"claude" => "Claude Code", "codex" => "Codex"}[vendor]
+    "Updating #{label} may interrupt sessions that are working on that computer."
   end
 
   # The notetaker's sign-in is the one fact the app cannot see for itself: the

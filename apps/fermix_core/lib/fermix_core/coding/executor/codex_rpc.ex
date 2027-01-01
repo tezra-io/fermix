@@ -24,7 +24,8 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
           rest: binary(),
           monitor: reference(),
           reply_ms: pos_integer(),
-          network_ms: pos_integer()
+          network_ms: pos_integer(),
+          last_words: boolean()
         }
 
   @doc """
@@ -50,6 +51,8 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
 
   @doc """
   Every opener states its session's limit as `timeout_ms` (`session_ms/2`).
+  With `:last_words`, a server that ends before it answers gives what it wrote
+  last beside the reason (`Probe.next/4`), for the owner to read.
   A test may shorten the wait for a reply from this computer (`:reply_ms`)
   or from the network (`:network_ms`).
   """
@@ -66,7 +69,8 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
         rest: "",
         monitor: Process.monitor(stream.host),
         reply_ms: Keyword.get(opts, :reply_ms, @reply_ms),
-        network_ms: Keyword.get(opts, :network_ms, @network_ms)
+        network_ms: Keyword.get(opts, :network_ms, @network_ms),
+        last_words: Keyword.get(opts, :last_words, false)
       })
     end
   end

@@ -74,6 +74,7 @@ defmodule Fermix.CLI.Daemon do
   alias FermixCore.Management.Accessories, as: ManagementAccessories
   alias FermixCore.Management.ComputerSettings
   alias FermixCore.Management.Cues, as: ManagementCues
+  alias FermixCore.Management.HarnessUpdate
   alias FermixCore.Management.Home, as: ManagementHome
   alias FermixCore.Management.HomeMove, as: ManagementHomeMove
   alias FermixCore.Management.HomeSummary
@@ -161,6 +162,10 @@ defmodule Fermix.CLI.Daemon do
                        cues.mandates.remove cues.mandates.enable cues.mandates.disable
                        cues.mandates.approve cues.proposals.decide
                        cues.watchers.always_allow.revoke)
+  # A coding CLI's update (M127) puts another program in its place, here or on
+  # the server this computer is linked to, so it is the owner's press alone.
+  # The agent's shell and a coding session's own CLI are the daemon's children.
+  @coding_decisions_v1 ~w(coding_agents.update)
   # A cue source's secret rides the generic secret writes, so its id, spelled
   # by the module that stores it, is what makes one of them a cue write.
   @secret_writes ~w(secret.set secret.clear)
@@ -554,6 +559,7 @@ defmodule Fermix.CLI.Daemon do
   defp owner_family(method, _params) when method in @home_decisions_v1, do: :home
   defp owner_family(method, _params) when method in @cue_decisions_v1, do: :cues
   defp owner_family(method, _params) when method in @setup_decisions_v1, do: :setup
+  defp owner_family(method, _params) when method in @coding_decisions_v1, do: :coding
 
   defp owner_family(method, %{"id" => @cue_secret_prefix <> _ref}) when method in @secret_writes,
     do: :cues
@@ -600,8 +606,9 @@ defmodule Fermix.CLI.Daemon do
   # operator after the wrong fault. The capability and the sentence are the
   # request's family's: the phone's own pair for its pairing methods, the
   # cues' for theirs and for a cue write that rides a generic method, for
-  # Always On's and the recovery key the home's, and for this computer's
-  # switches the home's capability with a sentence of their own.
+  # Always On's and the recovery key the home's, for this computer's
+  # switches the home's capability with a sentence of their own, and for a
+  # coding CLI's update the update's.
   defp owner_decision_refusal(:home) do
     {:error, :unavailable,
      %{
@@ -630,6 +637,14 @@ defmodule Fermix.CLI.Daemon do
   defp owner_decision_refusal(:setup) do
     {:error, :unavailable,
      %{"capability" => @setup_capability, "sentence" => @setup_owner_sentence}}
+  end
+
+  defp owner_decision_refusal(:coding) do
+    {:error, :unavailable,
+     %{
+       "capability" => HarnessUpdate.capability(),
+       "sentence" => HarnessUpdate.owner_only_sentence()
+     }}
   end
 
   defp owner_decision_refusal(:accessories) do

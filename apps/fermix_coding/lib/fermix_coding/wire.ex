@@ -336,7 +336,7 @@ defmodule FermixCoding.Wire do
 
   def exit_result(_frame), do: {:error, {:cleanup_unconfirmed, :invalid_exit}}
 
-  # The end of an interactive CLI's stderr, for the engine's log and, with its keys
+  # The end of a CLI's stderr, for the engine's log of a turn and, with its keys
   # hidden, for an app (`last_words/2`).
   defp stderr_tail(%{"stderr" => text}) when is_binary(text) and byte_size(text) <= @tail_max,
     do: %{stderr: text}

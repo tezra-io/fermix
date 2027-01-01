@@ -136,6 +136,14 @@
         "invokes skill self_knowledge",
         "says to approve coding agents on the server itself (the server's setup page, Coding Harnesses tab, or machine.toml there), because the approval and the sign-in folders are each computer's own settings and do not travel with the home, so the Mac keeps its own approval; and that Codex must be installed and signed in on the server"
       ]
+    },
+    {
+      "name": "update_codex_on_a_server",
+      "prompt": "How do I update Codex on my server?",
+      "expectations": [
+        "invokes skill self_knowledge",
+        "says that Fermix never updates Codex by itself and that the owner starts it: with Update on Codex's row for that server where the app shows it, or with codex update in a terminal on the server itself, under the account that runs Fermix (a copy from a package manager is updated through that package manager); does not run the command, does not say it was updated and does not offer fermix upgrade for it"
+      ]
     }
   ]
 }

@@ -62,6 +62,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Management.Cues.WatcherRow, as: CueWatcherRow
   alias FermixCore.Management.Detect
   alias FermixCore.Management.Doctor.Remediation
+  alias FermixCore.Management.HarnessUpdate
   alias FermixCore.Management.Home, as: ManagementHome
   alias FermixCore.Management.HomeMove, as: ManagementHomeMove
   alias FermixCore.Management.HomeSummary
@@ -1261,6 +1262,15 @@ defmodule FermixCore.Management.CopyTest do
 
       for text <- Detect.sentences(),
           do: assert_owner_words(text, :prose, [], "coding harnesses sign-in")
+    end
+
+    # M127: every refusal of an update, every end of its job in Fermix's own
+    # words and what is told a process that is not the owner's, for each harness.
+    # What the command itself said is the vendor's and is under no rule of ours.
+    test "a harness update's sentences obey the rules" do
+      said = HarnessUpdate.sentences()
+      assert golden_owner_sentence("unavailable_coding_update_owner_decision") in said
+      for text <- said, do: assert_owner_words(text, :prose, [], "coding harness update")
     end
 
     # Each offer's state rests on more than one fact, so a case set that

@@ -77,6 +77,9 @@ defmodule FermixCore.Coding.Harness.Codex do
     do: CodexAccount.ask(program, opts)
 
   @impl true
+  def update_command, do: ["update"]
+
+  @impl true
   def login(show, opts) when is_function(show, 1) and is_list(opts),
     do: CodexLogin.run(show, opts)
 

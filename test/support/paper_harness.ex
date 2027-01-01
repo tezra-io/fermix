@@ -91,6 +91,10 @@ defmodule FermixTestSupport.PaperHarness do
     }
   end
 
+  # Not the word the shipped harnesses use, so what runs is seen to be what it names.
+  @impl true
+  def update_command, do: ["self-update"]
+
   # `paper fold` runs one turn, with its message on the command line, and ends. The sheet
   # may go on being folded elsewhere, so one that ends without saying how it stands is unknown.
   @impl true

@@ -100,7 +100,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 - A key saved through Fermix goes to the system's own key store (the Keychain on a Mac, the login keyring on Linux), or to a private file when the owner chooses that. Account sign-ins are kept in a private file. Private means that only the owner's account can read it.
 - Fermix never asks for a key or a password in a chat.
 - Logs and traces hide keys of well-known shapes. Traces also hide a value written next to a name such as `api_key` or `password`, and the keys that Fermix itself passed to a command. A secret that has no such shape or name can still be in them.
-- When a coding run ends without a result, the last words of its program are shown in the owner's apps and kept with the turn. Keys of well-known shapes are hidden in them. The name of an account, or a secret of another shape, can still show there.
+- When a coding run ends without a result, when a check of its program ends with an error, and when an update of its program ends, the last words of that program are shown in the owner's apps. Those of a run are kept with the turn. Keys of well-known shapes are hidden in them. The name of an account, or a secret of another shape, can still show there.
 - A website password that the Mac app keeps never reaches the engine or the model. The owner is asked before it is typed, except in a scheduled job that names the browser.
 - The recovery passphrase is never stored, logged or accepted as a command-line argument. A wrong one is refused, and a move never makes a second recovery key.
 
@@ -108,7 +108,8 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 
 - `fermix upgrade` and every plugin install check the publisher's signature first.
 - Speech on the computer downloads a helper program and a speech model. Fermix checks both against checksums written into Fermix itself before it uses them. The helper can read only that model and the system's own libraries, with no network and no other file or program: Seatbelt holds it on a Mac, and on Linux it locks itself with Landlock and seccomp or does not start.
-- An Always On server that is already set up installs an update only when two checks agree: the checksum that fermix.ai lists, and the signature from the automated job that builds our releases. Neither the website alone nor GitHub alone can put an update on it.
+- An Always On server that is already set up installs an update of Fermix only when two checks agree: the checksum that fermix.ai lists, and the signature from the automated job that builds our releases. Neither the website alone nor GitHub alone can put one on it.
+- Fermix never updates Codex, Claude Code or Antigravity by itself. The owner can press Update for one of them in an app. Fermix then runs that program's own update command, and the words of the command are written into Fermix: a request names the program and the computer, and nothing else. A program that Fermix started is refused, and no tool, job, chat or coding run can send that request.
 - A move between a computer and a server keeps one Fermix in charge at a time. The code that lets a server take over is given only to the linked computer, over the encrypted connection.
 - On the server, only the administrator account can read the setup data that carries the first code.
 
@@ -146,7 +147,8 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 18. **GitHub** publishes our releases. The signature check catches a changed file, not a takeover of GitHub itself.
 19. **fermix.ai, for a first install.** The first install of an Always On server and the Linux installer the owner runs by hand trust the website alone. So does the first update of a server that was set up with release 0.20.0.
 20. **Apple, for what an iPhone is.** An iPhone's proof says nothing about the phone's system, so a jailbroken iPhone that runs the official app can pair, and Fermix cannot tell. An iPhone before iOS 27 also does not say which build of the app it runs. The owner is told so before approving, and is shown Apple's environment and no build.
+21. **The makers of Codex, Claude Code and Antigravity, for updates of those programs.** When the owner presses Update, the maker's own updater runs with the owner's account. Fermix does not check what it downloads. It fetches what the same program fetches when the owner updates it in a terminal. Codex's update fetches an install script and runs it, and it can also write a launcher and a line in the shell's startup file. From a computer linked to a server, the press replaces the program on the server. When the owner cancels an update, or it runs out of time, Fermix stops the command and the programs it started. A program whose own parent has already ended is not found, and can go on.
 
 ### Phones
 
-21. **A phone paired before Fermix asked for a proof.** Its row names no platform. It is served on its key alone, with no proof at pairing and none when it connects, until the owner forgets it.
+22. **A phone paired before Fermix asked for a proof.** Its row names no platform. It is served on its key alone, with no proof at pairing and none when it connects, until the owner forgets it.

@@ -150,7 +150,7 @@ defmodule FermixCore.Management.PlacementTest do
 
   # What D28 moved to the server, which a server without the rule refuses:
   # its sandbox and coding approval, its sandbox values, the coding agents'
-  # check, the notetaker's and on-device speech's installers and the home's
+  # check and update, the notetaker's and on-device speech's installers and the home's
   # detection. Its browser was the home's before the rule, and such a server
   # still serves it so.
   test "a server without the rule is asked for none of what the rule moved to it" do
@@ -160,6 +160,7 @@ defmodule FermixCore.Management.PlacementTest do
           {"secret.set", %{"id" => "env:GARDEN_TOKEN"}},
           {"secret.clear", %{"id" => "env:GARDEN_TOKEN"}},
           {"coding_agents.check", %{}},
+          {"coding_agents.update", %{"vendor" => "codex"}},
           {"capabilities.install.start", %{"target" => "meetbot"}},
           {"capabilities.install.start", %{"target" => "local_stt"}},
           {"setup.detect", %{"targets" => ["claude_code", "existing_primary"]}}
@@ -210,6 +211,7 @@ defmodule FermixCore.Management.PlacementTest do
 
     for {method, params} <- [
           {"coding_agents.check", %{}},
+          {"coding_agents.update", %{"vendor" => "codex"}},
           {"capabilities.install.start", %{"target" => "meetbot"}},
           {"setup.detect", %{"targets" => ["harness_vendors"]}}
         ] do
@@ -262,6 +264,7 @@ defmodule FermixCore.Management.PlacementTest do
           assert(Placement.place("capabilities.install.start", %{"target" => target}) == :device)
 
     assert Placement.place("coding_agents.check", %{}) == :primary
+    assert Placement.place("coding_agents.update", %{"vendor" => "codex"}) == :primary
     assert Placement.place("setup.detect", %{"targets" => ["harness_vendors"]}) == :primary
     assert Placement.place("setup.detect", %{"targets" => ["meetbot", "ollama"]}) == :primary
 

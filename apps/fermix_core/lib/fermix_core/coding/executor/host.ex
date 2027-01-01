@@ -3,9 +3,10 @@ defmodule FermixCore.Coding.Executor.Host do
   Evidence from the executing account's unmodified CLI. Passive checks never
   start a program. An explicit owner check may make a bounded native status
   query through the worker. No token, raw response or credential path leaves
-  this boundary. Code follows whatever account the CLI is signed in to; the
-  account's opaque handle names which one, for sign-in alerts and for a kept
-  session loaded under another.
+  this boundary, and of a CLI that ends with an error only its last words do
+  (`vendor_message`), with their secrets hidden. Code follows whatever account
+  the CLI is signed in to; the account's opaque handle names which one, for
+  sign-in alerts and for a kept session loaded under another.
   """
   require Logger
 
@@ -58,7 +59,8 @@ defmodule FermixCore.Coding.Executor.Host do
   The CLI's version and the account it is signed in to. `opts[:version]` is the
   version already known of the program as it is now (`AccountCheck`), and then
   only the account is asked for; otherwise both are asked at once, each with its
-  own bound.
+  own bound. A CLI that ended with an error, or before it answered, has what it
+  wrote last in `vendor_message`: one that wants an update says so there.
   """
   @spec check(String.t(), keyword()) :: map()
   def check(vendor, opts \\ []) when is_list(opts) do
@@ -129,6 +131,10 @@ defmodule FermixCore.Coding.Executor.Host do
       {:error, {step, reason}} -> {step, reason}
     end
   end
+
+  # What a CLI said as it refused is for the owner, on its row.
+  defp failed(vendor, step, {:said, reason, words}, started),
+    do: Map.put(failed(vendor, step, reason, started), :vendor_message, words)
 
   # One line per failed check, at the step that failed. Reasons are Fermix's
   # own terms: no account data, token or CLI output is ever among them.

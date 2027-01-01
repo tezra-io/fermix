@@ -14,17 +14,25 @@ defmodule FermixCore.Coding.Executor.ClaudeAccount do
           {:ok, Harness.account()} | {:error, {String.t(), term()}}
   def ask(program, opts) when is_binary(program) and is_list(opts) do
     with {:ok, spec} <- Native.setup("claude", program, ["auth", "status", "--json"], opts),
-         {:ok, %{exit: exit, stdout: data, truncated?: false}} when exit in [0, 1] <-
-           Native.run(spec, opts),
-         {:ok, %{} = info} <- Jason.decode(data) do
-      {:ok, said(info, exit)}
+         {:ok, ended} <- Native.run(spec, opts) do
+      answer(ended)
     else
-      # A decode error holds the CLI's output, which never reaches the log.
-      {:error, %Jason.DecodeError{}} -> {:error, {@step, :unreadable_answer}}
       {:error, reason} -> {:error, {@step, reason}}
-      _ -> {:error, {@step, :unreadable_answer}}
     end
   end
+
+  # It answers in JSON whether or not somebody is signed in. A decode error holds the
+  # CLI's output, which never reaches the log.
+  defp answer(%{exit: exit, stdout: data, truncated?: false} = ended) when exit in [0, 1] do
+    case Jason.decode(data) do
+      {:ok, %{} = info} -> {:ok, said(info, exit)}
+      _unreadable -> unread(ended)
+    end
+  end
+
+  defp answer(ended), do: unread(ended)
+
+  defp unread(ended), do: {:error, {@step, Native.unanswered(:unreadable_answer, ended)}}
 
   defp said(%{"loggedIn" => false}, _), do: :signed_out
 

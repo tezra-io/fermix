@@ -83,6 +83,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
   alias FermixTestSupport.PhoneCallGoldens
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.ScreenHelperDouble
+  alias FermixTestSupport.WireSchema
 
   @protocol_doc Application.app_dir(:fermix_core, "priv/management/PROTOCOL.md")
   @schema_path Application.app_dir(:fermix_core, "priv/management/protocol.schema.json")
@@ -232,14 +233,21 @@ defmodule FermixCore.Management.ProtocolContractTest do
 
   # A job view's target is what an install installs: one of the targets
   # capabilities.install.start takes, or the browser. A client matches a
-  # running job to its row by it, so the two vocabularies are one.
-  test "the job view's targets are the install targets and the browser", %{schema: schema} do
+  # running job to its row by it, so the two vocabularies are one. An update's
+  # is the harness by its name, which is an open list: which harnesses there
+  # are is what the engine says.
+  test "the job view's targets are the install targets, the browser and an update's harness",
+       %{schema: schema} do
     defs = schema["$defs"]
     install_targets = defs["capabilities_install_start_params"]["properties"]["target"]["enum"]
 
     assert install_targets == Capabilities.targets()
 
-    assert defs["jobView"]["properties"]["target"]["enum"] ==
+    assert [by_kind] = defs["jobView"]["allOf"]
+    assert by_kind["if"] == %{"properties" => %{"kind" => %{"const" => "harness_update"}}}
+    assert by_kind["then"]["properties"]["target"] == WireSchema.ref("harnessName")
+
+    assert by_kind["else"]["properties"]["target"]["enum"] ==
              Capabilities.targets() ++ ["browser", nil]
 
     params = named_request("capabilities_install_start")["frame"]["params"]

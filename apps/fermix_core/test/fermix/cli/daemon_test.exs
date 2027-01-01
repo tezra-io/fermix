@@ -7,6 +7,7 @@ defmodule Fermix.CLI.DaemonTest do
   alias FermixCore.Auth.TokenSupervisor
   alias FermixCore.Capabilities.MCP.RuntimeStatus
   alias FermixCore.Management.Accessories, as: ManagementAccessories
+  alias FermixCore.Management.HarnessUpdate
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.Protocol, as: ManagementProtocol
   alias FermixCore.Management.Router
@@ -1165,6 +1166,46 @@ defmodule Fermix.CLI.DaemonTest do
 
       owner = start_peer_daemon(management_opts: recording_writers())
       assert_writes_reached(owner, @machine_writes)
+    end
+
+    # M127: an update puts another program in the place of a coding CLI, so it is
+    # the owner's press alone. The agent's own shell and the CLI of a coding
+    # session run as this account too, and could open the socket.
+    test "a coding CLI's update is refused to a process the daemon started or cannot place, " <>
+           "and the owner's app reaches it" do
+      golden = golden_error_details("unavailable_coding_update_owner_decision")
+      params = %{"vendor" => "codex", "coding_v" => 1, "executor_id" => "shed"}
+      coding = [operation_opts: [coding: [executor_id: "greenhouse"]]]
+
+      ask = fn socket_path ->
+        Client.request_v1("coding_agents.update", params,
+          socket_path: socket_path,
+          timeout: @reply_ms
+        )
+      end
+
+      for peer <- [[daemon_os_pid: ParentProcess.os_pid()], [os: {:win32, :nt}]] do
+        socket_path = start_peer_daemon([management_opts: coding] ++ peer)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, {:management_error, "unavailable", _message, ^golden}} =
+                     ask.(socket_path)
+          end)
+
+        assert log =~ "Refused coding_agents.update: only the owner may"
+      end
+
+      assert golden == %{
+               "capability" => "coding_agents",
+               "sentence" => HarnessUpdate.owner_only_sentence()
+             }
+
+      # The owner's reaches the update itself, which finds that another computer is meant.
+      assert {:error, {:management_error, "unavailable", _message, details}} =
+               ask.(start_peer_daemon(management_opts: coding))
+
+      assert details["sentence"] == "Check the selected computer and try again."
     end
 
     # A computer's own settings and sandbox values by the ids its app writes

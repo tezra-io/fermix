@@ -85,11 +85,15 @@ defmodule FermixCore.Management.JobsTest do
 
     # An install's job names what it installs, from its start, so a client
     # matches a running job to the row that started it by more than its kind:
-    # two rows start a capability_install.
+    # two rows start a capability_install, and each harness's row its update.
     test "an install's job names its target, and every later view keeps it", %{server: server} do
       owner = self()
 
-      for {kind, target} <- [{:capability_install, "local_stt"}, {:browser_install, "browser"}] do
+      for {kind, target} <- [
+            {:capability_install, "local_stt"},
+            {:browser_install, "browser"},
+            {:harness_update, "paper"}
+          ] do
         assert {:ok, %{"target" => ^target} = view} =
                  Jobs.start(
                    kind,
@@ -105,14 +109,17 @@ defmodule FermixCore.Management.JobsTest do
       end
     end
 
-    test "only an install names a target, and an install always names one", %{server: server} do
+    test "only an install or an update names a target, and each always names one",
+         %{server: server} do
       run = blocking_run(self())
 
       for {kind, target} <- [
             {:provider_probe, "anthropic"},
             {:capability_install, nil},
             {:capability_install, ""},
-            {:browser_install, "meetbot"}
+            {:browser_install, "meetbot"},
+            {:harness_update, nil},
+            {:harness_update, ""}
           ] do
         assert_raise ArgumentError, fn ->
           Jobs.start(kind, opts(server, name: "named", target: target, run: run))

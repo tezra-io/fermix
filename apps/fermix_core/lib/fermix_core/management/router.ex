@@ -28,6 +28,7 @@ defmodule FermixCore.Management.Router do
   alias FermixCore.Management.Detect
   alias FermixCore.Management.Diagnostics
   alias FermixCore.Management.Doctor
+  alias FermixCore.Management.HarnessUpdate
   alias FermixCore.Management.Home
   alias FermixCore.Management.HomeMove
   alias FermixCore.Management.IMessage
@@ -76,6 +77,7 @@ defmodule FermixCore.Management.Router do
   @secret_clear_params ~w(id)
   @detect_params ~w(targets)
   @coding_agents_check_params ~w(vendors coding_v executor_id)
+  @coding_agents_update_params ~w(vendor coding_v executor_id)
   @job_id_params ~w(job_id)
   @provider_params ~w(provider)
   @models_params ~w(provider live query cursor limit)
@@ -231,6 +233,9 @@ defmodule FermixCore.Management.Router do
   # (`Management.Placement`).
   defp route_known("coding_agents.check", params, opts),
     do: coding_agents_check(params, opts)
+
+  defp route_known("coding_agents.update", params, opts),
+    do: coding_agents_update(params, opts)
 
   defp route_known("providers.set_primary", params, opts), do: providers_primary(params, opts)
   defp route_known("providers.models.list", params, opts), do: providers_models(params, opts)
@@ -625,6 +630,30 @@ defmodule FermixCore.Management.Router do
 
   defp check_on_executor(_params, vendors, opts),
     do: operation_result(Detect.check_agents(vendors, opts))
+
+  # One harness of this engine's and the computer it is on, as a check names
+  # it. Nothing here can say what runs.
+  defp coding_agents_update(params, opts) do
+    opts = operation_opts(opts)
+
+    with :ok <- reject_unknown_params(params, @coding_agents_update_params),
+         {:ok, vendor} <- fetch_harness(params, Harnesses.names(opts)),
+         {:ok, executor} <- fetch_executor(params) do
+      operation_result(HarnessUpdate.start(vendor, executor, opts))
+    end
+  end
+
+  defp fetch_harness(params, offered) do
+    vendor = params["vendor"]
+    if vendor in offered, do: {:ok, vendor}, else: invalid_params("vendor")
+  end
+
+  defp fetch_executor(%{"coding_v" => 1, "executor_id" => id})
+       when is_binary(id) and byte_size(id) in 1..128,
+       do: {:ok, id}
+
+  defp fetch_executor(%{"coding_v" => 1}), do: invalid_params("executor_id")
+  defp fetch_executor(_params), do: invalid_params("coding_v")
 
   # Every agent when none is named; a named list is non-empty, known and
   # without repeats.

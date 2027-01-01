@@ -198,6 +198,14 @@ defmodule FermixCore.Coding.ServiceTest do
     assert %{status: _} = Index.status(ctx.opts[:index])[{home(ctx), "main", "codex"}]
   end
 
+  # The row of the settings has them (`coding_agents.check`). This answer has no field for them.
+  test "what a CLI said as it refused to run is not in Code's own answer", ctx do
+    refused = %{state: :unverified, ready: false, recovery: nil, vendor_message: "Update it."}
+    refresh = refreshed(ctx, %{"codex" => refused, "claude" => @ready})
+    assert {:ok, %{"agents" => [_claude, codex]}} = Task.await(refresh, 10_000)
+    assert codex == %{unread("codex") | "state" => "unverified"}
+  end
+
   # Neither check ever answers, so only the bound can end them, however slow the
   # computer: an agent that did answer would race it.
   @tag :capture_log

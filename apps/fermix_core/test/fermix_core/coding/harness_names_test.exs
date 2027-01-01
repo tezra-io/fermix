@@ -207,28 +207,8 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     name = name()
 
     source
-    |> String.split("\n")
-    |> Enum.with_index(&{&2 + 1, &1})
-    |> code(nil, [])
+    |> TestSourceScan.code_lines()
     |> Enum.filter(fn {_at, line} -> line =~ name end)
-  end
-
-  # `ends` is the line that closes the doc being read, nil outside of one.
-  defp code([], _ends, kept), do: Enum.reverse(kept)
-  defp code([{_at, ends} | rest], ends, kept), do: code(rest, nil, kept)
-  defp code([_prose | rest], ends, kept) when is_binary(ends), do: code(rest, ends, kept)
-
-  defp code([{_at, line} = numbered | rest], nil, kept) do
-    cond do
-      doc = Regex.run(~r/^(\s*)@(?:module|type)?doc (?:~[sS])?"""/, line) ->
-        code(rest, Enum.at(doc, 1) <> ~S("""), kept)
-
-      line =~ ~r/^\s*(#(?!\{)|@(module|type)?doc\b)/ ->
-        code(rest, nil, kept)
-
-      true ->
-        code(rest, nil, [numbered | kept])
-    end
   end
 
   # A harness's name where a word starts, but for a model's id (`claude-opus-5-5`),

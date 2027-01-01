@@ -337,6 +337,87 @@ exit 1
     end
   end
 
+  # A CLI that wants an update refuses to run and says so. The owner reads its own words on
+  # the row, with its keys hidden and the cut of a failed turn's.
+  describe "a CLI that ends with an error in a check" do
+    @key "sk-ant-api03-" <> String.duplicate("q", 40)
+    @wants "It needs an update. A newer version (9.9.9 or higher) is required to continue."
+
+    defp program(ctx, agent, script) do
+      file = Path.join(ctx.home, agent)
+      File.write!(file, "#!/bin/sh\n" <> script)
+      File.chmod!(file, 0o700)
+    end
+
+    test "at its version gives its last words to the row, whichever harness it is", ctx do
+      for {agent, name} <- [{"codex", "codex"}, {"claude", "claude"}, {"antigravity", "agy"}] do
+        program(ctx, name, """
+        echo 'Starting'
+        printf '%s\\n' '#{@wants}' '' 'To update, run it (#{@key})' >&2
+        exit 1
+        """)
+
+        assert %{state: :unverified, vendor_message: said} = view = Host.check(agent, ctx.opts)
+        assert said =~ ~r/\AStarting #{Regex.escape(@wants)} To update, run it \(\S+\)\z/
+        refute said =~ @key
+        refute Map.has_key?(view, :version)
+      end
+    end
+
+    test "at its account gives them beside the version it has", ctx do
+      stub(ctx, "claude", "echo '#{@wants}' >&2; exit 1\n")
+
+      assert %{state: :unverified, version: "2.1.346", vendor_message: @wants} =
+               Host.check("claude", ctx.opts)
+
+      # Codex answers its account from a server of its own, which has not answered yet. What
+      # it wrote on the way is no part of its words.
+      for script <- ["echo '#{@wants}' >&2; exit 3\n", "echo '#{@wants}' >&2; exit 0\n"] do
+        stub(ctx, "codex", script)
+
+        assert %{state: :unverified, version: "0.177.4", vendor_message: @wants} =
+                 Host.check("codex", ctx.opts)
+      end
+    end
+
+    test "keeps the end of what it wrote, at most 500 bytes of it", ctx do
+      program(ctx, "claude", "printf 'more %.0s' $(seq 300) >&2; echo 'and why.' >&2; exit 1\n")
+      assert %{vendor_message: said} = Host.check("claude", ctx.opts)
+      assert byte_size(said) <= 500 and byte_size(said) > 400
+      assert String.ends_with?(said, "more and why.")
+    end
+
+    # Such an answer can hold the name of the account.
+    test "gives no words where it ended well, though its answer was not read", ctx do
+      odd = "echo 'gardener@example.test is here'; echo 'gardener@example.test' >&2; exit 0\n"
+
+      for {agent, name} <- [{"codex", "codex"}, {"claude", "claude"}, {"antigravity", "agy"}] do
+        program(ctx, name, odd)
+        view = Host.check(agent, ctx.opts)
+        assert view.state == :unverified
+        refute inspect(view) =~ "gardener"
+      end
+
+      stub(ctx, "claude", odd)
+      view = Host.check("claude", ctx.opts)
+      assert %{state: :unverified, version: "2.1.346"} = view
+      refute inspect(view) =~ "gardener"
+    end
+
+    # Its status command says with 1 that nobody is signed in, whatever it wrote.
+    test "Antigravity's signed-out answer stays that", ctx do
+      program(ctx, "agy", """
+      if [ "$1" = --version ]; then echo 'agy 9.9.9'; exit 0; fi
+      echo 'Error: not signed in' >&2
+      exit 1
+      """)
+
+      view = Host.check("antigravity", ctx.opts)
+      assert %{state: :signed_out, version: "9.9.9"} = view
+      refute Map.has_key?(view, :vendor_message)
+    end
+  end
+
   # It is stopped at its reply limit, here shortened from its 10 s.
   test "an app-server that never answers reads unverified", ctx do
     stub(ctx, "codex", "while IFS= read -r _line; do :; done\n")

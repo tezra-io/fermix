@@ -4,11 +4,18 @@ defmodule FermixCore.Coding.Executor.Native do
   Interactive drivers consume the same worker stream asynchronously.
   The manager never waits for a CLI reply in its callbacks.
   """
+  require Logger
+
+  alias FermixCoding.Wire
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Env
   alias FermixCore.Harness.Identity
+  alias FermixCore.Management.Text
+
+  @typedoc "Why a check has no answer, and the program's last words where it gave any."
+  @type unanswered :: atom() | {:said, atom(), String.t()}
 
   @doc """
   The CLI's start: its program, arguments and whole environment. `telemetry:
@@ -102,10 +109,79 @@ defmodule FermixCore.Coding.Executor.Native do
   def run(spec, opts) when is_list(opts) and is_map(spec) do
     with_manager(opts, fn worker ->
       with {:ok, stream} <- WorkerManager.start(spec, worker) do
-        consume(stream, spec.timeout_ms, spec.max_output_bytes)
+        heeds = Keyword.get(opts, :heeds_shutdown, false)
+        consume(Map.put(stream, :heeds, heeds), spec.timeout_ms, spec.max_output_bytes)
       end
     end)
   end
+
+  @doc """
+  `run/2` for a process that can be told to stop while the program runs, as a
+  management job's is. Told `:shutdown`, it stops the program and everything
+  that program started, waits until the worker says so, and then ends.
+  """
+  @spec run_until_told(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def run_until_told(spec, opts) when is_map(spec) and is_list(opts) do
+    trapping = Process.flag(:trap_exit, true)
+
+    try do
+      run(spec, Keyword.put(opts, :heeds_shutdown, true))
+    after
+      Process.flag(:trap_exit, trapping)
+    end
+    |> unless_told()
+  end
+
+  defp unless_told({:error, :told}), do: exit(:shutdown)
+
+  defp unless_told({:error, {:told, reason}}) do
+    Logger.error("A program told to stop was not seen to end: #{inspect(reason)}")
+    exit(:shutdown)
+  end
+
+  # Told in the moment the program ended by itself.
+  defp unless_told(result) do
+    receive do
+      {:EXIT, _from, :shutdown} -> exit(:shutdown)
+    after
+      0 -> result
+    end
+  end
+
+  @doc """
+  What a program that has ended wrote last, on its output and then on its
+  stderr, as the owner is shown it: secrets hidden as in the log, and the cut
+  of `FermixCoding.Wire.last_words/2`. Nil where it wrote nothing.
+  """
+  @spec written(map()) :: String.t() | nil
+  def written(%{stdout: out} = ended) when is_binary(out),
+    do: words(out <> "\n" <> Map.get(ended, :stderr, ""))
+
+  @doc """
+  `reason` for a check whose program gave no answer. One that ended with an
+  error says why on its way out, so what it wrote last goes with the reason,
+  for the owner alone (`t:unanswered/0`). One that ended well wrote an answer
+  Fermix could not read, which can hold the name of an account, so its words
+  go nowhere.
+  """
+  @spec unanswered(atom(), map()) :: unanswered()
+  def unanswered(reason, %{exit: code} = ended)
+      when is_atom(reason) and is_integer(code) and code != 0,
+      do: with_words(reason, written(ended))
+
+  def unanswered(reason, ended) when is_atom(reason) and is_map(ended), do: reason
+
+  @doc "The same for a program that ended while it was being asked, by its `stderr` alone."
+  @spec cut_off(atom(), term()) :: unanswered()
+  def cut_off(reason, {:ok, %{stderr: text}}) when is_atom(reason),
+    do: with_words(reason, words(text))
+
+  def cut_off(reason, _ended) when is_atom(reason), do: reason
+
+  defp with_words(reason, nil), do: reason
+  defp with_words(reason, words), do: {:said, reason, words}
+
+  defp words(text), do: text |> String.replace_invalid() |> Wire.last_words(&Text.scrub/1)
 
   # A caller-specific token avoids receiving another operation's output.
   # The deadline belongs only to finite probes and presets.
@@ -119,7 +195,7 @@ defmodule FermixCore.Coding.Executor.Native do
     end
   end
 
-  defp drain(%{ref: ref} = s, mon, chunks, left, deadline) do
+  defp drain(%{ref: ref, heeds: heeds} = s, mon, chunks, left, deadline) do
     timeout = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
@@ -138,6 +214,9 @@ defmodule FermixCore.Coding.Executor.Native do
 
       {:DOWN, ^mon, :process, _, _} ->
         {:error, :worker_lost}
+
+      {:EXIT, _from, :shutdown} when heeds ->
+        abort(s, mon, :told)
     after
       timeout -> abort(s, mon, :transport_timeout)
     end

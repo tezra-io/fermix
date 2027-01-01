@@ -34,7 +34,8 @@ defmodule FermixCore.Coding.Executor.CodexAccount do
   def ask(program, opts) when is_binary(program) and is_list(opts) do
     Native.with_manager(opts, fn worker ->
       # Its one call after initialize: account/read.
-      session = Keyword.merge(opts, worker: worker, timeout_ms: CodexRPC.session_ms(0, 1))
+      limit = CodexRPC.session_ms(0, 1)
+      session = Keyword.merge(opts, worker: worker, timeout_ms: limit, last_words: true)
 
       case CodexRPC.open(program, session) do
         {:ok, conn} -> read(conn)

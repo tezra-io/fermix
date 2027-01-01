@@ -440,6 +440,9 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
            @older_server},
           {"secret.set", %{"id" => "env:GARDEN_TOKEN", "value" => "garden-19aa"}, @older_server},
           {"coding_agents.check", %{}, @older_server_does},
+          {"coding_agents.update",
+           %{"vendor" => "codex", "coding_v" => 1, "executor_id" => "garden"},
+           @older_server_does},
           {"capabilities.install.start", %{"target" => "meetbot"}, @older_server_does},
           {"setup.detect", %{"targets" => ["claude_code", "existing_primary"]},
            @older_server_does}

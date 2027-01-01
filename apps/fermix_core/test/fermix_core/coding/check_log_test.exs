@@ -100,6 +100,20 @@ defmodule FermixCore.Coding.CheckLogTest do
     refute log =~ "owner@"
   end
 
+  # Its words are for the owner's row. The log names the step and the reason, as ever.
+  test "a CLI that refuses to run is named without its words", ctx do
+    script(ctx, "claude", "echo 'owner@example.test must update' >&2\nexit 1\n")
+
+    log =
+      capture_log(fn ->
+        assert %{state: :unverified, vendor_message: "owner@example.test must update"} =
+                 Host.check("claude", ctx.opts)
+      end)
+
+    assert log =~ ~r/check for claude failed at version: :unverified_cli after \d+ ms/
+    refute log =~ "must update"
+  end
+
   # A probe that failed proves nothing about the sign-in, so the sessions
   # stay as they are and stay watched for the next sign-in change.
   test "a known profile whose check fails at boot names the agent and what it read", ctx do

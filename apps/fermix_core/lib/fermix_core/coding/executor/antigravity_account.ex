@@ -1,7 +1,8 @@
 defmodule FermixCore.Coding.Executor.AntigravityAccount do
   @moduledoc """
   Whose sign-in Antigravity uses, as `agy login --status` says. It answers in a sentence for
-  people, with the account in it, so nothing it said leaves this module but that account.
+  people, with the account in it, so nothing it said leaves this module but that account, or
+  its last words where it ended with an error.
   """
 
   alias FermixCore.Coding.Executor.Native
@@ -19,7 +20,7 @@ defmodule FermixCore.Coding.Executor.AntigravityAccount do
       {:ok, account(exit, said)}
     else
       {:error, reason} -> {:error, {@step, reason}}
-      _another_end -> {:error, {@step, :unreadable_answer}}
+      {:ok, ended} -> {:error, {@step, Native.unanswered(:unreadable_answer, ended)}}
     end
   end
 

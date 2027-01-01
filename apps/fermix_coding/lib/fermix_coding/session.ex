@@ -17,8 +17,8 @@ defmodule FermixCoding.Session do
   # What a CLI may write ahead of its reader, where its launch names no `max_backlog_bytes`.
   @backlog 2_097_152
   @gate ~S(IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@")
-  # An interactive CLI's stderr goes to a private file named by the first
-  # argument, so a CLI that fails says why.
+  # An interactive CLI's stderr and a setup read's go to a private file named
+  # by the first argument, so a CLI that fails says why.
   @kept_gate ~S(f=$1; shift; IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@" 2>>"$f")
   @stderr_tail 4_096
   @stderr_cap 1_048_576
@@ -100,34 +100,27 @@ defmodule FermixCoding.Session do
 
   # The shell executes only a constant gate. No text, arg or path is
   # interpolated. The gate keeps even a fast command behind the group receipt.
-  # Providers can print account names and machine paths to stderr. The end of an
-  # interactive CLI's goes to the engine with its exit, and the engine hides what must
-  # not be shown (`Wire.last_words/2`). A probe's and an account read's are dropped.
-  defp spawn_group(program, args, dir, env, "interactive" = mode, runs) do
+  # Providers can print account names and machine paths to stderr. The end of it goes to
+  # the engine with the exit, and the engine hides what must not be shown
+  # (`Wire.last_words/2`). A one-shot run's is part of its output.
+  defp spawn_group(program, args, dir, env, "one_shot" = mode, _runs) do
+    argv = ["-c", @gate <> " </dev/null", "coding", program | args]
+    with {:ok, port, pgid} <- open_shell(argv, dir, env, mode), do: {:ok, port, pgid, nil}
+  end
+
+  defp spawn_group(program, args, dir, env, mode, runs) do
     with {:ok, path} <- stderr_file() do
-      case open_shell(["-c", kept(runs), "coding", path, program | args], dir, env, mode) do
+      case open_shell(["-c", kept(mode, runs), "coding", path, program | args], dir, env, mode) do
         {:ok, port, pgid} -> {:ok, port, pgid, path}
         {:error, reason} -> discard(path, reason)
       end
     end
   end
 
-  defp spawn_group(program, args, dir, env, mode, _runs) do
-    gate =
-      case mode do
-        "one_shot" -> @gate <> " </dev/null"
-        "probe" -> @gate <> " </dev/null 2>/dev/null"
-        "account" -> @gate <> " 2>/dev/null"
-      end
-
-    with {:ok, port, pgid} <- open_shell(["-c", gate, "coding", program | args], dir, env, mode),
-         do: {:ok, port, pgid, nil}
-  end
-
   # A program that runs its one turn and ends is told nothing more, and one that finds
-  # its input open can wait for the rest of its message there.
-  defp kept("once"), do: @kept_gate <> " </dev/null"
-  defp kept(_on), do: @kept_gate
+  # its input open can wait for the rest of its message there. A probe is told nothing.
+  defp kept(mode, runs) when mode == "probe" or runs == "once", do: @kept_gate <> " </dev/null"
+  defp kept(_mode, _on), do: @kept_gate
 
   defp open_shell(argv, dir, env, mode) do
     case Wire.command("/bin/sh", argv) do

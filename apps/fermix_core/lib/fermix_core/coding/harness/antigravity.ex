@@ -65,6 +65,9 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   @impl true
   def terminal_login, do: ["login"]
 
+  @impl true
+  def update_command, do: ["update"]
+
   # The time it lists moves as another reader opens a session, and stays as one is renamed. No
   # word of it says where a session came from, or that it is closed everywhere else.
   @impl true

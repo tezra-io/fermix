@@ -165,7 +165,8 @@ defmodule FermixCore.Management.Placement do
                           local_stt)
   # The requests besides settings and secrets the rule moved to the server
   # (`server_machine_request?/2`).
-  @rule_methods ~w(coding_agents.check capabilities.install.start setup.detect)
+  @rule_methods ~w(coding_agents.check coding_agents.update capabilities.install.start
+                   setup.detect)
   # Forwarded, and answered with the step that restarts the server added
   # (`Fermix.CLI.Daemon`): the restart state they report is the server's.
   @decorated_methods ~w(setup.state.get overview.get)
@@ -305,8 +306,8 @@ defmodule FermixCore.Management.Placement do
   §19.3's rule (`caps.computer.machine_settings`): exactly what the rule
   moved from a computer to its server. That is a read or write of the
   server's sandbox or coding approval, a sandbox value of the server's
-  (`env:`), the coding agents' check, and an installer or a detection that
-  is the home's (`place/2`). A server without the rule refuses each of them
+  (`env:`), the coding agents' check and update, and an installer or a
+  detection that is the home's (`place/2`). A server without the rule refuses each of them
   (`device_class_method`, or a sandbox value from a computer that had none,
   `older_computer/0`), so a computer asks it for none (`to_older_server/2`).
   """
@@ -344,7 +345,7 @@ defmodule FermixCore.Management.Placement do
   end
 
   # A setting or a sandbox value says which settings; the coding agents'
-  # check, an installer and a detection say only where they are done.
+  # check and update, an installer and a detection say only where they are done.
   defp older_answer(method, name) when method in @rule_methods,
     do: refusal_of_older(name, @older_server_does_sentence)
 

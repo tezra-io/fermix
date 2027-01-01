@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.Executor.Probe do
   @moduledoc "Short, bounded metadata exchanges over either vendor's JSON lines. No model turns."
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
 
   @max_buffer 4_194_304
@@ -9,6 +10,9 @@ defmodule FermixCore.Coding.Executor.Probe do
   @doc """
   The first line `pick` takes, within `timeout`. No more than `lines` lines, and
   parts they came in, are read for it: a model's answer comes in more than a reply.
+  A program that ends first gives what it wrote last with the reason
+  (`t:Native.unanswered/0`) only to a `conn` whose `last_words` is true. Anything else
+  logs its reason.
   """
   @spec next(conn(), (map() -> term()), pos_integer(), pos_integer()) ::
           {:ok, term(), conn()} | {:error, term()}
@@ -43,7 +47,7 @@ defmodule FermixCore.Coding.Executor.Probe do
         {:error, :rpc_limit}
 
       {:command_host_exit, ^ref, result} ->
-        {:error, exited(result)}
+        {:error, why(conn, result)}
 
       {:DOWN, ^mon, :process, _, _} ->
         {:error, :worker_lost}
@@ -57,13 +61,16 @@ defmodule FermixCore.Coding.Executor.Probe do
   delivers its exit before it refuses the write as stale.
   """
   @spec ended(conn()) :: {:error, term()}
-  def ended(%{stream: %{ref: ref}}) do
+  def ended(%{stream: %{ref: ref}} = conn) do
     receive do
-      {:command_host_exit, ^ref, result} -> {:error, exited(result)}
+      {:command_host_exit, ^ref, result} -> {:error, why(conn, result)}
     after
       0 -> {:error, :stale_operation}
     end
   end
+
+  defp why(%{last_words: true}, result), do: Native.cut_off(exited(result), result)
+  defp why(_conn, result), do: exited(result)
 
   @doc """
   Why an operation ended. A worker the manager lost, one that missed its own

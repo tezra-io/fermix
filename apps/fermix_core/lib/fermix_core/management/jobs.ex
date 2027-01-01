@@ -5,14 +5,15 @@ defmodule FermixCore.Management.Jobs do
 
   A sign-in, an import, a provider probe, a plugin install, a plugin check, a
   workspace discovery, a workspace binding, a capability install, a meetings
-  sign-in, a computer-use grant, a browser download and an MCP server check
-  all take longer than a management request may be held open, so each is a
-  *job*: the starting method mints an id and returns at once, `job.get`
-  reports progress, and `job.cancel` stops it; on a computer linked to its
-  server the id names it (`computer.job:<id>`), so those two are answered on
-  the engine that started the job (`Management.Placement`). One shape covers every family,
-  so a client writes one poller, one progress row and one failure sentence
-  rather than one per operation.
+  sign-in, a computer-use grant, a browser download, an MCP server check and a
+  coding harness's update all take longer than a management request may be
+  held open, so each is a *job*: the starting method mints an id and returns
+  at once, `job.get` reports progress, and `job.cancel` stops it; on a
+  computer linked to its server the id names it (`computer.job:<id>`), so
+  those two are answered on the engine that started the job
+  (`Management.Placement`). One shape covers every family, so a client writes
+  one poller, one progress row and one failure sentence rather than one per
+  operation.
 
   Every bound is explicit and monotonic:
 
@@ -43,9 +44,10 @@ defmodule FermixCore.Management.Jobs do
 
   **The target.** An install's job names what it installs (`target`): a
   `capability_install` the target its start was given, a `browser_install`
-  `browser`. It is stored when the job starts and kept in every view, so a
-  client matches a running job to the row that started it by more than its
-  kind (two rows start a `capability_install`, and a linked computer's
+  `browser`. A `harness_update` names the harness. It is stored when the job
+  starts and kept in every view, so a client matches a running job to the row
+  that started it by more than its kind (two rows start a `capability_install`,
+  each harness's row starts a `harness_update`, and a linked computer's
   `job.list` adds its own installs to the server's). Every other kind names
   none.
 
@@ -99,11 +101,16 @@ defmodule FermixCore.Management.Jobs do
     # Always On's Restore here: the computer a home left restores its own copy
     # of the server's snapshots and restarts (`Home.LocalReturn`). Decrypting
     # and staging a whole home is bounded by the disk, so 15 minutes.
-    home_restore: %{budget_ms: 900_000, phases: []}
+    home_restore: %{budget_ms: 900_000, phases: []},
+    # M127: a coding CLI's own update command, which downloads what it needs,
+    # and then the check that says what the harness is now.
+    harness_update: %{budget_ms: 600_000, phases: ["updating", "checking"]}
   ]
   @kind_names Keyword.keys(@kinds)
-  # The kinds whose job names what it installs (the moduledoc's target).
-  @targeted_kinds [:capability_install, :browser_install]
+  # The kinds whose job names what it is about (the moduledoc's target): two
+  # with any name of their row's, and the browser's.
+  @named_kinds [:capability_install, :harness_update]
+  @targeted_kinds [:browser_install | @named_kinds]
   @browser_target "browser"
   # The closed failure vocabulary a run may answer with. `timed_out` and
   # `internal_error` are minted here; the other two come from the operation.
@@ -146,6 +153,7 @@ defmodule FermixCore.Management.Jobs do
           | :imessage_policy_confirm
           | :mcp_check
           | :home_restore
+          | :harness_update
   @type view :: %{String.t() => term()}
   @type report :: ({:phase, String.t()} | {:progress, map()} | {:ready, map()} -> any())
   @type outcome ::
@@ -200,9 +208,10 @@ defmodule FermixCore.Management.Jobs do
   holds the reply until the run reports `{:ready, extra}`, which is how
   `auth.start` hands back an authorize url the run mints and no later read
   repeats. `:ending` is the run's ending (the moduledoc), a 1-arity function
-  given `t:ended/0`. `:target` is what an install installs (the moduledoc's
-  target): required of a `capability_install` (its start's target) and a
-  `browser_install` (`browser`), refused for every other kind.
+  given `t:ended/0`. `:target` is what a job is about (the moduledoc's
+  target): required of a `capability_install` (its start's target), a
+  `browser_install` (`browser`) and a `harness_update` (the harness), refused
+  for every other kind.
   """
   @spec start(kind(), keyword()) :: {:ok, view()} | {:error, :busy | :await_timeout}
   def start(kind, opts) when kind in @kind_names and is_list(opts) do
@@ -772,8 +781,9 @@ defmodule FermixCore.Management.Jobs do
 
   defp check_target(:browser_install, @browser_target), do: :ok
 
-  defp check_target(:capability_install, target) when is_binary(target) and target != "",
-    do: :ok
+  defp check_target(kind, target)
+       when kind in @named_kinds and is_binary(target) and target != "",
+       do: :ok
 
   defp check_target(kind, nil) when kind not in @targeted_kinds, do: :ok
 

@@ -98,6 +98,36 @@ defmodule FermixTestSupport.TestSourceScan do
     end
   end
 
+  @doc """
+  The numbered lines of an Elixir source that are code: a line of a comment or
+  of a doc is left out. A test that looks for a word in code reads these.
+  """
+  @spec code_lines(String.t()) :: [{pos_integer(), String.t()}]
+  def code_lines(source) when is_binary(source) do
+    source
+    |> String.split("\n")
+    |> Enum.with_index(&{&2 + 1, &1})
+    |> code(nil, [])
+  end
+
+  # `ends` is the line that closes the doc being read, nil outside of one.
+  defp code([], _ends, kept), do: Enum.reverse(kept)
+  defp code([{_at, ends} | rest], ends, kept), do: code(rest, nil, kept)
+  defp code([_prose | rest], ends, kept) when is_binary(ends), do: code(rest, ends, kept)
+
+  defp code([{_at, line} = numbered | rest], nil, kept) do
+    cond do
+      doc = Regex.run(~r/^(\s*)@(?:module|type)?doc (?:~[sS])?"""/, line) ->
+        code(rest, Enum.at(doc, 1) <> ~S("""), kept)
+
+      line =~ ~r/^\s*(#(?!\{)|@(module|type)?doc\b)/ ->
+        code(rest, nil, kept)
+
+      true ->
+        code(rest, nil, [numbered | kept])
+    end
+  end
+
   @doc "A path relative to the umbrella root, as reports print it."
   @spec relative_path(String.t()) :: String.t()
   def relative_path(path) when is_binary(path), do: Path.relative_to(path, umbrella_root())

@@ -152,6 +152,7 @@
     "setup.state.get": 2,
     "setup.detect": 2,
     "coding_agents.check": 2,
+    "coding_agents.update": 2,
     "settings.sections": 2,
     "settings.get": 2,
     "settings.apply": 2,
@@ -300,6 +301,7 @@
             "setup.state.get",
             "setup.detect",
             "coding_agents.check",
+            "coding_agents.update",
             "settings.sections",
             "settings.get",
             "settings.apply",
@@ -540,6 +542,13 @@
             "properties": { "method": { "const": "coding_agents.check" } }
           },
           "then": { "properties": { "params": { "$ref": "#/$defs/coding_agents_check_params" } } }
+        },
+        {
+          "if": {
+            "required": ["method"],
+            "properties": { "method": { "const": "coding_agents.update" } }
+          },
+          "then": { "properties": { "params": { "$ref": "#/$defs/coding_agents_update_params" } } }
         },
         {
           "if": {
@@ -1455,6 +1464,7 @@
         { "$ref": "#/$defs/secret_clear_result" },
         { "$ref": "#/$defs/setup_detect_result" },
         { "$ref": "#/$defs/coding_agents_check_result" },
+        { "$ref": "#/$defs/coding_agents_update_result" },
         { "$ref": "#/$defs/providers_set_primary_result" },
         { "$ref": "#/$defs/providers_models_list_result" },
         { "$ref": "#/$defs/providers_probe_start_result" },
@@ -2700,7 +2710,8 @@
         "imessage_grant",
         "imessage_policy_confirm",
         "mcp_check",
-        "home_restore"
+        "home_restore",
+        "harness_update"
       ]
     },
     "jobStatus": {
@@ -2748,8 +2759,8 @@
         "job_id": { "type": "string" },
         "kind": { "$ref": "#/$defs/jobKind" },
         "target": {
-          "description": "What an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install; null for every other kind. A client finds the job its own row started by kind and target, since two rows start a capability_install. An engine before it sent none, which a client reads as null.",
-          "enum": ["computer_use_sidecar", "meetbot", "local_stt", "imessage_helper", "browser", null]
+          "description": "What a job installs or updates, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness's name for a harness_update; null for every other kind. A client finds the job its own row started by kind and target, since two rows start a capability_install and each harness has a harness_update of its own. An engine before it sent none, which a client reads as null.",
+          "type": ["string", "null"]
         },
         "status": { "$ref": "#/$defs/jobStatus" },
         "phase": { "type": ["string", "null"] },
@@ -2764,7 +2775,18 @@
           "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
         },
         "failure": { "oneOf": [{ "$ref": "#/$defs/jobFailure" }, { "type": "null" }] }
-      }
+      },
+      "allOf": [{
+        "if": { "properties": { "kind": { "const": "harness_update" } } },
+        "then": { "properties": { "target": { "$ref": "#/$defs/harnessName" } } },
+        "else": {
+          "properties": {
+            "target": {
+              "enum": ["computer_use_sidecar", "meetbot", "local_stt", "imessage_helper", "browser", null]
+            }
+          }
+        }
+      }]
     },
     "detectTarget": {
       "enum": ["existing_primary", "claude_code", "codex_cli", "ollama", "harness_vendors", "meetbot", "local_stt"]
@@ -2783,7 +2805,12 @@
         "installed": { "type": "boolean" },
         "version": { "type": ["string", "null"], "maxLength": 512 },
         "auth": { "enum": ["authenticated", "unverified", "absent"] },
-        "signed_out": { "type": "boolean" }
+        "signed_out": { "type": "boolean" },
+        "update_confirm": {
+          "description": "What to ask the owner before coding_agents.update, and the word that this row has the action: null where the harness is not installed or names no update command. An engine before it sent none, which a client reads as null.",
+          "type": ["string", "null"],
+          "maxLength": 512
+        }
       }
     },
     "detectResult": {
@@ -2841,7 +2868,13 @@
         "account_label": { "type": "string","maxLength": 80 },
         "version": { "type": "string", "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$" },
         "expires_at": { "type": "integer" },
-        "checked_at": { "type": "integer" }
+        "checked_at": { "type": "integer" },
+        "vendor_message": {
+          "description": "The last thing the harness's own program wrote, where it ended with an error or ended before it answered the check. Keys are hidden. Absent otherwise.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
       }
     },
     "codingStatus": {
@@ -2872,6 +2905,17 @@
         }
       }
     },
+    "coding_agents_update_params": {
+      "type": "object",
+      "required": ["vendor", "coding_v", "executor_id"],
+      "additionalProperties": false,
+      "properties": {
+        "vendor": { "$ref": "#/$defs/harnessName" },
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "coding_agents_update_result": { "$ref": "#/$defs/jobView" },
     "coding_agents_check_result": {
       "type": "object",
       "required": ["results"],

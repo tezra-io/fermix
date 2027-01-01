@@ -2782,73 +2782,73 @@
       "method": "auth.import.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "auth.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "capabilities.install.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "computer_use.grant.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "job.cancel",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "job.get",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "job.list",
       "field": "jobs[].target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "meetings.signin.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "plugins.check.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "plugins.install.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "plugins.workspace.select.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "plugins.workspaces.discover.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "plugins.list",
@@ -2866,7 +2866,7 @@
       "method": "providers.probe.start",
       "field": "target",
       "kind": "engine_only",
-      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
+      "why": "The job view names what an install installs, stored when it starts: a capability_install's target as capabilities.install.start was given it, browser for a browser_install, the harness for a harness_update (M127), null for every other kind. Two app rows start a capability_install, and a linked computer's job.list adds its own installs to the server's, so a client finds its own row's job by kind and target. Always present; a client built against the draft ignores it."
     },
     {
       "method": "(errors)",
@@ -4043,6 +4043,102 @@
       "field": "rows:speech_language",
       "kind": "engine_only",
       "why": "M129 D6: the one language speech on the computer hears, for dictation, voice notes and meetings alike, set where dictation is and shown wherever speech on the computer can be chosen. The draft predates it; it is an ordinary choice row whose options are the languages the packs carry, and a change installs that language's pack."
+    },
+    {
+      "method": "(schema)",
+      "field": "job_kinds:harness_update",
+      "kind": "engine_only",
+      "why": "M127: a coding CLI's own update command, run because the owner pressed Update, is a job of its own kind with a 600000 ms budget and the phases updating and checking. Its target is the harness's name, which is an open list where an install's is closed. The draft predates the kind; a client that has not re-vendored never starts one and reads it in job.list as a kind it does not know."
+    },
+    {
+      "method": "(schema)",
+      "field": "methods:coding_agents.update",
+      "kind": "engine_only",
+      "why": "M127: coding_agents.update runs a coding CLI's own update command on the computer it is installed on. It postdates the draft and is published under minimum version 2 with no protocol bump: an app sends it only where hello lists it and the harness's row has update_confirm."
+    },
+    {
+      "method": "(schema)",
+      "field": "minimum_versions:coding_agents.update=2",
+      "kind": "engine_only",
+      "why": "M127: coding_agents.update is published with minimum version 2 in the whole-table minimum versions, as every v2 method is. The draft predates it; the addition is additive and needs no protocol bump."
+    },
+    {
+      "method": "hello",
+      "field": "capabilities.minimum_versions.coding_agents.update",
+      "kind": "engine_only",
+      "why": "M127: hello's minimum-version table carries coding_agents.update, the table being whole. A client built against the draft never calls the method, so the entry changes nothing for it."
+    },
+    {
+      "method": "coding_agents.update",
+      "field": "params:vendor",
+      "kind": "engine_only",
+      "why": "M127: coding_agents.update takes a harness by its name, coding_v and the computer its row belongs to, and nothing that says what runs. The draft predates the method."
+    },
+    {
+      "method": "coding_agents.update",
+      "field": "params:coding_v",
+      "kind": "engine_only",
+      "why": "M127: coding_agents.update takes a harness by its name, coding_v and the computer its row belongs to, and nothing that says what runs. The draft predates the method."
+    },
+    {
+      "method": "coding_agents.update",
+      "field": "params:executor_id",
+      "kind": "engine_only",
+      "why": "M127: coding_agents.update takes a harness by its name, coding_v and the computer its row belongs to, and nothing that says what runs. The draft predates the method."
+    },
+    {
+      "method": "job.get",
+      "field": "result.vendor",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.ready",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.state",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.recovery",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.billing",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.version",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.checked_at",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "job.get",
+      "field": "result.update_message",
+      "kind": "engine_only",
+      "why": "M127: a finished `harness_update` job's result is the row coding_agents.check answers for that harness in coding.agents, as flat scalars, and beside it update_message, the last thing the update command said. The draft predates the kind, and a job result is a flat map of scalars a client reads by key."
+    },
+    {
+      "method": "setup.detect",
+      "field": "results[].vendors[].update_confirm",
+      "kind": "engine_only",
+      "why": "M127: the sentence an app asks once before coding_agents.update, and the word that this harness has the action; null where it is not installed or names no update command. A new optional field beside auth, which an app built against the draft leaves unread."
     }
   ]
 }

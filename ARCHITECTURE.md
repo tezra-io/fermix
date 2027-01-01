@@ -1638,7 +1638,9 @@ asks a coding harness) and `Harnesses` (the one list of them). Each harness is
 one module, `Coding.Harness.*`, and one line in that list; shared code asks it
 and never compares a name, and `Coding.HarnessNamesTest` fails on a line that
 does. What only some harnesses can do is an optional callback: what offers it
-and what does it both ask `Harnesses.can?/2`. Listing its own sessions is one:
+and what does it both ask `Harnesses.can?/2`. Its own update command is one:
+`Management.HarnessUpdate` runs it as a management job, for the owner's press
+alone. Listing its own sessions is another:
 the harness finds them and `Executor.Sources` and `Executor.Repair` keep what it
 finds, and one that lists none has only the sessions Fermix started in it. Where
 the sessions are files, a look every 15 minutes finds what the watch of them

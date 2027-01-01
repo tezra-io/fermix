@@ -442,7 +442,7 @@ defmodule FermixCore.Coding.Executor do
       |> Challenge.surface(scope.opts)
 
     if scope.authorized?.(),
-      do: {record(scope, info), Map.delete(info, :account_id)},
+      do: {record(scope, info), Map.drop(info, [:account_id, :vendor_message])},
       else: {{:error, :not_authorized}, info}
   end
 

@@ -431,7 +431,8 @@ defmodule FermixCore.Coding.Harness do
   @doc """
   Who is signed in to it, as `program` says? A question that failed answers the step
   it failed at and why, in Fermix's own terms: no account data and none of the
-  program's output.
+  program's output, but for the last words of one that ended with an error, which
+  go with the reason to the owner (`t:FermixCore.Coding.Executor.Native.unanswered/0`).
   """
   @callback account(program :: Path.t(), opts :: keyword()) ::
               {:ok, account()} | {:error, {step :: String.t(), reason :: term()}}
@@ -450,6 +451,13 @@ defmodule FermixCore.Coding.Harness do
   program. It is for a harness that takes its sign-in only from its own command.
   """
   @callback terminal_login() :: [String.t(), ...]
+
+  @doc """
+  How does its program update itself? The arguments after the program, as its maker wrote
+  them. The owner starts it from the harness's row (`FermixCore.Management.HarnessUpdate`),
+  and a harness without this has no Update there.
+  """
+  @callback update_command() :: [String.t(), ...]
 
   @doc "What holds for every session it lists?"
   @callback source() :: source()
@@ -705,6 +713,7 @@ defmodule FermixCore.Coding.Harness do
 
   @optional_callbacks login: 2,
                       terminal_login: 0,
+                      update_command: 0,
                       source: 0,
                       scan: 3,
                       folders: 1,

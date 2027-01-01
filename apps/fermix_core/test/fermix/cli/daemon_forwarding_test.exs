@@ -116,6 +116,25 @@ defmodule Fermix.CLI.DaemonForwardingTest do
     refute_received {:forwarded, _request, _opts}
   end
 
+  # The press goes to the server whose harness the row shows. It is judged on the computer it
+  # was made on: a command the server runs here cannot have the server replace a program.
+  test "a coding CLI's update is sent on for the owner alone", ctx do
+    params = %{"vendor" => "codex", "coding_v" => 1, "executor_id" => "greenhouse"}
+    linked = [engine_role: @device, desktop_link?: true]
+    ask = &Client.request_v1("coding_agents.update", params, socket_path: &1, timeout: @reply_ms)
+
+    assert {:ok, %{"answered_by" => "primary"}} = ctx |> start_daemon!(linked) |> ask.()
+    assert_receive {:forwarded, %{method: "coding_agents.update", params: ^params}, []}
+
+    started_here = start_daemon!(ctx, [daemon_os_pid: ParentProcess.os_pid()] ++ linked)
+
+    assert {:error,
+            {:management_error, "unavailable", _message, %{"capability" => "coding_agents"}}} =
+             ask.(started_here)
+
+    refute_received {:forwarded, _request, _opts}
+  end
+
   test "without a desktop link a device refuses as it always did, and forwards nothing", ctx do
     socket = start_daemon!(ctx, engine_role: @device, desktop_link?: false)
 
@@ -660,6 +679,31 @@ defmodule Fermix.CLI.DaemonForwardingTest do
       assert_receive {:pair_decided, "pair-9", false}
     end
 
+    test "serves a coding CLI's update a desktop forwarded, whoever runs the call here", ctx do
+      daemon =
+        start_daemon!(
+          ctx,
+          [
+            engine_role: %{role: :primary, primary: nil},
+            daemon_os_pid: ParentProcess.os_pid(),
+            coding: [executor_id: "greenhouse"]
+          ],
+          :name
+        )
+
+      params = %{"vendor" => "codex", "coding_v" => 1, "executor_id" => "shed"}
+
+      assert %{"request_id" => "call-3", "error" => %{"code" => "unavailable", "details" => said}} =
+               Daemon.serve_forwarded(
+                 frame("call-3", "coding_agents.update", params),
+                 @desk,
+                 daemon
+               )
+
+      # It reached the update itself, which finds that another computer is meant.
+      assert said["sentence"] == "Check the selected computer and try again."
+    end
+
     test "serves a server step a desktop's Always On sent, and refuses home.act itself", ctx do
       daemon = start_daemon!(ctx, [engine_role: %{role: :primary, primary: nil}], :name)
 
@@ -736,6 +780,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
     {link, opts} = Keyword.pop(opts, :link_status, &link_status/0)
     {management, opts} = Keyword.pop(opts, :management, [])
     {jobs, opts} = Keyword.pop(opts, :jobs)
+    {coding, opts} = Keyword.split(opts, [:coding])
     # As `Home.Link.forwarding/0` answers it for a linked desktop, or any other engine.
     forwarding = if linked?, do: [primary_forward: forward], else: []
 
@@ -759,7 +804,7 @@ defmodule Fermix.CLI.DaemonForwardingTest do
                [
                  mobile: [provider: PairProvider, test: test],
                  home: [home: root, scheduler: nil, link_status: link]
-               ] ++ if(jobs, do: [jobs: [server: jobs]], else: [])
+               ] ++ coding ++ if(jobs, do: [jobs: [server: jobs]], else: [])
            ] ++ management
        ]
        |> Keyword.merge(opts)},

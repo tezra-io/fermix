@@ -97,6 +97,9 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def terminal_login, do: ["auth", "login"]
 
+  @impl true
+  def update_command, do: ["update"]
+
   # A session's time is that of the last record a turn wrote (`ClaudeTranscript`). `claude -p`
   # and the SDK are a program's. Who has one open is its list of live processes', which a
   # scan reads too, so a session that list does not name is free.

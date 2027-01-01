@@ -74,6 +74,7 @@ defmodule FermixCore.Management.ProtocolTest do
              "setup.state.get",
              "setup.detect",
              "coding_agents.check",
+             "coding_agents.update",
              "settings.sections",
              "settings.get",
              "settings.apply",
