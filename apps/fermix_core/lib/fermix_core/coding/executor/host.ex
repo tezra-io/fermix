@@ -24,6 +24,9 @@ defmodule FermixCore.Coding.Executor.Host do
   @cli_faults ~w(unverified_cli unreadable_answer cli_exited rpc_timeout rpc_rejected
                  unexpected_request invalid_vendor_frame rpc_limit output_limit
                  cli_unavailable input_stalled port_closed)a
+  # The states of a check that could not finish: what the CLI gave does not say who is signed
+  # in, or the CLI could not be asked.
+  @unfinished ~w(unverified worker_unavailable)a
 
   @doc """
   A passive hint only. Credential contents never enter the observer or its
@@ -181,6 +184,14 @@ defmodule FermixCore.Coding.Executor.Host do
   def cli_fault?(_worker_or_engine), do: false
 
   @doc """
+  Whether `state` is that of a check that could not finish. Such a check proves nothing of the
+  sign-in, so what is held of it stands (`AccountCheck`), and what is left of its plan does too
+  (`UsageCheck`).
+  """
+  @spec unfinished?(atom()) :: boolean()
+  def unfinished?(state) when is_atom(state), do: state in @unfinished
+
+  @doc """
   The record of `account`, what the harness said of who is signed in
   (`t:FermixCore.Coding.Harness.account/0`): its state, a label that shows no private
   detail, and the opaque handle that tells one account from another.
@@ -279,7 +290,7 @@ defmodule FermixCore.Coding.Executor.Host do
     action =
       cond do
         state in [:missing, :not_permitted] -> :host
-        state in [:unverified, :worker_unavailable] -> nil
+        unfinished?(state) -> nil
         true -> recovery(vendor)
       end
 

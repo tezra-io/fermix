@@ -304,6 +304,45 @@ defmodule FermixCore.Coding.ServiceTest do
     refute_received {:usage_asked, _}
   end
 
+  # Such a check says nothing of the account, so the numbers an app draws stand.
+  test "a check that could not finish has no plan in its answer, and takes none away", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    registry = :"code_service_told_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, scope.home, scope.owner}, :desktop)
+    s = planned(scope, Map.new(~w(claude codex), &{&1, {:ok, [@week]}}))
+    checked = &%{s | opts: Keyword.merge(s.opts, registry: registry, check: &1)}
+    signed_in = checked.(fn vendor, _ -> Map.put(@planned, :vendor, vendor) end)
+    assert {:ok, %{"agents" => agents}} = Service.call(signed_in, request(s, "coding_refresh"))
+    for agent <- agents, do: assert(is_map_key(agent, "usage"))
+    for vendor <- ~w(claude codex), do: assert_received({:coding_usage, _, ^vendor, %{}})
+    for vendor <- ~w(claude codex), do: assert_received({:usage_asked, ^vendor})
+    held = :sys.get_state(s.opts[:usage_check])
+    consent = %{"action_window" => hello.action_window, "expected_rev" => 0}
+
+    asks = [
+      {"coding_check", %{"agent" => "codex"}},
+      {"coding_refresh", %{}},
+      {"coding_continue", consent}
+    ]
+
+    for state <- [:unverified, :worker_unavailable], {type, more} <- asks do
+      found = %{state: state, ready: false, recovery: nil}
+      unfinished = checked.(fn vendor, _ -> Map.put(found, :vendor, vendor) end)
+      assert {:ok, answer} = Service.call(unfinished, request(s, type, more))
+
+      for agent <- answer["agents"] || [answer] do
+        assert agent["state"] == Atom.to_string(state)
+        refute Map.has_key?(agent, "usage"), type
+      end
+    end
+
+    refute_received {:coding_usage, _, _, _}
+    refute_received {:usage_asked, _}
+    assert :sys.get_state(s.opts[:usage_check]) == held
+  end
+
   # The question of its plan never ends, so an answer that waited for it would not come: what
   # was held before is a minute old and older, and the owner's own check asks whatever is held.
   test "an app that draws no plan asks no harness of one, waits for none and is told none",

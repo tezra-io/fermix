@@ -3225,11 +3225,13 @@ never show it beside the chosen one.
 
 `usage` is left out where the harness has no such question, where nobody is signed
 in, where the account pays for what it uses (`billing` `api`), and from the options
-until the harness has answered for the first time. `coding_hello`,
-`coding_targets` and the agent of a finished sign-in carry none. A linked
-computer's is of the account signed in there. One of an older engine sends none, and
-so does one whose home is of an older engine: that home has no app that said
-`usage_v`, and no word for it on the link.
+until the harness has answered for the first time. An agent that reads `unverified` or
+`worker_unavailable` has none either. A check that could not finish says nothing of the
+plan: what is kept stands, no `coding_usage_changed` comes for it, and the app keeps the
+numbers it draws. `coding_hello`, `coding_targets` and the agent of a finished sign-in
+carry none. A linked computer's is of the account signed in there. One of an older
+engine sends none, and so does one whose home is of an older engine: that home has no
+app that said `usage_v`, and no word for it on the link.
 
 A harness is asked only about an account that is signed in with a plan, and only as one
 of these requests comes in, or once after a turn that it refused at a limit (*How a turn

@@ -43,9 +43,6 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
 
-  # States of a check that could not finish: they prove nothing about the
-  # sign-in, so the kept answer stands.
-  @unfinished ~w(unverified worker_unavailable)a
   # Nothing of the CLI can be kept: there is no program to know again.
   @none %{program: nil, profile: nil, proven?: false}
 
@@ -347,6 +344,6 @@ defmodule FermixCore.Coding.Executor.AccountCheck do
 
   # Why a check proves nothing of the sign-in, nil for one that does.
   defp unproven({:error, reason}), do: inspect(reason)
-  defp unproven(%{state: state}) when state in @unfinished, do: Atom.to_string(state)
+  defp unproven(%{state: state}), do: if(Host.unfinished?(state), do: Atom.to_string(state))
   defp unproven(_found), do: nil
 end

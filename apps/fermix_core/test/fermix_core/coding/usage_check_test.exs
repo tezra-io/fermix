@@ -451,6 +451,43 @@ defmodule FermixCore.Coding.UsageCheckTest do
       set(ctx.answer, {:ok, [week(10)]})
       assert {_, %{limits: [%{used: 10}]}} = beside(ctx)
     end
+
+    # Such a check finds neither another account nor none.
+    test "whose check could not finish leaves what is held, and tells nothing", ctx do
+      assert {_, %{limits: [_]}} = beside(ctx)
+      assert_received {:question, _}
+      assert_received {:coding_usage, _, _, %{limits: [_]}}
+      later(ctx, 30)
+      for found <- unfinished(), do: assert(beside(ctx, fn -> found end) == {found, nil})
+      assert shown(ctx) == %{state: :read, read_at: @start, limits: [week(40)]}
+      refute_received {:question, _}
+      refute_received {:coding_usage, _, _, _}
+    end
+
+    test "whose check could not finish leaves its answer to nobody, and a view asks anew",
+         ctx do
+      [unverified, _] = unfinished()
+      unclaimed(ctx, unverified)
+      set(ctx.answer, {:ok, [week(60)]})
+      assert %{read_at: @start, limits: [%{used: 40}]} = shown(ctx)
+      settled(ctx)
+      assert_received {:question, _}
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 60}]}}
+      assert shown(ctx) == %{state: :read, read_at: @start + 61, limits: [week(60)]}
+      refute_received {:question, _}
+    end
+
+    test "whose check could not finish leaves its answer to nobody, and the next asks anew",
+         ctx do
+      [_, worker_unavailable] = unfinished()
+      unclaimed(ctx, worker_unavailable)
+      set(ctx.answer, {:ok, [week(60)]})
+      assert {_, %{read_at: at, limits: [%{used: 60}]}} = beside(ctx)
+      assert at == @start + 61
+      assert_received {:question, _}
+      assert_received {:coding_usage, _, _, %{limits: [%{used: 60}]}}
+      refute_received {:question, _}
+    end
   end
 
   describe "Check again" do
@@ -477,15 +514,36 @@ defmodule FermixCore.Coding.UsageCheckTest do
     end
 
     # An app sends it every few seconds while the owner signs in, in a terminal.
-    test "asks nothing before the harness is signed in", ctx do
-      for state <- [:signed_out, :missing, :unverified, :worker_unavailable] do
-        found = %{ready: false, state: state}
-        assert {^found, nil} = again(ctx, fn -> found end)
-      end
+    test "that finds nobody signed in, or no CLI, asks nothing and takes what is held away",
+         ctx do
+      for state <- [:signed_out, :missing] do
+        assert {_, %{limits: [_]}} = again(ctx)
+        assert_received {:question, _}
+        assert_received {:coding_usage, _, _, %{limits: [_]}}
 
+        found = %{ready: false, state: state}
+        for _twice <- 1..2, do: assert(again(ctx, fn -> found end) == {found, nil})
+        assert %{held: held, questions: questions} = done(ctx)
+        assert {held, questions} == {%{}, %{}}
+        assert_received {:coding_usage, "lab", "claude", nil}
+        refute_received {:coding_usage, _, _, _}
+        refute_received {:question, _}
+      end
+    end
+
+    # It proves nothing of the account, so nothing of the plan changes.
+    test "that could not finish asks nothing, tells nothing and leaves what is held", ctx do
+      for found <- unfinished(), do: assert(again(ctx, fn -> found end) == {found, nil})
       refute_received {:question, _}
       assert {_, %{limits: [_]}} = again(ctx)
       assert_received {:question, _}
+      assert_received {:coding_usage, _, _, %{limits: [_]}}
+
+      later(ctx, 30)
+      for found <- unfinished(), do: assert(again(ctx, fn -> found end) == {found, nil})
+      assert shown(ctx) == %{state: :read, read_at: @start, limits: [week(40)]}
+      refute_received {:question, _}
+      refute_received {:coding_usage, _, _, _}
     end
   end
 
@@ -843,6 +901,32 @@ defmodule FermixCore.Coding.UsageCheckTest do
       %{ready: false, state: :signed_out},
       %{ready: true, state: :ready, billing: :api, account_id: "key"}
     ]
+  end
+
+  # What a check that could not finish gives.
+  defp unfinished,
+    do: for(state <- [:unverified, :worker_unavailable], do: %{ready: false, state: state})
+
+  # A refresh asked beside its check, which could not finish. Its question went on without it,
+  # and then had an answer. What was held stood through all of it, and nothing was told.
+  defp unclaimed(ctx, found) do
+    stale(ctx)
+    assert_received {:coding_usage, _, _, %{limits: [%{used: 40}]}}
+    slow = held(ctx)
+    {refresh, checker} = checking(slow)
+    assert_receive {:asking, asked}
+    gone = Process.monitor(checker)
+    send(checker, {:checked, found})
+    assert Task.await(refresh, 10_000) == {found, nil}
+    # Its answer waits for a refresh that still runs.
+    assert_receive {:DOWN, ^gone, :process, _, _}
+
+    # A view goes by that question while it is under way: there is one at a time.
+    assert shown(slow) == %{state: :read, read_at: @start, limits: [week(40)]}
+    ended(ctx, asked, {:answer, {:ok, [week(50)]}})
+    assert %{held: %{@key => %{usage: %{limits: [%{used: 40}]}}}} = done(ctx)
+    refute_received {:asking, _}
+    refute_received {:coding_usage, _, _, _}
   end
 
   # So many wait for the answer of the question under way.

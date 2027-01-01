@@ -19,7 +19,8 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
 
   An answer belongs to the account it was asked for, and one of another account is never shown:
   it goes when another account is found, or none, and with what `AccountCheck` forgets
-  (`forget/2`).
+  (`forget/2`). A check that could not finish (`Host.unfinished?/1`) finds neither and changes
+  nothing: it has no answer of the plan, and what is held stands.
 
   A harness that says a part of it unasked in a turn changes what is held by that (`noted/4`), and
   that is all such a note does: it is never shown as the whole, makes no answer newer, and nothing
@@ -109,8 +110,10 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
       when is_key(key) and is_list(vendor_opts) and is_scope(scope) and is_function(check, 0),
       do: claimed(key, check.(), vendor_opts, scope, :new)
 
+  # A check that could not finish has no claim. The question that a refresh began ahead of it is
+  # left as one whose refresh is gone.
   defp claimed(key, found, vendor_opts, scope, enough) do
-    if asked?(key) do
+    if asked?(key) and not Host.unfinished?(found.state) do
       claim = {:claim, key, account(found), question(key, vendor_opts, scope), enough}
       {found, GenServer.call(server(scope.opts), claim, :infinity)}
     else
