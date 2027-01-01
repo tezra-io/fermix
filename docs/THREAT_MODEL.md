@@ -2,7 +2,7 @@
 
 This page says who uses Fermix, what is worth stealing, who might try, what we defend and what we accept. The security review of every pull request reads this page first.
 
-- An accepted limit covers exactly what its words say, and nothing close to it.
+- An accepted limit covers only what its words say.
 - If a change makes a line on this page untrue, correct the line in the same pull request.
 - To report a problem, see [SECURITY.md](../SECURITY.md).
 
@@ -63,7 +63,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 ### Commands
 
 - The operating system holds a command to the folders its sandbox mode lets it change: Seatbelt on a Mac, Landlock on Linux. On Linux older than 6.2, no command runs.
-- In every mode, a command cannot change Fermix's folder, except the workspace and skills folders and any folder inside it that the owner granted.
+- In every mode, a command cannot change Fermix's folder, except the workspace folder, the skills folder and any other folder in it that the owner granted.
 - In every mode, a command cannot read these in Fermix's folder: account sign-ins, the file secret store, the keys for phones, linked computers and the voice robot, the memory database, the agent's browser profiles, logs and traces. Fermix's local sockets do not answer a command.
 - In `strict` and `standard` mode, a command also cannot read the owner's own credential files, such as `~/.ssh` and `~/.aws`. In `open` mode it can.
 - These limits do not cover the network, or reading any other file. They do not reach a program that the system starts because a command asked for it.

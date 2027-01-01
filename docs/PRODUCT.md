@@ -8,10 +8,11 @@ These are the rules for what Fermix is and how it behaves. They apply to the eng
 - Security comes first. Where a principle and a repository's `docs/THREAT_MODEL.md` disagree, the threat model wins.
 - If a feature cannot follow a principle, ask the maintainer before you build it.
 
-**Two people on this page**
+**Words on this page**
 
 - The **owner** is the person whose Fermix it is: they installed it and use it.
-- The **maintainer** is the person who decides what goes into the Fermix project.
+- The **maintainer** is the person who decides what goes into the Fermix project. `AGENTS.md` calls them the owner.
+- A **harness** is a coding tool from another maker that Fermix runs, such as Claude Code, Codex or Antigravity.
 
 ## 1. Fermix runs on the owner's own computer or server
 
@@ -72,23 +73,23 @@ The engine holds the facts and makes the decisions. An app shows what the engine
 - **Covers:** lists and states. An app never keeps its own list of models or providers, and never works out by itself whether a task is done.
 - **Does not cover:** what belongs to the device the app runs on: its windows, microphone, camera and notifications, and the website passwords the Mac app keeps.
 
-## 10. Claude Code and Codex stay their makers' own tools
+## 10. A harness stays its maker's own tool
 
-Fermix starts and shows each of them through its maker's own program and its own sign-in. Fermix does not copy them, and does not become a coding tool of the same kind.
+Fermix starts and shows each harness through its maker's own program and its own sign-in. Fermix does not copy one, and does not become a coding tool of the same kind.
 
-- **Covers:** each tool keeps its own features. A feature that only one of them has is shown only for that one. On screen we call them a "harness", never an "agent".
+- **Covers:** each harness keeps its own features. A feature that only one of them has is shown only for that one. On screen it is called a "harness", never an "agent".
 - **Does not cover:** Fermix's own work on the owner's computer. Fermix still reads and changes files and runs commands with its own tools.
 
 ## 11. Fermix uses any app or website by general rules, never by a list of names
 
-When Fermix works on the owner's screen or in a browser, it follows rules that hold for every app and every site. Do not write code for one named app or site.
+When Fermix works on the owner's screen or in a browser, do not write code for one named app or site.
 
 - **Covers:** computer use and the browser.
 - **Does not cover:** integrations. A Gmail plugin or a Telegram channel is made for one service on purpose. A list that the owner makes, such as the apps that computer history may record, is also fine.
 
-## 12. In a Code session, Fermix does not refuse what Claude Code or Codex allows by itself
+## 12. In a Code session, Fermix does not refuse what the harness allows by itself
 
 A new refusal or limit in a Code session needs the maintainer's yes.
 
-- **Covers:** Code sessions, where the owner works in Claude Code or Codex through Fermix.
+- **Covers:** Code sessions, where the owner works in a harness through Fermix.
 - **Does not cover:** limits the maintainer has already decided. For example, when Fermix wants to start a coding run after reading something another person could have written, it waits for the owner's yes. The rest of Fermix, such as its chat channels and its own tools, also keeps its own limits.

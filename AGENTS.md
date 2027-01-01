@@ -15,8 +15,7 @@ The umbrella runs the engine in one BEAM VM. Its bundled coding worker starts on
 
 ## Working Agreement
 - The approved design is the plan: implement against it, don't quietly re-design mid-flight.
-- The design and the repo disagree, or a request has several readings: if the choice is easy to undo, take the best one and say so in the report. If not, ask first.
-- Spare the owner approval fatigue: carry the job to the end, decide for yourself whatever can be undone, and say what you decided in the report.
+- Spare the owner approval fatigue: carry the job to the end, and decide for yourself whatever can be undone, such as how to read an unclear request or a design that disagrees with the repo. Say what you decided in the report.
 - Ask only for what is truly the owner's: what can't be undone, goes public (`main`, a tag, a release, a message), opens up access, interrupts them, changes what was agreed, or spends a lot. Ask once, in the question dialog, with your pick first.
 - Clean up after a one-off test: stop what you started and remove what you made only for it. What is kept between tests, such as the development home, stays. Delete only what you know you made, after a look inside. If unsure, leave it and say so in the report.
 - Work on `dev` directly in this checkout: commit there and push it once the gates are green. No branch and no worktree, for you or for any agent you start, unless the owner asks for one; when the owner does, merge it back into `dev` once the work is done and remove both.
@@ -68,7 +67,7 @@ scripts/dev/gate.py                    # once, on the final tree, before a push
 ## Docs
 Design docs do not live in this repo. They live in the private repo `tezra-io/fermix-design-docs`, checked out beside this one at `../fermix-design-docs/`, one folder per repo: `fermix/` for this one, `fermix-macos/`, `fermix-linux/`, `fermix-site/`, and a new folder named for any other repo a doc is about. One doc per milestone/feature, named for its subject. Every design doc or spec you are asked for is written in that repo, in the folder for the repo it is about; commit only its files there and push to `origin main`. List the folder and read the relevant file; never infer a doc's status from its name (many are drafts). `docs/design` in this repo is only a link to `../fermix-design-docs/fermix/` (that repo's `scripts/link.sh` makes it); never create it as a real directory, and never commit a design doc here. `docs/TELEMETRY_CONTRACT.md` is the one contract doc that stays here. Two more pages stay because everyone who changes the code follows them:
 - `docs/PRODUCT.md`, the product principles for the engine and every app. Read it before you design a feature.
-- `docs/THREAT_MODEL.md`, what we defend and what we accept. Every pull request's security review reads it. A change that makes one of its lines untrue corrects that line in the same change.
+- `docs/THREAT_MODEL.md`, what we defend and what we accept. The security review of every pull request reads it. A change that makes a line untrue corrects that line in the same change.
 
 ## Releasing across the four repos
 An engine fix reaches a Mac user only after all four repos move, in this order; skip one and it stays unshipped while every gate is green.
