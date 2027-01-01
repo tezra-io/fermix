@@ -75,6 +75,10 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     defp state(code),
       do: Map.fetch!(%{"0" => :missing, "1" => :unverified, "2" => :login_found}, code)
 
+    # An answer that has a result is the app's as it came. Nobody there reads what it says of
+    # a harness, and the receipt of a request it records keeps fields of its own alone.
+    def answer(%{"result" => view}) when is_map(view), do: {:ok, view}
+
     def args(home, peer, req) do
       sent = %{"home" => home, "actor" => "a", "stream" => "s", "device" => "phone"}
 
@@ -229,6 +233,33 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       opts = Keyword.put(s.opts, :invoke, fn _, _, _, _, _, _ -> {:ok, told} end)
       ask = request(s, "refresh", there)
       assert {:ok, %{"agents" => [^agent]}} = Service.call(%{s | opts: opts}, ask)
+    end
+
+    # They are made on that computer, and no other knows them.
+    test "shows what a harness there said as it refused to run", ctx do
+      {s, hello} = ctx |> refusing("Update it.") |> opened([])
+      assert %{"agents" => [claude, codex]} = continue!(s, hello)
+
+      assert %{"vendor" => "codex", "state" => "unverified", "vendor_message" => "Update it."} =
+               codex
+
+      refute is_map_key(claude, "vendor_message")
+
+      there =
+        hello.targets |> List.last() |> Map.take([:executor_id, :binding_revision]) |> json()
+
+      assert {:ok, %{"agents" => [^claude, ^codex]}} =
+               Service.call(s, request(s, "refresh", there))
+
+      check = request(s, "check", Map.put(there, "agent", "codex"))
+      assert {:ok, ^codex} = Service.call(s, check)
+    end
+
+    # One of engine 0.23.0 sends the same answer without the words, for it has none.
+    test "says nothing more of a refused check than an older computer does", ctx do
+      {s, hello} = ctx |> refusing(nil) |> opened([])
+      assert %{"agents" => [_claude, codex]} = continue!(s, hello)
+      assert codex == %{"vendor" => "codex", "state" => "unverified", "ready" => false}
     end
 
     test "tells it to an app that knows the first two only as those two", ctx do
@@ -391,6 +422,16 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert Enum.map(agents, & &1["vendor"]) == ~w(claude codex)
       assert %{"agents" => agents} = released!(ctx, "coding_refresh")
       assert Enum.map(agents, & &1["vendor"]) == ~w(claude codex)
+    end
+
+    # It reads none of it, so the computer asks it nothing before it sends the words. An app
+    # that has never heard of them passes over the field, as over any other it does not know.
+    test "hands on what a harness said as it refused to run, and loses nothing else", ctx do
+      released!(ctx, "coding_continue")
+      told = &released!(refusing(ctx, &1), "coding_check", %{"agent" => "codex"})
+      assert %{"vendor" => "codex", "state" => "unverified"} = quiet = told.(nil)
+      refute is_map_key(quiet, "vendor_message")
+      assert told.("Update it.") == Map.put(quiet, "vendor_message", "Update it.")
     end
 
     # It holds the page's first refused change, and every later one behind it, for good.
@@ -616,6 +657,19 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     view
   end
 
+  # A computer whose Codex ends with an error when it is asked anything, having said `words`.
+  defp refusing(ctx, words) do
+    check = fn
+      "codex", _ -> Map.merge(%{vendor: "codex", state: :unverified, ready: false}, said(words))
+      vendor, opts -> ctx.coding[:check].(vendor, opts)
+    end
+
+    put_in(ctx.coding[:check], check)
+  end
+
+  defp said(nil), do: %{}
+  defp said(words), do: %{vendor_message: words}
+
   # What the released home asks for, and the page it is given.
   defp released!(ctx, type, fields \\ %{}) do
     %{executor_id: id, binding_revision: rev} =
@@ -625,7 +679,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     req = if type == "coding_watch", do: bound, else: Map.merge(bound, asked(type))
     op = Coding.operation(type)
     answer = ran(ctx, op, Released.args("home", @device, Map.merge(req, fields)))
-    assert %{"result" => view} = answer
+    assert {:ok, view} = Released.answer(answer)
     view
   end
 

@@ -94,7 +94,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r84" => "coding_open_result",
     "r85" => "coding_history_result",
     "r86" => "coding_live_result",
-    "r87" => "coding_options_result"
+    "r87" => "coding_options_result",
+    "r88" => "coding_check_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -180,7 +181,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 85
+    assert length(replies) == 86
 
     for frame <- replies do
       case frame do
@@ -2099,6 +2100,32 @@ defmodule FermixCore.Coding.WireRepliesTest do
     # A computer whose memory cannot be read says so in place of its limits.
     unread = %{"code_capacity_error" => "code_capacity_unavailable"}
     assert errors(Map.merge(Map.drop(refreshed, limits), unread), "coding_refresh_result") == []
+  end
+
+  # A CLI that does not run until it is updated says so as it ends.
+  test "a check of a CLI that refuses to run holds to its schema and golden, with its words",
+       ctx do
+    s = checked(ctx)
+    program = Path.join(s.opts[:vendor_opts][:home], "claude")
+    said = "This version is too old to run. Update it to continue."
+    File.write!(program, "#!/bin/sh\necho '#{said}' >&2\nexit 1\n")
+
+    agent = %{call(s, "check", %{"agent" => "claude"}) | "checked_at" => 1_797_400_000}
+    exact(agent, "coding_check_result", "r88", ~w(checked_at recovery vendor_message))
+    assert agent["vendor_message"] == said
+
+    # Where the answer says every harness of the computer, the words are on that one alone.
+    for {op, more} <- [{"refresh", %{}}, {"continue", %{"expected_rev" => 0}}] do
+      answer = call(s, op, more)
+      assert errors(answer, "coding_#{op}_result") == []
+      words = Enum.map(answer["agents"], &{&1["vendor"], &1["vendor_message"]})
+      assert words == [{"claude", said}, {"codex", nil}]
+    end
+
+    # The bound is that of a turn's, and a check with no words leaves the field out.
+    says = &errors(Map.put(agent, "vendor_message", &1), "coding_agent_status")
+    assert says.(String.duplicate("é", 250)) == []
+    for none <- [String.duplicate("é", 251), "", nil], do: refute(says.(none) == [])
   end
 
   test "a default computer, a kept permission and a folder's withdrawal hold to their schemas and goldens",

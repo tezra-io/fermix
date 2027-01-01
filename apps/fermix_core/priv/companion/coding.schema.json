@@ -6154,6 +6154,12 @@
           "type": "string",
           "minLength": 1
         },
+        "vendor_message": {
+          "description": "The last words of a CLI whose check ended with an error, or before it answered. Left out where there are none.",
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 500
+        },
         "attachments": {
           "description": "On a harness whose turns take no files. Left out where they do.",
           "const": false

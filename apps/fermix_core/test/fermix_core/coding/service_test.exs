@@ -198,12 +198,27 @@ defmodule FermixCore.Coding.ServiceTest do
     assert %{status: _} = Index.status(ctx.opts[:index])[{home(ctx), "main", "codex"}]
   end
 
-  # The row of the settings has them (`coding_agents.check`). This answer has no field for them.
-  test "what a CLI said as it refused to run is not in Code's own answer", ctx do
-    refused = %{state: :unverified, ready: false, recovery: nil, vendor_message: "Update it."}
-    refresh = refreshed(ctx, %{"codex" => refused, "claude" => @ready})
-    assert {:ok, %{"agents" => [_claude, codex]}} = Task.await(refresh, 10_000)
-    assert codex == %{unread("codex") | "state" => "unverified"}
+  # Each of the three asks the CLI again, so none repeats what an older check was told.
+  test "what a CLI said as it refused to run is in the answer to that check alone", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    quiet = %{state: :unverified, ready: false, recovery: nil}
+    refused = {Map.put(quiet, :vendor_message, "Update it."), %{"vendor_message" => "Update it."}}
+
+    asks = [
+      {"coding_continue", %{"action_window" => hello.action_window, "expected_rev" => 0}},
+      {"coding_refresh", %{}},
+      {"coding_check", %{"agent" => "codex"}}
+    ]
+
+    for {found, words} <- [refused, {@ready, %{}}, refused, {quiet, %{}}], {type, more} <- asks do
+      check = fn vendor, _ -> Map.put(found, :vendor, vendor) end
+      s = %{scope | opts: Keyword.put(scope.opts, :check, check)}
+      assert {:ok, answer} = Service.call(s, request(s, type, more))
+
+      for agent <- answer["agents"] || [answer],
+          do: assert({type, Map.take(agent, ["vendor_message"])} == {type, words})
+    end
   end
 
   # Neither check ever answers, so only the bound can end them, however slow the

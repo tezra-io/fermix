@@ -628,7 +628,8 @@ defmodule FermixCore.Coding.Protocol do
   A `coding_error` is Fermix's own: it never reflects a filesystem path,
   native diagnostic or untrusted linked error. The type is Fermix's, the
   words are the vendor's: a provider's own words for a turn's failure, and a
-  CLI's, reach an app only as that turn's `vendor_message`, never in an error reply.
+  CLI's, reach an app only as that turn's `vendor_message`, and those of a CLI
+  that refused a check as that harness's, never in an error reply.
   """
   @spec error(String.t() | nil, term()) :: map()
   def error(id, {:stale_revision, n}) when is_integer(n),

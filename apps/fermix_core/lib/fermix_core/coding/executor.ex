@@ -434,7 +434,8 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
-  # The owner's own check always asks the CLI, whatever answer is kept.
+  # The owner's own check always asks the CLI, whatever answer is kept. So what a CLI said
+  # as it refused (`vendor_message`) is of this check: it is answered, and recorded nowhere.
   defp taken_in(scope, vendor) do
     info =
       {scope.home, scope.owner, vendor}
@@ -442,7 +443,7 @@ defmodule FermixCore.Coding.Executor do
       |> Challenge.surface(scope.opts)
 
     if scope.authorized?.(),
-      do: {record(scope, info), Map.drop(info, [:account_id, :vendor_message])},
+      do: {record(scope, info), Map.delete(info, :account_id)},
       else: {{:error, :not_authorized}, info}
   end
 

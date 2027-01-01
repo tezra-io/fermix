@@ -2059,7 +2059,8 @@ the computer's `executor_id`, its `total_memory_bytes` and
 `code_capacity_error`, and each agent as the computer checked it:
 `vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
 `checked_at` in Unix seconds, with, when known, `version`, and once signed
-in `billing` and, when known, `account_label` and `expires_at`.
+in `billing` and, when known, `account_label` and `expires_at`. One whose CLI
+refused to run can have a `vendor_message` (*Agent choices and login*).
 `recovery` says how an account is signed in on that computer, from the app
 (`device_code`) or there (`host`), and never that it has to be: a `ready`
 agent carries it too. Offer a sign-in by `state`: for `missing_login`,
@@ -2241,7 +2242,8 @@ one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
 (`coding_login_begin` and `coding_login_status` have one more for a sign-in in
-the browser, and the status has another for the agent once signed in), each held to a closed schema of its own
+the browser, the status has another for the agent once signed in, and
+`coding_check` has one more for a CLI that refused to run), each held to a closed schema of its own
 (`coding_status_result` and so on, `coding_decision_card` for the card,
 `coding_notice_row` for a `coding_notice` reply and `coding_grant_result` for
 a `coding_destination` one).
@@ -3149,6 +3151,20 @@ both. An agent whose check did not finish, or whose answer the computer
 could not take in, reads `worker_unavailable` there, which says nothing of
 its sign-in, and only a request that took in no answer at all is an error.
 So send `coding_list` beside `coding_refresh`, never after it.
+
+An agent whose CLI ended with an error, or ended before it answered, adds
+`vendor_message`: the last thing it wrote, its keys hidden, at most 500 bytes
+with the end kept. A CLI that does not run until it is updated says so there.
+Show it as the harness's words, beside what you draw for `state`, never as
+Fermix's. It comes on the `agents` of `coding_continue_result` and
+`coding_refresh_result` and on the one agent a `coding_check` answers, and is
+left out where there is none: a CLI that ended well has none, also where Fermix
+could not read its answer, and neither has the agent of a finished sign-in, which
+is ready. Each of these requests asks the CLI again, so the words are those of
+the check just made. `coding_hello` and `coding_targets` carry none, and no
+notice and no push does. A linked computer's come from that computer: one of an
+older engine sends none, and a home of an older engine passes them on to the app.
+
 When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
