@@ -120,11 +120,15 @@ defmodule FermixTestSupport.ProgramTurns do
     File.rename!(new, Path.join(ctx.home, "next"))
   end
 
-  @doc "A start in which a session is opened, or copied, and is given a message."
-  @spec opens(String.t(), String.t()) :: [FakeAgy.step()]
-  def opens(method, session) do
+  @doc """
+  A start in which a session is opened, or copied, and is given a message. `sets` is what it
+  plays in between, as a choice is set before the message goes in.
+  """
+  @spec opens(String.t(), String.t(), [FakeAgy.step()]) :: [FakeAgy.step()]
+  def opens(method, session, sets \\ []) do
     FakeAgy.greets() ++
-      FakeAgy.answers(method, FakeAgy.opened(session)) ++ [FakeAgy.hears("session/prompt")]
+      FakeAgy.answers(method, FakeAgy.opened(session)) ++
+      sets ++ [FakeAgy.hears("session/prompt")]
   end
 
   @doc "A start in which the program says all of its session again."
@@ -191,15 +195,30 @@ defmodule FermixTestSupport.ProgramTurns do
     send!(ctx, Map.merge(fields, %{"expected_rev" => 0, "text" => text}))
   end
 
-  @doc "A message on a row of the list, or in a copy of its session."
-  @spec sent!(map(), map(), String.t(), String.t()) :: String.t()
-  def sent!(ctx, row, intent, text), do: send!(ctx, on_row(row, intent, text), row)
+  @doc """
+  A message on a row of the list, or in a copy of its session, with the model and the effort of
+  these names picked in its menus, where any are.
+  """
+  @spec sent!(map(), map(), String.t(), String.t(), {String.t(), String.t()} | nil) :: String.t()
+  def sent!(ctx, row, intent, text, pick \\ nil),
+    do: send!(ctx, on_row(row, intent, text), row, pick)
 
   # An app shows the menus of the place it sends to first.
-  defp send!(ctx, fields, place \\ nil) do
-    asked = ThirdHarness.chosen(fields, ThirdHarness.options!(ctx.s, place || fields))
+  defp send!(ctx, fields, place \\ nil, pick \\ nil) do
+    view = ThirdHarness.options!(ctx.s, place || fields)
+    asked = fields |> ThirdHarness.chosen(view) |> Map.merge(picked(view, pick))
     assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", asked))
     id
+  end
+
+  defp picked(_view, nil), do: %{}
+
+  defp picked(view, {model, effort}) do
+    assert %{"id" => id, "efforts" => efforts} =
+             Enum.find(view["models"], &(&1["label"] == model))
+
+    assert %{"id" => level} = Enum.find(efforts, &(&1["name"] == effort))
+    %{"model_id" => id, "effort_id" => level}
   end
 
   @doc "What a message on that row is answered, whose sender showed no menus."

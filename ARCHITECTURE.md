@@ -1690,7 +1690,11 @@ takes more words is a fact of its launch, so it is kept with the turn, and Steer
 offered by it. The menus are a harness's too (`c:Harness.facts/3` and the callbacks for
 its permissions): `Executor.Options` draws them, seals them with a revision a Send must
 name, and hands what was chosen back to the harness's plan, and one without them has
-empty menus and the same path. Its rename, the pictures it takes, a question to a copy of
+empty menus and the same path. One can have models and no permissions. Where a program says
+what can be chosen only as it opens a session, as Antigravity's does, its driver passes that
+on with each turn, the store keeps the newest for the account it was offered to
+(`Store.ProgramOffers`), and the harness answers with it (`Executor.ProgramOffers`), so no
+menu starts the program. Its rename, the pictures it takes, a question to a copy of
 a session and the requests of its terminals are each one optional callback, and without
 one Code refuses the rename or the file, tells a project how the session stands and asks
 for no recap, and starts nothing. Every harness says which files of a project it reads as

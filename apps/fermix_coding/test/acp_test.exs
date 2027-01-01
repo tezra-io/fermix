@@ -4,6 +4,7 @@ defmodule FermixCoding.AcpTest do
   alias FermixCoding.Acp
   alias FermixCoding.Session
   alias FermixCoding.Stream
+  alias FermixCoding.Wire
   alias FermixTestSupport.FakeAgy
 
   @session "11111111-aaaa-4aaa-8aaa-000000000001"
@@ -126,6 +127,27 @@ defmodule FermixCoding.AcpTest do
     ]
   end
 
+  # What the program lets its client choose, of what the driver knows, as it opens a session.
+  defp offer do
+    choices = &for({value, name} <- &1, do: %{"value" => value, "name" => name})
+    levels = [{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra"}]
+
+    [
+      %{
+        "kind" => "model",
+        "name" => "Model",
+        "value" => "marble-2",
+        "choices" => choices.([{"marble-2", "Marble 2"}, {"slate-4", "Slate 4"}])
+      },
+      %{
+        "kind" => "thought_level",
+        "name" => "Thinking Level",
+        "value" => "high",
+        "choices" => choices.(levels)
+      }
+    ]
+  end
+
   describe "a turn" do
     @describetag :tmp_dir
 
@@ -145,7 +167,8 @@ defmodule FermixCoding.AcpTest do
                  "type" => "bound",
                  "native_id" => @session,
                  "model" => "marble-2",
-                 "model_names" => %{"marble-2" => "Marble 2"},
+                 "model_names" => %{"marble-2" => "Marble 2", "slate-4" => "Slate 4"},
+                 "offer" => offer(),
                  "can" => @can
                }
              ]
@@ -246,6 +269,62 @@ defmodule FermixCoding.AcpTest do
       assert [_greeting, fork, prompt] = FakeAgy.heard(launch)
       assert fork["params"]["sessionId"] == @session
       assert prompt["params"]["sessionId"] == @other
+    end
+
+    # The program keeps no choice with a session, so each turn sets its own again.
+    test "runs on the model and at the level that were chosen, both set before the message goes in",
+         %{tmp_dir: dir} do
+      for {open, method} <- [
+            {@open, "session/new"},
+            {%{@open | "native_id" => @session}, "session/resume"}
+          ] do
+        steps =
+          greets_and(method, @session) ++
+            FakeAgy.sets(@session, "model", "slate-4") ++
+            FakeAgy.sets(@session, "thought_level", "low", %{"model" => "slate-4"}) ++
+            [FakeAgy.hears("session/prompt"), FakeAgy.reply(@session, "step-1", "Wet.")] ++
+            [FakeAgy.ends("end_turn")]
+
+        launch = FakeAgy.launch(dir, steps, %{"model" => "slate-4", "effort" => "low"})
+        link = launch |> connect() |> tell(open)
+
+        # What the program offers is as it opened the session, before anything was set.
+        offer = offer()
+
+        assert [%{"type" => "bound", "model" => "slate-4", "offer" => ^offer} = bound] =
+                 until(link, "bound")
+
+        assert Wire.offer(bound) == {:ok, offer}
+
+        events = link |> tell(@go) |> until("result")
+        assert %{"type" => "started", "model" => "slate-4"} = hd(events)
+        assert List.last(events) == %{"type" => "result", "outcome" => "completed"}
+
+        assert Enum.map(FakeAgy.heard(launch), & &1["method"]) ==
+                 ["initialize", method] ++
+                   ["session/set_config_option", "session/set_config_option", "session/prompt"]
+      end
+    end
+
+    test "is not run on a choice the program refuses, and ends in the program's own words", %{
+      tmp_dir: dir
+    } do
+      steps =
+        greets_and("session/new", @session) ++
+          [FakeAgy.hears_choice(@session, "model", "slate-9")] ++
+          [FakeAgy.fails(-32_602, "Unknown model: slate-9")]
+
+      launch = FakeAgy.launch(dir, steps, %{"model" => "slate-9"})
+
+      assert launch |> connect() |> tell(@open) |> until("error") == [
+               %{
+                 "type" => "error",
+                 "code" => "model_unavailable",
+                 "vendor_message" => "Unknown model: slate-9"
+               }
+             ]
+
+      assert List.last(FakeAgy.heard(launch))["method"] == "session/set_config_option"
     end
 
     test "asks the owner, and the answer goes back on the same connection", %{tmp_dir: dir} do
@@ -705,6 +784,124 @@ defmodule FermixCoding.AcpTest do
       assert [%{"type" => "bound", "model" => nil, "model_names" => %{}}] = events(said)
     end
 
+    # A list longer than any program's is cut, and what has no name is no choice.
+    test "passes on what the program lets its client choose, and what stands now" do
+      assert offered(FakeAgy.options()) == offer()
+
+      long = String.duplicate("n", 201)
+      many = for n <- 1..101, do: %{"value" => "m#{n}", "name" => "M #{n}"}
+      unnamed = [%{"value" => "b"}, %{"value" => 3, "name" => "C"}, "d"]
+      unfit = [%{"value" => "e", "name" => long}, %{"value" => long, "name" => "F"}]
+
+      [model | _others] = FakeAgy.options()
+
+      assert [%{"kind" => "model", "choices" => choices}] =
+               offered([%{model | "options" => unnamed ++ unfit ++ many}])
+
+      assert choices == Enum.take(many, 100 - length(unnamed ++ unfit))
+    end
+
+    # It goes by what an option is for, which the protocol says in its category. The ID is the
+    # program's own word. A mode is a later slice's, and a switch has no choices.
+    test "leaves out an option it does not know, and one in no form of the protocol" do
+      [model, level, mode] = FakeAgy.options()
+      renamed = %{model | "id" => "brain"}
+      assert [%{"kind" => "model", "value" => "marble-2"}] = offered([mode, renamed])
+
+      other = %{model | "category" => "speed", "id" => "model"}
+      none = Map.delete(model, "category")
+      for odd <- [[other], [none], [], nil, %{"model" => model}], do: assert(offered(odd) == [])
+
+      broken = [
+        Map.delete(level, "id"),
+        %{level | "type" => "boolean"},
+        %{level | "name" => ""},
+        %{level | "currentValue" => true},
+        %{level | "currentValue" => String.duplicate("n", 201)},
+        %{level | "options" => "many"},
+        %{level | "options" => []},
+        "thought_level"
+      ]
+
+      for odd <- broken do
+        assert [%{"kind" => "model"}] = offered([odd, model]), inspect(odd)
+      end
+    end
+
+    test "sets nothing where nothing was chosen, or where what was chosen stands" do
+      for chosen <- [
+            %{},
+            %{"model" => nil, "effort" => nil},
+            %{"model" => "marble-2"},
+            %{"model" => "marble-2", "effort" => "high"}
+          ] do
+        {state, _said} = greeted(@open, chosen)
+        {_state, said} = answered(state, 2, FakeAgy.opened(@session))
+        assert [{:event, %{"type" => "bound", "model" => "marble-2"}}] = said
+      end
+    end
+
+    # A program can have another level for another model, so the level is looked at once the
+    # model is set.
+    test "sets a choice by the option's ID, and looks at how the others then stand" do
+      [model, level, _mode] = FakeAgy.options()
+      options = [%{model | "id" => "brain"}, %{level | "id" => "depth"}]
+      {state, _said} = greeted(@open, %{"model" => "slate-4", "effort" => "high"})
+      opened = %{FakeAgy.opened(@session) | "configOptions" => options}
+      assert {state, [{:write, asked}]} = answered(state, 2, opened)
+
+      assert %{"id" => 3, "method" => "session/set_config_option", "params" => params} = asked
+      assert params == %{"sessionId" => @session, "configId" => "brain", "value" => "slate-4"}
+
+      moved = [%{model | "currentValue" => "slate-4"}, %{level | "currentValue" => "low"}]
+      assert {state, [{:write, asked}]} = answered(state, 3, %{"configOptions" => moved})
+      assert asked["params"]["configId"] == "thought_level"
+      assert asked["params"]["value"] == "high"
+
+      stands = [%{model | "currentValue" => "slate-4"}, level]
+      {_state, said} = answered(state, 4, %{"configOptions" => stands})
+      assert [{:event, %{"type" => "bound", "model" => "slate-4"}}] = said
+    end
+
+    test "ends where there is no such choice to make, or where it does not stand" do
+      [model, level, mode] = FakeAgy.options()
+
+      for {chosen, options} <- [
+            {%{"model" => "slate-4"}, [level, mode]},
+            {%{"effort" => "low"}, [model, mode]},
+            {%{"effort" => "low"}, nil}
+          ] do
+        {state, _said} = greeted(@open, chosen)
+        opened = %{FakeAgy.opened(@session) | "configOptions" => options}
+        {_state, said} = answered(state, 2, opened)
+        assert [%{"type" => "error", "code" => "model_unavailable"} = ended] = events(said)
+        assert ended["detail"] =~ "no option"
+        refute Map.has_key?(ended, "vendor_message")
+      end
+
+      {state, _said} = greeted(@open, %{"model" => "slate-4"})
+      {state, _said} = answered(state, 2, FakeAgy.opened(@session))
+
+      for {answer, code} <- [
+            {%{"configOptions" => FakeAgy.options()}, "incompatible"},
+            {%{}, @unreadable}
+          ] do
+        {_state, said} = answered(state, 3, answer)
+        assert [%{"type" => "error", "code" => ^code}] = events(said)
+      end
+
+      {_state, said} = erred(state, 3, -32_000, "Sign in first")
+      assert [%{"code" => "signed_out", "vendor_message" => "Sign in first"}] = events(said)
+    end
+
+    defp offered(options) do
+      {state, _said} = greeted()
+      opened = %{FakeAgy.opened(@session) | "configOptions" => options}
+      {_state, said} = answered(state, 2, opened)
+      assert [%{"type" => "bound", "offer" => offer}] = events(said)
+      offer
+    end
+
     # The protocol gives a session that was opened again no ID of its own to say.
     test "takes an answer that names no session for the one it asked for" do
       {state, _said} = greeted(%{@open | "native_id" => @session})
@@ -742,9 +939,12 @@ defmodule FermixCoding.AcpTest do
       {state, said} = hear(running(), FakeAgy.asides(@session))
       assert said == []
 
-      for kind <- ~w(current_mode_update config_option_update),
-          do: assert({_state, []} = hear(state, FakeAgy.update(@session, kind, %{})))
+      changed = [
+        FakeAgy.update(@session, "current_mode_update", %{"currentModeId" => "plan"}),
+        FakeAgy.update(@session, "config_option_update", %{"configOptions" => FakeAgy.options()})
+      ]
 
+      assert {state, []} = hear(state, changed)
       assert {_state, []} = hear(state, FakeAgy.reply(@other, "step-1", "Another's"))
       assert {_state, []} = hear(state, FakeAgy.asked(@session, "The owner's own words"))
     end

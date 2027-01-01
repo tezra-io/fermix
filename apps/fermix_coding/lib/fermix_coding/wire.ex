@@ -118,6 +118,28 @@ defmodule FermixCoding.Wire do
   def failure_detail(_event), do: nil
 
   @doc """
+  What a program offers to choose from in the session it opened, on the event that binds it, as
+  the engine reads it. Each thing has its `kind`, the program's own `name` for it, the `value` it
+  has and the `choices` it can have, each a value and its name. Nil where the driver says nothing
+  of it, as one does whose program is asked at another time, and `:error` for any other form.
+  """
+  @spec offer(map()) :: {:ok, [map()] | nil} | :error
+  def offer(%{"type" => "bound", "offer" => offer}) when is_list(offer),
+    do: if(Enum.all?(offer, &offered?/1), do: {:ok, offer}, else: :error)
+
+  def offer(%{"type" => "bound"} = event) when not is_map_key(event, "offer"), do: {:ok, nil}
+  def offer(_event), do: :error
+
+  defp offered?(%{"kind" => kind, "name" => name, "value" => value, "choices" => choices})
+       when is_binary(kind) and is_binary(name) and is_binary(value) and is_list(choices),
+       do: Enum.all?(choices, &choice?/1)
+
+  defp offered?(_entry), do: false
+
+  defp choice?(%{"value" => value, "name" => name}), do: is_binary(value) and is_binary(name)
+  defp choice?(_choice), do: false
+
+  @doc """
   The number the owner typed for a field of a card that `takes` one, `:error` for a text that
   is none. The engine asks before it sends the answer, since a card is answered once, and the
   driver as it writes it.

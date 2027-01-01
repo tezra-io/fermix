@@ -16,11 +16,16 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   import ExUnit.CaptureLog
   import FermixTestSupport.CodingDriver, only: [request: 3]
   import FermixTestSupport.ProgramTurns
+  import FermixTestSupport.ThirdHarness, only: [options!: 2]
 
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixTestSupport.FakeAgy
+  alias FermixTestSupport.WireSchema
 
+  @schema Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
+          |> File.read!()
+          |> Jason.decode!()
   @turn_ms turn_ms()
   @session session()
   @copy "11111111-aaaa-4aaa-8aaa-000000000002"
@@ -71,7 +76,7 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   end
 
   # The program has no list of models to ask for, so its own words for a session's model
-  # are what the opening of that session says.
+  # are what the opening of a session says.
   test "a session names its model in the words its program has for it", ctx do
     ends = [FakeAgy.reply(@session, "step-1", "All wet."), FakeAgy.ends("end_turn")]
     plays(ctx, opens("session/new", @session) ++ ends)
@@ -370,6 +375,155 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert :sys.get_state(live).reason == "owner_stop"
     send(live, :stop_group)
     assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+  end
+
+  # Its program says it as it opens a session, and is started for nothing else here.
+  test "what its program offered as it last opened a session is what can be chosen", ctx do
+    folder = %{"agent" => ctx.agent, "folder_id" => ctx.c.folder}
+    assert %{"models" => [], "permissions" => []} = options!(ctx.s, folder)
+    first = plays(ctx, opens("session/new", @session) ++ done("step-1"))
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert methods(first) == ["initialize", "session/new", "session/prompt"]
+
+    started = plays(ctx, [])
+    levels = ["Low", "Medium", "High", "Extra high"]
+
+    for place <- [folder, row!(ctx, id)], view = options!(ctx.s, place) do
+      assert WireSchema.errors(view, WireSchema.ref("coding_options_result"), @schema) == []
+      assert %{"permissions" => [], "permission_fields" => []} = view
+      assert ["Marble 2", "Slate 4"] == Enum.map(view["models"], & &1["label"])
+      assert [true, false] == Enum.map(view["models"], & &1["default"])
+      for model <- view["models"], do: assert(Enum.map(model["efforts"], & &1["name"]) == levels)
+    end
+
+    assert %{"models" => [%{"id" => marble}, _slate]} = view = options!(ctx.s, row!(ctx, id))
+    assert %{"effective_model" => "marble-2", "effective_model_id" => ^marble} = view
+    refute is_map_key(view, "effective_effort_id")
+    assert FakeAgy.heard(started) == []
+
+    # What it offered another account is nothing that this one can choose.
+    level = %{"kind" => "thought_level", "name" => "Level", "value" => "low", "choices" => []}
+    assert {:ok, :changed} = catalog(ctx, {:offered, ctx.agent, "another", [level]})
+    assert %{"models" => []} = options!(ctx.s, folder)
+  end
+
+  # The program keeps no choice with a session, so each of its turns sets it again.
+  test "a model and a level that were chosen are set before the message of that turn and the next",
+       ctx do
+    id = watered(ctx)
+    asked = ["session/set_config_option", "session/set_config_option", "session/prompt"]
+    turn = plays(ctx, opens("session/resume", @session, slate(@session)) ++ done("step-2"))
+    sent!(ctx, row!(ctx, id), "continue", "Again", {"Slate 4", "Low"})
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert methods(turn) == ["initialize", "session/resume" | asked]
+
+    assert %{"model" => "slate-4", "model_label" => "Slate 4"} = row = row!(ctx, id)
+    assert %{"effective_model" => "slate-4", "effective_model_label" => "Slate 4"} = row
+    assert %{"models" => [_marble, slate]} = view = options!(ctx.s, row)
+    assert view["effective_model_id"] == slate["id"]
+    assert view["effective_effort_id"] == hd(slate["efforts"])["id"]
+
+    next = plays(ctx, opens("session/resume", @session, slate(@session)) ++ done("step-3"))
+    sent!(ctx, row, "continue", "And again")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert methods(next) == ["initialize", "session/resume" | asked]
+
+    ends = [FakeAgy.reply(@copy, "step-4", "Copied."), FakeAgy.ends("end_turn")]
+    copied = plays(ctx, opens("session/fork", @copy, slate(@copy)) ++ ends)
+    copy = sent!(ctx, row!(ctx, id), "fork", "Go on")
+    assert_receive {:coding_activity, _, ^copy, :completed}, @turn_ms
+    assert methods(copied) == ["initialize", "session/fork" | asked]
+    assert %{"model" => "slate-4"} = row!(ctx, copy)
+  end
+
+  # What was offered is then not so any more, and the next opening says what is. Until then the
+  # model that the session ran on is asked for no more, or none of its turns could run.
+  test "a model the program refuses ends its turn in its words, and nothing is offered till the next",
+       ctx do
+    id = watered(ctx)
+    plays(ctx, opens("session/resume", @session, slate(@session)) ++ done("step-2"))
+    sent!(ctx, row!(ctx, id), "continue", "Again", {"Slate 4", "Low"})
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    told_of(ctx)
+
+    no = [FakeAgy.hears_choice(@session, "model", "slate-4"), FakeAgy.fails(-32_602, "Gone.")]
+    turn = plays(ctx, opens("session/resume", @session, no))
+    place = Map.take(row!(ctx, id), ~w(agent folder_id task_id))
+    sent!(ctx, row!(ctx, id), "continue", "And again")
+    assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+    assert %{"failure" => "model_unavailable", "vendor_message" => "Gone."} = view!(ctx, id)
+    assert List.last(methods(turn)) == "session/set_config_option"
+    assert told_of(ctx) == [ctx.c.folder]
+    assert %{"models" => []} = options!(ctx.s, place)
+
+    next = plays(ctx, opens("session/resume", @session) ++ done("step-3"))
+    sent!(ctx, row!(ctx, id), "continue", "Go on")
+
+    assert_receive {:coding_activity, _, ^id, outcome}
+                   when outcome in [:completed, :failed],
+                   @turn_ms
+
+    assert {outcome, methods(next)} ==
+             {:completed, ["initialize", "session/resume", "session/prompt"]}
+
+    assert %{"model" => "marble-2"} = row!(ctx, id)
+    assert %{"models" => [_marble, _slate]} = options!(ctx.s, place)
+  end
+
+  test "an app that shows what can be chosen is told once its program offers something else",
+       ctx do
+    id = watered(ctx)
+    assert told_of(ctx) == [ctx.c.folder]
+    plays(ctx, opens("session/resume", @session) ++ done("step-2"))
+    sent!(ctx, row!(ctx, id), "continue", "Again")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert told_of(ctx) == []
+
+    # Its owner made another model its own in the program itself. The session keeps the one it has.
+    moved = FakeAgy.opened(@session, %{"model" => "slate-4"})
+    back = FakeAgy.sets(@session, "model", "marble-2")
+    steps = FakeAgy.greets() ++ FakeAgy.answers("session/resume", moved) ++ back
+    plays(ctx, steps ++ [FakeAgy.hears("session/prompt")] ++ done("step-3"))
+    sent!(ctx, row!(ctx, id), "continue", "And again")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert told_of(ctx) == [ctx.c.folder]
+    assert %{"model" => "marble-2"} = row!(ctx, id)
+    assert %{"models" => models} = options!(ctx.s, row!(ctx, id))
+    assert [false, true] == Enum.map(models, & &1["default"])
+  end
+
+  # --- what can be chosen ---------------------------------------------------------
+
+  # A session with one turn behind it, in which nothing was chosen.
+  defp watered(ctx) do
+    plays(ctx, opens("session/new", @session) ++ done("step-1"))
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    id
+  end
+
+  defp done(step), do: [FakeAgy.reply(@session, step, "All wet."), FakeAgy.ends("end_turn")]
+
+  # The program hears that `session` is to run on Slate 4 at a low level, one after the other.
+  defp slate(session) do
+    FakeAgy.sets(session, "model", "slate-4") ++
+      FakeAgy.sets(session, "thought_level", "low", %{"model" => "slate-4"})
+  end
+
+  # The folders this app was told that the choices changed in, since it was last asked here. A
+  # turn tells of it before it ends, and the one that answers has then done so.
+  defp told_of(ctx) do
+    _told = :sys.get_state(ctx.s.opts[:agent_facts])
+    folders(ctx.agent)
+  end
+
+  defp folders(agent) do
+    receive do
+      {:coding_options, _executor, ^agent, folder} -> [folder | folders(agent)]
+    after
+      0 -> []
+    end
   end
 
   # --- a turn that is stopped -----------------------------------------------------

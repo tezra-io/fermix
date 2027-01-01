@@ -5,10 +5,12 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   them (`Provider.inspect_agent/2`). Asking starts the CLI, so an options read
   and a Send take the last answer for as long as everything it was read from is
   unchanged: the program and its version, the account it is signed in to, the
-  owner's and the administrator's settings files, the project's settings and
-  the folder (`key/3`). Those files count by what they say, since Claude Code
-  writes the settings it fetched again at a sync, unchanged too. The key is taken
-  before the CLI is asked, so what changes meanwhile never reads as this answer's.
+  owner's and the administrator's settings files, the project's settings, the
+  folder and, for a harness that is offered anything so, what its program last
+  offered as it opened a session (`key/3`). Those files count by what they say,
+  since Claude Code writes the settings it fetched again at a sync, unchanged
+  too. The key is taken before the CLI is asked, so what changes meanwhile never
+  reads as this answer's.
 
   Some of what an answer rests on shows in no file, such as the models OpenAI
   or Anthropic offers the account. An answer older than ten minutes is still
@@ -20,7 +22,9 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   many ask, and only an answer is kept, never a failure, nor one read while the
   CLI turned out to be signed in to another account. Answers live in memory
   alone, at most `@most` of them, the one asked for longest ago going first.
-  A turn the CLI refused for what an answer said drops them (`forget/2`).
+  A turn the CLI refused for what an answer said drops them (`forget/2`), and so
+  does one whose program offers something else by now (`outdated/2`), which the
+  owner's connections hear too.
 
   `opts` takes `:agent_facts` (this process), `:account_check`, `:inspect_agent`
   (`Provider.inspect_agent/2`) and `:profile_mark` (`Host.mark/2` of the program asked).
@@ -47,15 +51,17 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   What the CLI of `t` says of itself in its folder: the kept answer, or a new
   one. `t` carries the account it is signed in to and the version found with it
   (`:account_id`, `:cli_version`), and the digest of its project's settings
-  (`:fingerprint`). The CLI is asked about the folder alone, so no session's own
-  state is ever kept with the answer.
+  (`:fingerprint`). Where its program offered that account something as it opened
+  a session, `t` has that too (`:offered`, `Coding.Executor.ProgramOffers`). The
+  CLI is asked about the folder alone, so no session's own state is ever kept
+  with the answer.
   """
   @spec current(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def current(%{opts: opts} = s, %{agent: _} = t, vendor_opts)
       when is_list(opts) and is_list(vendor_opts) do
     key = key(s, t, vendor_opts)
     inspect_agent = Keyword.get(opts, :inspect_agent, &Provider.inspect_agent/2)
-    task = Map.take(t, [:agent, :folder_id, :root, :cwd, :cli_version])
+    task = t |> Map.take([:agent, :folder_id, :root, :cwd, :cli_version]) |> Map.merge(offered(t))
 
     # A view goes by an account that is checked behind it (`AccountCheck.shown/4`),
     # so whether the CLI answered for that one is known only after it answered.
@@ -72,6 +78,15 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   def forget({home, owner, agent} = whose, opts)
       when is_binary(home) and is_binary(owner) and is_binary(agent) and is_list(opts),
       do: GenServer.cast(server(opts), {:forget, whose})
+
+  @doc """
+  Drops them too, where the program of `{home, owner, agent}` offers something else than they
+  were made of. The owner's connections hear `coding_options` for each folder one was given in.
+  """
+  @spec outdated({String.t(), String.t(), String.t()}, keyword()) :: :ok
+  def outdated({home, owner, agent} = whose, opts)
+      when is_binary(home) and is_binary(owner) and is_binary(agent) and is_list(opts),
+      do: GenServer.cast(server(opts), {:outdated, whose, opts[:registry]})
 
   defp server(opts), do: Keyword.get(opts, :agent_facts, __MODULE__)
 
@@ -94,7 +109,13 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       project: t.fingerprint,
       settings: for(file <- files, do: {file, VendorConfig.entry(file)})
     }
+    |> Map.merge(offered(t))
   end
+
+  # Only the answer of a harness that is offered something rests on it. Any other is found by
+  # the key it always had.
+  defp offered(%{offered: offer}) when is_list(offer), do: %{offered: offer}
+  defp offered(_t), do: %{}
 
   @impl true
   def init(opts) do
@@ -126,7 +147,16 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   end
 
   @impl true
-  def handle_cast({:forget, whose}, state) do
+  def handle_cast({:forget, whose}, state), do: {:noreply, forgotten(state, whose)}
+
+  def handle_cast({:outdated, whose, registry}, state) do
+    asked = Map.keys(state.kept) ++ for({_ref, %{key: %{} = key}} <- state.reads, do: key)
+    given = for %{whose: ^whose} = key <- asked, do: key
+    given |> Enum.uniq_by(&{&1.executor_id, &1.folder_id}) |> Enum.each(&announce(&1, registry))
+    {:noreply, forgotten(state, whose)}
+  end
+
+  defp forgotten(state, whose) do
     kept = Map.reject(state.kept, fn {key, _} -> key.whose == whose end)
 
     reads =
@@ -135,7 +165,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
         other -> other
       end)
 
-    {:noreply, %{state | kept: kept, reads: reads}}
+    %{state | kept: kept, reads: reads}
   end
 
   @impl true
@@ -194,7 +224,9 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   defp tell(nil, _facts, _read), do: :ok
   defp tell(%{facts: facts}, facts, _read), do: :ok
 
-  defp tell(_given, _facts, %{key: key, registry: registry}) do
+  defp tell(_given, _facts, %{key: key, registry: registry}), do: announce(key, registry)
+
+  defp announce(key, registry) do
     {home, owner, agent} = key.whose
     scope = %{home: home, owner: owner, opts: if(registry, do: [registry: registry], else: [])}
     Activity.announce(scope, {:coding_options, key.executor_id, agent, key.folder_id})

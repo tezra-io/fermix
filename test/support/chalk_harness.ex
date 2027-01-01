@@ -9,7 +9,8 @@ defmodule FermixTestSupport.ChalkHarness do
   Its driver is one Fermix ships, for programs that speak the Agent Client Protocol. What a
   program is started with comes from the caller's options (`:chalk_args`, a function that is
   given `:list`, `:replay` or `:turn`), so a test writes the part its program plays, and nothing is
-  kept between two. So does who has its sessions open (`:chalk_holds`, a function), and what is
+  kept between two. What can be chosen for a turn is what its program said as it opened one
+  (`FermixCore.Coding.Executor.ProgramOffers`). So does who has its sessions open (`:chalk_holds`, a function), and what is
   done with a new name of one (`:chalk_rename`, a function that is given it). It can copy
   a session, and its program says whether it does. A message to one takes no file.
   """
@@ -17,6 +18,7 @@ defmodule FermixTestSupport.ChalkHarness do
   @behaviour FermixCore.Coding.Harness
 
   alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.ProgramSessions
   alias FermixCore.Coding.Executor.ReplayHistory
 
@@ -83,12 +85,16 @@ defmodule FermixTestSupport.ChalkHarness do
   def driver, do: FermixCoding.Acp
 
   @impl true
-  def plan(_session, host, _selected, opts) do
+  def plan(_session, host, selected, opts) do
     with {:ok, cli} <- Native.plan(name(), host.binary, args(opts, :turn), opts) do
       facts = %{runs: :on, message: :sent, no_result: :failed, stop_ms: 7_000}
-      {:ok, Native.spec(cli, %{launch: facts, reopen: "resume", denied: "goes_on"})}
+      told = %{launch: facts, reopen: "resume", denied: "goes_on"}
+      {:ok, Native.spec(cli, Map.merge(told, ProgramOffers.chosen(selected, host)))}
     end
   end
+
+  @impl true
+  def facts(_program, folder, _opts), do: {:ok, ProgramOffers.facts(folder[:offered])}
 
   # What it copies is in what it is opened with.
   @impl true

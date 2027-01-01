@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.LimitsReached
+  alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.Replies
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.SessionTools
@@ -920,6 +921,7 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(%{bound: false, resume_cli: nil} = s, %{"type" => "bound", "native_id" => id} = ev) do
     with {:ok, s} <- authorized(s),
          :ok <- named(s, ev["model_names"]),
+         :ok <- ProgramOffers.keep(s.scope, s.c.agent, s.c[:login], ev),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
          {:ok, text} <- told(s) do
@@ -1187,7 +1189,9 @@ defmodule FermixCore.Coding.Executor.Live do
        when reason in [:access_changed, :folder_unreadable, :stale_spec, :binding_mismatch],
        do: Atom.to_string(reason)
 
-  defp bind_failure(_s, :invalid_transition), do: "invalid_event"
+  defp bind_failure(_s, reason) when reason in [:invalid_transition, :invalid_offer],
+    do: "invalid_event"
+
   defp bind_failure(_s, {:store_unavailable, _}), do: "store_unavailable"
   defp bind_failure(_s, {:store_failed, _}), do: "operation_failed"
   defp bind_failure(s, reason), do: folded(s, reason, "input_failed")
@@ -1518,11 +1522,15 @@ defmodule FermixCore.Coding.Executor.Live do
       else: :ok
   end
 
-  defp forget_facts(%{scope: scope, c: c}, failure) do
-    if failure in @refuted,
-      do: AgentFacts.forget({scope.home, scope.owner, c.agent}, scope.opts),
-      else: :ok
+  defp forget_facts(%{scope: scope, c: c} = s, failure) when failure in @refuted do
+    with {:error, reason} <- ProgramOffers.drop(scope, c.agent) do
+      Logger.warning("Coding turn #{s.r.turn_id} keeps what was offered: #{inspect(reason)}")
+    end
+
+    AgentFacts.forget({scope.home, scope.owner, c.agent}, scope.opts)
   end
+
+  defp forget_facts(_s, _failure), do: :ok
 
   # Once the store has ended the turn, the session's reader reads its
   # folder's Git state as the turn left it, while this process answers; a

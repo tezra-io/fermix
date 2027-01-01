@@ -376,7 +376,9 @@ defmodule FermixCore.Coding.Executor.Options do
 
       _ ->
         now = %{account_id: account, cli_version: login[:version], fingerprint: fingerprint}
-        AgentFacts.current(s, Map.merge(t, now), opts)
+
+        with {:ok, offer} <- catalog(s, {:offer, t.agent, account}),
+             do: AgentFacts.current(s, t |> Map.merge(now) |> Map.put(:offered, offer), opts)
     end
   end
 

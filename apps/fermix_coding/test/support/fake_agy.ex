@@ -6,11 +6,12 @@ defmodule FermixTestSupport.FakeAgy do
   The greeting, the opening, the replies, a command and its approval, a stop, a session
   read back and the list have the shapes and the order the real program had, version 1.6.4,
   recorded on 30 December 2026. So have its thoughts, its questions as a form, a file it
-  writes and both of those read back, version 1.6.7, recorded a day later. Every value in
-  them is invented. The recordings of that day also have a command that ended well and an
-  edit of a file there was, as the tests have them. What a test calls built from the protocol
-  was in no recording: a form of any other fields and a plan. They prove nothing of the real
-  program.
+  writes and both of those read back, version 1.6.7, recorded a day later. What it lets its
+  client choose, and what it says as a choice is set or refused, is of 1 January 2027, the same
+  version. Every value in them is invented. The recordings of 31 December also have a command
+  that ended well and an edit of a file there was, as the tests have them. What a test calls
+  built from the protocol was in no recording: a form of any other fields and a plan. They
+  prove nothing of the real program.
   """
 
   @script Path.join(__DIR__, "fake_agy.sh")
@@ -130,39 +131,82 @@ defmodule FermixTestSupport.FakeAgy do
     }
   end
 
-  @doc "What it answers when it made, opened or copied a session."
-  @spec opened(String.t()) :: map()
-  def opened(session) do
+  @doc """
+  What it answers when it made, opened or copied a session. `now` says which of its options
+  stand otherwise than they start (`options/1`).
+  """
+  @spec opened(String.t(), map()) :: map()
+  def opened(session, now \\ %{}) do
     %{
       "sessionId" => session,
       "models" => %{
-        "availableModels" => [%{"modelId" => "marble-2-high", "name" => "Marble 2 (High)"}],
+        "availableModels" => [
+          %{"modelId" => "marble-2-high", "name" => "Marble 2 (High)"},
+          %{"modelId" => "slate-4-high", "name" => "Slate 4 (High)"}
+        ],
         "currentModelId" => "marble-2-high"
       },
       "modes" => %{
         "currentModeId" => "default",
-        "availableModes" => [%{"id" => "default", "name" => "Default", "description" => "Asks"}]
+        "availableModes" => [
+          %{"id" => "default", "name" => "Default", "description" => "Asks"},
+          %{"id" => "plan", "name" => "Plan", "description" => "Plans"}
+        ]
       },
-      "configOptions" => [
-        %{
-          "id" => "model",
-          "name" => "Model",
-          "category" => "model",
-          "type" => "select",
-          "currentValue" => "marble-2",
-          "options" => [%{"value" => "marble-2", "name" => "Marble 2"}]
-        },
-        %{
-          "id" => "thought_level",
-          "name" => "Thinking Level",
-          "category" => "thought_level",
-          "type" => "select",
-          "currentValue" => "high",
-          "options" => [%{"value" => "high", "name" => "High"}]
-        }
-      ],
+      "configOptions" => options(now),
       "_meta" => %{"antigravity" => %{"tier" => %{"name" => "Invented", "id" => "none"}}}
     }
+  end
+
+  @doc """
+  What it lets its client choose, as it says it with each opening and again after each choice.
+  `now` has the value of each option, by its ID, that stands otherwise than it starts.
+  """
+  @spec options(map()) :: [map()]
+  def options(now \\ %{}) when is_map(now) do
+    models = [{"marble-2", "Marble 2"}, {"slate-4", "Slate 4"}]
+    levels = [{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra"}]
+    modes = [{"default", "Default"}, {"plan", "Plan"}]
+
+    [
+      option("model", "Model", now["model"] || "marble-2", models),
+      option("thought_level", "Thinking Level", now["thought_level"] || "high", levels),
+      option("mode", "Mode", now["mode"] || "default", modes)
+    ]
+  end
+
+  defp option(id, name, value, choices) do
+    %{
+      "id" => id,
+      "name" => name,
+      "category" => id,
+      "type" => "select",
+      "currentValue" => value,
+      "options" => for({value, name} <- choices, do: %{"value" => value, "name" => name})
+    }
+  end
+
+  @doc """
+  It hears that its option `id` is to be `value`, and says how every option then stands (`now`),
+  as its answer and again unasked.
+  """
+  @spec sets(String.t(), String.t(), String.t(), map()) :: [step()]
+  def sets(session, id, value, now \\ %{}) do
+    options = %{"configOptions" => options(Map.put(now, id, value))}
+
+    [
+      hears_choice(session, id, value),
+      answer(options),
+      update(session, "config_option_update", options),
+      update(session, "available_commands_update", %{"availableCommands" => []})
+    ]
+  end
+
+  @doc "It hears that its option `id` is to be `value`."
+  @spec hears_choice(String.t(), String.t(), String.t()) :: step()
+  def hears_choice(session, id, value) do
+    params = Jason.encode!(%{"configId" => id, "sessionId" => session, "value" => value})
+    {:hear, ~s("method":"session/set_config_option","params":#{params})}
   end
 
   @doc "One `session/update` of `session`."

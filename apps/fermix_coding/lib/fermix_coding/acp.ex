@@ -2,9 +2,9 @@ defmodule FermixCoding.Acp do
   @moduledoc """
   One connection of a program that speaks the Agent Client Protocol, version 1, over its
   input and its output. It names no harness: a launch says which program runs, how a
-  session it has is opened again (`reopen`, `resume` or `load`) and what a call that the
-  owner denies does to its turn (`denied`, `goes_on` or `ends_turn`). The driver goes by
-  that and by nothing in its place.
+  session it has is opened again (`reopen`, `resume` or `load`), what a call that the owner
+  denies does to its turn (`denied`, `goes_on` or `ends_turn`) and what was chosen for the turn
+  (`model`, `effort`, each nil for nothing). The driver goes by that and by nothing in its place.
 
   A connection is a turn's or a reader's. A turn's opens one session, runs one message in
   it and is done: a session is opened fresh for each, so what another program wrote in it
@@ -16,6 +16,7 @@ defmodule FermixCoding.Acp do
   turn has no bound, as no harness's has one.
   """
   @behaviour FermixCoding.Driver
+  alias FermixCoding.Acp.Choices
   alias FermixCoding.Acp.Items
   alias FermixCoding.Acp.Reads
   alias FermixCoding.Acp.Records
@@ -50,10 +51,6 @@ defmodule FermixCoding.Acp do
   @unread 8
   @unread_length 64
 
-  # The most models whose names an opening passes on, and the longest ID or name of one.
-  @named 100
-  @name_bytes 200
-
   @outcomes %{"end_turn" => "completed", "cancelled" => "interrupted"}
   # The turn ended short of its answer, for the reason the program names.
   @short ~w(max_tokens max_turn_requests refusal)
@@ -73,6 +70,10 @@ defmodule FermixCoding.Acp do
       can: [],
       session: nil,
       model: nil,
+      # What the launch says was chosen, and what the session is told to be bound with once
+      # the program has taken it.
+      chosen: Choices.chosen(spec),
+      bound: nil,
       records: Records.new(),
       unread: [],
       pending: %{},
@@ -201,6 +202,7 @@ defmodule FermixCoding.Acp do
   def native(s, %{"id" => id} = answer) do
     case {Rpc.answered(s, id), answer} do
       {{nil, s}, _answer} -> Rpc.ended(s, :invalid_event, "an answer to nothing asked")
+      {{{:choice, _left}, s}, %{"error" => error}} -> Rpc.refused(s, error)
       {{_what, s}, %{"error" => error}} -> Rpc.failed(s, error)
       {{what, s}, %{"result" => %{} = result}} -> answered(s, what, result)
       {{_what, s}, _neither} -> Rpc.ended(s, :invalid_event, "an answer with no result")
@@ -222,6 +224,12 @@ defmodule FermixCoding.Acp do
 
   defp answered(s, :opening, result),
     do: opened(s, Rpc.session(result, asked_for(s.wants)), result)
+
+  defp answered(s, {:choice, left}, %{"configOptions" => options}) when is_list(options),
+    do: choose(s, left, options)
+
+  defp answered(s, {:choice, _left}, _result),
+    do: Rpc.ended(s, :invalid_event, "a choice answered with no options")
 
   defp answered(s, :prompt, %{"stopReason" => reason}) when is_map_key(@outcomes, reason) do
     result = %{"type" => "result", "outcome" => @outcomes[reason]}
@@ -264,12 +272,14 @@ defmodule FermixCoding.Acp do
   defp opened(%{wants: %{method: "session/fork", id: id}} = s, {:ok, id}, _result),
     do: Rpc.ended(s, :binding_mismatch, "a copy with the ID of its original")
 
+  # What it offers is as it stands before anything is set, so that what the owner once chose
+  # never reads as what the program runs by itself.
   defp opened(s, {:ok, id}, result) do
     options = result["configOptions"]
-    model = model(options)
-    bound = %{"type" => "bound", "native_id" => id, "model" => model, "can" => s.can}
-    named = Map.put(bound, "model_names", model_names(options))
-    {:ok, %{s | stage: :bound, session: id, model: model}, [{:event, named}]}
+    names = Choices.model_names(options)
+    bound = %{"type" => "bound", "native_id" => id, "can" => s.can, "model_names" => names}
+    bound = Map.put(bound, "offer", Choices.offer(options))
+    choose(%{s | session: id, bound: bound}, s.chosen, options)
   end
 
   defp opened(s, {:other, _id}, _result),
@@ -277,33 +287,35 @@ defmodule FermixCoding.Acp do
 
   defp opened(s, :error, _result), do: Rpc.ended(s, :invalid_event, "an opening of no session")
 
-  defp model(options) when is_list(options) do
-    Enum.find_value(options, fn
-      %{"category" => "model", "currentValue" => model} when is_binary(model) -> model
-      _other -> nil
-    end)
+  # The program keeps no choice with a session, so each turn sets what was chosen, one thing
+  # at a time and each once, before its message goes in. What stands already is not set.
+  defp choose(s, [{kind, value} | left], options) do
+    case Choices.standing(options, kind) do
+      {_id, ^value} ->
+        choose(s, left, options)
+
+      {id, _another} when is_binary(id) ->
+        params = %{"sessionId" => s.session, "configId" => id, "value" => value}
+        Rpc.ask(s, {:choice, left}, "session/set_config_option", params)
+
+      _none ->
+        Rpc.ended(s, :model_unavailable, "no option of the kind #{kind} to set")
+    end
   end
 
-  defp model(_none), do: nil
+  # No message goes to a session in which something else holds than what was chosen.
+  defp choose(s, [], options) do
+    case Enum.find(s.chosen, fn {kind, value} -> Choices.value(options, kind) != value end) do
+      nil ->
+        model = Choices.value(options, "model")
+        event = Map.put(s.bound, "model", model)
+        {:ok, %{s | stage: :bound, model: model, bound: nil}, [{:event, event}]}
 
-  # The program's own name for each model it offers, by the ID it says a session's model
-  # with. A session's model is shown by that name. What has none is shown by its ID.
-  defp model_names(options) when is_list(options) do
-    offered =
-      Enum.find_value(options, [], fn
-        %{"category" => "model", "options" => offered} when is_list(offered) -> offered
-        _other -> nil
-      end)
-
-    for %{"value" => id, "name" => name} <- Enum.take(offered, @named),
-        name?(id) and name?(name),
-        into: %{},
-        do: {id, name}
+      {kind, value} ->
+        stands = Driver.named(Choices.value(options, kind))
+        Rpc.ended(s, :incompatible, "#{kind} #{value} asked, #{stands} reported")
+    end
   end
-
-  defp model_names(_none), do: %{}
-
-  defp name?(text), do: is_binary(text) and byte_size(text) in 1..@name_bytes
 
   # The owner is asked only in a turn that runs. What comes before one or after its stop is
   # cancelled at once.

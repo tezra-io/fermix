@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   alias FermixCore.Coding.Executor.AntigravityUsage
   alias FermixCore.Coding.Executor.LockFiles
   alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.ProgramSessions
   alias FermixCore.Coding.Executor.ReplayHistory
   alias FermixCore.Harness.Identity
@@ -113,18 +114,25 @@ defmodule FermixCore.Coding.Harness.Antigravity do
 
   # Its program is told which session to open, or to copy, once it runs, and opens one again
   # without saying it again. Asked to end a turn, it first ends the command that runs in it.
-  # A command or an edit that the owner denies ends the turn too, with no word after it.
+  # A command or an edit that the owner denies ends the turn too, with no word after it. It is
+  # told the model and the level in each, since it keeps neither with a session.
   @impl true
-  def plan(_session, host, _selected, opts) do
+  def plan(_session, host, selected, opts) do
     with {:ok, cli} <- Native.plan(name(), host.binary, @acp, opts) do
       launch = %{runs: :on, message: :sent, no_result: :failed, stop_ms: 10_000}
-      told = %{reopen: "resume", denied: "ends_turn"}
-      {:ok, Native.spec(cli, Map.merge(told, %{launch: launch, resume_claim: true}))}
+      told = %{reopen: "resume", denied: "ends_turn", launch: launch, resume_claim: true}
+      {:ok, Native.spec(cli, Map.merge(told, ProgramOffers.chosen(selected, host)))}
     end
   end
 
   @impl true
   def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
+
+  # Its program says what can be chosen as it opens a session, so none is started to ask it.
+  # Permissions are not among what can be.
+  @impl true
+  def facts(_program, folder, _opts) when is_map(folder),
+    do: {:ok, ProgramOffers.facts(folder[:offered])}
 
   # It lets two processes write in one session, and what the session keeps of them is not what
   # either said. A terminal can have opened it since it was last looked at.

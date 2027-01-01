@@ -36,9 +36,13 @@ defmodule FermixCore.Coding.Harness do
     * `c:holds/1`: it can be asked who else has a session open, and `c:live_session/1` goes with
       it where its profile has a `live` folder. One that cannot be asked can name processes that
       follow it (`c:watches/0`).
-    * `c:facts/3`, `c:permission_fields/0`, `c:permission_choices/1`, `c:permission_label/1` and
-      `c:permits?/3`: what can be chosen for a turn. Without them there are no menus, and a turn
-      runs as the program's settings have it. `c:ran_with/2` tells what another app chose.
+    * `c:facts/3`: what can be chosen for a turn. Without it there are no menus, and a turn runs
+      as the program's settings have it. It can stand alone, and then there are models to choose
+      and no permissions. One whose program says it only as it opens a session answers with what
+      was kept of that (`FermixCore.Coding.Executor.ProgramOffers`).
+    * `c:permission_fields/0`, `c:permission_choices/1`, `c:permission_label/1` and
+      `c:permits?/3`, with `c:facts/3`: a turn's permissions can be chosen too. `c:ran_with/2`
+      tells what another app chose.
     * `c:fork/4`: a new session can begin as a copy of another.
     * `c:resumable/2` and `c:claim/4`, each alone: what is checked before a message goes into a
       session it had already.
@@ -356,6 +360,13 @@ defmodule FermixCore.Coding.Harness do
         }
 
   @typedoc """
+  What a program lets its client choose for a session it opened (`FermixCoding.Wire.offer/1`),
+  one entry for each thing. Each has its `kind`, the program's own `name` for it, the `value` it
+  has where nothing is chosen, and the `choices` it can have, each a `value` and its `name`.
+  """
+  @type offer :: [%{(field :: String.t()) => String.t() | [%{String.t() => String.t()}]}]
+
+  @typedoc """
   What a turn may do: a value for each part of it (`c:permission_fields/0`), in the
   harness's own words. A set to choose names the parts it sets, and none of them where the
   program's own settings are to decide.
@@ -594,6 +605,10 @@ defmodule FermixCore.Coding.Harness do
   What can be chosen for a turn in this folder (`cwd`), and what holds there where nothing is
   chosen? A failed question names the step it failed at. A harness without an answer has no
   menus: its turns run as its own settings have it.
+
+  `folder` has with it what the program last offered as it opened a session on this computer
+  (`offered`, `t:offer/0`), for the account it is signed in to now. It is nil, or left out,
+  where nothing is kept of that, as for a program that says nothing then.
   """
   @callback facts(program :: Path.t(), folder :: map(), opts :: keyword()) ::
               {:ok, facts()} | {:error, {step :: String.t(), reason :: term()} | term()}

@@ -208,6 +208,20 @@ defmodule FermixCore.Coding.Store.Schema do
   end
 
   @doc """
+  What each harness's program last offered to choose from as it opened a session on this
+  computer, the account it was signed in to then, and when (`Coding.Store.ProgramOffers`).
+  The offer is JSON, in the form it has on the wire (`FermixCoding.Wire.offer/1`).
+  """
+  @spec program_offers() :: String.t()
+  def program_offers do
+    """
+    CREATE TABLE coding_program_offers (
+      agent TEXT PRIMARY KEY, account TEXT NOT NULL, offer TEXT NOT NULL, offered_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    """
+  end
+
+  @doc """
   Whether a session's title is the owner's own (`named` 1), which the
   agent's title never replaces; an archive or a project is filing and leaves
   the title to the agent. A session the owner filed before this mark counted

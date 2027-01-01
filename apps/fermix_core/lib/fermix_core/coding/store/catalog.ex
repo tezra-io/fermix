@@ -17,6 +17,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.ProgramOffers
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Store.Spec
@@ -42,8 +43,9 @@ defmodule FermixCore.Coding.Store.Catalog do
   (`Harness.MachineStore`'s `:clock`). A list, a change page, a session's
   details or helpers, an observation of the provider's rows and an outcome
   watch read whether another app wrote to a session in the last minute
-  against `now`, and a CLI's model names are recorded as listed at `now`;
-  every other operation reads no clock (`execute/2`).
+  against `now`, and a CLI's model names are recorded as listed at `now`, as
+  is what its program offered to choose from; every other operation reads no
+  clock (`execute/2`).
   """
   @spec execute(term(), tuple() | atom(), integer()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:list, s, query}, now) when is_map(query) and is_integer(now),
@@ -90,6 +92,9 @@ defmodule FermixCore.Coding.Store.Catalog do
   def execute(conn, {:model_labels, agent, labels}, now) when is_integer(now),
     do: ModelLabels.save(conn, agent, labels, now)
 
+  def execute(conn, {:offered, agent, account, offer}, now) when is_integer(now),
+    do: ProgramOffers.save(conn, agent, account, offer, now)
+
   # A rename its CLI took (`Executor.Rename`), whatever moved the session
   # meanwhile: its revision and turns were checked before the CLI was asked,
   # and the CLI holds the name now.
@@ -135,6 +140,9 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, {:limits_reached, s, turn, [_ | _] = limits}) when is_map(s) and is_map(turn),
     do: LimitsReached.save(conn, s, turn, limits)
+
+  def execute(conn, {:offer, agent, account}), do: ProgramOffers.read(conn, agent, account)
+  def execute(conn, {:drop_offer, agent}), do: ProgramOffers.drop(conn, agent)
 
   def execute(conn, :seal_key) do
     case DB.query_all(conn, "SELECT secret FROM coding_index", []) do

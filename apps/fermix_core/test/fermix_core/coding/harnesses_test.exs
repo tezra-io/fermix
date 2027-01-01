@@ -120,14 +120,15 @@ defmodule FermixCore.Coding.HarnessesTest do
     end
 
     # Pencil's menus have words of their own, and nothing but its driver tells what holds.
-    # Antigravity has none of these.
+    # Antigravity's have no permissions.
     test "is told of its menus, and of what else only some offer" do
       can = fn question ->
         Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
       end
 
-      menus = [:facts, :permission_fields, :permission_choices, :permission_label, :permits?]
-      for question <- menus, do: assert(can.(question) == ~w(codex claude pencil))
+      assert can.(:facts) == ~w(codex claude antigravity pencil)
+      permissions = [:permission_fields, :permission_choices, :permission_label, :permits?]
+      for question <- permissions, do: assert(can.(question) == ~w(codex claude pencil))
 
       assert can.(:aside) == ~w(codex claude pencil)
 
@@ -242,13 +243,28 @@ defmodule FermixCore.Coding.HarnessesTest do
     # The driver and the turn's live owner both read them there, and no harness passes them on.
     test "has what was chosen and the session's folder, whichever harness it is" do
       chosen = %{model: "m-1", effort: "low", permissions: %{"side" => "both"}, mode_id: "both"}
-      host = %{binary: "/bin/sh", models: []}
+      row = %{model: "m-1", resolved: nil, label: "M 1", efforts: ["low"]}
+      host = %{binary: "/bin/sh", models: [Map.merge(row, %{default: true, overflow: false})]}
 
       for harness <- Harnesses.all(), name = harness.name() do
         session = %{agent: name, native_id: nil, cwd: "/work"}
         assert {:ok, plan} = Provider.plan(session, host, chosen, @home)
         assert Map.take(plan, Map.keys(chosen)) == chosen, name
         assert plan.cwd == "/work", name
+      end
+    end
+
+    # What can be chosen is then not known, or was just refused. The model that a session last
+    # ran on is no choice of its owner's, and setting it could end each of its turns.
+    test "names no model where its program offers none to choose" do
+      chosen = %{model: "m-1", effort: "low", permissions: %{}}
+      host = %{binary: "/bin/sh", models: []}
+
+      for name <- ~w(antigravity chalk), more <- [%{native_id: "n-1"}, %{fork_of: "n-0"}] do
+        session = Map.merge(%{agent: name, native_id: nil, cwd: "/work"}, more)
+
+        assert {:ok, %{model: nil, effort: nil}} = Provider.plan(session, host, chosen, @home),
+               name
       end
     end
 
@@ -299,13 +315,16 @@ defmodule FermixCore.Coding.HarnessesTest do
       for source <- sources, do: assert(source.free_known or not source.free_trusted)
     end
 
-    # The menus are made of several answers, and one without the others would draw half of
-    # them. One that renames says what that takes.
+    # The menu of permissions is made of several answers, and one without the others would
+    # draw half of it. Each rests on the facts, which can also have models alone. One that
+    # renames says what that takes.
     test "answers all that a menu is made of, or nothing" do
-      parts = [:facts, :permission_fields, :permission_choices, :permission_label, :permits?]
+      parts = [:permission_fields, :permission_choices, :permission_label, :permits?]
 
       for name <- Enum.map(Harnesses.all(), & &1.name()) do
-        assert Enum.uniq(Enum.map(parts, &Harnesses.can?(name, &1))) in [[true], [false]], name
+        answers = Enum.uniq(Enum.map(parts, &Harnesses.can?(name, &1)))
+        assert answers in [[true], [false]], name
+        assert answers == [false] or Harnesses.can?(name, :facts), name
         assert Harnesses.can?(name, :rename) == Harnesses.can?(name, :rename_opens?), name
       end
     end

@@ -390,6 +390,68 @@ defmodule FermixCore.Coding.AgentFactsTest do
     refute_received {:read, _, _}
   end
 
+  # Some programs say what can be chosen only as they open a session, so what their harness
+  # answers is made of what was kept of that.
+  test "an answer rests on what the program last offered, which its harness is given", ctx do
+    offered = &Map.put(ctx.codex, :offered, [%{"kind" => "model", "value" => &1}])
+    assert {:ok, _} = current(ctx, offered.("first"))
+    assert_received {:read, _, %{offered: [%{"value" => "first"}]}}
+    say(ctx, {:ok, facts("beta")})
+
+    assert {:ok, %{models: [%{model: "beta"}]}} = current(ctx, offered.("second"))
+    assert_received {:read, _, %{offered: [%{"value" => "second"}]}}
+    assert {:ok, %{models: [%{model: "beta"}]}} = current(ctx, offered.("second"))
+    assert {:ok, %{models: [%{model: "alpha"}]}} = current(ctx, offered.("first"))
+    refute_received {:read, _, _}
+  end
+
+  # Their menus show at once because a kept answer is found by what it rests on.
+  test "an answer of a harness that is offered nothing so rests on what it always did", ctx do
+    for task <- [ctx.codex, ctx.claude] do
+      assert {:ok, _} = current(ctx, Map.put(task, :offered, nil))
+      assert_received {:read, _, asked}
+      refute is_map_key(asked, :offered)
+      assert {:ok, _} = current(ctx, task)
+      refute_received {:read, _, _}
+    end
+
+    parts = ~w(account executor_id folder folder_id profile project settings version whose)a
+    keys = Map.keys(:sys.get_state(ctx.server).kept)
+    assert [parts, parts] == Enum.map(keys, &Enum.sort(Map.keys(&1)))
+  end
+
+  test "answers a program has gone back on are told of once for each folder, and dropped", ctx do
+    inner = %{ctx.codex | folder_id: "inner"}
+    newer = %{ctx.codex | cli_version: "1.2.4"}
+    for task <- [ctx.codex, newer, ctx.claude], do: assert({:ok, _} = current(ctx, task))
+    for _ <- 1..3, do: assert_received({:read, _, _})
+    slow = held(ctx)
+    asker = Task.async(fn -> current(slow, inner) end)
+    assert_receive {:read, reader, %{folder_id: "inner"}}
+
+    :ok = AgentFacts.outdated({"home", "main", "codex"}, ctx.scope.opts)
+    assert reads(ctx) == 1
+    assert_received {:coding_options, "lab", "codex", "folder"}
+    assert_received {:coding_options, "lab", "codex", "inner"}
+    refute_received {:coding_options, _, _, _}
+
+    send(reader, {:answer, {:ok, facts("alpha")}})
+    assert {:ok, _} = Task.await(asker, 10_000)
+
+    for task <- [ctx.codex, inner] do
+      assert {:ok, _} = current(ctx, task)
+      assert_received {:read, _, _}
+    end
+
+    assert {:ok, _} = current(ctx, ctx.claude)
+    refute_received {:read, _, _}
+
+    # With no answer given there is nobody to tell.
+    :ok = AgentFacts.outdated({"home", "guest", "codex"}, ctx.scope.opts)
+    assert reads(ctx) == 0
+    refute_received {:coding_options, _, _, _}
+  end
+
   test "at most 32 answers are kept, the one asked for longest ago going first", ctx do
     folder = &%{ctx.codex | folder_id: "folder-#{&1}"}
     for n <- 1..32, do: assert({:ok, _} = current(ctx, folder.(n)))

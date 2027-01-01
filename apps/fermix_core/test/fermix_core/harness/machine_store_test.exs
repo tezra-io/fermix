@@ -36,7 +36,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..45)
+      assert versions(ctx.path) == Enum.to_list(1..46)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -47,7 +47,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..45)
+      assert versions(ctx.path) == Enum.to_list(1..46)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -167,7 +167,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
         :ok = Sqlite3.close(conn)
       end
 
-      assert versions(ctx.path) == Enum.to_list(1..45)
+      assert versions(ctx.path) == Enum.to_list(1..46)
     end
 
     # Migration 36 says of a hold whether it lets no one else write, which every
@@ -188,6 +188,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
                DROP INDEX coding_listed;
                ALTER TABLE coding_threads DROP COLUMN exclusive;
                ALTER TABLE coding_config_reviews DROP COLUMN confirmed;
+               DROP TABLE coding_program_offers;
                DELETE FROM schema_migrations WHERE version>=36;
                INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,
                    primary_thread,membership,revision,updated_at) VALUES
@@ -265,7 +266,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
                """)
 
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
-      assert versions(ctx.path) == Enum.to_list(1..45)
+      assert versions(ctx.path) == Enum.to_list(1..46)
       catalog = &MachineStore.operation({:catalog, &1}, server: again)
 
       turn = fn ->
@@ -294,6 +295,37 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert catalog.(save) == {:error, :not_found}
       assert catalog.(put_elem(save, 1, %{s | owner: "another"})) == {:error, :not_found}
       assert turn.() == Map.put(before, :limits_reached, [told])
+    end
+
+    # Migration 46. An engine from before it never names the new table, so it goes on with a
+    # store that has it, and what it kept stands beside.
+    test "a store from before a program's offer was kept opens with none, and takes one", ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      assert :ok = MachineStore.put_mark("codex", mark("hr_0a1b2c3d4e5f"), server: store)
+      :ok = stop_supervised(MachineStore)
+
+      assert :ok =
+               raw(ctx.path, """
+               DROP TABLE coding_program_offers;
+               DELETE FROM schema_migrations WHERE version=46;
+               """)
+
+      assert versions(ctx.path) == Enum.to_list(1..45)
+      again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      assert versions(ctx.path) == Enum.to_list(1..46)
+      assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
+      catalog = &MachineStore.operation({:catalog, &1}, server: again)
+      assert catalog.({:offer, "antigravity", "plum"}) == {:ok, nil}
+
+      level = %{
+        "kind" => "thought_level",
+        "name" => "Thinking Level",
+        "value" => "high",
+        "choices" => [%{"value" => "high", "name" => "High"}]
+      }
+
+      assert catalog.({:offered, "antigravity", "plum", [level]}) == {:ok, :changed}
+      assert catalog.({:offer, "antigravity", "plum"}) == {:ok, [level]}
     end
 
     test "a newer engine's migration that keeps the floor is read past", ctx do

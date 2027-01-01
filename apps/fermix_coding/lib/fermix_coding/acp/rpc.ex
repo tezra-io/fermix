@@ -99,6 +99,17 @@ defmodule FermixCoding.Acp.Rpc do
 
   def failed(s, _error), do: ended(s, :invalid_event, "an error in no form of the protocol")
 
+  @doc """
+  The end of the turn on a choice the program does not take, in its own words: what was chosen
+  is no longer there. One it does not take for want of a sign-in is not that.
+  """
+  @spec refused(map(), term()) :: Driver.reply()
+  def refused(s, %{"code" => code} = error)
+      when is_integer(code) and code != @authentication_required,
+      do: closed(s, Wire.failure(:model_unavailable, error["message"]))
+
+  def refused(s, error), do: failed(s, error)
+
   @doc "An event with what there is to say under `key`, and as it is where there is nothing."
   @spec put_any(map(), String.t(), term()) :: map()
   def put_any(event, _key, nothing) when nothing in [nil, [], 0], do: event

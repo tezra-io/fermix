@@ -3084,6 +3084,9 @@ for the agent to say it again. It asks again once anything that answer came
 from has changed: the program, the settings of the owner, the project or an
 administrator, the folder or the account. An answer more than ten minutes old
 is still given, and the agent is asked again behind it.
+A harness that says its models only as it opens a session is not started to ask.
+Its `models` are what it offered with the last turn on that computer, under the
+account signed in now, and are empty until there was one.
 The computer also keeps the account it last found the agent signed in to. A
 read of the options goes by that account at once and has it checked behind
 the answer; with none kept, as after Fermix starts or the program changes, the
@@ -3091,8 +3094,9 @@ read waits for the check. A Send and a `coding_permission` always wait for a
 check of their own, except where Codex's sign-in file shows that nothing
 changed. A check behind a read that could not finish changes nothing and tells
 nobody, so a Send can be refused where the menu showed its choices.
-When the agent then says something else, or the check behind a read finds
-another account or none, `coding_options_changed` names the `executor_id`, the
+When the agent then says something else, a turn finds that such a harness offers
+something else, or the check behind a read finds another account or none,
+`coding_options_changed` names the `executor_id`, the
 `agent` and the `folder_id`: read `coding_options` again for that agent in that
 folder, for a session there too, before the menu is used. That read answers
 for the account signed in now, or with the error a Send would get, such as

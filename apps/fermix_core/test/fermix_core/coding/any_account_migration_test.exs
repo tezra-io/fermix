@@ -455,7 +455,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..45)
+    assert versions(path) == Enum.to_list(1..46)
   end
 
   defp raw(path, sql) do

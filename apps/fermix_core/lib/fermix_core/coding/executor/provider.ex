@@ -16,7 +16,8 @@ defmodule FermixCore.Coding.Executor.Provider do
   (`c:FermixCore.Coding.Harness.facts/3`). It starts the CLI and says nothing
   of any session: the native resume decides whether one can be opened. A
   harness that says nothing of itself is not started, and has no models and
-  no settings to choose from.
+  no settings to choose from. One that answers from what its program offered
+  before (`offered`, which `task` has where it is kept) is not started either.
   """
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def inspect_agent(%{agent: agent, cli_version: version} = task, opts)

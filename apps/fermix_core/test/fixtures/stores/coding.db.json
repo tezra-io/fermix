@@ -134,6 +134,12 @@
       "preference": "TEXT NOT NULL",
       "revision": "INTEGER NOT NULL"
     },
+    "coding_program_offers": {
+      "agent": "TEXT NOT NULL PRIMARY KEY 1",
+      "account": "TEXT NOT NULL",
+      "offer": "TEXT NOT NULL",
+      "offered_at": "INTEGER NOT NULL"
+    },
     "coding_project_roots": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
@@ -427,6 +433,11 @@
     },
     "coding_permissions": {
       "sql": "CREATE TABLE \"coding_permissions\" (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,\n  preference TEXT NOT NULL,revision INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,vendor)\n)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "coding_program_offers": {
+      "sql": "CREATE TABLE coding_program_offers (\n  agent TEXT PRIMARY KEY, account TEXT NOT NULL, offer TEXT NOT NULL, offered_at INTEGER NOT NULL\n) WITHOUT ROWID",
       "indexes": {},
       "triggers": {}
     },

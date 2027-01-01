@@ -10,17 +10,20 @@ defmodule FermixCore.Coding.AntigravityTest do
   import ExUnit.CaptureLog
   import FermixTestSupport.ProgramTurns
 
+  alias FermixCoding.Acp.Choices
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness.Antigravity
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors
   alias FermixCore.Management.Computer
   alias FermixTestSupport.FakeAgy
+  alias FermixTestSupport.ThirdHarness
   alias FermixTestSupport.WireSchema
 
   @turn_ms turn_ms()
@@ -140,6 +143,61 @@ defmodule FermixCore.Coding.AntigravityTest do
       assert WireSchema.errors(params, ask, schema) == []
       refute WireSchema.errors(%{"vendor" => "Agy"}, ask, schema) == []
     end
+  end
+
+  describe "what can be chosen in a session of it" do
+    # There is no program where this one is said to be, so none was started.
+    test "is what its program offered as it last opened one", ctx do
+      folder = %{cwd: ctx.dir, offered: Choices.offer(FakeAgy.options())}
+      levels = ~w(low medium high xhigh)
+
+      assert Antigravity.facts("/not/there/agy", folder, []) ==
+               {:ok,
+                %{
+                  default_model: "marble-2",
+                  config: %{},
+                  models: [
+                    row("marble-2", "Marble 2", levels, true),
+                    row("slate-4", "Slate 4", levels, false)
+                  ]
+                }}
+
+      # Its own settings moved, and another model of it takes no level.
+      [models, _levels] = Choices.offer(FakeAgy.options(%{"model" => "slate-4"}))
+      assert {:ok, facts} = Antigravity.facts("/not/there/agy", %{folder | offered: [models]}, [])
+      assert facts.default_model == "slate-4"
+
+      assert facts.models == [
+               row("marble-2", "Marble 2", [], false),
+               row("slate-4", "Slate 4", [], true)
+             ]
+    end
+
+    test "is nothing where it offered none, and no permissions either way", ctx do
+      none = {:ok, %{models: [], default_model: nil, config: %{}}}
+
+      for folder <- [%{cwd: ctx.dir}, %{cwd: ctx.dir, offered: nil}, %{cwd: ctx.dir, offered: []}],
+          do: assert(Antigravity.facts("/not/there/agy", folder, []) == none)
+
+      assert Harnesses.can?("antigravity", :facts)
+      refute Harnesses.can?("antigravity", :permission_fields)
+    end
+
+    test "is nothing to another account than it was offered to", ctx do
+      folder = %{"agent" => "antigravity", "folder_id" => ctx.c.folder}
+      ends = [FakeAgy.reply(@session, "step-1", "Wet."), FakeAgy.ends("end_turn")]
+      plays(ctx, opens("session/new", @session) ++ ends)
+      id = start!(ctx, "Water it")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert %{"models" => [_marble, _slate]} = ThirdHarness.options!(ctx.s, folder)
+
+      says!(ctx, "Signed in as beekeeper@example.test (Google OAuth).\n")
+      assert %{ready: true} = check(ctx)
+      assert %{"models" => []} = ThirdHarness.options!(ctx.s, folder)
+    end
+
+    defp row(model, label, efforts, default),
+      do: %{model: model, label: label, efforts: efforts, default: default, overflow: false}
   end
 
   describe "who has its sessions open" do

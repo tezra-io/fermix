@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.OptionsTest do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
@@ -1204,6 +1205,43 @@ defmodule FermixCore.Coding.OptionsTest do
     assert {:ok, view} = Task.await(phone, @launched_ms)
     assert {:ok, ^view} = Task.await(desktop, @launched_ms)
     refute_received {:probed, _}
+  end
+
+  # A kept answer is why the menus of the others show at once.
+  test "what one harness is offered has no other one asked again", ctx do
+    test = self()
+
+    asked = fn task, opts ->
+      send(test, {:probed, task.agent})
+      agent(task, opts)
+    end
+
+    s = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :inspect_agent, asked)}
+    menu = fn name -> Options.describe(s, %{ctx.req | "agent" => name}) end
+
+    kept =
+      for name <- ~w(codex claude) do
+        assert {:ok, view} = menu.(name)
+        assert_received {:probed, ^name}
+        {name, view}
+      end
+
+    choice = %{"value" => "marble-2", "name" => "Marble 2"}
+    model = %{"kind" => "model", "name" => "Model", "value" => "marble-2", "choices" => [choice]}
+
+    for offer <- [[model], [%{model | "value" => "slate-4"}], [], nil] do
+      event = %{"type" => "bound", "offer" => offer}
+
+      if offer,
+        do: assert(ProgramOffers.keep(s, "antigravity", "acct", event) == :ok),
+        else: assert(ProgramOffers.drop(s, "antigravity") == :ok)
+
+      for {name, view} <- kept, do: assert(menu.(name) == {:ok, view})
+      refute_received {:probed, _}
+      # The one it was made to is asked anew each time.
+      assert {:ok, _} = menu.("antigravity")
+      assert_received {:probed, "antigravity"}
+    end
   end
 
   defp both_waiting(facts, left \\ div(@launched_ms, 10))

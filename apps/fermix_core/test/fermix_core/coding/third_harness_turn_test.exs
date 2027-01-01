@@ -404,6 +404,20 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
       assert second["permissions"] == %{"side" => "both"}
     end
 
+    # The next menu is made of it, so its driver is at fault, and the turn's message stays here.
+    test "is not run where what its program offers to choose from has no form", ctx do
+      offers = fn task, _request, _opts ->
+        bound = print(%{type: "bound", native_id: "p-1", offer: [%{kind: "model"}]})
+        script = Enum.join([hear("opened"), bound, hear("heard")], "\n")
+        program = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
+        {:ok, Map.put(program, :launch, CodingDriver.stays_up())}
+      end
+
+      id = start!(planned(ctx, offers), "paper", "Fold a crane")
+      assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+      assert %{"failure" => "invalid_event"} = view!(ctx, id)
+    end
+
     # It is spoken with, so its launch could take one: it is its harness that says nothing
     # of the pictures it reads.
     test "is given no picture where its harness says nothing of them", ctx do
