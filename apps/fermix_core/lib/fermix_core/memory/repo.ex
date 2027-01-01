@@ -16,6 +16,7 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Jobs.Retry
   alias FermixCore.Memory.Config
   alias FermixCore.Memory.Repo.ChecklistsSql
+  alias FermixCore.Memory.Repo.CodingRunRenameSql
   alias FermixCore.Memory.Repo.CodingSql
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Memory.Repo.CuesDeliveriesSql
@@ -134,6 +135,7 @@ defmodule FermixCore.Memory.Repo do
   @coding_inbox_version 87
   @coding_project_status_version 88
   @coding_settled_version 89
+  @coding_run_rename_migration_version 90
 
   # Every migration's floor (`StoreFloor`): the migration an engine must know
   # to read this store once it ran, or 0 when an older engine reads past it.
@@ -152,7 +154,10 @@ defmodule FermixCore.Memory.Repo do
   # 89 (M125) adds what came out of a session and how often recaps were dropped,
   # two tables with their triggers that an engine without them never reads, and
   # a column with a default.
-  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..89), &{&1, 0})
+  # 90 (M135) writes the one coding-run tool's name for the two it replaced in what
+  # a job may use. An engine without it reads every row as ever: a run of such a job
+  # fails there and says which tool it lacks, as it does for any tool that is gone.
+  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..90), &{&1, 0})
   @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
 
@@ -5959,7 +5964,8 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_coding_migration(conn, versions, @coding_deferral_version),
          :ok <- apply_coding_migration(conn, versions, @coding_inbox_version),
          :ok <- apply_coding_migration(conn, versions, @coding_project_status_version),
-         :ok <- apply_coding_migration(conn, versions, @coding_settled_version) do
+         :ok <- apply_coding_migration(conn, versions, @coding_settled_version),
+         :ok <- apply_coding_run_rename_migration(conn, versions) do
       :ok
     end
   end
@@ -5997,6 +6003,25 @@ defmodule FermixCore.Memory.Repo do
       with :ok <- Sqlite3.execute(conn, "BEGIN;") do
         conn |> record_coding_migration(version) |> commit_migration(conn)
       end
+    end
+  end
+
+  defp apply_coding_run_rename_migration(conn, versions) do
+    if @coding_run_rename_migration_version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn |> coding_run_rename_step() |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp coding_run_rename_step(conn) do
+    with :ok <- CodingRunRenameSql.run(conn) do
+      Sqlite3.execute(
+        conn,
+        "INSERT INTO schema_migrations(version) VALUES (#{@coding_run_rename_migration_version});"
+      )
     end
   end
 

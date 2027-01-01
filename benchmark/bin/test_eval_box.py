@@ -21,7 +21,7 @@ through that profile before the daemon boots.
 
 A key that is missing, a judge that cannot answer, or a CLI that cannot
 authenticate is worse than none: every turn fails, the judged cases go incomplete,
-or the daemon advertises `claude_code_run` and every delegated run scores 0.00 as a
+or the daemon advertises `coding_run` and every delegated run scores 0.00 as a
 candidate failure. So these tests hold the steps to failing loudly instead. The
 structural group reads the workflows; the behavioural group runs the steps' own
 shell against a stub `curl` (release download and OIDC endpoint), a stub `uv`
@@ -236,7 +236,7 @@ def test_the_judge_is_proven_first_and_the_sign_in_precedes_claude_code_and_the_
     # The cheapest refusal comes before anything is spent or signed in.
     assert steps.index(judge_step) < steps.index(wif_step)
     assert steps.index(wif_step) < steps.index(claude_step) < boot, \
-        "claude_code_run is advertised from a boot snapshot, so claude must be on PATH first"
+        "coding_run is advertised from a boot snapshot, so claude must be on PATH first"
 
 
 def test_every_judged_step_comes_after_the_judge_preflight(steps, judge_step):
@@ -1033,7 +1033,7 @@ def test_the_stop_step_fails_the_job_when_a_refresh_failed(stop_step, tmp_path):
     assert status != 0
     errors = _error_lines(output)
     assert any("1 identity-token refreshes failed during the capability tier" in ln
-               and "claude_code_run" in ln for ln in errors), output
+               and "coding_run" in ln for ln in errors), output
     assert "returned error: 503" in output
 
 

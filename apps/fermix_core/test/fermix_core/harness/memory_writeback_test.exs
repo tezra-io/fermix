@@ -101,7 +101,7 @@ defmodule FermixCore.Harness.MemoryWritebackTest do
           task_prompt: "Refactor.",
           created_by_agent_id: "main",
           created_by_session_id: "telegram:chat-1:root",
-          allowed_tools: ["codex_run"],
+          allowed_tools: ["coding_run"],
           capability_policy: ["exec"],
           delivery_mode: "none"
         },
@@ -144,7 +144,7 @@ defmodule FermixCore.Harness.MemoryWritebackTest do
           task_prompt: "Refactor.",
           created_by_agent_id: "main",
           created_by_session_id: "telegram:chat-1:root",
-          allowed_tools: ["codex_run"],
+          allowed_tools: ["coding_run"],
           capability_policy: ["exec"],
           delivery_mode: "none"
         },

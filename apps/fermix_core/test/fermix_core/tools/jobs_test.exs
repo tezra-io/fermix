@@ -2470,7 +2470,7 @@ defmodule FermixCore.Tools.JobsTest do
     } do
       coding_run =
         Capability.new(%{
-          name: "claude_code_run",
+          name: "coding_run",
           description: "Start a coding agent.",
           parameters: %{"type" => "object"},
           kind: :builtin,
@@ -3001,7 +3001,7 @@ defmodule FermixCore.Tools.JobsTest do
       open: open,
       registry: registry
     } do
-      register_stand_in(registry, "codex_run", :exec, stand_in_executor(), :harness)
+      register_stand_in(registry, "coding_run", :exec, stand_in_executor(), :harness)
       profile = RuntimeContext.build_profile(:operator, [], registry)
 
       harness_free =

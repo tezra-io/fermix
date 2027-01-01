@@ -7,6 +7,7 @@ defmodule FermixCore.Harness.ManagerTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Store.OneShot
@@ -25,7 +26,7 @@ defmodule FermixCore.Harness.ManagerTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Timeouts
-  alias FermixCore.Tools.ClaudeCodeRun
+  alias FermixCore.Tools.CodingRun
   alias FermixCore.Tools.HarnessSupport
   alias FermixTestSupport.FakeVendorCli
 
@@ -279,9 +280,14 @@ defmodule FermixCore.Harness.ManagerTest do
       test = self()
 
       run = fn more, list ->
-        listed = fn -> send(test, :listed) && list end
-        args = Map.merge(%{"prompt" => "do the work", "cwd" => ctx.workspace}, more)
-        ClaudeCodeRun.execute(args, turn_context(ctx, manager, stub, listed))
+        args = coding_args(ctx, Map.put(more, "harness", "claude"))
+
+        holds = fn _opts ->
+          send(test, :listed)
+          with {:ok, entries} <- list, do: {:ok, ClaudeHost.holds(entries)}
+        end
+
+        CodingRun.execute(args, turn_context(ctx, manager, stub, holds))
       end
 
       ended = fn {:ok, %{success: true, output: output}} ->
@@ -317,6 +323,30 @@ defmodule FermixCore.Harness.ManagerTest do
         end)
 
       assert log =~ "agent_list_unavailable"
+    end
+
+    # A session is its own harness's: the run it was had in says which, and the Manager
+    # finds no run of another's that had it.
+    test "a run with one harness goes on in no session of another", ctx do
+      manager = start_manager(ctx)
+      Application.put_env(:fermix_core, :harness, max_active: 2, approved: true)
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+      assert {:ok, :adopted} = MachineStore.operation(:adopt, server: store)
+      lines = fixture_lines("claude_stream_success.jsonl")
+      stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines)
+      turn = turn_context(ctx, manager, stub, fn _opts -> {:ok, ClaudeHost.holds([])} end)
+
+      assert {:ok, %{success: true, output: output}} =
+               CodingRun.execute(coding_args(ctx, %{"harness" => "claude"}), turn)
+
+      assert %{"run_id" => id} = Jason.decode!(output)
+      assert %{vendor_session_id: native} = await_status(ctx.repo, id, "completed")
+
+      args = coding_args(ctx, %{"harness" => "codex", "resume" => native})
+      assert {:ok, %{success: false, error: refused}} = CodingRun.execute(args, turn)
+      assert refused =~ "cannot be resumed from this chat or job"
+      assert refused =~ "name that one as `harness`"
+      assert {:ok, [_only]} = Ledger.list(%{}, server: ctx.repo)
     end
 
     test "param error returns the error with NO ledger row", ctx do
@@ -1527,7 +1557,10 @@ defmodule FermixCore.Harness.ManagerTest do
 
   # A chat turn that calls a coding tool. `listed` stands for Claude Code's list
   # of its live sessions.
-  defp turn_context(ctx, manager, stub, listed) do
+  defp coding_args(ctx, more),
+    do: Map.merge(%{"prompt" => "do the work", "cwd" => ctx.workspace}, more)
+
+  defp turn_context(ctx, manager, stub, holds) do
     ctx.workspace
     |> plan_ctx(stub)
     |> Map.merge(%{
@@ -1538,7 +1571,7 @@ defmodule FermixCore.Harness.ManagerTest do
       conversation_key: {"telegram", "123", :root},
       session_id: "telegram:123:root",
       harness_manager: manager,
-      claude_list: listed
+      harness_holds: holds
     })
   end
 

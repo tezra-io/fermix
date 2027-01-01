@@ -230,24 +230,12 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
     FermixCore.Tools.CueHistory
   ]
 
-  # Coding harness: seeded only when the harness is enabled (config) AND the
-  # relevant vendor CLI is detected at boot — the §7.3 boot snapshot. The two run
-  # tools seed per-vendor (codex_run needs `codex`, claude_code_run needs
-  # `claude`); the history/manage tools seed whenever EITHER CLI is present, since
-  # they operate on run history. Availability is snapshotted here: installing a
-  # CLI or changing config takes effect on the next daemon restart.
-  @harness_run_modules [
-    {"codex", FermixCore.Tools.CodexRun},
-    {"claude", FermixCore.Tools.ClaudeCodeRun}
-  ]
-  @harness_history_modules [
-    FermixCore.Tools.ListCodingRuns,
-    FermixCore.Tools.GetCodingRun,
-    FermixCore.Tools.CancelCodingRun
-  ]
+  # Coding harness: seeded only when the harness is enabled (config) AND the CLI of
+  # one a chat or job can start (`Harness.Vendors`) is detected at boot — the §7.3 boot
+  # snapshot. What the run tool offers is snapshotted with it (`Vendors.offered/1`): a CLI
+  # installed later, or a change of config, is offered from the next daemon start.
   @harness_tool_modules [
-    FermixCore.Tools.CodexRun,
-    FermixCore.Tools.ClaudeCodeRun,
+    FermixCore.Tools.CodingRun,
     FermixCore.Tools.ListCodingRuns,
     FermixCore.Tools.GetCodingRun,
     FermixCore.Tools.CancelCodingRun
@@ -410,13 +398,6 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
 
   defp detected_harness_modules(opts) do
     available? = Keyword.get(opts, :vendor_available_fn, &Vendors.available?/1)
-
-    run_modules =
-      for {vendor, module} <- @harness_run_modules, available?.(vendor), do: module
-
-    run_modules ++ history_modules(run_modules)
+    if Enum.any?(Vendors.vendors(), available?), do: @harness_tool_modules, else: []
   end
-
-  defp history_modules([]), do: []
-  defp history_modules(_run_modules), do: @harness_history_modules
 end

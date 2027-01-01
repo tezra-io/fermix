@@ -757,7 +757,7 @@ def test_the_reader_refuses_a_reason_on_a_finished_run(tmp_path):
 # --- a task held out of the plan names its cause ----------------------------------
 
 _HELD = {"task_id": "cap_harness/harness_delegated_bugfix", "cause": "tool_not_advertised",
-         "component": "daemon", "reason": "needs any of claude_code_run, codex_run"}
+         "component": "daemon", "reason": "needs any of coding_run"}
 
 
 @pytest.mark.parametrize("held", [

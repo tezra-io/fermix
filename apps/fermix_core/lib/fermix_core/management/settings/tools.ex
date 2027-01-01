@@ -197,7 +197,7 @@ defmodule FermixCore.Management.Settings.Tools do
     block = Source.core(snapshot, :harness)
     code? = opts[:coding_v] == 1
     label = if code?, do: "Default coding harness", else: "Preferred tool"
-    hint = if code?, do: "This choice also affects which coding tools appear in chat."
+    hint = if code?, do: "Chat and jobs use it too when you name none, if they can start it."
     names = if code?, do: Harnesses.names(opts), else: Vendors.vendors()
 
     [

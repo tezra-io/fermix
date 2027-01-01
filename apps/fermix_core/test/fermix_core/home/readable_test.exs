@@ -181,7 +181,11 @@ defmodule FermixCore.Home.ReadableTest do
     # 89 (M125) adds a table of what came out of a session, whose trigger is on
     # the recaps' own table, and two columns with a default on tables that first
     # ship with 79 and 88. An engine from before 79 reads none of them.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..89)
+    # 90 (M135, one tool for any coding harness) writes that tool's name for the two
+    # it replaced in what a job may use, and changes no table. An engine without it
+    # reads the row, and a run of such a job fails there naming the tool it lacks, as
+    # for any tool that is gone: the format stays.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..90)
     # Each home format with the memory.db floors (`StoreFloor`) its homes may
     # hold. A floor is a migration an older engine cannot read, so a home
     # whose store holds one that engine lacks is a home it cannot read either:

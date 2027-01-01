@@ -40,7 +40,7 @@ defmodule FermixCore.Cues.CardTest do
       assert String.starts_with?(card.detail, "Details\n")
       assert card.detail =~ long_post()
       assert card.detail =~ @instructions
-      assert card.detail =~ "Uses: codex_run"
+      assert card.detail =~ "Uses: coding_run"
       assert card.detail =~ "Reports to: this chat"
       assert card.detail =~ "Watcher: codex-limits"
       assert card.detail =~ "Set off by: x-feed; listens for reset, limits"
@@ -162,7 +162,7 @@ defmodule FermixCore.Cues.CardTest do
         job_id: "job_1",
         name: "Codex review",
         instructions: @instructions,
-        tools: ["codex_run"],
+        tools: ["coding_run"],
         delivery: %{mode: "origin", target: %{"platform" => "telegram", "chat_id" => "owner-1"}}
       },
       outside: %{

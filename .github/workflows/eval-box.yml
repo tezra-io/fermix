@@ -299,14 +299,14 @@ jobs:
           echo "The capability tier's Claude Code signs in to Anthropic through the $WIF_PROFILE federation profile."
 
       # The coding-harness tasks (suites/capability/harness.yaml) delegate to a
-      # vendor CLI, and the daemon advertises `claude_code_run` only when `claude`
-      # is on its PATH at boot, so this finishes before the daemon starts. A GitHub
+      # vendor CLI, and the daemon advertises `coding_run` only when a CLI it can
+      # start is on its PATH at boot, so this finishes before the daemon starts. A GitHub
       # runner ships no vendor CLI; without this step the runner holds those tasks
       # out as NOT EVALUATED and the release gate is red for that alone.
       #
       # Signed in and on the pinned model, or the tier stops here. A claude that
       # is installed but cannot authenticate is worse than none: the daemon
-      # advertises `claude_code_run`, every delegated run fails, and the tasks
+      # advertises `coding_run`, every delegated run fails, and the tasks
       # score 0.00 as the candidate's failure.
       #
       # It signs in through the federation profile the step above wrote and the
@@ -319,7 +319,7 @@ jobs:
       # billed to, the candidate's key instead of this profile.
       #
       # The model is pinned in ~/.claude/settings.json, with self-updates off; a
-      # `model` the candidate passes to claude_code_run still overrides the pin.
+      # `model` the candidate passes to coding_run still overrides the pin.
       #
       # Pinned: one release's native linux-x64 binary, its sha256 copied from that
       # release's manifest.json, whose detached signature verifies against the
@@ -649,7 +649,7 @@ jobs:
           echo "Identity-token refresher: $refreshed refreshed, $failed failed."
           if [ "$failed" -gt 0 ]; then
             grep -v ' refreshed$' "$wif_dir/refresher.log"
-            echo "::error::$failed identity-token refreshes failed during the $TIER tier, so a delegated claude_code_run may have failed to authenticate: read this run's cap_harness scores as a possible environment failure, not the candidate's."
+            echo "::error::$failed identity-token refreshes failed during the $TIER tier, so a delegated coding_run may have failed to authenticate: read this run's cap_harness scores as a possible environment failure, not the candidate's."
             exit 1
           fi
 

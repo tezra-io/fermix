@@ -35,6 +35,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **One tool starts a coding run, whichever harness does it.** Chats and jobs
+  had one tool for Codex and another for Claude Code. `coding_run` starts
+  either: the one you name, else your default coding harness, else the only one
+  installed. With both installed and no default, the agent names one for each
+  run. Choosing a default no longer hides the other one. A job or a watcher's
+  follow-up that named an old tool now names `coding_run`, and so can start any
+  harness you have installed. Such a follow-up waits only while none of them can
+  run; a run that asks for one that cannot fails and says why. A skill of yours
+  whose `allowed_tools` still names an old tool runs without it, and Fermix says
+  so: put `coding_run` there. An earlier version has no `coding_run` and cannot
+  run the changed jobs: after going back, set their tools again.
 - **`local_offered` is retired.** The switch that put the unshipped on-device
   choice back in setup is no longer read: a home that set it boots, says so once
   in the log, and the next settings save writes the file without it.

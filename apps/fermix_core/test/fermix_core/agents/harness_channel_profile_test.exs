@@ -11,7 +11,7 @@ defmodule FermixCore.Agents.HarnessChannelProfileTest do
 
   # MILESTONE_29_ACP_AGENT_SURFACE §4 ("Detached work"): every coding-harness tool
   # self-hides on the ACP surface. The M28 lesson is that the PROSE has to move
-  # with the wire — a prompt that steers repository work to `codex_run` while no
+  # with the wire — a prompt that steers repository work to `coding_run` while no
   # harness tool is advertised sends the model at a tool it cannot call. So the
   # profile a client-owned channel gets is built from ONE list with the `:harness`
   # category excluded: catalog section and advertised schemas together.

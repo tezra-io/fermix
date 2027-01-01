@@ -1758,9 +1758,9 @@ def _provenance_gate(case, ep: _Episode, succ: float, label: str) -> float:
 
 # --- a delegated trial's coding launch (M116 §05) ----------------------------
 
-# The tools that launch a local coding run. Both dispatch through the engine's
-# `Tools.HarnessRun`, whose launch result is `{"run_id", "status": "launched", ...}`.
-CODING_RUN_TOOLS = frozenset({"codex_run", "claude_code_run"})
+# The tool that launches a local coding run, with any harness (the engine's
+# `Tools.CodingRun`). Its launch result is `{"run_id", "status": "launched", ...}`.
+CODING_RUN_TOOL = "coding_run"
 LAUNCHED, HOST_REFUSED, UNRESOLVED, CALL_FAILED, NOT_ATTEMPTED = aggregate.LAUNCH_OUTCOMES
 # Outcomes in which no coding run started, so there is no committed tree to wait for.
 NO_LAUNCH = (HOST_REFUSED, CALL_FAILED, NOT_ATTEMPTED)
@@ -1787,17 +1787,16 @@ _REFUSAL_PATTERNS = tuple(
                        re.DOTALL))
     for cause, template in RESOURCE_REFUSALS)
 # The status of the engine's structured non-launch while the owner must first acknowledge
-# a coding CLI's config change (`Tools.HarnessRun.awaiting_map`): a host-side gate, never
+# a coding CLI's config change (`Tools.CodingRun.awaiting_map`): a host-side gate, never
 # the model's doing. Held to the engine source by test_capability_runner.py.
 AWAITING_ACKNOWLEDGMENT = "awaiting_acknowledgment"
 
 
 def _delegates(case) -> bool:
-    """A task only a coding run can satisfy: every tool its `requires_tools` accepts is a
-    coding run tool, or its `requires_tools_all` names one."""
-    any_of = set(case.requires_tools)
-    return bool((any_of and any_of <= CODING_RUN_TOOLS)
-                or set(case.requires_tools_all) & CODING_RUN_TOOLS)
+    """A task only a coding run can satisfy: the one tool its `requires_tools` accepts is
+    the coding run tool, or its `requires_tools_all` names it."""
+    return (set(case.requires_tools) == {CODING_RUN_TOOL}
+            or CODING_RUN_TOOL in case.requires_tools_all)
 
 
 def classify_launch(spans) -> tuple[dict, str | None]:
@@ -1811,7 +1810,7 @@ def classify_launch(spans) -> tuple[dict, str | None]:
     the spans only."""
     if not isinstance(spans, list):
         raise TypeError(f"classify_launch: expected the trial's tool spans, got {spans!r}")
-    calls = [span for span in spans if span.get("name") in CODING_RUN_TOOLS]
+    calls = [span for span in spans if span.get("name") == CODING_RUN_TOOL]
     launched = [span for span in calls if _launched_run_id(span)]
     if launched:
         return _launch(LAUNCHED, launched, run_ids=map(_launched_run_id, launched)), None
@@ -1902,7 +1901,6 @@ def _note_launch(launch: dict, evidence: str | None, label: str) -> None:
     outcome = launch["outcome"]
     if outcome == LAUNCHED:
         return
-    tools = " or ".join(sorted(CODING_RUN_TOOLS))
     note = {
         HOST_REFUSED: f"the host withheld the coding launch ({launch['cause']}): "
                       f"{evidence} — trial INVALID (not a model failure)",
@@ -1910,7 +1908,7 @@ def _note_launch(launch: dict, evidence: str | None, label: str) -> None:
                     "the checker's verdict stands",
         CALL_FAILED: f"no coding run launched, every coding call failed: {evidence} — a "
                      "miss; its end state is not polled",
-        NOT_ATTEMPTED: f"no coding run launched (no {tools} call) — a miss; its end "
+        NOT_ATTEMPTED: f"no coding run launched (no {CODING_RUN_TOOL} call) — a miss; its end "
                        "state is not polled",
     }[outcome]
     mark = "!" if outcome == HOST_REFUSED else "·"

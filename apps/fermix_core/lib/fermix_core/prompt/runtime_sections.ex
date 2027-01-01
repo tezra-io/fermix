@@ -9,6 +9,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
   alias FermixCore.Agents.AgentDefinition
   alias FermixCore.Capabilities.Deferral
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.ComputerUse.Reach
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.Vendors
@@ -437,7 +438,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
   end
 
   # Design §23.4 collapses the harness into two states, and the prompt must follow
-  # the wire: the run tools are seeded on CLI detection alone but advertise only
+  # the wire: the coding tools are seeded on CLI detection alone but advertise only
   # when the harness is USABLE (`enabled` + `approved`). Rendering the section
   # while they are unadvertised is the dead end §23.4 removed — steering that
   # names tools the model cannot call. Unusable ⇒ the whole category drops and
@@ -552,7 +553,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
   # steers repo coding work through a harness run and, when configured, names the
   # preferred vendor.
   defp format_category({:harness, capabilities}) do
-    "### #{@category_labels.harness}\n#{harness_preamble(capabilities)}#{capability_lines(capabilities)}"
+    "### #{@category_labels.harness}\n#{harness_preamble()}#{capability_lines(capabilities)}"
   end
 
   defp format_category({category, capabilities}) do
@@ -570,7 +571,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
   # The owner-authored delegation-steering principle (design §7.4). Names the
   # failure class (repository work → harness run; incidental → your own hands)
   # rather than example-specific patterns.
-  defp harness_preamble(capabilities) do
+  defp harness_preamble do
     base =
       "Delegating repository work. When a coding harness is available, route work " <>
         "that means understanding or changing a codebase — reviewing a PR or recent " <>
@@ -585,31 +586,24 @@ defmodule FermixCore.Prompt.RuntimeSections do
         "explicit request outranks this default: when the user asks you to do the " <>
         "work yourself, do it with your own hands."
 
-    "#{base}#{vendor_preference(capabilities)}\n"
+    "#{base}#{harness_preference()}\n"
   end
 
-  # The vendor steer renders only when a run tool's default is configured AND both
-  # vendor CLIs are registered this boot (both run tools present in the bucket).
-  # It names both tools and states that the non-default vendor stays reachable on
-  # explicit request — because `default_vendor` now filters the non-default tool
-  # off the advertised wire (advertisement gate), so the model must learn the
-  # alternate name here to override.
-  defp vendor_preference(capabilities) do
-    vendor = Vendors.run_default()
+  # Which harness runs is the tool's own answer (`Vendors.resolve/3`). Where several are
+  # installed the steer says what it answers to a call that names none: the owner's default
+  # runs, or, with no default among them, nothing does.
+  defp harness_preference, do: harness_preference(Vendors.found(), Vendors.run_default())
 
-    if is_binary(vendor) and both_run_tools?(capabilities) do
-      " When the request does not name a vendor, prefer `#{vendor}`; both " <>
-        "`codex_run` and `claude_code_run` remain available, so run the other on an " <>
-        "explicit request even if only one is listed above."
+  defp harness_preference([_, _ | _] = found, default) do
+    if default in found do
+      " When the request does not name a harness, leave `harness` out and the owner's " <>
+        "default, #{Harnesses.label(default)}, runs; run another only on an explicit request."
     else
-      ""
+      " No installed harness is the owner's default, so name `harness` for every new run."
     end
   end
 
-  defp both_run_tools?(capabilities) do
-    names = MapSet.new(capabilities, & &1.name)
-    MapSet.member?(names, "codex_run") and MapSet.member?(names, "claude_code_run")
-  end
+  defp harness_preference(_one_or_none, _default), do: ""
 
   defp category_index(category) do
     case Enum.find_index(@category_order, &(&1 == category)) do

@@ -33,12 +33,11 @@ defmodule FermixCore.Harness.Delivery do
 
   alias FermixCore.Delivery.ChannelSend
   alias FermixCore.Delivery.FrozenSend
-  alias FermixCore.Harness.Adapters.ClaudeHeadless
-  alias FermixCore.Harness.Adapters.CodexExec
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Continuation
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Vendors
 
   # Compose ceiling: adapters chunk long text themselves, so the composed body
   # stays bounded (§C2) and is passed as raw text.
@@ -236,9 +235,13 @@ defmodule FermixCore.Harness.Delivery do
 
   defp resume_line(row), do: hint_to_line(resume_hint(row))
 
-  defp resume_hint(%{vendor: "codex"} = row), do: CodexExec.resume_hint(row)
-  defp resume_hint(%{vendor: "claude"} = row), do: ClaudeHeadless.resume_hint(row)
-  defp resume_hint(_row), do: nil
+  # A harness no chat or job can start any more has no way to go on to name.
+  defp resume_hint(%{vendor: vendor} = row) do
+    case Vendors.adapter(vendor) do
+      {:ok, adapter} -> adapter.resume_hint(row)
+      :error -> nil
+    end
+  end
 
   defp hint_to_line(nil), do: ""
   defp hint_to_line(hint) when is_binary(hint), do: "Resume: #{hint}"

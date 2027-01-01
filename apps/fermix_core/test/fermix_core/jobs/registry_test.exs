@@ -746,7 +746,7 @@ defmodule FermixCore.Jobs.RegistryTest do
           created_by_trust: "operator",
           name: "Codex review",
           task_prompt: "Review the last day's commits on dev and report the findings.",
-          allowed_tools: ["codex_run"],
+          allowed_tools: ["coding_run"],
           delivery_mode: "origin",
           delivery_target: %{"platform" => "telegram", "chat_id" => "4242"}
         },
@@ -768,7 +768,7 @@ defmodule FermixCore.Jobs.RegistryTest do
 
       assert {job.schedule_kind, job.schedule_expr} == {"watcher", "watcher"}
       assert {job.next_run_at, job.expires_at, job.timeout_seconds} == {nil, nil, 600}
-      assert job.allowed_tools == ["codex_run"]
+      assert job.allowed_tools == ["coding_run"]
       assert Registry.follow_up_job?(job)
       refute Registry.cue_job?(job)
 
@@ -845,12 +845,12 @@ defmodule FermixCore.Jobs.RegistryTest do
       assert {:ok, changed} =
                Registry.update_follow_up_job(
                  job.id,
-                 %{allowed_tools: ["codex_run", "slack_post"], timeout_seconds: 900},
+                 %{allowed_tools: ["coding_run", "slack_post"], timeout_seconds: 900},
                  opts
                )
 
       assert {changed.allowed_tools, changed.timeout_seconds} ==
-               {["codex_run", "slack_post"], 900}
+               {["coding_run", "slack_post"], 900}
 
       assert {:error, "A watcher's follow-up names the tools it may use."} =
                Registry.update_follow_up_job(job.id, %{allowed_tools: []}, opts)
@@ -859,7 +859,7 @@ defmodule FermixCore.Jobs.RegistryTest do
                Registry.update_follow_up_job(cron_job.id, %{allowed_tools: ["shell"]}, opts)
 
       # The generic update path never touches a job's tools.
-      assert {:ok, %{allowed_tools: ["codex_run", "slack_post"]}} =
+      assert {:ok, %{allowed_tools: ["coding_run", "slack_post"]}} =
                Registry.update_job(job.id, %{allowed_tools: ["shell"], task_prompt: "x"}, opts)
     end
   end

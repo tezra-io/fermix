@@ -6,6 +6,7 @@ defmodule FermixCore.Harness.LedgerTest do
 
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
@@ -77,6 +78,15 @@ defmodule FermixCore.Harness.LedgerTest do
     assert is_nil(run.completed_at)
 
     assert {:ok, ^run} = Ledger.get(run.id, server: repo)
+  end
+
+  # The table names the harnesses it takes, so one added to the list needs its migration.
+  test "a run of each harness a chat or job can start is admitted", %{repo: repo} do
+    for vendor <- Vendors.vendors() do
+      assert {:ok, run} = Ledger.admit(base_attrs(%{vendor: vendor}), server: repo)
+      assert run.vendor == vendor
+      assert {:ok, _ended} = Ledger.terminalize(run.id, "completed", %{}, server: repo)
+    end
   end
 
   test "continuation_depth defaults to 0 and round-trips a launched chain depth", %{repo: repo} do

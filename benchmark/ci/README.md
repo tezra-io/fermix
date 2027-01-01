@@ -146,7 +146,7 @@ and recorded"* about a sweep that never happened.
    waits for the refresher's next rotation so the first delegated run finds an
    unspent token. An empty variable, a failed checksum, a failed token fetch, a
    failed call, another credential or another model each fail the tier: an
-   advertised but unusable `claude_code_run` would score its tasks 0.00 as the
+   advertised but unusable `coding_run` would score its tasks 0.00 as the
    candidate's failure. A run the candidate starts with `bare: true` reads only
    `ANTHROPIC_API_KEY`, which the claude adapter passes through from the
    daemon's environment: it authenticates with, and bills, the candidate's key

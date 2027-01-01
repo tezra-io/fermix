@@ -1583,7 +1583,7 @@ defmodule FermixCore.Companion.ProtocolTest do
         "asks" => "run",
         "name" => "Codex review",
         "instructions" => "Review the last day's commits on dev.",
-        "tools" => ["codex_run"],
+        "tools" => ["coding_run"],
         "reports_to" => "Telegram (owner-1)"
       }
     }

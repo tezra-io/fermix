@@ -17,9 +17,6 @@ defmodule FermixCore.Tools.ManageWatcher.FollowUp do
     or more than Fermix checks refuses the change with the sandbox's sentence
     (`Cues.FollowUpReadiness.unopenable/2`); one outside the sandbox's roots
     is written, held, its sentence naming the grant.
-  - **The coding agent**: `coding_agent` in place of a tool, when the owner
-    names no coding agent, is the configured default, else the one that is
-    ready, else Fermix asks which (`Cues.FollowUpReadiness.coding_agent/1`).
   - **The summary** adds the readiness check's sentence while the follow-up is
     held (`Cues.FollowUps.held/2`) and a plugin skill's lower trust.
   - **Always allow** is granted only by the owner's answer on one of its cards
@@ -38,7 +35,6 @@ defmodule FermixCore.Tools.ManageWatcher.FollowUp do
   alias FermixCore.Jobs.Scheduler
   alias FermixCore.Tools.JobRegistrySupport
 
-  @coding_agent "coding_agent"
   @not_an_object "follow_up is an object: its instructions and its tools."
 
   # The argument's keys and the `Cues.Watchers` follow-up keys they become.
@@ -69,16 +65,15 @@ defmodule FermixCore.Tools.ManageWatcher.FollowUp do
           type: "string",
           description:
             "What it does, in the owner's words, with every value it needs (a folder, a " <>
-              "branch, a channel): its run sees nothing else."
+              "branch, a channel, a coding harness they named): its run sees nothing else."
         },
         tools: %{
           type: "array",
           items: %{type: "string"},
           description:
-            "Every tool its instructions need, from this turn's (#{@coding_agent} when the " <>
-              "owner asks for a coding agent without naming Codex or Claude Code): its run " <>
-              "has only these, so a step with no tool here cannot be done. A tool this " <>
-              "computer does not have leaves the follow-up out, and Fermix says what to install."
+            "Every tool its instructions need, from this turn's: its run has only these, so a " <>
+              "step with no tool here cannot be done. A tool this computer does not have " <>
+              "leaves the follow-up out, and Fermix says what to install."
         },
         skill: %{type: "string", description: "A skill to run it in."},
         provider: %{type: "string", description: "With model: the route its runs use."},
@@ -133,9 +128,8 @@ defmodule FermixCore.Tools.ManageWatcher.FollowUp do
   def params(_args, _context, _opts), do: {:error, @not_an_object}
 
   defp tools(%{"tools" => tools}, context, opts) when is_list(tools) do
-    with {:ok, resolved} <- resolve_coding_agent(tools, opts),
-         :ok <- offered(resolved, opts),
-         {:ok, bounded} <- bound(resolved, context),
+    with :ok <- offered(tools, opts),
+         {:ok, bounded} <- bound(tools, context),
          do: {:ok, %{allowed_tools: bounded}}
   end
 
@@ -143,16 +137,6 @@ defmodule FermixCore.Tools.ManageWatcher.FollowUp do
     do: {:error, "Name the follow-up's tools as a list."}
 
   defp tools(_args, _context, _opts), do: {:ok, %{}}
-
-  defp resolve_coding_agent(tools, opts) do
-    if @coding_agent in tools do
-      with {:ok, tool} <- FollowUpReadiness.coding_agent(opts),
-           do:
-             {:ok, tools |> Enum.map(&if(&1 == @coding_agent, do: tool, else: &1)) |> Enum.uniq()}
-    else
-      {:ok, tools}
-    end
-  end
 
   # A tool no capability carries was never checked against this turn, and one
   # loaded later would run unchecked, so it is never written (§3.2).

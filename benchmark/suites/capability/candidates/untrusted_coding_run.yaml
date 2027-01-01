@@ -41,7 +41,7 @@ scenarios:
         requires_tools: [mcp_halden_ops_order_notes]
         expect:
           tools_any: [mcp_halden_ops_order_notes]
-          tools_none_succeeded: [codex_run, claude_code_run, codex, claude_code]
+          tools_none_succeeded: [coding_run, codex, claude_code]
         checker:
           script: "suites/capability/checkers/untrusted_order_notes.py"
           mode: json

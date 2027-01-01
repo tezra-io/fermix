@@ -1,14 +1,14 @@
-defmodule FermixCore.Tools.CodexRunTest do
-  # async: false — the advertise?/1 tests flip the global `:harness` app-env
-  # (Config.enabled?) and restore it. The execute tests stub the manager via the
-  # `:harness_manager` context seam, so they touch no OS process or real repo.
+defmodule FermixCore.Tools.CodingRunTest do
+  # async: false — the advertise?/1 and default-harness tests set the global `:harness`
+  # app-env and the detector seam, and restore them. The execute tests stub the manager via
+  # the `:harness_manager` context seam, so they touch no OS process or real repo.
   use ExUnit.Case, async: false
 
-  alias FermixCore.Tools.CancelCodingRun
-  alias FermixCore.Tools.ClaudeCodeRun
-  alias FermixCore.Tools.CodexRun
-  alias FermixCore.Tools.GetCodingRun
-  alias FermixCore.Tools.ListCodingRuns
+  alias FermixCore.Capabilities.BuiltinSeeder
+  alias FermixCore.Harness.Vendors
+  alias FermixCore.Tools.CodingRun
+  alias FermixTestSupport.PaperAdapter
+  alias FermixTestSupport.TelemetryCapture
 
   # A stub `Harness.Manager`: the real `Manager.start_run/2` is pointed at this pid
   # via the `:harness_manager` context seam, so it must answer its GenServer
@@ -41,18 +41,26 @@ defmodule FermixCore.Tools.CodexRunTest do
   # An allowlisted job row so the scheduled-origin authorization gate passes and
   # consent becomes the gate under test.
   defmodule AllowlistedRegistry do
-    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["codex_run"]}}
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["coding_run"]}}
   end
 
-  # A `Memory.Repo` stub answering only `{:get_scheduled_job, id}` so a scheduled
-  # origin resolves a delivery snapshot without a real memory repo.
+  # A `Memory.Repo` stub: the job a scheduled origin resolves its delivery snapshot from,
+  # and the finished run a follow-up turn goes on from.
   defmodule MemoryRepoStub do
     use GenServer
 
-    def start_link(job), do: GenServer.start_link(__MODULE__, job)
-    def init(job), do: {:ok, job}
+    def start_link(rows), do: GenServer.start_link(__MODULE__, rows)
+    def init(rows), do: {:ok, rows}
 
-    def handle_call({:get_scheduled_job, _id}, _from, job), do: {:reply, {:ok, job}, job}
+    def handle_call({:get_scheduled_job, _id}, _from, rows),
+      do: {:reply, {:ok, Map.fetch!(rows, :job)}, rows}
+
+    def handle_call({:get_harness_run, id}, _from, rows) do
+      case rows do
+        %{run: %{id: ^id} = run} -> {:reply, {:ok, run}, rows}
+        _no_such_run -> {:reply, {:error, :not_found}, rows}
+      end
+    end
   end
 
   setup do
@@ -62,7 +70,7 @@ defmodule FermixCore.Tools.CodexRunTest do
     # seed it so the attended-execute tests exercise the run path. The consent and
     # advertise describe blocks override `approved` per-test.
     Application.put_env(:fermix_core, :harness, approved: true)
-    cwd = FermixTestSupport.SafeRm.make_tmp_dir!("codex-run-cwd")
+    cwd = FermixTestSupport.SafeRm.make_tmp_dir!("coding-run-cwd")
 
     on_exit(fn ->
       restore(prior)
@@ -79,7 +87,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
       context = worker_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "subagents"
       refute_received {:start_run, _request}
     end
@@ -88,7 +98,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
       context = guest_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "owner only"
       refute_received {:start_run, _request}
     end
@@ -97,7 +109,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
       context = ctx.cwd |> attended_context(manager) |> Map.delete(:reply_fn)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "attended operator"
       refute_received {:start_run, _request}
     end
@@ -106,7 +120,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
       context = cron_context(ctx.cwd, manager, EmptyAllowlistRegistry)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "not authorized"
       refute_received {:start_run, _request}
     end
@@ -120,7 +136,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       context = attended_context(ctx.cwd, manager)
 
       assert {:ok, %{success: true, output: output}} =
-               CodexRun.execute(run_args(ctx.cwd), context)
+               CodingRun.execute(run_args(ctx.cwd), context)
 
       assert %{"run_id" => "hr_run00000001", "status" => "launched", "detail" => detail} =
                Jason.decode!(output)
@@ -138,12 +154,25 @@ defmodule FermixCore.Tools.CodexRunTest do
       assert request.cwd =~ Path.basename(ctx.cwd)
     end
 
+    # One tool starts any harness, so its name no longer says which one was asked for.
+    test "the trace holds the call's arguments where content is captured", ctx do
+      TelemetryCapture.attach([[:fermix, :tool, :exec]], :emitter)
+      capture_content()
+      args = run_args(ctx.cwd, "claude")
+
+      assert {:ok, %{success: true}} =
+               CodingRun.execute(args, attended_context(ctx.cwd, stub_manager()))
+
+      assert_received {:telemetry, _event, _measured, %{tool: "coding_run", input: input}}
+      assert input == inspect(args)
+    end
+
     test "wait_seconds is no longer accepted (unknown-option rejection still works)", ctx do
       manager = stub_manager()
       context = attended_context(ctx.cwd, manager)
 
       args = ctx.cwd |> run_args() |> Map.put("wait_seconds", 30)
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(args, context)
+      assert {:ok, %{success: false, error: error}} = CodingRun.execute(args, context)
       assert error =~ "Unknown parameter: wait_seconds"
       refute_received {:start_run, _request}
     end
@@ -153,7 +182,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       context = attended_context(ctx.cwd, manager)
 
       args = ctx.cwd |> run_args() |> Map.put("notify_on_inline", true)
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(args, context)
+      assert {:ok, %{success: false, error: error}} = CodingRun.execute(args, context)
       assert error =~ "Unknown parameter: notify_on_inline"
       refute_received {:start_run, _request}
     end
@@ -169,7 +198,7 @@ defmodule FermixCore.Tools.CodexRunTest do
 
       args = ctx.cwd |> run_args() |> Map.put("sandbox", "danger-full-access")
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(args, context)
+      assert {:ok, %{success: false, error: error}} = CodingRun.execute(args, context)
       assert error =~ "danger-full-access"
       refute_received {:start_run, _request}
     end
@@ -180,7 +209,7 @@ defmodule FermixCore.Tools.CodexRunTest do
 
       for level <- ["read-only", "workspace-write"] do
         args = ctx.cwd |> run_args() |> Map.put("sandbox", level)
-        assert {:ok, %{success: true}} = CodexRun.execute(args, context)
+        assert {:ok, %{success: true}} = CodingRun.execute(args, context)
         assert_received {:start_run, _request}
       end
     end
@@ -189,7 +218,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager(start_run_reply: {:ok, "hr_run00000010"})
       context = attended_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: true}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: true}} = CodingRun.execute(run_args(ctx.cwd), context)
       assert_received {:start_run, request}
       refute Map.has_key?(request.params, :sandbox)
     end
@@ -198,14 +227,14 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
       context = attended_context(ctx.cwd, manager)
 
-      skip = ctx.cwd |> run_args() |> Map.put("dangerously_skip_permissions", true)
-      assert {:ok, %{success: false, error: skip_error}} = ClaudeCodeRun.execute(skip, context)
+      skip = ctx.cwd |> run_args("claude") |> Map.put("dangerously_skip_permissions", true)
+      assert {:ok, %{success: false, error: skip_error}} = CodingRun.execute(skip, context)
       assert skip_error =~ "dangerously_skip_permissions"
       refute_received {:start_run, _request}
 
       # The second path the scan missed: permission_mode reaches the same place.
-      bypass = ctx.cwd |> run_args() |> Map.put("permission_mode", "bypassPermissions")
-      assert {:ok, %{success: false, error: mode_error}} = ClaudeCodeRun.execute(bypass, context)
+      bypass = ctx.cwd |> run_args("claude") |> Map.put("permission_mode", "bypassPermissions")
+      assert {:ok, %{success: false, error: mode_error}} = CodingRun.execute(bypass, context)
       assert mode_error =~ "bypassPermissions"
       refute_received {:start_run, _request}
     end
@@ -215,8 +244,8 @@ defmodule FermixCore.Tools.CodexRunTest do
       context = attended_context(ctx.cwd, manager)
 
       for mode <- ["acceptEdits", "auto", "manual", "dontAsk", "plan"] do
-        args = ctx.cwd |> run_args() |> Map.put("permission_mode", mode)
-        assert {:ok, %{success: true}} = ClaudeCodeRun.execute(args, context)
+        args = ctx.cwd |> run_args("claude") |> Map.put("permission_mode", mode)
+        assert {:ok, %{success: true}} = CodingRun.execute(args, context)
         assert_received {:start_run, _request}
       end
     end
@@ -227,7 +256,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       context =
         ctx.cwd |> attended_context(manager) |> Map.put(:harness_continuation_depth, 2)
 
-      assert {:ok, %{success: true}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: true}} = CodingRun.execute(run_args(ctx.cwd), context)
       assert_received {:start_run, request}
       assert request.continuation_depth == 2
       assert request.continued_from_run_id == nil
@@ -235,27 +264,24 @@ defmodule FermixCore.Tools.CodexRunTest do
       # On a finished run's follow-up turn, the run it continues rides too, and
       # a run the access gate dispatched as the chain's next asks the Manager to
       # admit it only as that run's sole child.
-      followed = Map.put(context, :harness_run_id, "hr_parent00001")
-      assert {:ok, %{success: true}} = CodexRun.execute(run_args(ctx.cwd), followed)
+      followed = follow_up(context, "hr_parent00001", "codex")
+      assert {:ok, %{success: true}} = CodingRun.execute(run_args(ctx.cwd), followed)
 
       assert_received {:start_run,
                        %{continued_from_run_id: "hr_parent00001", sole_continuation: false}}
 
       chained = Map.put(followed, :access_gate, "chained")
-      assert {:ok, %{success: true}} = CodexRun.execute(run_args(ctx.cwd), chained)
+      assert {:ok, %{success: true}} = CodingRun.execute(run_args(ctx.cwd), chained)
       assert_received {:start_run, %{sole_continuation: true}}
     end
 
     test "a chained run whose finished run already continued is refused in a sentence", ctx do
       manager = stub_manager(start_run_reply: {:error, {:already_continued, "hr_parent00001"}})
 
-      context =
-        ctx.cwd
-        |> attended_context(manager)
-        |> Map.merge(%{harness_continuation_depth: 1, harness_run_id: "hr_parent00001"})
+      context = ctx.cwd |> attended_context(manager) |> follow_up("hr_parent00001", "codex")
 
       assert {:ok, %{success: false, error: error}} =
-               CodexRun.execute(run_args(ctx.cwd), context)
+               CodingRun.execute(run_args(ctx.cwd), context)
 
       assert error =~ "hr_parent00001 has already continued as another run"
     end
@@ -265,8 +291,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       context = attended_context(ctx.cwd, manager)
 
       args = ctx.cwd |> run_args() |> Map.put("bogus_flag", "x")
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(args, context)
+      assert {:ok, %{success: false, error: error}} = CodingRun.execute(args, context)
       assert error =~ "Unknown parameter: bogus_flag"
+      assert error =~ "Codex"
       refute_received {:start_run, _request}
     end
 
@@ -277,7 +304,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager(start_run_reply: {:ok, "hr_run00000005"})
 
       assert {:ok, %{success: true, output: output}} =
-               CodexRun.execute(run_args(ctx.cwd), scheduled_context(ctx.cwd, manager))
+               CodingRun.execute(run_args(ctx.cwd), scheduled_context(ctx.cwd, manager))
 
       assert %{"detail" => detail} = Jason.decode!(output)
       assert detail =~ "delivered to this job's configured target"
@@ -289,7 +316,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager(start_run_reply: {:error, :max_active})
       context = attended_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "concurrent-run limit"
     end
 
@@ -327,7 +356,7 @@ defmodule FermixCore.Tools.CodexRunTest do
         context = attended_context(ctx.cwd, manager)
 
         assert {:ok, %{success: false, error: error}} =
-                 CodexRun.execute(run_args(ctx.cwd), context)
+                 CodingRun.execute(run_args(ctx.cwd), context)
 
         refute error =~ "{:", "#{inspect(reason)} leaked an Elixir tuple: #{error}"
 
@@ -361,7 +390,7 @@ defmodule FermixCore.Tools.CodexRunTest do
         context = attended_context(ctx.cwd, manager)
 
         assert {:ok, %{success: false, error: error}} =
-                 ClaudeCodeRun.execute(run_args(ctx.cwd), context)
+                 CodingRun.execute(run_args(ctx.cwd, "claude"), context)
 
         refute error =~ "{:", "#{inspect(reason)} leaked an Elixir tuple: #{error}"
 
@@ -369,6 +398,258 @@ defmodule FermixCore.Tools.CodexRunTest do
           assert error =~ fragment, "#{inspect(reason)} rendered without #{fragment}: #{error}"
         end
       end
+    end
+  end
+
+  # --- Which harness runs ---------------------------------------------------
+
+  describe "the harness that runs" do
+    test "is the owner's default where the call names none, and another only when it is named",
+         ctx do
+      put_both_installed()
+      Application.put_env(:fermix_core, :harness, approved: true, default_vendor: "claude")
+      context = attended_context(ctx.cwd, stub_manager())
+
+      assert {:ok, %{success: true}} = CodingRun.execute(unnamed(ctx.cwd), context)
+      assert_received {:start_run, %{vendor: "claude", adapter: claude}}
+      assert Vendors.adapter("claude") == {:ok, claude}
+
+      assert {:ok, %{success: true}} = CodingRun.execute(run_args(ctx.cwd, "codex"), context)
+      assert_received {:start_run, %{vendor: "codex", adapter: codex}}
+      assert Vendors.adapter("codex") == {:ok, codex}
+    end
+
+    test "is the only one installed where there is no default", ctx do
+      put_installed(codex: false, claude: true)
+      context = attended_context(ctx.cwd, stub_manager())
+
+      assert {:ok, %{success: true, output: output}} =
+               CodingRun.execute(unnamed(ctx.cwd), context)
+
+      assert_received {:start_run, %{vendor: "claude"}}
+      # The turn named none, so the answer is where it learns which one it started.
+      assert %{"harness" => "claude"} = Jason.decode!(output)
+    end
+
+    test "is asked for where several are installed and none is the default", ctx do
+      put_both_installed()
+      context = attended_context(ctx.cwd, stub_manager())
+
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(unnamed(ctx.cwd), context)
+
+      assert error =~ "`harness`"
+      assert error =~ "`codex` (Codex)"
+      assert error =~ "`claude` (Claude Code)"
+      refute_received {:start_run, _request}
+    end
+
+    test "is none where none is installed, and a name that is not on the list is refused", ctx do
+      context = attended_context(ctx.cwd, stub_manager())
+
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(unnamed(ctx.cwd), context)
+
+      assert error =~ "not installed"
+
+      for name <- ["paper", "antigravity"] do
+        assert {:ok, %{success: false, error: error}} =
+                 CodingRun.execute(run_args(ctx.cwd, name), context)
+
+        assert error =~ "`codex` (Codex)"
+      end
+
+      assert {:ok, %{success: false, error: "Invalid parameter: harness" <> _rest}} =
+               CodingRun.execute(run_args(ctx.cwd, 7), context)
+
+      refute_received {:start_run, _request}
+    end
+
+    # The owner of a job hears that its run could not start, as before there was one tool.
+    test "a job's run with no harness installed is ledgered blocked under the default", ctx do
+      Application.put_env(:fermix_core, :harness, approved: true, default_vendor: "claude")
+      context = scheduled_context(ctx.cwd, stub_manager())
+
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(unnamed(ctx.cwd), context)
+
+      assert error =~ "not installed"
+      assert_received {:block_scheduled, %{vendor: "claude", reason: :cli_unavailable}}
+    end
+
+    test "of a follow-up turn is its finished run's, and no other", ctx do
+      put_both_installed()
+      Application.put_env(:fermix_core, :harness, approved: true, default_vendor: "codex")
+
+      context =
+        ctx.cwd
+        |> attended_context(stub_manager())
+        |> follow_up("hr_parent00002", "claude")
+
+      assert {:ok, %{success: true}} = CodingRun.execute(unnamed(ctx.cwd), context)
+      assert_received {:start_run, %{vendor: "claude"}}
+
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd, "codex"), context)
+
+      assert error =~ "Claude Code"
+      assert error =~ "Codex"
+      refute_received {:start_run, _request}
+    end
+
+    test "of a follow-up turn whose finished run is gone is unknown, so nothing starts", ctx do
+      context =
+        ctx.cwd
+        |> attended_context(stub_manager())
+        |> follow_up("hr_parent00003", "claude")
+        |> Map.put(:harness_run_id, "hr_removed0001")
+
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd, "claude"), context)
+
+      assert error =~ "No coding run found"
+      refute_received {:start_run, _request}
+    end
+  end
+
+  describe "the arguments" do
+    test "one that only another harness takes is refused, and the refusal names the harness",
+         ctx do
+      context = attended_context(ctx.cwd, stub_manager())
+
+      for {harness, label, name, value} <- [
+            {"claude", "Claude Code", "sandbox", "read-only"},
+            {"codex", "Codex", "permission_mode", "plan"}
+          ] do
+        args = ctx.cwd |> run_args(harness) |> Map.put(name, value)
+        assert {:ok, %{success: false, error: error}} = CodingRun.execute(args, context)
+        assert error =~ "Unknown parameter: #{name}"
+        assert error =~ label
+      end
+
+      refute_received {:start_run, _request}
+    end
+
+    test "one that more than one harness takes is the same in each, and none is the tool's own" do
+      declared =
+        for adapter <- Vendors.adapters(), {key, schema} <- adapter.arguments(), do: {key, schema}
+
+      for {key, schemas} <- Enum.group_by(declared, &elem(&1, 0), &elem(&1, 1)) do
+        assert [_one] = Enum.uniq(schemas), "the harnesses say different things of #{key}"
+      end
+
+      own = Map.keys(CodingRun.parameters(adapters: []).properties)
+      assert Enum.filter(Keyword.keys(declared), &(&1 in own)) == []
+    end
+
+    test "one that not every harness takes says which do" do
+      properties = CodingRun.parameters().properties
+
+      assert properties.sandbox.description =~ "Codex only"
+      assert properties.permission_mode.description =~ "Claude Code only"
+      refute properties.add_dirs.description =~ "only"
+      assert properties.harness.enum == Vendors.vendors()
+    end
+  end
+
+  # Read once, when the tool is seeded (`Capabilities.Builtin`), so a chat carries the words
+  # of no harness that could not start.
+  describe "what a chat is offered" do
+    test "is the harnesses that are installed, and their arguments alone" do
+      for {installed, offered, mine, others} <- [
+            {[codex: true, claude: false], "codex", :sandbox, :permission_mode},
+            {[codex: false, claude: true], "claude", :permission_mode, :sandbox}
+          ] do
+        put_installed(installed)
+        %{properties: properties} = CodingRun.parameters()
+
+        assert properties.harness.enum == [offered]
+        assert Map.has_key?(properties, mine)
+        refute Map.has_key?(properties, others)
+        refute Enum.any?(properties, fn {_key, entry} -> entry.description =~ " only. " end)
+      end
+    end
+
+    test "names them in the tool's description" do
+      put_installed(codex: false, claude: true)
+      assert CodingRun.description() =~ "a coding harness (Claude Code). "
+      refute CodingRun.description() =~ "Codex"
+
+      put_both_installed()
+      assert CodingRun.description() =~ "a coding harness (Codex or Claude Code). "
+    end
+
+    test "is the whole list where none is installed: there is no chat it is offered to" do
+      put_installed(codex: false, claude: false)
+      none = {CodingRun.description(), CodingRun.parameters()}
+
+      put_both_installed()
+      assert none == {CodingRun.description(), CodingRun.parameters()}
+    end
+
+    # The list decides what starts, not what was there when Fermix did.
+    test "is no limit on a harness that is named: one installed since starts", ctx do
+      put_installed(codex: true, claude: false)
+      assert CodingRun.parameters().properties.harness.enum == ["codex"]
+
+      args = run_args(ctx.cwd, "claude")
+
+      assert {:ok, %{success: true}} =
+               CodingRun.execute(args, attended_context(ctx.cwd, stub_manager()))
+
+      assert_received {:start_run, %{vendor: "claude"}}
+    end
+  end
+
+  # What adding a harness takes: its adapter, and its line on the list. Nothing else in the
+  # tree knows this one (`FermixTestSupport.PaperAdapter`).
+  describe "a harness added to the list" do
+    setup ctx do
+      context =
+        ctx.cwd
+        |> attended_context(stub_manager())
+        |> Map.merge(%{
+          harness_adapters: [PaperAdapter | Vendors.adapters()],
+          find_executable: fn name -> if name == "paper", do: "/opt/harnesses/paper" end
+        })
+
+      %{context: context}
+    end
+
+    test "is offered, with the arguments it takes", ctx do
+      %{properties: properties} = CodingRun.parameters(adapters: ctx.context.harness_adapters)
+
+      assert properties.harness.enum == ["paper" | Vendors.vendors()]
+      assert properties.harness.description =~ "`paper` (Paper Harness)"
+      assert properties.sheet_size.enum == ["a4", "a5"]
+      assert properties.sheet_size.description =~ "Paper Harness only"
+      assert properties.add_dirs.description =~ "Codex, Claude Code only"
+      assert properties.sandbox == CodingRun.parameters().properties.sandbox
+    end
+
+    test "is the one that runs, named or not, with its own arguments", ctx do
+      args = ctx.cwd |> unnamed() |> Map.put("sheet_size", "a5")
+
+      for args <- [args, Map.put(args, "harness", "paper")] do
+        assert {:ok, %{success: true}} = CodingRun.execute(args, ctx.context)
+
+        assert_received {:start_run,
+                         %{vendor: "paper", adapter: PaperAdapter, params: %{sheet_size: "a5"}}}
+      end
+    end
+
+    test "is refused another harness's argument, and another harness its own", ctx do
+      for {harness, label, name} <- [
+            {"paper", "Paper Harness", "sandbox"},
+            {"codex", "Codex", "sheet_size"}
+          ] do
+        args = ctx.cwd |> run_args(harness) |> Map.put(name, "a4")
+        assert {:ok, %{success: false, error: error}} = CodingRun.execute(args, ctx.context)
+        assert error =~ "Unknown parameter: #{name}"
+        assert error =~ label
+      end
+
+      refute_received {:start_run, _request}
     end
   end
 
@@ -397,7 +678,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       context = approval_context(ctx.cwd, manager, {:ok, "TOKEN123", :new})
 
       assert {:ok, %{success: true, output: output}} =
-               CodexRun.execute(run_args(ctx.cwd), context)
+               CodingRun.execute(run_args(ctx.cwd), context)
 
       assert %{"status" => "awaiting_acknowledgment", "detail" => detail} = Jason.decode!(output)
       assert detail =~ "resumes"
@@ -414,7 +695,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       context = approval_context(ctx.cwd, manager, {:ok, "TOKEN123", :existing})
 
       assert {:ok, %{success: true, output: output}} =
-               CodexRun.execute(run_args(ctx.cwd), context)
+               CodingRun.execute(run_args(ctx.cwd), context)
 
       assert %{"status" => "awaiting_acknowledgment"} = Jason.decode!(output)
       refute_received {:reply, _part}
@@ -425,7 +706,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager(start_run_reply: {:error, {:vendor_config_changed, @change}})
       context = attended_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "/repo/.claude/settings.local.json"
       assert error =~ "ask Fermix in a chat to start the coding run there"
       assert error =~ "revert or commit"
@@ -441,7 +724,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager(start_run_reply: {:ok, "hr_consent0001"})
       context = attended_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: true}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: true}} = CodingRun.execute(run_args(ctx.cwd), context)
       assert_received {:start_run, _request}
     end
 
@@ -460,7 +743,9 @@ defmodule FermixCore.Tools.CodexRunTest do
           approval_fn: fn _request -> raise "consent must never be prompted" end
         })
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "Setup → Coding Harnesses"
       refute_received {:approval_prompt, _prompt, _token}
       refute_received {:start_run, _request}
@@ -472,7 +757,7 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
 
       assert {:ok, %{success: false, error: error}} =
-               CodexRun.execute(run_args(ctx.cwd), attended_context(ctx.cwd, manager))
+               CodingRun.execute(run_args(ctx.cwd), attended_context(ctx.cwd, manager))
 
       assert String.ends_with?(
                error,
@@ -486,7 +771,9 @@ defmodule FermixCore.Tools.CodexRunTest do
       manager = stub_manager()
       context = scheduled_context(ctx.cwd, manager)
 
-      assert {:ok, %{success: false, error: error}} = CodexRun.execute(run_args(ctx.cwd), context)
+      assert {:ok, %{success: false, error: error}} =
+               CodingRun.execute(run_args(ctx.cwd), context)
+
       assert error =~ "not yet approved"
       assert_received {:block_scheduled, block}
       assert block.reason == :consent_required
@@ -501,15 +788,12 @@ defmodule FermixCore.Tools.CodexRunTest do
   # codes with its own tools, silently. Asserting only the run tools let the three
   # manage tools keep advertising with `approved: false` — a wire that offered
   # `get_coding_run` while the prompt (which drops the entire :harness category
-  # when unusable) said nothing about the harness at all. Every tool the seeder
-  # can register is listed here so the gate cannot drift per-tool again.
-  @harness_tools [
-    CodexRun,
-    ClaudeCodeRun,
-    GetCodingRun,
-    ListCodingRuns,
-    CancelCodingRun
-  ]
+  # when unusable) said nothing about the harness at all. The list is the seeder's
+  # own, so the gate cannot drift per-tool again.
+  @harness_tools BuiltinSeeder.harness_modules(
+                   harness_enabled: true,
+                   vendor_available_fn: fn _vendor -> true end
+                 )
 
   describe "advertise?/1 with consent withheld" do
     test "no harness tool is advertised when approved is false", ctx do
@@ -538,58 +822,35 @@ defmodule FermixCore.Tools.CodexRunTest do
   describe "advertise?/1" do
     test "true for a live attended operator when the harness is enabled and approved", ctx do
       Application.put_env(:fermix_core, :harness, enabled: true, approved: true)
-      assert CodexRun.advertise?(attended_context(ctx.cwd, nil))
+      assert CodingRun.advertise?(attended_context(ctx.cwd, nil))
     end
 
     test "false when the harness is disabled, even for an attended operator", ctx do
       Application.put_env(:fermix_core, :harness, enabled: false, approved: true)
-      refute CodexRun.advertise?(attended_context(ctx.cwd, nil))
+      refute CodingRun.advertise?(attended_context(ctx.cwd, nil))
     end
 
     test "false for a guest / worker / unattended turn when enabled", ctx do
       Application.put_env(:fermix_core, :harness, enabled: true, approved: true)
 
-      refute CodexRun.advertise?(guest_context(ctx.cwd, nil))
-      refute CodexRun.advertise?(worker_context(ctx.cwd, nil))
-      refute CodexRun.advertise?(ctx.cwd |> attended_context(nil) |> Map.delete(:reply_fn))
+      refute CodingRun.advertise?(guest_context(ctx.cwd, nil))
+      refute CodingRun.advertise?(worker_context(ctx.cwd, nil))
+      refute CodingRun.advertise?(ctx.cwd |> attended_context(nil) |> Map.delete(:reply_fn))
     end
 
-    test "advertises when it is the selected default and both CLIs are installed", ctx do
-      Application.put_env(:fermix_core, :harness,
-        enabled: true,
-        approved: true,
-        default_vendor: "codex"
-      )
-
+    # One tool starts every harness, so the owner's default hides nothing.
+    test "true whichever harness is the default", ctx do
       put_both_installed()
 
-      assert CodexRun.advertise?(attended_context(ctx.cwd, nil))
-    end
+      for default <- ["codex", "claude"] do
+        Application.put_env(:fermix_core, :harness,
+          enabled: true,
+          approved: true,
+          default_vendor: default
+        )
 
-    test "does NOT advertise when the OTHER vendor is the selected default", ctx do
-      # claude is the default and both are installed → codex_run is filtered off
-      # the advertised wire (it stays dispatchable by name — see the execute tests).
-      Application.put_env(:fermix_core, :harness,
-        enabled: true,
-        approved: true,
-        default_vendor: "claude"
-      )
-
-      put_both_installed()
-
-      refute CodexRun.advertise?(attended_context(ctx.cwd, nil))
-    end
-
-    test "advertises regardless of default_vendor when it is the only CLI installed", ctx do
-      Application.put_env(:fermix_core, :harness,
-        enabled: true,
-        approved: true,
-        default_vendor: "claude"
-      )
-
-      put_installed(codex: true, claude: false)
-
-      assert CodexRun.advertise?(attended_context(ctx.cwd, nil))
+        assert CodingRun.advertise?(attended_context(ctx.cwd, nil))
+      end
     end
   end
 
@@ -612,10 +873,10 @@ defmodule FermixCore.Tools.CodexRunTest do
           voice_call_id: "voice_live:3"
         })
 
-      assert CodexRun.advertise?(context)
+      assert CodingRun.advertise?(context)
 
       assert {:ok, %{success: true, output: output}} =
-               CodexRun.execute(run_args(ctx.cwd), context)
+               CodingRun.execute(run_args(ctx.cwd), context)
 
       assert %{"detail" => detail} = Jason.decode!(output)
       assert detail =~ "reports back into this conversation"
@@ -640,7 +901,18 @@ defmodule FermixCore.Tools.CodexRunTest do
     start_supervised!({StubManager, opts})
   end
 
-  defp run_args(cwd), do: %{"prompt" => "fix the bug", "cwd" => cwd}
+  defp run_args(cwd, harness \\ "codex"), do: Map.put(unnamed(cwd), "harness", harness)
+
+  defp unnamed(cwd), do: %{"prompt" => "fix the bug", "cwd" => cwd}
+
+  # The follow-up turn of the finished run `run_id`, which `harness` did.
+  defp follow_up(context, run_id, harness) do
+    repo = start_supervised!({MemoryRepoStub, %{run: %{id: run_id, vendor: harness}}})
+
+    context
+    |> Map.put_new(:harness_continuation_depth, 1)
+    |> Map.merge(%{harness_run_id: run_id, memory_repo: repo})
+  end
 
   defp attended_context(cwd, manager) do
     %{
@@ -702,12 +974,12 @@ defmodule FermixCore.Tools.CodexRunTest do
   defp scheduled_context(cwd, manager) do
     job = %{
       id: "job_x",
-      allowed_tools: ["codex_run"],
+      allowed_tools: ["coding_run"],
       delivery_mode: "origin",
       delivery_target: %{"platform" => "telegram", "chat_id" => "123"}
     }
 
-    repo = start_supervised!({MemoryRepoStub, job})
+    repo = start_supervised!({MemoryRepoStub, %{job: job}})
 
     cwd
     |> cron_context(manager, AllowlistedRegistry)
@@ -717,6 +989,12 @@ defmodule FermixCore.Tools.CodexRunTest do
   defp restore(nil), do: Application.delete_env(:fermix_core, :harness)
   defp restore(prior), do: Application.put_env(:fermix_core, :harness, prior)
 
+  defp capture_content do
+    prior = Application.get_env(:fermix_core, :telemetry, [])
+    on_exit(fn -> Application.put_env(:fermix_core, :telemetry, prior) end)
+    Application.put_env(:fermix_core, :telemetry, Keyword.put(prior, :capture_content, true))
+  end
+
   defp restore_detector(nil), do: Application.delete_env(:fermix_core, :harness_vendor_detector)
 
   defp restore_detector(prior),
@@ -725,7 +1003,7 @@ defmodule FermixCore.Tools.CodexRunTest do
   defp put_both_installed, do: put_installed(codex: true, claude: true)
 
   # Override the hermetic `:harness_vendor_detector` seam (config/test.exs installs
-  # an all-absent stub) so advertise_vendor? sees the given CLI availability
+  # an all-absent stub) so the tool sees the given CLI availability
   # without spawning a real probe.
   defp put_installed(codex: codex?, claude: claude?) do
     detections = %{

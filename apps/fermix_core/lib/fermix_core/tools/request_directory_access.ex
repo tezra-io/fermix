@@ -172,7 +172,7 @@ defmodule FermixCore.Tools.RequestDirectoryAccess do
   turn that is not a delegated worker (`Temporal.Access.worker?/1`: a skill
   worker keeps its parent turn's trust and both seams). The one predicate for
   that surface; the coding harness's vendor-config acknowledgment
-  (`Tools.HarnessRun`) asks it too.
+  (`Tools.CodingRun`) asks it too.
   """
   @spec attended_operator?(map()) :: boolean()
   def attended_operator?(context) when is_map(context) do
@@ -276,7 +276,7 @@ defmodule FermixCore.Tools.RequestDirectoryAccess do
   @doc """
   The line an owner-approval prompt on the sandbox `/confirm` flow ends with.
   One home for the token-visibility rule: the coding harness's vendor-config
-  acknowledgment (`Tools.HarnessRun`) ends its prompt with it too.
+  acknowledgment (`Tools.CodingRun`) ends its prompt with it too.
 
   The raw `/confirm <token>` is omitted from the text ONLY when the delivering
   channel carries the token privately via a one-tap button (Telegram) AND the

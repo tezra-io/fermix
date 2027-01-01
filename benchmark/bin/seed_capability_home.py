@@ -141,7 +141,10 @@ printed for a login it could not refresh, as captured (the engine's harness
 fixture `claude_2_1_353_login_expired.jsonl`: the message tagged
 `authentication_failed`, then the result "Failed to authenticate: OAuth session
 expired and could not be refreshed"), and exits 1. The run starts no vendor and
-spends nothing outside Fermix. Off by default: with it,
+spends nothing outside Fermix. It also makes Claude Code the home's default
+coding harness: beside the stub `codex` of `--cues` two are installed, and the
+default says which one a task that names neither runs with (coding_harness's
+`which_harness_runs`). Off by default: with it,
 every Claude Code run in the home fails, the lifecycle cases' included. A seed
 without it removes the stub; the case's `requires: [coding_signed_out]` holds it
 out of a home seeded without it.
@@ -526,7 +529,7 @@ def render_config(
     computers: bool = False, voice_conversation: str = "chat", phone_engine: str | None = None,
     voice_model: str | None = None,
     owner_inbox_cli: bool = False, owner_inbox_app: bool = False,
-    paired_phone_port: int | None = None,
+    paired_phone_port: int | None = None, coding_signed_out: bool = False,
 ) -> str:
     uses_key = "api_key" in blk
     if explicit:
@@ -559,10 +562,11 @@ def render_config(
                    "--state-dir", os.path.join(home, MCP_STATE_DIR, "halden_ops")]
     lines += ["[mcp.servers.halden_ops]", 'command = "/usr/bin/env"',
               f"args = [{', '.join(json.dumps(arg) for arg in server_args)}]", ""]
-    # No `[fermix_core.harness]` here: the coding agents' approval and sign-in
-    # folders are this computer's own (`render_machine`), and the home's
-    # default_vendor is left unset, so both CLIs stay advertised for tasks that
-    # name either.
+    # The home's default coding harness, with --coding-signed-out alone. Any other home
+    # has none, so an arm may set one. The coding agents' approval and sign-in folders
+    # are this computer's own (`render_machine`).
+    if coding_signed_out:
+        lines += ["[fermix_core.harness]", 'default_vendor = "claude"', ""]
     # Meetings (MILESTONE_21) are off until the operator turns them on, and a
     # fresh eval home has never made that decision — so `Meetings.ready?()` is
     # false, the seeder registers NO meetings tool, and a task asking the
@@ -1296,8 +1300,9 @@ def extra_config_error(rendered: str, fragment: str) -> str | None:
                 f"{bare} would be appended into the seeder's last table")
     # The fragment is appended to config.toml only, so this computer's own settings
     # in it would be stripped at boot or never read. A home table split by key
-    # (`MACHINE_KEYS`) is refused only for the machine's keys: the seeder writes no
-    # `[fermix_core.harness]` in config.toml, so an arm may set its home keys.
+    # (`MACHINE_KEYS`) is refused only for the machine's keys: but for --coding-signed-out
+    # the seeder writes no `[fermix_core.harness]` in config.toml, so an arm may set its
+    # home keys.
     machine = sorted(header for header in table_headers(fragment)
                      if any(header == t or header.startswith(t + ".") for t in MACHINE_TABLES))
     machine += [f"{table}.{key}" for table, key in MACHINE_KEYS
@@ -1722,7 +1727,8 @@ def main() -> None:
                            voice_conversation=voice_conversation, voice_model=args.voice_model,
                            phone_engine=phone_engine, owner_inbox_cli=args.owner_inbox_cli,
                            owner_inbox_app=args.owner_inbox_app,
-                           paired_phone_port=phone["port"] if phone else None)
+                           paired_phone_port=phone["port"] if phone else None,
+                           coding_signed_out=args.coding_signed_out)
     if args.extra_config:
         config += read_extra_config(config, args.extra_config)
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as fh:
@@ -1756,7 +1762,8 @@ def main() -> None:
         print(f"computers: {', '.join(names[:-1])} and {names[-1]} linked, all away")
     if args.coding_signed_out:
         print(f"coding signed out: {CLAUDE_STUB} fails every Claude Code run as signed out; "
-              "capability-daemon.sh puts it first on the daemon's PATH")
+              "capability-daemon.sh puts it first on the daemon's PATH; Claude Code is the "
+              "home's default coding harness")
     if phone_engine is not None:
         print(f"phone calls: on {phone_engine}, from {PHONE_SEEDED['caller_number']} through an "
               f"invented trunk; the daemon's calls reach the simulated endpoint on 127.0.0.1:"

@@ -67,7 +67,29 @@ defmodule FermixCore.Harness.Adapters.CodexExec do
   # sandbox has a documented closed vocabulary.
   @sandbox_modes ~w(read-only workspace-write danger-full-access)
 
-  @known_params ~w(model effort sandbox add_dirs ephemeral profile images output_schema resume)a
+  @arguments [
+    sandbox: %{
+      type: "string",
+      enum: ["read-only", "workspace-write"],
+      description:
+        "Sandbox mode. Omit to use the operator's configured posture. `workspace-write` " <>
+          "writes freely inside the admitted directories without prompting."
+    },
+    add_dirs: %{
+      type: "array",
+      items: %{type: "string"},
+      description: "Extra writable directories (each --add-dir; also locked)."
+    },
+    ephemeral: %{type: "boolean", description: "Write no session files (not resumable)."},
+    profile: %{type: "string", description: "Named profile."},
+    images: %{
+      type: "array",
+      items: %{type: "string"},
+      description: "Image file paths to attach (each -i)."
+    },
+    output_schema: %{type: "string", description: "Path to a JSON output-schema file."}
+  ]
+  @known_params [:model, :effort, :resume | Keyword.keys(@arguments)]
 
   # No expression on `codex exec resume` — not even a config one (see the
   # moduledoc: `profile` is rejected outright there, and `writable_roots` replaces
@@ -79,6 +101,10 @@ defmodule FermixCore.Harness.Adapters.CodexExec do
   @impl true
   @spec vendor() :: String.t()
   def vendor, do: "codex"
+
+  @impl true
+  @spec arguments() :: [{atom(), map()}]
+  def arguments, do: @arguments
 
   @impl true
   @spec plan(map(), map()) :: {:ok, Adapter.plan()} | {:error, term()}

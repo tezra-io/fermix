@@ -235,7 +235,7 @@ defmodule FermixCore.Harness.Config do
   `enabled?/1`: `enabled` says the feature exists, `approved` says the owner has
   consented on this host. A new home starts with it set (`new_home/0`). Where a
   settings file is and says nothing it is `false`, and until it is set (Setup →
-  Coding Harnesses, or this config key) the run tools neither advertise nor execute.
+  Coding Harnesses, or this config key) `coding_run` is neither advertised nor run.
   """
   @spec approved?(t()) :: boolean()
   def approved?(config \\ Application.get_env(:fermix_core, :harness, [])) do

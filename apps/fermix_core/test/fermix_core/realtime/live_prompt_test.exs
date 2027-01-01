@@ -666,7 +666,7 @@ defmodule FermixCore.Realtime.LivePromptTest do
       registry = eligible_registry()
 
       assert names(registry, "chat") ==
-               ["codex_run", "generate_image", "read_file", "send_message", "send_to_channel"]
+               ["coding_run", "generate_image", "read_file", "send_message", "send_to_channel"]
     end
 
     # A private call's conversation ends with the call, and a run launched
@@ -684,7 +684,7 @@ defmodule FermixCore.Realtime.LivePromptTest do
 
       assert chat ==
                "- File & Code: read_file\n- Media Generation: generate_image\n" <>
-                 "- Coding Harness: codex_run\n- Delivery: send_to_channel\n" <>
+                 "- Coding Harness: coding_run\n- Delivery: send_to_channel\n" <>
                  "- Channel: send_message"
 
       private =
@@ -746,7 +746,7 @@ defmodule FermixCore.Realtime.LivePromptTest do
           {"send_message", :channel},
           {"generate_image", :media},
           {"subagents", :delegation},
-          {"codex_run", :harness},
+          {"coding_run", :harness},
           {"send_to_channel", :delivery}
         ] do
       :ok = CapabilityRegistry.register(registry, capability(name, category))

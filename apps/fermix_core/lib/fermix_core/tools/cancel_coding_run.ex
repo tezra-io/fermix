@@ -33,7 +33,7 @@ defmodule FermixCore.Tools.CancelCodingRun do
   end
 
   @impl true
-  def when_to_use, do: "To stop a Codex / Claude Code run that is still active."
+  def when_to_use, do: "To stop a coding run that is still active."
 
   @impl true
   def examples, do: [%{args: %{"run_id" => "hr_0123456789ab"}, note: "cancel a run"}]
@@ -55,7 +55,7 @@ defmodule FermixCore.Tools.CancelCodingRun do
 
   @doc """
   Advertise only when the harness is usable — `enabled` + `approved`, the same
-  gate the run tools carry (design §23.4), so an unusable harness advertises
+  gate `coding_run` carries (design §23.4), so an unusable harness advertises
   nothing at all — as does a turn whose run could not report back
   (`HarnessSupport.harness_deliverable?/1`). Still dispatchable by name, which is
   what lets a run started before consent was withdrawn be cancelled on request.
@@ -70,7 +70,7 @@ defmodule FermixCore.Tools.CancelCodingRun do
   @impl true
   @spec execute(map(), Tool.context()) :: {:ok, Tool.tool_result()}
   def execute(args, context) when is_map(args) and is_map(context) do
-    Support.run(name(), context, fn -> do_execute(args, context) end)
+    Support.run(name(), args, context, fn -> do_execute(args, context) end)
   end
 
   defp do_execute(args, context) do

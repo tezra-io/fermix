@@ -14,19 +14,31 @@ defmodule FermixCore.Harness.Vendors do
   credentials somewhere Fermix's own config never names, and reporting on the default
   while running against theirs is how readiness comes out green on a host that refuses.
 
-  The result is a boot snapshot consumed by the seeder (which vendors register)
-  and doctor (current binary/auth/version). Tests inject `:find_executable`,
-  `:supervised`, and the config-dir overrides to stay hermetic.
+  Doctor and the setup page show what it finds (binary, auth, version). Tests inject
+  `:find_executable`, `:supervised`, and the config-dir overrides to stay hermetic.
+
+  ## What a chat or a job can start
+
+  `@adapters` is the one list of it: each harness by the adapter that runs it once
+  (`FermixCore.Harness.Adapter`), in the order they are offered. To add one, write its
+  adapter and add its line here. (The table of these runs, `harness_runs` in `Memory.Repo`,
+  takes the names of those it was made for alone, so until a migration widens that, it also
+  refuses another's row.) Whoever starts, offers or checks such a run asks this module, and
+  `resolve/3` alone answers which harness a run starts. Once a run is a session of Code
+  (M135), the answer is `FermixCore.Coding.Harnesses`', and this list goes.
+
+  A caller hands in another list as `:adapters`, and other coding harness settings than the
+  home's as `:config`.
   """
 
   alias FermixCore.Coding.Executor.CodexAccount
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.Harness.Adapters
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
-  # The harnesses the run tools start once. Code's own list is `Harnesses`.
-  @vendors ~w(codex claude)
+  @adapters [Adapters.CodexExec, Adapters.ClaudeHeadless]
   @version_timeout_ms 5_000
 
   @type auth_state :: :authenticated | :unverified | :absent
@@ -39,9 +51,29 @@ defmodule FermixCore.Harness.Vendors do
           auth: auth_state()
         }
 
-  @doc "The supported vendor tags."
-  @spec vendors() :: [String.t()]
-  def vendors, do: @vendors
+  @typedoc "Why no harness starts (`resolve/3`)."
+  @type refusal ::
+          {:unknown_harness, String.t(), [String.t()]}
+          | {:other_harness, named :: String.t(), earlier :: String.t()}
+          | {:harness_unnamed, [String.t()]}
+          | :cli_unavailable
+
+  @doc "The adapters of the harnesses a chat or a job can start, in their order."
+  @spec adapters(keyword()) :: [module()]
+  def adapters(opts \\ []) when is_list(opts), do: Keyword.get(opts, :adapters, @adapters)
+
+  @doc "The names of the harnesses a chat or a job can start, in their order."
+  @spec vendors(keyword()) :: [String.t()]
+  def vendors(opts \\ []) when is_list(opts), do: opts |> adapters() |> Enum.map(& &1.vendor())
+
+  @doc "The adapter that runs the harness of that name once, `:error` where none does."
+  @spec adapter(String.t(), keyword()) :: {:ok, module()} | :error
+  def adapter(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
+    case Enum.find(adapters(opts), &(&1.vendor() == vendor)) do
+      nil -> :error
+      adapter -> {:ok, adapter}
+    end
+  end
 
   @doc "Detects every harness this computer offers (`Harnesses.names/1`), keyed by its name."
   @spec detect_all(keyword()) :: %{optional(String.t()) => detection()}
@@ -56,58 +88,113 @@ defmodule FermixCore.Harness.Vendors do
   end
 
   @doc """
-  The run tool's harness that the owner chose as the default
-  (`FermixCore.Harness.Config.default_vendor/1`), nil where they chose none or one that no
-  run tool starts, which says nothing of these.
+  The harness the owner chose as the default (`FermixCore.Harness.Config.default_vendor/1`),
+  nil where they chose none or one that no chat or job can start, which says nothing of these.
   """
-  @spec run_default(Config.t()) :: String.t() | nil
-  def run_default(config \\ Application.get_env(:fermix_core, :harness, [])) do
+  @spec run_default(keyword()) :: String.t() | nil
+  def run_default(opts \\ []) when is_list(opts) do
+    config =
+      Keyword.get_lazy(opts, :config, fn -> Application.get_env(:fermix_core, :harness, []) end)
+
     name = Config.default_vendor(config)
-    if name in @vendors, do: name
+    if name in vendors(opts), do: name
   end
 
   @doc """
-  Whether `vendor`'s run tool should be *advertised* this turn, given the
-  configured default (`run_default/1`) and boot vendor detection.
+  Which harness does a run start? `named` is the one it was asked for, nil for none, and
+  `earlier` the one that did the run it goes on from, nil for a new run.
 
-  Advertise `vendor` iff it is the only installed option (the other vendor's CLI
-  is not detected), OR it is that default, OR there is none (which leaves both
-  advertised, preserving flexibility). So the setup selection actually routes
-  visibility: with both CLIs installed and `default_vendor = "codex"`, only
-  `codex_run` is advertised.
-
-  This is visibility only — an un-advertised vendor's tool stays dispatchable by
-  name (the execute-time authorization gate is unchanged), and the harness prompt
-  section names both tools so the model can still reach the other on request.
-
-  Detection reads the same seam the seeder used at boot (`available?/1`, a `PATH`
-  lookup — never a `--version` subprocess), so advertisement rides the boot
-  snapshot rather than re-probing. Any failure resolving detection fails OPEN
-  (both advertised) so `advertise?/1` can never crash.
+  A run that goes on from another keeps its harness. Else it is the one named, else the
+  owner's default where its program is there, else the only one whose program is. Where that
+  leaves several, or the name is not on the list, it is refused, never picked. One that is
+  named is answered whether or not its program is there: the run's own plan says so.
   """
-  @spec advertise_vendor?(String.t()) :: boolean()
-  def advertise_vendor?(vendor) when vendor in @vendors do
-    gate_by_default(vendor, run_default())
-  rescue
-    _error -> true
+  @spec resolve(String.t() | nil, String.t() | nil, keyword()) ::
+          {:ok, String.t()} | {:error, refusal()}
+  def resolve(named, earlier, opts) when is_list(opts) do
+    with :ok <- on_the_list(named, opts),
+         :ok <- on_the_list(earlier, opts),
+         do: pick(named, earlier, opts)
   end
 
-  defp gate_by_default(_vendor, nil), do: true
-  defp gate_by_default(vendor, default) when default == vendor, do: true
-  defp gate_by_default(vendor, _default), do: not Enum.any?(@vendors -- [vendor], &detected?/1)
+  defp on_the_list(nil, _opts), do: :ok
+
+  defp on_the_list(name, opts) when is_binary(name) do
+    names = vendors(opts)
+    if name in names, do: :ok, else: {:error, {:unknown_harness, name, names}}
+  end
+
+  defp pick(nil, nil, opts), do: unnamed(found(opts), run_default(opts))
+  defp pick(nil, earlier, _opts), do: {:ok, earlier}
+  defp pick(named, earlier, _opts) when earlier in [nil, named], do: {:ok, named}
+  defp pick(named, earlier, _opts), do: {:error, {:other_harness, named, earlier}}
+
+  defp unnamed([], _default), do: {:error, :cli_unavailable}
+  defp unnamed([only], _default), do: {:ok, only}
+
+  defp unnamed(several, default) do
+    if default in several, do: {:ok, default}, else: {:error, {:harness_unnamed, several}}
+  end
+
+  @doc "What the one who asked is told of a refusal: what to name, or what stands in the way."
+  @spec refusal(refusal()) :: String.t()
+  def refusal({:unknown_harness, name, names}),
+    do:
+      "There is no coding harness #{inspect(name)} to start. The ones there are: #{said(names)}."
+
+  def refusal({:other_harness, named, earlier}) do
+    [named, earlier] = Enum.map([named, earlier], &Harnesses.label/1)
+
+    "This run goes on from a run of #{earlier}, so it cannot start #{named}. Leave `harness` " <>
+      "out to go on with #{earlier}, or have the owner ask for a new run with #{named}."
+  end
+
+  def refusal({:harness_unnamed, names}) do
+    "Several coding harnesses are installed and none is the default, so nothing was started. " <>
+      "Name one as `harness`: #{said(names)}."
+  end
+
+  def refusal(:cli_unavailable), do: "The vendor CLI is not installed or not on PATH."
+
+  @doc "Those harnesses as a model reads them: each name with what people call it."
+  @spec said([String.t()]) :: String.t()
+  def said(names) when is_list(names),
+    do: Enum.map_join(names, ", ", &"`#{&1}` (#{Harnesses.label(&1)})")
+
+  @doc "The harnesses a chat or a job can start whose program is there (`detected?/2`)."
+  @spec found(keyword()) :: [String.t()]
+  def found(opts \\ []) when is_list(opts),
+    do: opts |> vendors() |> Enum.filter(&detected?(&1, opts))
 
   @doc """
-  Whether `vendor`'s CLI is found, the way the run tools' advertisement and the
-  coding store (`Harness.MachineStore`) ask: the `:harness_vendor_detector` seam
-  where it is set (the static stub `config/test.exs` installs so `mix test`
-  never spawns a CLI probe), else the boot-cheap `available?/1` PATH lookup.
+  The adapters of the harnesses a chat is offered: of those whose program is there
+  (`found/1`). Where none is, no run tool is seeded (`Capabilities.BuiltinSeeder`) and no
+  chat is offered one, so whoever describes the tool all the same has the whole list.
   """
-  @spec detected?(String.t()) :: boolean()
-  def detected?(vendor) when vendor in @vendors do
-    case Application.get_env(:fermix_core, :harness_vendor_detector) do
-      fun when is_function(fun, 0) -> snapshot_available?(fun.(), vendor)
-      _unset -> available?(vendor)
+  @spec offered(keyword()) :: [module()]
+  def offered(opts \\ []) when is_list(opts) do
+    found = found(opts)
+
+    case Enum.filter(adapters(opts), &(&1.vendor() in found)) do
+      [] -> adapters(opts)
+      offered -> offered
     end
+  end
+
+  @doc """
+  Whether `vendor`'s CLI is found, the way a run's start and the coding store
+  (`Harness.MachineStore`) ask: by `:find_executable` where a caller hands one in, by the
+  `:harness_vendor_detector` seam where it is set (the static stub `config/test.exs`
+  installs so `mix test` never spawns a CLI probe), else the boot-cheap `available?/1` PATH
+  lookup.
+  """
+  @spec detected?(String.t(), keyword()) :: boolean()
+  def detected?(vendor, opts \\ []) when is_binary(vendor) and is_list(opts) do
+    detector = Application.get_env(:fermix_core, :harness_vendor_detector)
+
+    if is_function(detector, 0) and not Keyword.has_key?(opts, :find_executable),
+      do: snapshot_available?(detector.(), vendor),
+      else: available?(vendor, opts)
   end
 
   defp snapshot_available?(detections, vendor) do

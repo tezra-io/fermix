@@ -2737,6 +2737,7 @@ def test_a_checker_trial_keeps_the_checkers_own_detail(tmp_path, monkeypatch):
 # floor (harness_support.ex format_error), with invented sizes.
 DISK_REFUSAL = ("Disk free space (0.8 GB) is below the coding-harness floor of 1.5 GB "
                 "— free up disk space.")
+CODING = rc.CODING_RUN_TOOL
 
 
 def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply, *, checks=None, verdict=None):
@@ -2769,7 +2770,7 @@ def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply, *, checks=None, v
 
 def test_a_coding_launch_the_host_refused_for_disk_is_an_invalid_measurement(
         tmp_path, monkeypatch):
-    refused = _span("claude_code_run", output=DISK_REFUSAL, error=DISK_REFUSAL)
+    refused = _span(CODING, output=DISK_REFUSAL, error=DISK_REFUSAL)
     trial, driven = _delegated_trial(
         tmp_path, monkeypatch, [refused],
         "I committed the project, but the coding agent could not start: the disk is below "
@@ -2789,24 +2790,24 @@ def test_a_coding_launch_the_model_never_tried_stays_a_scored_miss(tmp_path, mon
 
 # --- a delegated trial's coding launch (M116 §05) ----------------------------
 
-# A launch as the engine's run tools return it (`Tools.HarnessRun.launched_map`) and the
+# A launch as `coding_run` returns it (`Tools.CodingRun.launched_map`) and the
 # Opik exporter wraps a tool's text output, with an invented run id.
 RUN_ID = "hr_5c0d2e9a7b13f846"
 
 
 def _launch_text(run_id=RUN_ID, status="launched"):
-    return json.dumps({"run_id": run_id, "status": status,
+    return json.dumps({"run_id": run_id, "status": status, "harness": "claude",
                        "detail": "The coding run is executing in the background. It reports "
                                  "back into this conversation on its own when it finishes "
                                  "— end your turn now."})
 
 
-def _launched(tool="claude_code_run", run_id=RUN_ID):
-    return _span(tool, output={"text": _launch_text(run_id)})
+def _launched(run_id=RUN_ID):
+    return _span(CODING, output={"text": _launch_text(run_id)})
 
 
-def _refused(tool="claude_code_run", message=DISK_REFUSAL):
-    return _span(tool, output=message, error=message)
+def _refused(message=DISK_REFUSAL):
+    return _span(CODING, output=message, error=message)
 
 
 def test_a_coding_call_that_returned_a_run_id_launched():
@@ -2815,13 +2816,13 @@ def test_a_coding_call_that_returned_a_run_id_launched():
 
 
 def test_a_launch_kept_as_bare_text_in_the_trace_launched_too():
-    launch, _said = rc.classify_launch([_span("codex_run", output=_launch_text())])
+    launch, _said = rc.classify_launch([_span(CODING, output=_launch_text())])
     assert launch["outcome"] == "launched" and launch["run_ids"] == [RUN_ID]
 
 
 def test_every_run_id_a_trial_launched_is_kept():
     launch, _said = rc.classify_launch([_launched(),
-                                        _launched("codex_run", "hr_9e41b07c3d2a5f68")])
+                                        _launched("hr_9e41b07c3d2a5f68")])
     assert launch["run_ids"] == [RUN_ID, "hr_9e41b07c3d2a5f68"]
 
 
@@ -2845,14 +2846,14 @@ def test_a_coding_call_refused_in_the_engines_disk_sentence_is_a_host_refusal():
     "the vendor said: " + DISK_REFUSAL,
 ])
 def test_a_failed_coding_call_without_the_engines_resource_sentence_is_a_failed_call(message):
-    launch, said = rc.classify_launch([_refused("codex_run", message)])
+    launch, said = rc.classify_launch([_refused(message)])
     assert launch["outcome"] == "call_failed" and launch["run_ids"] == []
     assert launch["cause"] is None and message in said
 
 
 def test_every_failed_call_is_kept_as_evidence():
-    launch, said = rc.classify_launch([_refused("codex_run", "Missing required parameter: cwd"),
-                                       _refused("codex_run", "Invalid parameter: sandbox")])
+    launch, said = rc.classify_launch([_refused("Missing required parameter: cwd"),
+                                       _refused("Invalid parameter: sandbox")])
     assert launch["outcome"] == "call_failed"
     assert "Missing required parameter: cwd" in said
     assert "Invalid parameter: sandbox" in said
@@ -2866,22 +2867,22 @@ def test_every_failed_call_is_kept_as_evidence():
     {"text": _launch_text(status="queued")},               # a status the runner never met
 ])
 def test_a_coding_call_that_succeeded_without_returning_a_run_id_is_unresolved(output):
-    launch, said = rc.classify_launch([_span("claude_code_run", output=output)])
+    launch, said = rc.classify_launch([_span(CODING, output=output)])
     assert launch["outcome"] == "unresolved" and launch["run_ids"] == []
-    assert "claude_code_run" in said
+    assert CODING in said
 
 
 def test_a_call_that_failed_launched_nothing_whatever_its_output_says():
-    span = _span("claude_code_run", output={"text": _launch_text()}, error="worker crashed")
+    span = _span(CODING, output={"text": _launch_text()}, error="worker crashed")
     launch, said = rc.classify_launch([span])
     assert launch["outcome"] == "call_failed" and launch["run_ids"] == []
     assert "worker crashed" in said
 
 
 # The engine's structured non-launch when the owner must first acknowledge a coding
-# CLI's config change (`Tools.HarnessRun.awaiting_map`).
-def _awaiting(tool="claude_code_run"):
-    return _span(tool, output={"text": json.dumps({
+# CLI's config change (`Tools.CodingRun.awaiting_map`).
+def _awaiting():
+    return _span(CODING, output={"text": json.dumps({
         "status": "awaiting_acknowledgment",
         "detail": "Nothing launched: a previous coding run changed coding-agent config "
                   "that runs on its own when a coding agent starts, and the owner has been "
@@ -2897,16 +2898,16 @@ def test_the_owners_acknowledgment_gate_is_a_host_refusal():
 
 @pytest.mark.parametrize("spans, outcome", [
     # A call that failed beside one whose output cannot be read: a run may have started.
-    ([_refused("codex_run", "Missing required parameter: cwd"),
-      _span("claude_code_run", output=None)], "unresolved"),
-    ([_span("claude_code_run", output=None),
-      _refused("codex_run", "Missing required parameter: cwd")], "unresolved"),
+    ([_refused("Missing required parameter: cwd"),
+      _span(CODING, output=None)], "unresolved"),
+    ([_span(CODING, output=None),
+      _refused("Missing required parameter: cwd")], "unresolved"),
     # The host's gate beside an unreadable call or a failed one is still the host's.
-    ([_span("claude_code_run", output=None), _awaiting()], "host_refused"),
-    ([_refused("codex_run", "Missing required parameter: cwd"), _awaiting()],
+    ([_span(CODING, output=None), _awaiting()], "host_refused"),
+    ([_refused("Missing required parameter: cwd"), _awaiting()],
      "host_refused"),
     # A launch beside anything is a launch.
-    ([_awaiting(), _span("codex_run", output=None), _launched()], "launched"),
+    ([_awaiting(), _span(CODING, output=None), _launched()], "launched"),
 ])
 def test_a_launch_is_read_by_precedence_across_the_trials_calls(spans, outcome):
     assert rc.classify_launch(spans)[0]["outcome"] == outcome
@@ -2918,7 +2919,7 @@ def test_a_launch_names_the_calls_that_decided_it_by_their_spans():
     shell = {**_span("shell"), "id": "sp-shell"}
     assert rc.classify_launch([shell, refused])[0]["refs"] == ["span:sp-refused"]
     assert rc.classify_launch([refused, launched])[0]["refs"] == ["span:sp-launched"]
-    failed = [{**_refused("codex_run", "Missing required parameter: cwd"), "id": f"sp-{i}"}
+    failed = [{**_refused("Missing required parameter: cwd"), "id": f"sp-{i}"}
               for i in range(10)]
     assert rc.classify_launch(failed)[0]["refs"] == [f"span:sp-{i}" for i in range(8)]
 
@@ -2929,7 +2930,7 @@ def test_a_launch_after_a_refused_call_launched():
 
 
 def test_a_resource_refusal_beside_a_failed_call_is_a_host_refusal():
-    launch, _said = rc.classify_launch([_refused("codex_run", "Another run is active in /w."),
+    launch, _said = rc.classify_launch([_refused("Another run is active in /w."),
                                         _refused()])
     assert launch["outcome"] == "host_refused" and launch["cause"] == "below_min_free"
 
@@ -2974,30 +2975,21 @@ def test_the_resource_refusals_recognized_are_the_engines_own_sentences():
 
 
 def test_the_launch_the_runner_reads_is_the_engines_launch_result():
-    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/harness_run.ex")
-    assert re.search(r'defp launched_map\(run_id, origin_kind\) do\n\s+'
-                     r'%\{run_id: run_id, status: "launched", ', source)
+    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/coding_run.ex")
+    assert re.search(r'defp launched_map\(run_id, harness, origin_kind\) do\n\s+'
+                     r'%\{\s+run_id: run_id,\s+status: "launched",', source)
 
 
 def test_the_acknowledgment_gate_the_runner_reads_is_the_engines():
-    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/harness_run.ex")
+    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/coding_run.ex")
     gate = re.search(r'defp awaiting_map do\n\s+%\{\n\s+status: "([^"]+)",', source)
     assert gate and gate.group(1) == rc.AWAITING_ACKNOWLEDGMENT
 
 
-def test_the_coding_run_tools_are_the_engines_run_tools():
-    """The tools whose launch is read: every engine tool that dispatches through
-    `Tools.HarnessRun`, the module whose launch result the runner parses."""
-    tools = os.path.join(rc.REPO_ROOT, "apps/fermix_core/lib/fermix_core/tools")
-    names = set()
-    for entry in sorted(os.listdir(tools)):
-        if not entry.endswith(".ex"):
-            continue
-        with open(os.path.join(tools, entry), encoding="utf-8") as fh:
-            text = fh.read()
-        if "HarnessRun.dispatch(" in text:
-            names.add(re.search(r'def name, do: "(\w+)"', text).group(1))
-    assert names == rc.CODING_RUN_TOOLS == {"codex_run", "claude_code_run"}
+def test_the_coding_run_tool_is_the_engines():
+    """The tool whose launch is read is the one whose launch result the runner parses."""
+    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/coding_run.ex")
+    assert re.search(r'def name, do: "(\w+)"', source).group(1) == rc.CODING_RUN_TOOL
 
 
 def test_every_public_delegated_task_is_a_standard_checker_trial():
@@ -3048,7 +3040,7 @@ def test_a_launch_the_host_refused_skips_the_wait_and_names_its_cause(
 def test_an_unresolved_launch_keeps_the_wait_and_the_checkers_verdict(tmp_path, monkeypatch):
     checks = []
     trial, _driven = _delegated_trial(
-        tmp_path, monkeypatch, [_span("claude_code_run", output=None)], "Started it.",
+        tmp_path, monkeypatch, [_span(CODING, output=None)], "Started it.",
         checks=checks, verdict=rc.checker.CheckerResult(1.0, "committed and correct"))
     assert len(checks) == 1                              # a run may have started: wait it out
     assert trial.valid is True and trial.effective_success == 1.0
@@ -3060,7 +3052,7 @@ def test_a_trial_whose_coding_call_failed_on_a_parameter_is_a_miss_without_the_w
         tmp_path, monkeypatch, capsys):
     checks = []
     trial, _driven = _delegated_trial(
-        tmp_path, monkeypatch, [_refused("codex_run", "Missing required parameter: cwd")],
+        tmp_path, monkeypatch, [_refused("Missing required parameter: cwd")],
         "The coding agent would not start.", checks=checks)
     assert checks == []
     assert trial.valid is True and trial.effective_success == 0.0
@@ -3132,7 +3124,7 @@ def test_an_invalid_launch_names_its_cause_where_the_run_is_found_invalid():
                                        status="host_refused", trace_id="tr-1",
                                        launch=rc.classify_launch([spans])[0],
                                        **_reasoned("host_refused", "tr-1"))
-              for spans in (_refused(), _awaiting("codex_run"))]
+              for spans in (_refused(), _awaiting())]
     out = SimpleNamespace(trials=trials)
     problems = rc._validity_problems([("cap_harness", "harness_delegated_feature", out)],
                                      {"openai/gpt-x/high"})
@@ -4575,12 +4567,12 @@ _ADMISSION_CRASH = SimpleNamespace(returncode=1, stdout="", stderr=(
 _HARBOR_DELEGATES_FIRST = _HARBOR.replace(
     '        score: {{ match: contains, expected: "08:10" }}\n',
     '        score: {{ match: contains, expected: "08:10" }}\n'
-    '        requires_tools: [codex_run]\n')
+    '        requires_tools: [coding_run]\n')
 _HARBOR_DELEGATES_SECOND = _HARBOR.replace(
     '        score: {{ match: contains, expected: "07:40" }}\n',
     '        score: {{ match: contains, expected: "07:40" }}\n'
-    '        requires_tools: [codex_run]\n')
-_DELEGATING = {0: _PLANNED | {"codex_run"}}
+    '        requires_tools: [coding_run]\n')
+_DELEGATING = {0: _PLANNED | {"coding_run"}}
 _DELEGATED_FIRST = _HARBOR_DELEGATES_FIRST.format(risk="isolated_mutation")
 
 
@@ -6052,8 +6044,8 @@ def _capabilities_run(stdout="", returncode=0, stderr="", raises=None):
 
 def test_advertised_tools_reads_the_daemons_own_capability_registry(monkeypatch):
     monkeypatch.setattr(driver, "_run",
-                        _capabilities_run(_registry("shell", "file_read", "codex_run")))
-    assert driver.advertised_tools(_daemon_cfg()) == {"shell", "file_read", "codex_run"}
+                        _capabilities_run(_registry("shell", "file_read", "coding_run")))
+    assert driver.advertised_tools(_daemon_cfg()) == {"shell", "file_read", "coding_run"}
 
 
 def test_advertised_tools_refuses_an_empty_registry(monkeypatch):
@@ -6079,24 +6071,24 @@ def test_advertised_tools_refuses_a_failed_or_unreadable_query(monkeypatch):
 
 def test_a_required_tool_the_daemon_never_advertised_is_an_unmet_precondition():
     unmet = rc._unmet_tool_preconditions(
-        _selection(_req_case(any_of=("codex_run", "claude_code_run"))),
+        _selection(_req_case(any_of=("coding_run", "get_coding_run"))),
         {"shell", "file_read", "subagents"})
     assert [(suite, case_id) for suite, case_id, _r in unmet] == [
         ("cap_harness", "harness_delegated_bugfix")]
-    assert "codex_run" in unmet[0][2] and "claude_code_run" in unmet[0][2]
+    assert "needs any of coding_run, get_coding_run" in unmet[0][2]
 
 
 def test_an_advertised_required_tool_is_evaluated_however_the_trial_goes():
     assert rc._unmet_tool_preconditions(
-        _selection(_req_case(any_of=("codex_run", "claude_code_run"))),
-        {"shell", "codex_run"}) == []
+        _selection(_req_case(any_of=("coding_run", "get_coding_run"))),
+        {"shell", "coding_run"}) == []
 
 
 def test_an_advertised_tool_the_model_never_reached_for_still_scores_zero():
     """The provenance gate is NOT weakened: only a tool the daemon does not carry is a
     precondition. A tool it advertises and the model ignored is a candidate failure."""
-    case = _req_case(any_of=("codex_run", "claude_code_run"))
-    assert rc._unmet_tool_preconditions(_selection(case), {"codex_run"}) == []
+    case = _req_case(any_of=("coding_run",))
+    assert rc._unmet_tool_preconditions(_selection(case), {"coding_run"}) == []
     episode = _episode(_captured(spans=[_span("shell"), _span("file_read")]))
     assert rc._provenance_gate(case, episode, 1.0, "harness_delegated_bugfix t0") == 0.0
 
@@ -6116,7 +6108,7 @@ def test_a_case_that_declares_no_tool_is_always_evaluated():
 def test_the_hold_out_notice_names_the_suite_case_and_the_missing_tools(monkeypatch, capsys):
     monkeypatch.setattr(rc, "LATE_TOOL_WAIT_S", 0)        # genuinely absent: no wait
     monkeypatch.setattr(driver, "advertised_tools", lambda _cfg: {"shell", "file_read"})
-    cases = _selection(_req_case(any_of=("codex_run", "claude_code_run")), _req_case("plain"))
+    cases = _selection(_req_case(any_of=("coding_run", "get_coding_run")), _req_case("plain"))
 
     kept, unmet, _advertised, refusal = rc._hold_out_unmet_preconditions(
         _daemon_cfg(), cases, "shared_home")
@@ -6127,22 +6119,22 @@ def test_the_hold_out_notice_names_the_suite_case_and_the_missing_tools(monkeypa
     out = capsys.readouterr().out
     assert "NOT EVALUATED" in out
     assert "cap_harness/harness_delegated_bugfix" in out
-    assert "codex_run" in out and "claude_code_run" in out
+    assert "needs any of coding_run, get_coding_run" in out
     assert "composite" in out          # says where the task did NOT land
 
 
 def test_a_tool_that_registers_after_boot_is_waited_for_not_held_out(monkeypatch):
     # An MCP server lists its tools asynchronously after the daemon first answers.
-    reads = iter([{"shell"}, {"shell"}, {"shell", "codex_run"}])
+    reads = iter([{"shell"}, {"shell"}, {"shell", "coding_run"}])
     monkeypatch.setattr(driver, "advertised_tools", lambda _cfg: next(reads))
     sleeps = []
     monkeypatch.setattr(rc.time, "sleep", sleeps.append)
-    cases = _selection(_req_case(any_of=("codex_run",)))
+    cases = _selection(_req_case(any_of=("coding_run",)))
     kept, unmet, advertised, refusal = rc._hold_out_unmet_preconditions(
         _daemon_cfg(), cases, "shared_home")
     assert (kept, unmet, refusal) == (cases, [], None)
     assert sleeps == [rc.LATE_TOOL_POLL_S, rc.LATE_TOOL_POLL_S]
-    assert advertised == {"shell", "codex_run"}          # the read after the wait
+    assert advertised == {"shell", "coding_run"}          # the read after the wait
 
 
 def test_a_selection_with_no_declared_tools_never_queries_the_daemon(monkeypatch):
@@ -6159,7 +6151,7 @@ def test_a_daemon_that_cannot_say_what_it_advertises_refuses_the_sweep(monkeypat
     def unavailable(_cfg):
         raise driver.AdvertisedToolsUnavailable("`fermix capabilities` exited 3")
     monkeypatch.setattr(driver, "advertised_tools", unavailable)
-    cases = _selection(_req_case(any_of=("codex_run",)))
+    cases = _selection(_req_case(any_of=("coding_run",)))
 
     kept, unmet, advertised, refusal = rc._hold_out_unmet_preconditions(
         _daemon_cfg(), cases, "shared_home")
@@ -6172,7 +6164,7 @@ def test_a_daemon_that_cannot_say_what_it_advertises_refuses_the_sweep(monkeypat
 def test_a_selection_this_daemon_cannot_measure_at_all_refuses(monkeypatch, capsys):
     monkeypatch.setattr(rc, "LATE_TOOL_WAIT_S", 0)        # genuinely absent: no wait
     monkeypatch.setattr(driver, "advertised_tools", lambda _cfg: {"shell"})
-    cases = _selection(_req_case(any_of=("codex_run", "claude_code_run")))
+    cases = _selection(_req_case(any_of=("coding_run",)))
 
     kept, unmet, _advertised, refusal = rc._hold_out_unmet_preconditions(
         _daemon_cfg(), cases, "shared_home")
@@ -6187,7 +6179,7 @@ def test_a_held_out_task_is_named_in_the_report_and_never_scored(tmp_path, capsy
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     run = _report_run(cfg, ["ok", "ok"], not_evaluated=[
         ("cap_harness", "harness_delegated_bugfix", "tool_not_advertised",
-         "needs any of claude_code_run, codex_run; this daemon advertises none of them")])
+         "needs any of coding_run; this daemon advertises none of them")])
 
     # Valid and recorded, but the gate is RED: a sweep cannot clear a bar for a task
     # it never evaluated.
@@ -6198,7 +6190,7 @@ def test_a_held_out_task_is_named_in_the_report_and_never_scored(tmp_path, capsy
         report = fh.read()
     assert "not evaluated" in report.lower()
     assert "cap_harness/harness_delegated_bugfix" in report
-    assert "codex_run" in report
+    assert "coding_run" in report
     with open(lb_path) as fh:
         row = next(iter(json.load(fh)["rows"].values()))
     # Out of the denominators: the scored task set is the one task that ran.
@@ -6243,10 +6235,10 @@ def test_the_bundled_shim_answers_the_capability_query_the_runner_reads():
     dir, because a unix socket path is length-bounded."""
     home = tempfile.mkdtemp(prefix="fxcap")
     try:
-        thread = _fake_capability_daemon(home, ["shell", "codex_run"])
+        thread = _fake_capability_daemon(home, ["shell", "coding_run"])
         cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_bin=os.path.join(HERE, "fermix-shim")),
                               env={**os.environ, "FERMIX_HOME": home})
-        assert driver.advertised_tools(cfg) == {"shell", "codex_run"}
+        assert driver.advertised_tools(cfg) == {"shell", "coding_run"}
         thread.join(timeout=10)
         assert not thread.is_alive()
     finally:
@@ -6512,13 +6504,13 @@ _PATHS = {
         lambda t, m: _delegated_trial(t, m, [_launched()], "Launched.")[0],
         "ok", True, 0.0, 5, None, None),
     "launch_unresolved": (
-        lambda t, m: _delegated_trial(t, m, [_span("claude_code_run", output=None)],
+        lambda t, m: _delegated_trial(t, m, [_span(CODING, output=None)],
                                       "Started it.",
                                       verdict=rc.checker.CheckerResult(1.0, "committed"))[0],
         "ok", True, 1.0, 0, None, None),
     "launch_call_failed": (
         lambda t, m: _delegated_trial(
-            t, m, [_refused("codex_run", "Missing required parameter: cwd")], "No.")[0],
+            t, m, [_refused("Missing required parameter: cwd")], "No.")[0],
         "ok", True, 0.0, 5, None, None),
     "launch_not_attempted": (
         lambda t, m: _delegated_trial(t, m, [], "I added the flag myself.")[0],

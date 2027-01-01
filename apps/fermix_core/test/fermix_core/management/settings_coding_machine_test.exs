@@ -84,7 +84,9 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     assert {:error, :invalid_params, _} =
              Router.route(put_in(req, [:params, "coding_v"], 2), opts)
 
-    assert {:ok, %{"rows" => [%{"label" => "Default coding harness"}]}} =
+    footer = "Chat and jobs use it too when you name none, if they can start it."
+
+    assert {:ok, %{"rows" => [%{"label" => "Default coding harness", "footer" => ^footer}]}} =
              Router.route(put_in(req, [:params, "section"], "harness"), opts)
 
     change = %{
@@ -128,8 +130,8 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
   end
 
   # An app with Code starts a session of any harness there is. One without it has only the
-  # run tools to prefer one of.
-  test "the default can be any harness for an app with Code, else one a run tool starts" do
+  # runs of chats and jobs to choose one for.
+  test "the default can be any harness for an app with Code, else one a chat can start" do
     opts = [
       snapshot: with_harness(default_vendor: "paper"),
       harnesses: [Harness.Codex, Harness.Claude, PaperHarness]

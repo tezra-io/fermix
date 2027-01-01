@@ -83,7 +83,7 @@ Antigravity is Google's coding CLI, the program `agy`. Fermix reads none of its 
 - **Stop** gives `agy` up to ten seconds to end its turn and the command it runs. If it does not, Fermix ends the program, and a command it had started may still run on that computer: look for it there.
 - **The list** is read from `agy` at a refresh and every fifteen minutes, so a session begun in a terminal is not there at once, and one deleted in Antigravity leaves the list at the next of those. Antigravity's time for a session moves when somebody only opens it, so a session keeps the time and the place it was first listed with until Fermix runs a turn in it.
 - **Its history** comes whole from the program each time, which takes a moment. A session too large to read says so and shows none of it.
-- **Chat and jobs** have no run tool for it: `codex_run` and `claude_code_run` are the two.
+- **Chat and jobs** cannot start it: `coding_run` starts Codex or Claude Code.
 
 ## Approvals Claude Code asks for in a terminal
 

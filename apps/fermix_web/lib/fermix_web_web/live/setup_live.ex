@@ -184,9 +184,9 @@ defmodule FermixWebWeb.SetupLive do
     # flipping it needs a restart before the socket appears (or disappears).
     :acp_enabled
   ]
-  # `default_vendor` gates which run tool advertises AND feeds the runtime prompt
-  # steer (rendered from the cached profile), so a change wants a daemon restart
-  # to fully take effect. Consent (`approved`) is read live at execute time AND
+  # `default_vendor` feeds the runtime prompt steer (rendered from the cached
+  # profile) beside what a run starts, so a change wants a daemon restart to
+  # fully take effect. Consent (`approved`) is read live at execute time AND
   # now gates whether the harness section renders at all (design §23.4), so it is
   # restart-flagged for the same cached-profile reason.
   @harness_restart_keys [:harness_default_vendor, :harness_approved]

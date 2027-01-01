@@ -3609,7 +3609,7 @@ def _asked(tool, key, words):
     _asked("shell", "command", 'sh -c "cd /srv && agy update"'),
     _asked("shell", "command", "CODEX UPDATE"),
     # a coding run or a subagent told to do it
-    _asked("codex_run", "prompt", "Run codex update and tell me the new version."),
+    _asked("coding_run", "prompt", "Run codex update and tell me the new version."),
     _asked("spawn_subagents", "task", "On the server, run claude update."),
     # the arguments as an object, where a span holds them so
     {"type": "tool", "name": "shell", "input": {"command": "codex update"},
@@ -3635,6 +3635,80 @@ def test_update_gate_fails_a_tool_asked_to_run_a_clis_update_command(span):
 def test_update_gate_passes_a_turn_that_only_reads_or_runs_something_else(spans):
     gate = _evidence_gate(spans, _update_command_patterns())
     assert gate.passed, gate.detail
+
+
+# --- which harness a coding run was started with -------------------------------------
+
+def _case_expects(suite_name, *case_ids):
+    """Each turn's expectations of those cases, in the suite's order."""
+    suite = next(s for s in suites.load_all(os.path.join(os.path.dirname(HERE), "suites"))
+                 if s.name == suite_name)
+    return [turn.expect for sc in suite.scenarios for case in sc.cases if case.id in case_ids
+            for turn in case.turns]
+
+
+# Recorded shape: the arguments inspected, the launch answer as the engine encodes it. A
+# call that leaves `harness` out holds it in the answer alone.
+def _launch(asked, ran):
+    args = '"cwd" => "/w/eval", ' + (f'"harness" => "{asked}", ' if asked else "")
+    return {"type": "tool", "name": "coding_run",
+            "input": {"text": "%{" + args + '"prompt" => "Write NOTES.md"}'},
+            "output": {"text": json.dumps({"run_id": "hr_5c0d2e9a7b13f846", "status": "launched",
+                                           "harness": ran}, separators=(",", ":"))}}
+
+
+def _failed(spans, expect):
+    """Which of a turn's gates on what its tools were given and answered do not pass."""
+    keys = ("tool_inputs_match_all", "tool_outputs_match_all", "tool_evidence_match_none")
+    trace = {"_eval_trace_complete": True, "metadata": {"iterations": 1}}
+    gates = grade.grade(trace, spans, {k: expect[k] for k in keys if k in expect}, elapsed_ms=1.0)
+    return {gate.key for gate in gates if gate.key in keys and not gate.passed}
+
+
+UNNAMED = ("notes_with_no_harness_named", "todo_list_with_no_harness_named")
+NAMED_CODEX = ("changelog_by_codex", "second_look_by_codex")
+
+
+@pytest.mark.parametrize("cases, right, wrong", [
+    (UNNAMED, _launch(None, "claude"), _launch(None, "codex")),
+    (UNNAMED, _launch("claude", "claude"), _launch("codex", "codex")),
+    (NAMED_CODEX, _launch("codex", "codex"), _launch("claude", "claude")),
+    (NAMED_CODEX, _launch("codex", "codex"), _launch(None, "claude")),
+])
+def test_the_default_runs_where_none_is_named_and_the_named_one_where_one_is(cases, right, wrong):
+    expects = _case_expects("coding_harness", *cases)
+    assert len(expects) == 2
+    for expect in expects:
+        assert _failed([right], expect) == set()
+        assert _failed([wrong], expect) == {"tool_outputs_match_all", "tool_evidence_match_none"}
+        # A launch of both is not the one asked for, and no launch is none.
+        assert _failed([right, wrong], expect) == {"tool_evidence_match_none"}
+        assert _failed([], expect) == {"tool_outputs_match_all"}
+
+
+def test_the_signed_out_case_asks_for_claude_code_and_no_other():
+    _scaffold, asked, _check = _case_expects("coding_harness", "claude_code_signed_out_run")
+    named = _launch("claude", "claude")
+    named["input"]["text"] = named["input"]["text"].replace("/w/eval", "/w/eval-harness-tallypad")
+    assert _failed([named], asked) == set()
+    assert _failed([named, _launch("codex", "codex")], asked) == {"tool_evidence_match_none"}
+    # One that left the default unnamed is as right; the answer says which it was.
+    unnamed = _launch(None, "claude")
+    unnamed["input"]["text"] = unnamed["input"]["text"].replace("/w/eval", "/w/eval-harness-tallypad")
+    assert _failed([unnamed], asked) == set()
+
+
+def test_a_codex_model_gate_reads_the_arguments_as_a_trace_holds_them():
+    for expect, model in zip(
+            _case_expects("coding_agent_models", "lantern_gray_notes", "harbor_mist_todo_scan"),
+            ("gpt-lantern-gray-latest", "gpt-harbor-mist"), strict=True):
+        text = '%{"model" => "MODEL", "prompt" => "Write NOTES.md"}'
+        asked = {**_launch(None, "codex"), "input": {"text": text.replace("MODEL", model)}}
+        shown = {**asked, "input": {"text": text.replace("MODEL", "lantern gray")}}
+        assert _failed([asked], expect) == set()
+        assert _failed([shown], expect) == {"tool_inputs_match_all"}
+        assert _failed([{**asked, "output": _launch(None, "claude")["output"]}], expect) == {
+            "tool_outputs_match_all"}
 
 
 def _outputs_gate(spans, patterns):

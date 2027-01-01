@@ -95,8 +95,7 @@ defmodule FermixCore.Tools.HarnessAcpAdvertiseTest do
       Keyword.merge(prior_memory, prompt_base_dir: memory_dir, agent_id: "main")
     )
 
-    # Both CLIs present and no configured default ⇒ `advertise_vendor?` is true
-    # for both run tools, so the identity is the only variable under test.
+    # A CLI present, so the identity is the only variable under test.
     Application.put_env(:fermix_core, :harness_vendor_detector, fn ->
       %{
         "codex" => %{vendor: "codex", available?: true},
@@ -117,7 +116,7 @@ defmodule FermixCore.Tools.HarnessAcpAdvertiseTest do
   end
 
   test "the seeder still registers a harness family to gate", %{tools: tools} do
-    assert length(tools) >= 5
+    assert length(tools) >= 4
   end
 
   test "every harness tool advertises on an acp turn with a posting-capable identity", %{

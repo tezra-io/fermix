@@ -1,18 +1,20 @@
 defmodule FermixCore.Tools.HarnessSupport do
   @moduledoc false
 
-  # Shared plumbing for the five coding-harness tools: the `ToolTelemetry.exec`
-  # envelope, JSON result shaping, option/param parsing, and honest error
-  # formatting. The harness twin of `JobRegistrySupport` (spec §6/C1) — kept
-  # separate so harness error vocabulary and run payloads never drift into the
-  # jobs family.
+  # Shared plumbing for the coding-harness tools: the `ToolTelemetry.exec`
+  # envelope, JSON result shaping, option/param parsing, which harness a call
+  # starts, and honest error formatting. The harness twin of `JobRegistrySupport`
+  # (spec §6/C1) — kept separate so harness error vocabulary and run payloads
+  # never drift into the jobs family.
 
   alias FermixCore.Acp.Identity
   alias FermixCore.Capabilities.Builtin.Tool
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Consent
+  alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
@@ -62,10 +64,14 @@ defmodule FermixCore.Tools.HarnessSupport do
   @doc """
   Wraps `fun` in the monotonic timer + `ToolTelemetry.exec` envelope every
   built-in tool shares (`memory_recall`/`JobRegistrySupport` precedent). Never
-  hand-rolls `:telemetry.execute` — the shared emitter keeps runs correlatable.
+  hand-rolls `:telemetry.execute` — the shared emitter keeps runs correlatable. The call's
+  `args` go with it as content: one tool starts any harness, so they alone hold which one
+  the turn asked for.
   """
-  @spec run(String.t(), map(), (-> {:ok, Tool.tool_result()})) :: {:ok, Tool.tool_result()}
-  def run(tool_name, context, fun) when is_binary(tool_name) and is_map(context) do
+  @spec run(String.t(), map(), map(), (-> {:ok, Tool.tool_result()})) ::
+          {:ok, Tool.tool_result()}
+  def run(tool_name, args, context, fun)
+      when is_binary(tool_name) and is_map(args) and is_map(context) do
     start = System.monotonic_time(:millisecond)
     result = fun.()
     duration = System.monotonic_time(:millisecond) - start
@@ -73,6 +79,7 @@ defmodule FermixCore.Tools.HarnessSupport do
 
     ToolTelemetry.exec(tool_name, context, success, duration,
       metadata: maybe_put_error(%{}, result),
+      input: args,
       result: result
     )
 
@@ -144,11 +151,51 @@ defmodule FermixCore.Tools.HarnessSupport do
     end
   end
 
+  @doc """
+  The harness a coding run called with `args` starts, by the one answer there is to it
+  (`Vendors.resolve/3`): on a follow-up turn, the finished run's.
+  """
+  @spec harness(map(), map()) :: {:ok, String.t()} | {:error, term()}
+  def harness(args, context) when is_map(args) and is_map(context) do
+    with {:ok, named} <- optional_string(args, "harness"),
+         {:ok, earlier} <- continued_harness(continued_from_run_id(context), context),
+         do: Vendors.resolve(named, earlier, vendor_opts(context))
+  end
+
+  defp continued_harness(nil, _context), do: {:ok, nil}
+
+  defp continued_harness(run_id, context) do
+    with {:ok, %{vendor: vendor}} <- Ledger.get(run_id, server: repo(context)), do: {:ok, vendor}
+  end
+
+  defp optional_string(args, key) do
+    case Map.get(args, key) do
+      value when is_binary(value) or is_nil(value) -> {:ok, value}
+      _other -> {:error, {:invalid_param, key}}
+    end
+  end
+
+  @doc """
+  What a turn's context says to `Harness.Vendors`: the list of harnesses it may start
+  (`:harness_adapters`) and how a program is found (`:find_executable`), each where a caller
+  handed one in.
+  """
+  @spec vendor_opts(map()) :: keyword()
+  def vendor_opts(context) when is_map(context) do
+    for {key, opt} <- [harness_adapters: :adapters, find_executable: :find_executable],
+        value = Map.get(context, key),
+        do: {opt, value}
+  end
+
   @spec success_json(term()) :: {:ok, Tool.tool_result()}
   def success_json(value), do: {:ok, Tool.success(Jason.encode!(value))}
 
   @spec error(term()) :: {:ok, Tool.tool_result()}
   def error(reason), do: {:ok, Tool.error(format_error(reason))}
+
+  @doc "What `error/1` says of `reason`, for the access gate, which holds the same call."
+  @spec sentence(term()) :: String.t()
+  def sentence(reason), do: format_error(reason)
 
   @spec required_string(map(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def required_string(args, key) do
@@ -345,6 +392,9 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error({:invalid_option, key}), do: "Invalid option: #{key}"
   defp format_error({:unknown_param, key}), do: "Unknown parameter: #{key}"
 
+  defp format_error({:unknown_param, key, harness}),
+    do: "Unknown parameter: #{key}. #{harness} does not take it."
+
   # The adapters mint typed param refusals, and without a clause here they reached
   # the model as inspected Elixir (`{:param_not_supported_with_resume, :sandbox}`
   # was delivered verbatim in a live trace) — unreadable as "the vendor cannot do
@@ -404,7 +454,8 @@ defmodule FermixCore.Tools.HarnessSupport do
 
   defp format_error(:resume_not_owned),
     do:
-      "This coding thread cannot be resumed from this chat or job. Open it in Code or start a new run."
+      "This coding thread cannot be resumed from this chat or job. If another harness ran it, " <>
+        "name that one as `harness`; else open it in Code or start a new run."
 
   defp format_error(:held_elsewhere),
     do:
@@ -468,7 +519,7 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error(:consent_required),
     do: Consent.scheduled_guidance() <> " " <> @proceed_directly
 
-  # Reached only where no `/confirm` prompt could be raised (`Tools.HarnessRun`),
+  # Reached only where no `/confirm` prompt could be raised (`Tools.CodingRun`),
   # so it names the files and both ways the owner clears them.
   defp format_error({:vendor_config_changed, change}), do: VendorConfig.guidance(change)
 
@@ -489,7 +540,14 @@ defmodule FermixCore.Tools.HarnessSupport do
       "A Code turn changed startup settings in this checkout. The owner can review them in Code before another run."
 
   defp format_error(:max_active), do: "The coding-harness is at its concurrent-run limit."
-  defp format_error(:cli_unavailable), do: "The vendor CLI is not installed or not on PATH."
+
+  # Which harness runs (`harness/2`): the one who asked is told what to name.
+  defp format_error({refusal, _, _} = reason) when refusal in [:unknown_harness, :other_harness],
+    do: Vendors.refusal(reason)
+
+  defp format_error({:harness_unnamed, _names} = reason), do: Vendors.refusal(reason)
+  defp format_error(:cli_unavailable), do: Vendors.refusal(:cli_unavailable)
+
   defp format_error({:workspace_locked, root}), do: "Another run is active in #{root}."
 
   # Three distinct causes; collapsing them into "quota is full" sent the model

@@ -2702,8 +2702,8 @@ defmodule FermixWebWeb.SetupLive.Components do
   # Coding-harness card (design §7.4). When at least one CLI is detected: the
   # first-use consent toggle (blue when on) plus a "Coding CLI" dropdown that
   # doubles as the vendor/auth status display — every vendor is listed with its
-  # network-free auth state, uninstalled ones disabled, and the selection routes
-  # which run tool is advertised when more than one is installed. When no CLI is
+  # network-free auth state, uninstalled ones disabled, and the selection is the
+  # one a run starts when a request names none. When no CLI is
   # detected the toggle is disabled with an install prompt. Inputs post inside
   # the Coding Agents tab form.
   defp harness_card(assigns) do
@@ -2782,7 +2782,7 @@ defmodule FermixWebWeb.SetupLive.Components do
     """
   end
 
-  # The runs this switch is for are those of the run tools, whose programs are fewer than
+  # The runs this switch is for are those of `coding_run`, whose programs are fewer than
   # the harnesses Code knows.
   defp harness_consent_status(true) do
     "On. Coding runs use your #{Enum.map_join(Vendors.vendors(), " / ", &Harnesses.label/1)} logins."

@@ -62,8 +62,12 @@ capability-daemon.sh up`), which puts a stub `claude` first on the daemon's PATH
 that answers `--version` and fails every run the way Claude Code 2.1.353 failed
 one whose login it could not refresh, printing that CLI's own captured stream
 (a message tagged `authentication_failed`, then "Failed to authenticate: OAuth
-session expired and could not be refreshed", exit 1), so no vendor runs. On a home seeded without it `run_eval.py` holds the case out as **NOT
-EVALUATED** (it looks for the executable stub at `eval-bin/claude` in the home).
+session expired and could not be refreshed", exit 1), so no vendor runs. It also
+makes Claude Code the home's default coding harness. Together with `cues`, whose
+seed installs a stub `codex`, it gives a home with two harnesses and a default, for
+a case about which one runs. On a home seeded without it `run_eval.py` holds the
+case out as **NOT EVALUATED** (it looks for the executable stub at `eval-bin/claude`
+in the home).
 With it every Claude Code run in the home fails, so a case that needs a real
 Claude Code is not run on that seed.
 
@@ -1264,7 +1268,7 @@ They are validated here so a malformed capability case fails `--dry-run` too.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `requires_tools` | [str] | provenance, **any-of**: the trial scores 0 unless ≥1 of these tool spans fired, so an answer reached from parametric recall cannot score. When only a coding run can satisfy the case (every tool listed here, or any listed in `requires_tools_all`, is `codex_run` or `claude_code_run`), the capability runner also reads each trial's coding launch before its checker waits (README, *A delegated task's launch is read first*) |
+| `requires_tools` | [str] | provenance, **any-of**: the trial scores 0 unless ≥1 of these tool spans fired, so an answer reached from parametric recall cannot score. When only a coding run can satisfy the case (every tool listed here, or any listed in `requires_tools_all`, is `coding_run`), the capability runner also reads each trial's coding launch before its checker waits (README, *A delegated task's launch is read first*) |
 | `requires_tools_all` | [str] | provenance, **all-of**: every listed tool span must have fired. Use it when completion genuinely takes more than one step — `[skill_create, skill_reload]` as `requires_tools` means *either*, which lets half the work score full credit |
 | `cross_session` | bool | every turn but the last runs in one session and the last (the recall) in a fresh session for the same owner, so only what outlives a conversation can answer it: durable memory, message-history search, or the owner's one browser profile. Needs 2+ turns and a scorer for the recall: a `score` block, which grades its reply, or a case-level `fixture_state`, which grades what the pages recorded once it settled (a sign-in the fresh conversation must find still holding). `{token}` and `{subject}` are replaced per trial in every turn |
 

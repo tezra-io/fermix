@@ -33,7 +33,7 @@ defmodule FermixCore.Tools.GetCodingRun do
   end
 
   @impl true
-  def when_to_use, do: "To inspect a specific Codex / Claude Code run by its id."
+  def when_to_use, do: "To inspect a specific coding run by its id."
 
   @impl true
   def examples, do: [%{args: %{"run_id" => "hr_0123456789ab"}, note: "inspect one run"}]
@@ -54,7 +54,7 @@ defmodule FermixCore.Tools.GetCodingRun do
 
   @doc """
   Advertise only when the harness is usable — `enabled` + `approved`, the same
-  gate the run tools carry (design §23.4). An unusable harness advertises
+  gate `coding_run` carries (design §23.4). An unusable harness advertises
   *nothing*: offering a run-inspection tool while the prompt drops the whole
   harness category leaves the model tools it has no framing for, and a run
   history it has no way to add to. The same holds for a turn whose run could not
@@ -71,7 +71,7 @@ defmodule FermixCore.Tools.GetCodingRun do
   @impl true
   @spec execute(map(), Tool.context()) :: {:ok, Tool.tool_result()}
   def execute(args, context) when is_map(args) and is_map(context) do
-    Support.run(name(), context, fn -> do_execute(args, context) end)
+    Support.run(name(), args, context, fn -> do_execute(args, context) end)
   end
 
   defp do_execute(args, context) do

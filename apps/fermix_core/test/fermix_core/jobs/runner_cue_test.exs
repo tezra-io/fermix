@@ -166,7 +166,7 @@ defmodule FermixCore.Jobs.RunnerCueTest do
       |> Enum.sort()
 
     assert Enum.sort(offered) == expected
-    refute Enum.any?(offered, &(&1 in ~w(shell web_search web_fetch send_attachment codex_run)))
+    refute Enum.any?(offered, &(&1 in ~w(shell web_search web_fetch send_attachment coding_run)))
   end
 
   # The note tools are `:read_write`; the cue surface must reach a real run with

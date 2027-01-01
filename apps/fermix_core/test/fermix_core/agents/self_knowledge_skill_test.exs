@@ -78,9 +78,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert acp_text =~ "npub"
 
     # The harness half, which the absence list above used to claim was missing.
-    for present <- ["codex_run", "claude_code_run"] do
-      assert acp_text =~ present, "self-knowledge does not offer #{present} on ACP"
-    end
+    assert acp_text =~ "coding_run", "self-knowledge does not offer coding_run on ACP"
   end
 
   # The proxy has no pane and no setup flag, so the skill is the only place an
@@ -1283,7 +1281,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
           "follow_up",
           "stop_follow_up",
           "run_follow_up",
-          "coding_agent",
+          "coding_run",
           "Fermix hands the follow-up nothing from the item",
           "held",
           "Ask first",

@@ -607,7 +607,7 @@ defmodule FermixCore.Tools.ManageWatcherTest do
     setup do
       registry = :"manage_watcher_caps_#{System.unique_integer([:positive])}"
       start_supervised!({CapabilityRegistry, name: registry})
-      Enum.each(["shell", "web_fetch", "codex_run"], &register!(registry, &1))
+      Enum.each(["shell", "web_fetch", "coding_run"], &register!(registry, &1))
       test = self()
       root = SafeRm.make_tmp_dir!("manage-watcher-sandbox")
       on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -729,17 +729,19 @@ defmodule FermixCore.Tools.ManageWatcherTest do
         codex_home: codex_home
       ]
 
-      args = put_in(follow_up_args(), ["follow_up", "tools"], ["codex_run"])
+      args = put_in(follow_up_args(), ["follow_up", "tools"], ["coding_run"])
 
       assert {:ok, %{success: true, output: echo}} =
                ManageWatcher.execute(args, follow_up_turn(ctx, vendor_opts: vendors))
 
       assert echo =~
                "Held until it is ready: Codex is not signed in on this computer: run " <>
-                 "`codex login` there. The watcher is set up"
+                 "`codex login` in a terminal there and sign in. The watcher is set up"
 
       assert {:ok, %{follow_up_job_id: job_id}} = Watchers.show("deploy-watch", repo: ctx.repo)
-      assert {:ok, %{allowed_tools: ["codex_run"]}} = JobsRegistry.get_job(job_id, repo: ctx.repo)
+
+      assert {:ok, %{allowed_tools: ["coding_run"]}} =
+               JobsRegistry.get_job(job_id, repo: ctx.repo)
     end
 
     # A follow-up runs unattended, so nobody can be asked for a folder then: one
@@ -814,37 +816,24 @@ defmodule FermixCore.Tools.ManageWatcherTest do
       assert Watchers.show("deploy-watch", repo: ctx.repo) |> elem(0) == :error
     end
 
-    test "with no coding agent named, takes the one that is ready, else asks which", ctx do
-      args = put_in(follow_up_args(), ["follow_up", "tools"], ["coding_agent"])
+    # Which harness its run starts is the run's own, so a choice nobody made holds nothing.
+    test "with a coding run, is ready where several harnesses are installed", ctx do
+      args = put_in(follow_up_args(), ["follow_up", "tools"], ["coding_run"])
       codex_home = SafeRm.make_tmp_dir!("manage-watcher-codex")
       on_exit(fn -> SafeRm.rm_rf!(codex_home) end)
       File.write!(Path.join(codex_home, "auth.json"), ~s({"tokens":{"refresh_token":"rt"}}))
 
       vendors = [
-        find_executable: fn
-          "codex" -> "/stub/bin/codex"
-          _ -> nil
-        end,
-        codex_home: codex_home
+        find_executable: &"/stub/bin/#{&1}",
+        codex_home: codex_home,
+        claude_config_dir: Path.join(codex_home, "none")
       ]
 
       assert {:ok, %{success: true, output: echo}} =
                ManageWatcher.execute(args, follow_up_turn(ctx, vendor_opts: vendors))
 
-      assert "  Uses: codex_run" in String.split(echo, "\n")
+      assert "  Uses: coding_run" in String.split(echo, "\n")
       refute echo =~ "Held"
-
-      both = [find_executable: &"/stub/bin/#{&1}/", codex_home: codex_home]
-      again = Map.put(args, "name", "deploy-watch-2")
-
-      assert {:ok, %{success: false, error: "Codex and Claude Code are both ready" <> _}} =
-               ManageWatcher.execute(
-                 again,
-                 follow_up_turn(ctx,
-                   vendor_opts: both ++ [claude_config_dir: codex_home],
-                   capability_registry: claude_too()
-                 )
-               )
     end
 
     # A follow-up's run holds only the tools written for it: one saved with a step
@@ -1001,14 +990,6 @@ defmodule FermixCore.Tools.ManageWatcherTest do
       workspace_root: Path.join(root, "workspace"),
       allowed_roots: grants
     }
-
-  # A registry with Claude Code's run tool too, so both coding agents are loaded.
-  defp claude_too do
-    registry = :"manage_watcher_both_#{System.unique_integer([:positive])}"
-    start_supervised!({CapabilityRegistry, name: registry}, id: registry)
-    Enum.each(["shell", "codex_run", "claude_code_run"], &register!(registry, &1))
-    registry
-  end
 
   defp register!(registry, name) do
     :ok =

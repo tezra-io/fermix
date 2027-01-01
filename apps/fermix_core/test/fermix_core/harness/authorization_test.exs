@@ -9,7 +9,7 @@ defmodule FermixCore.Harness.AuthorizationTest do
   # --- Stub job registries (context `:jobs_registry` seam) ----------------
 
   defmodule AllowlistedRegistry do
-    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["codex_run", "list_coding_runs"]}}
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["coding_run", "list_coding_runs"]}}
   end
 
   defmodule EmptyAllowlistRegistry do
@@ -31,14 +31,14 @@ defmodule FermixCore.Harness.AuthorizationTest do
 
   describe "live attended operator" do
     test "a top-level operator turn with a reply surface is authorized" do
-      assert :ok = Authorization.authorize("codex_run", attended_operator())
+      assert :ok = Authorization.authorize("coding_run", attended_operator())
     end
 
     test "every harness tool name passes the same attended gate" do
       ctx = attended_operator()
 
       names =
-        ~w(codex_run claude_code_run list_coding_runs get_coding_run cancel_coding_run)
+        ~w(coding_run list_coding_runs get_coding_run cancel_coding_run)
 
       for name <- names do
         assert :ok = Authorization.authorize(name, ctx)
@@ -51,7 +51,7 @@ defmodule FermixCore.Harness.AuthorizationTest do
   describe "refusals with class-distinct reasons" do
     test "a delegated subagent worker (no source_trust) is refused :worker_context" do
       ctx = %{subagent_depth: 1, conversation_key: @chat_key, reply_fn: fn _ -> :ok end}
-      assert {:error, :worker_context} = Authorization.authorize("codex_run", ctx)
+      assert {:error, :worker_context} = Authorization.authorize("coding_run", ctx)
     end
 
     test "a guest is refused :guest_context" do
@@ -62,12 +62,12 @@ defmodule FermixCore.Harness.AuthorizationTest do
         conversation_key: @chat_key
       }
 
-      assert {:error, :guest_context} = Authorization.authorize("codex_run", ctx)
+      assert {:error, :guest_context} = Authorization.authorize("coding_run", ctx)
     end
 
     test "an operator turn with no reply surface (unattended/background) is refused :unattended" do
       ctx = %{source_trust: :operator, subagent_depth: 0, conversation_key: @chat_key}
-      assert {:error, :unattended} = Authorization.authorize("codex_run", ctx)
+      assert {:error, :unattended} = Authorization.authorize("coding_run", ctx)
     end
 
     test "an operator subagent (depth > 0) is refused as the worker it is" do
@@ -78,7 +78,7 @@ defmodule FermixCore.Harness.AuthorizationTest do
         conversation_key: @chat_key
       }
 
-      assert {:error, :worker_context} = Authorization.authorize("codex_run", ctx)
+      assert {:error, :worker_context} = Authorization.authorize("coding_run", ctx)
     end
 
     # `Capabilities.Skill.invoke` keeps the parent's `:reply_fn` and
@@ -86,7 +86,7 @@ defmodule FermixCore.Harness.AuthorizationTest do
     # attended owner turn looks like that turn but for its depth.
     test "a skill worker of an attended owner turn is refused :worker_context" do
       ctx = Map.put(attended_operator(), :skill_depth, 1)
-      assert {:error, :worker_context} = Authorization.authorize("codex_run", ctx)
+      assert {:error, :worker_context} = Authorization.authorize("coding_run", ctx)
     end
   end
 
@@ -95,31 +95,31 @@ defmodule FermixCore.Harness.AuthorizationTest do
   describe "scheduled context reads the raw job allowlist" do
     test "a plain operator cron with no allowlist is refused :cron_not_allowlisted" do
       assert {:error, :cron_not_allowlisted} =
-               Authorization.authorize("codex_run", scheduled(EmptyAllowlistRegistry))
+               Authorization.authorize("coding_run", scheduled(EmptyAllowlistRegistry))
     end
 
     test "a nil (unnarrowed) allowlist is not an authorization" do
       assert {:error, :cron_not_allowlisted} =
-               Authorization.authorize("codex_run", scheduled(NilAllowlistRegistry))
+               Authorization.authorize("coding_run", scheduled(NilAllowlistRegistry))
     end
 
     test "an explicitly allowlisted job passes" do
-      assert :ok = Authorization.authorize("codex_run", scheduled(AllowlistedRegistry))
+      assert :ok = Authorization.authorize("coding_run", scheduled(AllowlistedRegistry))
     end
 
     test "a job allowlisted for a DIFFERENT harness tool is refused for this one" do
       assert {:error, :cron_not_allowlisted} =
-               Authorization.authorize("claude_code_run", scheduled(AllowlistedRegistry))
+               Authorization.authorize("get_coding_run", scheduled(AllowlistedRegistry))
     end
 
     test "a scheduled context missing its job id is refused :missing_job_id" do
       ctx = %{source_trust: :operator, conversation_key: @scheduled_key}
-      assert {:error, :missing_job_id} = Authorization.authorize("codex_run", ctx)
+      assert {:error, :missing_job_id} = Authorization.authorize("coding_run", ctx)
     end
 
     test "a job lookup failure surfaces honestly, not as an allow" do
       assert {:error, {:job_lookup_failed, :not_found}} =
-               Authorization.authorize("codex_run", scheduled(MissingJobRegistry))
+               Authorization.authorize("coding_run", scheduled(MissingJobRegistry))
     end
 
     test "a delegated worker inside an allowlisted job cannot ride the scheduled gate" do
@@ -134,12 +134,12 @@ defmodule FermixCore.Harness.AuthorizationTest do
         memory_repo: :unused
       }
 
-      assert {:error, :worker_context} = Authorization.authorize("codex_run", worker)
+      assert {:error, :worker_context} = Authorization.authorize("coding_run", worker)
     end
 
     test "a skill worker inside an allowlisted job cannot ride the scheduled gate" do
       worker = Map.put(scheduled(AllowlistedRegistry), :skill_depth, 1)
-      assert {:error, :worker_context} = Authorization.authorize("codex_run", worker)
+      assert {:error, :worker_context} = Authorization.authorize("coding_run", worker)
     end
   end
 

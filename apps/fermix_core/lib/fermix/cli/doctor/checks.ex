@@ -73,6 +73,7 @@ defmodule Fermix.CLI.Doctor.Checks do
   alias FermixCore.Setup.SecretWriter
   alias FermixCore.SkillCuration.Config, as: SkillCurationConfig
   alias FermixCore.SkillCuration.Delivery, as: SkillCurationDelivery
+  alias FermixCore.Tools.CodingRun
 
   @type status :: :ok | :warn | :fail | :not_applicable
   @type result :: %{name: String.t(), status: status(), detail: String.t()}
@@ -90,9 +91,6 @@ defmodule Fermix.CLI.Doctor.Checks do
                    "phones reach the primary"
   @device_acp "this engine runs in the device role, which starts no ACP listener"
 
-  # {vendor, run-tool name} pairs — the boot-registry vs current-PATH mismatch
-  # (§7.3) compares each run tool's registration against its vendor's detection.
-  @harness_run_tools [{"codex", "codex_run"}, {"claude", "claude_code_run"}]
   @bytes_per_gb 1_073_741_824
 
   @doc """
@@ -3076,41 +3074,23 @@ defmodule Fermix.CLI.Doctor.Checks do
   defp harness_marks_detail({:ok, _marks}), do: nil
   defp harness_marks_detail({:error, reason}), do: "sign-in marks unreadable (#{inspect(reason)})"
 
-  # Boot registry (which run tools seeded at boot) vs current-PATH detection: a
-  # disagreement means a CLI was installed/removed since boot and a restart syncs
-  # the advertised tools. Skipped (nil) when the registry is unavailable.
+  # Boot registry (was the coding-run tool seeded at boot) vs current-PATH detection
+  # of the harnesses it starts: a disagreement means the first CLI was installed, or
+  # the last one removed, since boot, and a restart syncs the advertised tools.
+  # Skipped (nil) when the registry is unavailable.
   defp harness_mismatch(detections, opts) do
     registry = Keyword.get(opts, :registry, CapabilityRegistry)
+    installed? = Enum.any?(HarnessVendors.vendors(), &vendor_available?(detections, &1))
 
-    case harness_registry_snapshot(registry) do
-      :unavailable -> nil
-      registered -> mismatch_from_snapshot(detections, registered)
-    end
+    if coding_run_seeded(registry) in [installed?, :unavailable],
+      do: nil,
+      else: "restart to sync the coding tools (boot registry differs from current PATH)"
   end
 
-  defp harness_registry_snapshot(registry) do
-    Map.new(@harness_run_tools, fn {_vendor, tool} ->
-      {tool, match?({:ok, _capability}, CapabilityRegistry.find(registry, tool))}
-    end)
+  defp coding_run_seeded(registry) do
+    match?({:ok, _capability}, CapabilityRegistry.find(registry, CodingRun.name()))
   rescue
     ArgumentError -> :unavailable
-  end
-
-  defp mismatch_from_snapshot(detections, registered) do
-    mismatched =
-      @harness_run_tools
-      |> Enum.filter(fn {vendor, tool} ->
-        Map.fetch!(registered, tool) != vendor_available?(detections, vendor)
-      end)
-      |> Enum.map(fn {vendor, _tool} -> vendor end)
-
-    case mismatched do
-      [] ->
-        nil
-
-      vendors ->
-        "restart to sync #{Enum.join(vendors, ", ")} (boot registry differs from current PATH)"
-    end
   end
 
   defp vendor_available?(detections, vendor) do

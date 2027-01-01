@@ -61,7 +61,7 @@ must stay provable in a content-free export.
 A second source stamps the marker: `Capabilities.AccessGate`, the one gate in
 `Capability.execute/3`. It decides plugin tools whose manifest marks them
 `access_sensitive`; a built-in host command (`shell`, `git_write`, a declared
-command, the local coding runs `codex_run` and `claude_code_run`) after the turn
+command, a local coding run, `coding_run`) after the turn
 read outside content, where Fermix cannot sandbox that call (no kernel
 enforcement, or a preset or coding run that runs unconfined; the next run a
 finished coding run's follow-up turn starts in that run's folder dispatches as

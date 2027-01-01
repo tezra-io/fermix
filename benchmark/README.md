@@ -684,8 +684,8 @@ never ranked against a full-set row; and if the registry cannot be read at all t
 refuses on exit 3 rather than guessing either way.
 
 **A delegated task's launch is read first.** A task only a coding run can satisfy (every
-tool its `requires_tools` accepts, or any its `requires_tools_all` names, is `codex_run`
-or `claude_code_run`; today the two `cap_harness` tasks) has the coding launch of each
+tool its `requires_tools` accepts, or any its `requires_tools_all` names, is
+`coding_run`; today the two `cap_harness` tasks) has the coding launch of each
 trial read from that trial's own trace before its checker waits up to 480 s for a
 committed tree. Its outcome is kept in the trial's record as `launch` (`{outcome,
 run_ids, cause, refs}`, `refs` the spans of the calls that decided it; null for a task
@@ -719,7 +719,7 @@ trial in this order:
   delegated subagent's turn, the vendor CLI missing from `PATH`, the concurrent-run
   limit, a locked workspace. They wait for the telemetry review M116 §05 asks for
   before a structured field is added.
-- **not_attempted**: no coding run tool was called. A measured miss, with no checker and
+- **not_attempted**: `coding_run` was not called. A measured miss, with no checker and
   so no wait.
 
 So nothing the model does wrong invalidates a run, and nothing the host withheld is

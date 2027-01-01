@@ -249,12 +249,8 @@
       "name": "computer_use",
       "family": "F26"
     },
-    "CodexRun": {
-      "name": "codex_run",
-      "family": "F21"
-    },
-    "ClaudeCodeRun": {
-      "name": "claude_code_run",
+    "CodingRun": {
+      "name": "coding_run",
       "family": "F21"
     },
     "CodingBrief": {
@@ -676,17 +672,14 @@
         "all"
       ]
     },
-    "claude_code_run": {
+    "coding_run": {
+      "/properties/sandbox": [
+        "read-only",
+        "workspace-write"
+      ],
       "/properties/progress": [
         "quiet",
         "milestones"
-      ],
-      "/properties/effort": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max"
       ],
       "/properties/permission_mode": [
         "acceptEdits",
@@ -694,16 +687,10 @@
         "manual",
         "dontAsk",
         "plan"
-      ]
-    },
-    "codex_run": {
-      "/properties/progress": [
-        "quiet",
-        "milestones"
       ],
-      "/properties/sandbox": [
-        "read-only",
-        "workspace-write"
+      "/properties/harness": [
+        "codex",
+        "claude"
       ]
     },
     "list_job_runs": {

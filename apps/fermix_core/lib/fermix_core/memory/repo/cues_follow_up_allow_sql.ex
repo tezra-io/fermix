@@ -186,6 +186,9 @@ defmodule FermixCore.Memory.Repo.CuesFollowUpAllowSql do
   (`Cues.Watchers.follow_up_digest/2`), so a card, an approval and every pass
   compute it from the same reads. `{:error, :no_follow_up}` for a watcher with
   none.
+
+  Migration 90 (`CodingRunRenameSql`) calls it on a store as it stood before every
+  later migration, so what it reads must exist by then.
   """
   @spec current_digest(conn(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def current_digest(conn, watcher_id) when is_binary(watcher_id) do

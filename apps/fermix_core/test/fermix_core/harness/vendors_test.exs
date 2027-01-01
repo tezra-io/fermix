@@ -6,7 +6,9 @@ defmodule FermixCore.Harness.VendorsTest do
   # dirs so nothing reads the operator's real ~/.codex / ~/.claude.
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Vendors
+  alias FermixTestSupport.PaperAdapter
 
   setup do
     bin = FermixTestSupport.SafeRm.make_tmp_dir!("harness-vendors-bin")
@@ -222,84 +224,145 @@ defmodule FermixCore.Harness.VendorsTest do
     end
   end
 
-  describe "advertise_vendor?/1 — default_vendor gates advertisement" do
-    setup do
-      prior_harness = Application.get_env(:fermix_core, :harness)
-      prior_detector = Application.get_env(:fermix_core, :harness_vendor_detector)
+  # The one list of what a chat or a job can start, and the one answer to which of them runs.
+  describe "vendors/1 and adapter/2" do
+    test "each harness on the list is started by the adapter that names it" do
+      assert Vendors.vendors() != []
 
-      on_exit(fn ->
-        restore_env(:harness, prior_harness)
-        restore_env(:harness_vendor_detector, prior_detector)
-      end)
+      for name <- Vendors.vendors() do
+        assert {:ok, adapter} = Vendors.adapter(name)
+        assert adapter.vendor() == name
+        assert Harnesses.member?(name)
+      end
 
-      :ok
+      assert Vendors.adapter("paper") == :error
     end
 
-    test "no default_vendor → both advertise, even with both installed" do
-      put_detector(true, true)
-      Application.delete_env(:fermix_core, :harness)
+    test "a list handed in is the whole list" do
+      opts = [adapters: [PaperAdapter]]
 
-      assert Vendors.advertise_vendor?("codex")
-      assert Vendors.advertise_vendor?("claude")
-    end
-
-    test "default_vendor codex + both installed → only codex advertises" do
-      put_detector(true, true)
-      Application.put_env(:fermix_core, :harness, default_vendor: "codex")
-
-      assert Vendors.advertise_vendor?("codex")
-      refute Vendors.advertise_vendor?("claude")
-    end
-
-    test "default_vendor claude + both installed → only claude advertises" do
-      put_detector(true, true)
-      Application.put_env(:fermix_core, :harness, default_vendor: "claude")
-
-      refute Vendors.advertise_vendor?("codex")
-      assert Vendors.advertise_vendor?("claude")
-    end
-
-    test "the non-default vendor advertises when it is the sole installed option" do
-      # default is codex, but codex is NOT installed — claude is the only option.
-      put_detector(false, true)
-      Application.put_env(:fermix_core, :harness, default_vendor: "codex")
-
-      assert Vendors.advertise_vendor?("claude")
-    end
-
-    test "only codex installed → codex advertises regardless of default_vendor" do
-      put_detector(true, false)
-      Application.put_env(:fermix_core, :harness, default_vendor: "claude")
-
-      assert Vendors.advertise_vendor?("codex")
-    end
-
-    test "a default that no run tool starts hides neither of them" do
-      put_detector(true, true)
-      Application.put_env(:fermix_core, :harness, default_vendor: "paper")
-
-      assert Vendors.advertise_vendor?("codex")
-      assert Vendors.advertise_vendor?("claude")
-    end
-
-    test "fails open (both advertise) when detection raises" do
-      Application.put_env(:fermix_core, :harness_vendor_detector, fn -> raise "boom" end)
-      Application.put_env(:fermix_core, :harness, default_vendor: "codex")
-
-      # codex is the default → true without detection; claude needs detection,
-      # which raises → fail open → true (advertise? must never crash).
-      assert Vendors.advertise_vendor?("codex")
-      assert Vendors.advertise_vendor?("claude")
+      assert Vendors.vendors(opts) == ["paper"]
+      assert Vendors.adapter("paper", opts) == {:ok, PaperAdapter}
+      assert Vendors.adapter("codex", opts) == :error
     end
   end
 
-  defp put_detector(codex_available?, claude_available?) do
-    detections = %{
-      "codex" => %{vendor: "codex", available?: codex_available?},
-      "claude" => %{vendor: "claude", available?: claude_available?}
-    }
+  describe "found/1" do
+    test "is the list's harnesses whose program is there, in the list's order" do
+      assert Vendors.found(installed(["claude", "codex"])) == ["codex", "claude"]
+      assert Vendors.found(installed(["claude"])) == ["claude"]
+      assert Vendors.found(installed([])) == []
+    end
 
-    Application.put_env(:fermix_core, :harness_vendor_detector, fn -> detections end)
+    test "asks the static detector where one is set" do
+      prior = Application.get_env(:fermix_core, :harness_vendor_detector)
+      on_exit(fn -> restore_env(:harness_vendor_detector, prior) end)
+      detections = %{"claude" => %{vendor: "claude", available?: true}}
+      Application.put_env(:fermix_core, :harness_vendor_detector, fn -> detections end)
+
+      assert Vendors.found() == ["claude"]
+    end
+  end
+
+  describe "offered/1" do
+    test "is the adapters of those whose program is there, in the list's order" do
+      assert [claude] = Vendors.offered(installed(["claude"]))
+      assert claude.vendor() == "claude"
+      assert Vendors.offered(installed(["claude", "codex"])) == Vendors.adapters()
+    end
+
+    test "is the whole list where none is there" do
+      assert Vendors.offered(installed([])) == Vendors.adapters()
+    end
+  end
+
+  describe "resolve/3" do
+    test "a run that goes on from another keeps its harness, whatever the default is" do
+      opts = installed(["codex", "claude"], default_vendor: "codex")
+
+      assert Vendors.resolve(nil, "claude", opts) == {:ok, "claude"}
+      assert Vendors.resolve("claude", "claude", opts) == {:ok, "claude"}
+    end
+
+    test "a run that goes on from another starts no other harness, and is told both" do
+      assert {:error, reason} = Vendors.resolve("codex", "claude", installed(["codex", "claude"]))
+
+      assert reason == {:other_harness, "codex", "claude"}
+      sentence = Vendors.refusal(reason)
+      assert sentence =~ "Codex"
+      assert sentence =~ "Claude Code"
+    end
+
+    test "a named harness is the one, over the default" do
+      opts = installed(["codex", "claude"], default_vendor: "codex")
+      assert Vendors.resolve("claude", nil, opts) == {:ok, "claude"}
+    end
+
+    # The plan says so with the run's own row, which is what tells the owner of a job.
+    test "a named harness that is not installed is still the one" do
+      assert Vendors.resolve("claude", nil, installed(["codex"])) == {:ok, "claude"}
+    end
+
+    test "a name that is not on the list is refused with the list" do
+      opts = installed(["codex", "claude"])
+
+      for name <- ["paper", "antigravity", "Codex", ""] do
+        assert {:error, reason} = Vendors.resolve(name, nil, opts)
+        sentence = Vendors.refusal(reason)
+        assert sentence =~ "`codex` (Codex)"
+        assert sentence =~ "`claude` (Claude Code)"
+      end
+    end
+
+    test "with none named, the owner's default runs where its program is there" do
+      assert Vendors.resolve(nil, nil, installed(["codex", "claude"], default_vendor: "claude")) ==
+               {:ok, "claude"}
+    end
+
+    test "with none named and no default that can run, the only one installed runs" do
+      for config <- [[], [default_vendor: "claude"], [default_vendor: "antigravity"]] do
+        assert Vendors.resolve(nil, nil, installed(["codex"], config)) == {:ok, "codex"}
+      end
+    end
+
+    test "with several installed and no default that can run, it asks which, with the names" do
+      for config <- [[], [default_vendor: "antigravity"]] do
+        assert {:error, {:harness_unnamed, ["codex", "claude"]} = reason} =
+                 Vendors.resolve(nil, nil, installed(["codex", "claude"], config))
+
+        sentence = Vendors.refusal(reason)
+        assert sentence =~ "`harness`"
+        assert sentence =~ "`codex` (Codex)"
+        assert sentence =~ "`claude` (Claude Code)"
+      end
+    end
+
+    test "with none installed there is no program to run" do
+      for config <- [[], [default_vendor: "codex"]] do
+        assert Vendors.resolve(nil, nil, installed([], config)) == {:error, :cli_unavailable}
+      end
+    end
+
+    test "a harness added to the list is resolved as the others are" do
+      adapters = [PaperAdapter | Vendors.adapters()]
+      opts = [adapters: adapters] ++ installed(["paper"], [])
+
+      assert Vendors.resolve(nil, nil, opts) == {:ok, "paper"}
+      assert Vendors.resolve("paper", nil, opts) == {:ok, "paper"}
+
+      both = [adapters: adapters] ++ installed(["paper", "codex"], default_vendor: "paper")
+      assert Vendors.resolve(nil, nil, both) == {:ok, "paper"}
+      assert {:error, reason} = Vendors.resolve("codex", "paper", both)
+      assert Vendors.refusal(reason) =~ "Paper Harness"
+    end
+  end
+
+  # The options of a computer with these programs and these coding harness settings.
+  defp installed(programs, config \\ []) do
+    [
+      find_executable: fn name -> if name in programs, do: "/opt/harnesses/" <> name end,
+      config: config
+    ]
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:fermix_core, key)

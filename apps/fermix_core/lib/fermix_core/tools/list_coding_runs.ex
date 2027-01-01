@@ -39,7 +39,7 @@ defmodule FermixCore.Tools.ListCodingRuns do
   end
 
   @impl true
-  def when_to_use, do: "To check on active or recent Codex / Claude Code runs and their delivery."
+  def when_to_use, do: "To check on active or recent coding runs and their delivery."
 
   @impl true
   def examples, do: [%{args: %{}, note: "list all coding runs"}]
@@ -60,7 +60,7 @@ defmodule FermixCore.Tools.ListCodingRuns do
 
   @doc """
   Advertise only when the harness is usable — `enabled` + `approved`, the same
-  gate the run tools carry (design §23.4), so an unusable harness advertises
+  gate `coding_run` carries (design §23.4), so an unusable harness advertises
   nothing at all — as does a turn whose run could not report back
   (`HarnessSupport.harness_deliverable?/1`). Still dispatchable by name for reading
   history recorded before consent was withdrawn.
@@ -75,7 +75,7 @@ defmodule FermixCore.Tools.ListCodingRuns do
   @impl true
   @spec execute(map(), Tool.context()) :: {:ok, Tool.tool_result()}
   def execute(args, context) when is_map(args) and is_map(context) do
-    Support.run(name(), context, fn -> do_execute(args, context) end)
+    Support.run(name(), args, context, fn -> do_execute(args, context) end)
   end
 
   defp do_execute(args, context) do

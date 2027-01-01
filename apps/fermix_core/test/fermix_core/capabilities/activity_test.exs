@@ -15,8 +15,9 @@ defmodule FermixCore.Capabilities.ActivityTest do
   alias FermixCore.Companion.Protocol
   alias FermixCore.Management.Copy
 
-  # Proper nouns a sentence names that the copy gate cannot know.
-  @names ["Codex"]
+  # Named for what it starts, in the words the other coding sentences use for it
+  # ("Stopping a coding run"), so its own sentence says them too.
+  @named_in_plain_words ["coding_run"]
 
   defmodule Executor do
     @moduledoc false
@@ -36,14 +37,19 @@ defmodule FermixCore.Capabilities.ActivityTest do
     assert missing == [], "built-ins with no activity sentence: #{inspect(missing)}"
   end
 
-  test "every sentence is short, clean copy, and never the tool's name" do
+  test "every sentence is short, clean copy" do
     for {tool, sentence} <- Activity.builtin_sentences() do
       assert sentence != ""
       assert byte_size(sentence) <= Protocol.max_activity_bytes(), "#{tool}: too long"
       refute String.ends_with?(sentence, "."), "#{tool}: #{inspect(sentence)} ends with a period"
-      assert Copy.violations(sentence, :prose, @names) == [], "#{tool}: #{inspect(sentence)}"
-      refute names_tool?(sentence, tool), "#{tool}: #{inspect(sentence)} names the tool"
+      assert Copy.violations(sentence, :prose) == [], "#{tool}: #{inspect(sentence)}"
     end
+  end
+
+  test "no sentence names its tool but one whose name is plain words already" do
+    naming = for {tool, said} <- Activity.builtin_sentences(), names_tool?(said, tool), do: tool
+
+    assert naming == @named_in_plain_words
   end
 
   test "the name check itself catches a sentence that names its tool" do

@@ -79,26 +79,23 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   }
 
   @others [
-    # A run that a chat, a job or a preset starts once, by a tool or a command named
-    # after the program. It has adapters of its own (`FermixCore.Harness.Adapter`).
+    # A run that a chat, a job or a preset starts once, by an adapter of its own
+    # (`FermixCore.Harness.Adapter`) or a command named after the program: what the
+    # adapters do and why one refuses, and the names the table of those runs takes.
     {"a run started once",
      [
-       "apps/fermix_core/lib/fermix/cli/doctor/checks.ex",
-       @core <> "capabilities/",
        @core <> "coding/executor/preset.ex",
-       @core <> "cues/follow_up_readiness.ex",
        @core <> "harness/adapters/",
-       @core <> "harness/delivery.ex",
        @core <> "memory/repo.ex",
-       @core <> "prompt/runtime_sections.ex",
        @core <> "sandbox/command_capabilities.ex",
        @core <> "sandbox/command_tool.ex",
-       @core <> "tools/"
+       @core <> "tools/harness_support.ex"
      ]},
     # The model provider that signs in with the same account, and its models.
     {"a model provider",
      [
        "apps/fermix_core/lib/fermix/cli/auth_command.ex",
+       "apps/fermix_core/lib/fermix/cli/doctor/checks.ex",
        "apps/fermix_core/lib/fermix/cli/voice_command.ex",
        @core <> "agents/turn_runner.ex",
        @core <> "auth/",
@@ -114,13 +111,15 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   ]
 
   @partly %{
-    # Which programs the run tools start once, the models Codex offers one of them, and
-    # the ChatGPT sign-in that a model provider takes over. The rest of the file finds
-    # any harness's program, folder and files.
+    # The one list of which harnesses a chat or a job can start, the models Codex offers a
+    # run, and the ChatGPT sign-in that a model provider takes over. The rest of the file
+    # finds any harness's program, folder and files.
     (@core <> "harness/vendors.ex") => 13,
     # What two migrations made of the sessions a store had when there were two harnesses.
     # A migration that ran is never rewritten.
     (@core <> "coding/store/schema.ex") => 2,
+    # What a migration renamed: the two tools that each started one harness.
+    (@core <> "memory/repo/coding_run_rename_sql.ex") => 1,
     # Two targets of `setup.detect`, by the names released apps ask for them: whether the
     # program of a model provider's vendor has a sign-in here that the provider can take over.
     (@core <> "management/detect.ex") => 7,
@@ -130,17 +129,27 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     (@web <> "setup_live/components.ex") => 6
   }
 
+  # The tools that each started one harness, before one tool started any (`Tools.CodingRun`),
+  # and the one file that may still say them: the migration that renamed them in a home.
+  @old_tools ~r/\b(codex_run|claude_code_run)\b/
+  @old_tools_renamed @core <> "memory/repo/coding_run_rename_sql.ex"
+
   setup_all do
-    named =
+    sources =
       for app <- @apps,
           path <- files(app),
-          lines = naming(TestSourceScan.read!(path)),
+          into: %{},
+          do: {TestSourceScan.relative_path(path), TestSourceScan.read!(path)}
+
+    named =
+      for {path, source} <- sources,
+          lines = naming(source),
           lines != [],
           into: %{},
-          do: {TestSourceScan.relative_path(path), lines}
+          do: {path, lines}
 
     refute named == %{}, "the scan found no name at all, so it would pass whatever the code says"
-    %{named: named}
+    %{named: named, sources: sources}
   end
 
   test "shared code names no harness", ctx do
@@ -171,6 +180,14 @@ defmodule FermixCore.Coding.HarnessNamesTest do
                "takes #{count}. A line of that thing changes its count here. Any other asks " <>
                "the harness instead (`FermixCore.Coding.Harness`).\n" <> told(%{path => named})
     end
+  end
+
+  test "a tool that started one harness is named by the migration that renamed it alone", ctx do
+    saying = for {path, source} <- ctx.sources, source =~ @old_tools, do: path
+
+    assert saying == [@old_tools_renamed],
+           "one tool starts any harness (`FermixCore.Tools.CodingRun`), and no code or doc " <>
+             "says the two before it: #{Enum.join(saying -- [@old_tools_renamed], ", ")}"
   end
 
   test "a harness's own modules are those of one on the list" do

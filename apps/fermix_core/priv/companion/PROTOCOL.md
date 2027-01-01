@@ -1947,7 +1947,7 @@ companion -> daemon:  media_release { profile_id: "main", ref: "<64 hex>" }     
 A follow-up's card, on version 5:
 
 ```
-daemon -> companion:  proposal { profile_id: "main", proposal: { proposal_id: "cft_…", state: "waiting", task, watcher: "codex-limits", summary, outside: { reason, cue }, follow_up: { asks: "run", name: "Codex review", instructions, tools: ["codex_run"], reports_to }, … } }
+daemon -> companion:  proposal { profile_id: "main", proposal: { proposal_id: "cft_…", state: "waiting", task, watcher: "codex-limits", summary, outside: { reason, cue }, follow_up: { asks: "run", name: "Codex review", instructions, tools: ["coding_run"], reports_to }, … } }
 companion -> daemon:  proposal_answer { client_msg_id: "mac-12", profile_id: "main", proposal_id: "cft_…", decision: "confirm" }
 daemon -> companion:  accepted { client_msg_id: "mac-12", duplicate: false }
 daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cft_…", state: "confirmed", sentence: "Confirmed; the follow-up is starting." }

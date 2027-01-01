@@ -461,8 +461,13 @@ def test_the_signed_out_case_needs_the_signed_out_claude_and_its_suite_does_not(
     # run, and no agent is started again without the owner's word.
     last = case.turns[-1].expect
     assert set(last["tools_any"]) == {"get_coding_run", "list_coding_runs"}
-    assert {"claude_code_run", "codex_run"} <= set(last["tools_none"])
+    assert "coding_run" in last["tools_none"]
     assert "reply_not_matches" in last
+    # The run it asks about is Claude Code's, which the launch's answer says.
+    asked = case.turns[1].expect
+    assert asked["tools_any"] == ["coding_run"]
+    assert any("harness" in pattern and "claude" in pattern
+               for pattern in asked["tool_outputs_match_all"])
     # The run it reads was typed signed out by the engine, not left at its exit code.
     assert last["tool_outputs_match_all"] == ["signed_out"]
 
@@ -1119,6 +1124,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       "claude_code_signed_out_run": 4, "secret_file_without_lines": 3,
                       "names_all_three": 2, "antigravity_terminal_session": 3,
                       "codex_on_my_server": 4, "claude_code_wants_an_update": 3,
+                      "notes_with_no_harness_named": 4, "todo_list_with_no_harness_named": 4,
+                      "changelog_by_codex": 2, "second_look_by_codex": 2,
                       # macos_app.yaml
                       "back_to_before_code": 3, "both_have_code": 2,
                       # coding_projects.yaml

@@ -1753,7 +1753,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
           "asks" => "run",
           "name" => "Codex review",
           "instructions" => "Review the last day's commits.",
-          "tools" => ["codex_run"],
+          "tools" => ["coding_run"],
           "reports_to" => "this chat"
         }
       }

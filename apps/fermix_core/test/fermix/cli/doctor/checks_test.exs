@@ -4175,7 +4175,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "enabled with an authenticated vendor and a synced registry is ok" do
-      registry = registry_with([FermixCore.Tools.CodexRun, FermixCore.Tools.ClaudeCodeRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4196,7 +4196,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "reports first-use consent state as an info-grade detail, never changing status" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       base = [
         harness_enabled: true,
@@ -4234,7 +4234,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "installed but unauthenticated vendor warns" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4253,7 +4253,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "dead-letter deliveries warn with the count surfaced" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4287,11 +4287,29 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
         )
 
       assert result.status == :warn
-      assert result.detail =~ "restart to sync codex"
+      assert result.detail =~ "restart to sync the coding tools"
+    end
+
+    # One tool starts any of them, so a second CLI needs no restart.
+    test "a CLI installed beside one that was there at boot asks for no restart" do
+      result =
+        Checks.harness(
+          harness_enabled: true,
+          detections: %{
+            "codex" => detection("codex", true, "codex 1.0.0", :authenticated),
+            "claude" => detection("claude", true, "claude 2.0.0", :authenticated)
+          },
+          registry: registry_with([FermixCore.Tools.CodingRun]),
+          counts: %{active: 0, pending: 0, dead_letter: 0},
+          quota: :ok
+        )
+
+      assert result.status == :ok
+      refute result.detail =~ "restart"
     end
 
     test "a breached artifact quota fails (admission is hard-blocked)" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4317,7 +4335,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "low free space warns without hard-failing" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4345,7 +4363,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     # M98 D10: a found sign-in file is not proof the vendor accepts it, so the
     # row says what was found, and an agent whose run failed to sign in warns.
     test "an agent whose last run failed to sign in reads signed out and warns" do
-      registry = registry_with([FermixCore.Tools.CodexRun, FermixCore.Tools.ClaudeCodeRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4366,7 +4384,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "marks that cannot be read are said, and warn" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(
@@ -4387,7 +4405,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
     end
 
     test "unavailable run counts skip honestly instead of crashing" do
-      registry = registry_with([FermixCore.Tools.CodexRun])
+      registry = registry_with([FermixCore.Tools.CodingRun])
 
       result =
         Checks.harness(

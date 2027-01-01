@@ -6,6 +6,7 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
   alias FermixCore.Capabilities.BuiltinSeeder
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Harness.Config, as: HarnessConfig
+  alias FermixCore.Harness.Vendors
 
   # The computer-use tool is the only conditionally-seeded built-in that depends on
   # host state (`ComputerUse.ready?/0` = enabled + sidecar installed + permissions).
@@ -128,6 +129,13 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
 
   # --- Coding-harness seeding gate (§7.3 boot snapshot) -------------------
 
+  @harness_modules [
+    FermixCore.Tools.CodingRun,
+    FermixCore.Tools.ListCodingRuns,
+    FermixCore.Tools.GetCodingRun,
+    FermixCore.Tools.CancelCodingRun
+  ]
+
   describe "harness_modules/1 gating" do
     test "seeds nothing when the harness is disabled, even if both CLIs are present" do
       assert BuiltinSeeder.harness_modules(
@@ -143,62 +151,33 @@ defmodule FermixCore.Capabilities.BuiltinSeederTest do
              ) == []
     end
 
-    test "codex-only detection seeds codex_run plus the shared history tools" do
-      modules =
-        BuiltinSeeder.harness_modules(
-          harness_enabled: true,
-          vendor_available_fn: fn
-            "codex" -> true
-            _ -> false
-          end
-        )
-
-      assert FermixCore.Tools.CodexRun in modules
-      refute FermixCore.Tools.ClaudeCodeRun in modules
-      assert FermixCore.Tools.ListCodingRuns in modules
-      assert FermixCore.Tools.GetCodingRun in modules
-      assert FermixCore.Tools.CancelCodingRun in modules
+    test "any one of the CLIs seeds the one run tool and the tools of its history" do
+      for vendor <- Vendors.vendors() do
+        assert BuiltinSeeder.harness_modules(
+                 harness_enabled: true,
+                 vendor_available_fn: &(&1 == vendor)
+               ) == @harness_modules
+      end
     end
 
-    test "claude-only detection seeds claude_code_run plus the shared history tools" do
-      modules =
-        BuiltinSeeder.harness_modules(
-          harness_enabled: true,
-          vendor_available_fn: fn
-            "claude" -> true
-            _ -> false
-          end
-        )
-
-      assert FermixCore.Tools.ClaudeCodeRun in modules
-      refute FermixCore.Tools.CodexRun in modules
-      assert FermixCore.Tools.ListCodingRuns in modules
+    test "all of them together seed it once" do
+      assert BuiltinSeeder.harness_modules(
+               harness_enabled: true,
+               vendor_available_fn: fn _vendor -> true end
+             ) == @harness_modules
     end
 
-    test "both CLIs seed both run tools once each" do
-      modules =
-        BuiltinSeeder.harness_modules(
-          harness_enabled: true,
-          vendor_available_fn: fn _vendor -> true end
-        )
-
-      assert FermixCore.Tools.CodexRun in modules
-      assert FermixCore.Tools.ClaudeCodeRun in modules
-      assert Enum.count(modules, &(&1 == FermixCore.Tools.CodexRun)) == 1
+    test "a harness no chat or job can start seeds nothing" do
+      assert BuiltinSeeder.harness_modules(
+               harness_enabled: true,
+               vendor_available_fn: &(&1 == "paper")
+             ) == []
     end
 
     test "all harness tools are in the classification-coverage list unconditionally" do
       coverage = BuiltinSeeder.builtin_tool_modules()
 
-      for module <- [
-            FermixCore.Tools.CodexRun,
-            FermixCore.Tools.ClaudeCodeRun,
-            FermixCore.Tools.ListCodingRuns,
-            FermixCore.Tools.GetCodingRun,
-            FermixCore.Tools.CancelCodingRun
-          ] do
-        assert module in coverage
-      end
+      for module <- @harness_modules, do: assert(module in coverage)
     end
   end
 

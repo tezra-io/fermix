@@ -72,7 +72,7 @@
 # that scenario writes, and runs only in a disposable home. That a send reaches
 # the owner's own inbox and no other, its single row on a retry, and a coding
 # run launched by a task reporting back into the chat are held by the
-# send_to_channel, OwnerInbox, TurnRunner, codex_run and Live end-to-end ExUnit
+# send_to_channel, OwnerInbox, TurnRunner, coding_run and Live end-to-end ExUnit
 # suites.
 suite: voice_in_chat
 risk: host_readonly

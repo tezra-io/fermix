@@ -57,11 +57,11 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
   # outside the sandbox on every platform.
   defp coding_run do
     Capability.new(%{
-      name: "claude_code_run",
+      name: "coding_run",
       description: "Start a coding agent.",
       parameters: %{"type" => "object"},
       kind: :builtin,
-      executor: {__MODULE__, :run, ["claude_code_run"]},
+      executor: {__MODULE__, :run, ["coding_run"]},
       policy_class: :exec,
       metadata: %{host_command?: true, host_command_confined?: false}
     })
@@ -299,9 +299,9 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
       assert text =~ "A scheduled job that may run shell"
 
       assert {:error, text} =
-               AccessGate.job_tools_verdict(["claude_code_run"], tainted(ctx, @darwin))
+               AccessGate.job_tools_verdict(["coding_run"], tainted(ctx, @darwin))
 
-      assert text =~ "A scheduled job that may run claude_code_run"
+      assert text =~ "A scheduled job that may run coding_run"
     end
 
     test "an option it does not know raises", ctx do
@@ -408,8 +408,7 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
             do: module.name()
 
       assert Enum.sort(consent) ==
-               ~w(browser cancel_coding_run claude_code_run codex_run
-                  get_coding_run list_coding_runs)
+               ~w(browser cancel_coding_run coding_run get_coding_run list_coding_runs)
     end
 
     test "no other tool, nor a name no capability carries", ctx do

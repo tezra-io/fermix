@@ -27,47 +27,88 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
     %{registry: registry, root: root}
   end
 
-  describe "a coding agent" do
-    test "is ready when allowed, installed, signed in and loaded", ctx do
-      register!(ctx, "codex_run")
-      assert FollowUpReadiness.check(job(["codex_run"]), opts(ctx)) == :ready
+  describe "a coding run" do
+    test "is ready when coding harnesses are allowed and one of them is signed in", ctx do
+      register!(ctx, "coding_run")
+      assert coding(ctx, harness: [default_vendor: "codex"]) == :ready
+      assert coding(ctx, path: ["claude"]) == :ready
     end
 
     test "says the harness is off, or not allowed, before anything else", ctx do
-      register!(ctx, "codex_run")
-
       assert {:not_ready,
               "Coding harnesses are turned off: turn them on in the coding harnesses " <> _} =
-               FollowUpReadiness.check(job(["codex_run"]), opts(ctx, harness: [enabled: false]))
+               coding(ctx, harness: [enabled: false])
 
       assert {:not_ready, "Coding harnesses are not allowed on this computer yet" <> _} =
-               FollowUpReadiness.check(job(["codex_run"]), opts(ctx, harness: [approved: false]))
+               coding(ctx, harness: [approved: false])
     end
 
-    test "names a program that is not on PATH, and a Codex that is not signed in", ctx do
+    test "not loaded, says what to install, or to restart once one is there", ctx do
+      none =
+        {:not_ready,
+         "No coding harness is installed on this computer: install Codex or Claude Code, then " <>
+           "restart Fermix."}
+
+      assert coding(ctx, path: []) == none
+      assert FollowUpReadiness.unoffered(["coding_run"], opts(ctx, path: [])) == elem(none, 1)
+
       assert {:not_ready,
-              "Codex is not installed on this computer: install its `codex` program, then " <>
-                "restart Fermix."} =
-               FollowUpReadiness.check(job(["codex_run"]), opts(ctx, path: []))
-
-      assert {:not_ready, "Codex is not signed in on this computer: run `codex login` there."} =
-               FollowUpReadiness.check(job(["codex_run"]), opts(ctx, codex_signed_in: false))
+              "Codex came to this computer after Fermix started: restart Fermix to use coding " <>
+                "harnesses."} = coding(ctx, path: ["codex"])
     end
 
-    test "counts Claude Code's unverified sign-in as ready, and its absent config dir as not",
-         ctx do
-      register!(ctx, "claude_code_run")
-      assert FollowUpReadiness.check(job(["claude_code_run"]), opts(ctx)) == :ready
+    # A held follow-up is silent, so it is held only when no run of it could start: which
+    # harness its run starts is the run's own, and it says so itself when that one cannot.
+    test "is ready while one of those installed can run, whichever is the default", ctx do
+      register!(ctx, "coding_run")
+
+      for default <- [[], [default_vendor: "codex"], [default_vendor: "claude"]],
+          gap <- [[], [codex_signed_in: false], [claude_dir: false]] do
+        assert coding(ctx, [harness: default] ++ gap) == :ready
+      end
+    end
+
+    test "waits when none of those installed can run, saying what each needs", ctx do
+      register!(ctx, "coding_run")
+
+      codex =
+        "Codex is not signed in on this computer: run `codex login` in a terminal there and " <>
+          "sign in."
+
+      assert coding(ctx, path: ["codex"], codex_signed_in: false) == {:not_ready, codex}
+
+      assert {:not_ready, both} = coding(ctx, codex_signed_in: false, claude_dir: false)
+      assert both =~ codex <> " Claude Code is not signed in on this computer: run `claude` "
+    end
+
+    test "reads no harness out of its instructions", ctx do
+      register!(ctx, "coding_run")
+      about_codex = "When a comment mentions Codex, have a coding run look at it."
+      about_claude = "Fix the Claude API client."
+
+      assert coding(ctx, path: ["claude"], instructions: about_codex) == :ready
+      assert coding(ctx, path: ["codex"], instructions: about_claude) == :ready
+    end
+
+    # Removed since Fermix started: the tool is still loaded, and there is nothing to start.
+    test "loaded, with no harness there any more, says what to install", ctx do
+      register!(ctx, "coding_run")
+      assert {:not_ready, "No coding harness is installed" <> _} = coding(ctx, path: [])
+    end
+
+    test "counts a sign-in Fermix never reads as ready, and its absent config dir as not", ctx do
+      register!(ctx, "coding_run")
+      assert coding(ctx, path: ["claude"]) == :ready
 
       assert {:not_ready, "Claude Code is not signed in on this computer" <> _} =
-               FollowUpReadiness.check(job(["claude_code_run"]), opts(ctx, claude_dir: false))
+               coding(ctx, path: ["claude"], claude_dir: false)
     end
 
     # M98 D10: a run of it here failed to sign in, so a follow-up that would
     # start it waits, in the words the setup page shows.
     test "holds one whose last run here failed to sign in", ctx do
-      register!(ctx, "codex_run")
-      opts = opts(ctx)
+      register!(ctx, "coding_run")
+      opts = opts(ctx, path: ["codex"])
       store_path = opts[:sign_in][:path]
       store = start_supervised!({MachineStore, name: nil, path: store_path, open?: true})
 
@@ -80,13 +121,8 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
 
       :ok = MachineStore.put_mark("codex", mark, server: store)
 
-      assert FollowUpReadiness.check(job(["codex_run"]), opts) ==
+      assert FollowUpReadiness.check(job(["coding_run"]), opts) ==
                {:not_ready, SignIn.marked_sentence("codex", "this computer")}
-    end
-
-    test "installed after Fermix started, it is not loaded until a restart", ctx do
-      assert {:not_ready, "Codex was installed after Fermix started: restart Fermix to use it."} =
-               FollowUpReadiness.check(job(["codex_run"]), opts(ctx))
     end
   end
 
@@ -245,7 +281,7 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
   test "every gap is said, once each", ctx do
     assert {:not_ready, sentence} =
              FollowUpReadiness.check(
-               job(["codex_run", "claude_code_run", "deploy_check"]),
+               job(["coding_run", "deploy_check"]),
                opts(ctx, harness: [approved: false], channels: [])
              )
 
@@ -256,42 +292,17 @@ defmodule FermixCore.Cues.FollowUpReadinessTest do
                "reports, is not set up: set it up under Channels in settings."
   end
 
-  describe "the coding agent when the owner names none" do
-    test "is the configured default, ready or not", ctx do
-      assert FollowUpReadiness.coding_agent(opts(ctx, harness: [default_vendor: "claude"])) ==
-               {:ok, "claude_code_run"}
-    end
-
-    test "is not a default that no run tool starts", ctx do
-      register!(ctx, "codex_run")
-      ready = opts(ctx, claude_dir: false, harness: [default_vendor: "paper"])
-      assert FollowUpReadiness.coding_agent(ready) == {:ok, "codex_run"}
-    end
-
-    test "else the one that is ready", ctx do
-      register!(ctx, "codex_run")
-      assert FollowUpReadiness.coding_agent(opts(ctx, claude_dir: false)) == {:ok, "codex_run"}
-    end
-
-    test "else Fermix asks which", ctx do
-      register!(ctx, "codex_run")
-      register!(ctx, "claude_code_run")
-
-      assert {:error, "Codex and Claude Code are both ready and neither is the default" <> _} =
-               FollowUpReadiness.coding_agent(opts(ctx))
-
-      assert {:error, "No coding harness is ready on this computer, so say which one" <> rest} =
-               FollowUpReadiness.coding_agent(opts(ctx, path: []))
-
-      assert rest =~ "Codex is not installed"
-      assert rest =~ "Claude Code is not installed"
-    end
-  end
-
   # --- fixtures ----------------------------------------------------------------------
 
   defp job(tools, target \\ %{"platform" => "telegram", "chat_id" => "chat-1"}),
     do: %{allowed_tools: tools, delivery_mode: "channel", delivery_target: target}
+
+  # The check of a follow-up that may start a coding run.
+  defp coding(ctx, overrides) do
+    {instructions, overrides} = Keyword.pop(overrides, :instructions, "Run the tests.")
+    job = Map.put(job(["coding_run"]), :task_prompt, instructions)
+    FollowUpReadiness.check(job, opts(ctx, overrides))
+  end
 
   # A follow-up that names no tool, so only its instructions' folders can hold it.
   defp folder_job(instructions), do: Map.put(job([]), :task_prompt, instructions)

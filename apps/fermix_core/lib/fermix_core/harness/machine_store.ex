@@ -846,10 +846,8 @@ defmodule FermixCore.Harness.MachineStore do
   defp stamped(op, _state), do: op
 
   # The harness on and a vendor CLI found when this engine started: the same
-  # detection the run tools' advertisement reads (`Vendors.detected?/1`).
-  defp agent_can_run? do
-    HarnessConfig.enabled?() and Enum.any?(Vendors.vendors(), &Vendors.detected?/1)
-  end
+  # detection a run's start reads (`Vendors.found/1`).
+  defp agent_can_run?, do: HarnessConfig.enabled?() and Vendors.found() != []
 
   defp stat_shape?(nil), do: true
 

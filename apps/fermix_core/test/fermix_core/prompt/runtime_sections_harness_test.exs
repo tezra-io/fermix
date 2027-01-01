@@ -1,39 +1,36 @@
 defmodule FermixCore.Prompt.RuntimeSectionsHarnessTest do
   # async: false — reads the global [fermix_core :harness] keys (`enabled`,
   # `approved`, `default_vendor`), which decide whether the harness section renders
-  # at all (design §23.4) and which vendor it steers toward (§7.4). Each test
-  # establishes the whole keyword list itself, never inheriting global state.
+  # at all (design §23.4) and which harness it says runs by itself (§7.4), and the
+  # detection seam, which says what is installed. Each test establishes both itself,
+  # never inheriting global state.
   use ExUnit.Case, async: false
 
   alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Prompt.RuntimeSections
-  alias FermixCore.Tools.ClaudeCodeRun
-  alias FermixCore.Tools.CodexRun
+  alias FermixCore.Tools.CodingRun
+
+  @steer "When the request does not name a harness, "
+  @no_default "No installed harness is the owner's default, so name `harness` for every new run."
 
   setup do
-    previous = Application.get_env(:fermix_core, :harness)
+    previous = for key <- [:harness, :harness_vendor_detector], do: {key, get_env(key)}
     put_harness(enabled: true, approved: true)
+    installed(["codex", "claude"])
 
-    on_exit(fn ->
-      case previous do
-        nil -> Application.delete_env(:fermix_core, :harness)
-        value -> Application.put_env(:fermix_core, :harness, value)
-      end
-    end)
-
+    on_exit(fn -> Enum.each(previous, &restore/1) end)
     :ok
   end
 
   test "renders the coding-harness section with the owner-authored preamble when tools present" do
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
+    content = RuntimeSections.build([], capabilities: [coding_run()])
 
     assert content =~ "### Coding Harness"
     assert content =~ "Delegating repository work."
     assert content =~ "a real fix needs root-cause analysis"
     assert content =~ "your own hands are for the small, non-repo touches."
-    assert content =~ "`codex_run`"
-    assert content =~ "`claude_code_run`"
+    assert content =~ "`coding_run`"
   end
 
   # Delegation is the default, and the user can override it. On 2026-09-22
@@ -41,7 +38,7 @@ defmodule FermixCore.Prompt.RuntimeSectionsHarnessTest do
   # "do this yourself", because "my operating instructions require it for
   # repository bug fixes, despite your request not to delegate".
   test "an explicit request to do the work directly outranks the delegation default" do
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
+    content = RuntimeSections.build([], capabilities: [coding_run()])
 
     assert content =~
              "An explicit request outranks this default: when the user asks you to do " <>
@@ -49,16 +46,13 @@ defmodule FermixCore.Prompt.RuntimeSectionsHarnessTest do
   end
 
   # §7.4: the routing principle lives in the section preamble, not in tool lines.
-  # The run tools restated it without the preamble's exception, so the section
-  # said "instead of editing files yourself" three times.
-  test "the run tools' own lines name the tool without restating the steer" do
-    tools = [Builtin.from_tool_module(CodexRun), Builtin.from_tool_module(ClaudeCodeRun)]
-    content = RuntimeSections.build([], capabilities: tools)
+  # A run tool once restated it without the preamble's exception, so the section
+  # said "instead of editing files yourself" again and again.
+  test "the run tool's own line names the tool without restating the steer" do
+    content = RuntimeSections.build([], capabilities: [coding_run()])
 
-    for name <- ["codex_run", "claude_code_run"] do
-      assert [line] = Regex.run(~r/^- `#{name}` — .*$/m, content)
-      refute line =~ "yourself"
-    end
+    assert [line] = Regex.run(~r/^- `coding_run` — .*$/m, content)
+    refute line =~ "yourself"
   end
 
   test "omits the coding-harness section when no harness tools are registered" do
@@ -74,17 +68,17 @@ defmodule FermixCore.Prompt.RuntimeSectionsHarnessTest do
   test "omits the section entirely when the owner has not approved coding agents" do
     put_harness(enabled: true, approved: false)
 
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
+    content = RuntimeSections.build([], capabilities: [coding_run()])
 
     refute content =~ "### Coding Harness"
     refute content =~ "Delegating repository work."
-    refute content =~ "`codex_run`"
+    refute content =~ "`coding_run`"
   end
 
   test "omits the section entirely when the harness is disabled" do
     put_harness(enabled: false, approved: true)
 
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
+    content = RuntimeSections.build([], capabilities: [coding_run()])
 
     refute content =~ "### Coding Harness"
     refute content =~ "Delegating repository work."
@@ -93,69 +87,60 @@ defmodule FermixCore.Prompt.RuntimeSectionsHarnessTest do
   test "an unusable harness leaves the rest of the catalog untouched" do
     put_harness(enabled: true, approved: false)
 
-    content = RuntimeSections.build([], capabilities: [codex_run(), non_harness_cap()])
+    content = RuntimeSections.build([], capabilities: [coding_run(), non_harness_cap()])
 
     refute content =~ "### Coding Harness"
     assert content =~ "`content_search`"
   end
 
-  test "vendor steer names both tools when default_vendor is set and both CLIs registered" do
-    put_harness(default_vendor: "codex", enabled: true, approved: true)
+  test "says the owner's default runs where no harness is named, when there is a choice" do
+    put_harness(default_vendor: "claude", enabled: true, approved: true)
 
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
-
-    assert content =~ "prefer `codex`"
-    assert content =~ "`codex_run` and `claude_code_run` remain available"
-    assert content =~ "run the other on an explicit request"
+    assert section() =~
+             "When the request does not name a harness, leave `harness` out and the owner's " <>
+               "default, Claude Code, runs; run another only on an explicit request."
   end
 
-  test "omits the vendor steer when default_vendor is set but only one CLI is registered" do
-    put_harness(default_vendor: "codex", enabled: true, approved: true)
+  test "says nothing of a default when one harness is installed: there is no other to run" do
+    for default <- ["codex", "claude", nil] do
+      put_harness(default_vendor: default, enabled: true, approved: true)
+      installed(["codex"])
+      refute section() =~ @steer
+      refute section() =~ @no_default
+    end
+  end
 
-    content = RuntimeSections.build([], capabilities: [codex_run()])
+  # The tool refuses a call that names none there (`Vendors.resolve/3`), so the first one
+  # has to name it: where the owner chose none, or one that no chat can start.
+  test "says to name one where several are installed and none of them is the default" do
+    for default <- [nil, "paper"] do
+      put_harness(default_vendor: default, enabled: true, approved: true)
+      installed(["codex", "claude", "paper"])
+      assert section() =~ @no_default
+      refute section() =~ @steer
+    end
+  end
 
-    assert content =~ "### Coding Harness"
+  defp section do
+    content = RuntimeSections.build([], capabilities: [coding_run()])
     assert content =~ "Delegating repository work."
-    refute content =~ "run the other on an explicit request"
-  end
-
-  test "omits the vendor steer when no run tool starts the default" do
-    put_harness(default_vendor: "paper", enabled: true, approved: true)
-
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
-
-    assert content =~ "### Coding Harness"
-    refute content =~ "prefer `paper`"
-    refute content =~ "run the other on an explicit request"
-  end
-
-  test "omits the vendor steer when default_vendor is unset even with both CLIs registered" do
-    put_harness(enabled: true, approved: true)
-
-    content = RuntimeSections.build([], capabilities: [codex_run(), claude_code_run()])
-
-    assert content =~ "### Coding Harness"
-    refute content =~ "run the other on an explicit request"
+    content
   end
 
   defp put_harness(config), do: Application.put_env(:fermix_core, :harness, config)
 
-  defp codex_run, do: harness_cap("codex_run", "Run a Codex coding task inside a repository.")
-
-  defp claude_code_run,
-    do: harness_cap("claude_code_run", "Run a Claude Code coding task inside a repository.")
-
-  defp harness_cap(name, when_to_use) do
-    Capability.new(%{
-      name: name,
-      description: when_to_use,
-      parameters: %{"type" => "object"},
-      kind: :builtin,
-      executor: {__MODULE__, :unused, []},
-      policy_class: :exec,
-      metadata: %{category: :harness, when_to_use: when_to_use}
-    })
+  defp installed(vendors) do
+    Application.put_env(:fermix_core, :harness_vendor_detector, fn ->
+      Map.new(vendors, &{&1, %{vendor: &1, available?: true}})
+    end)
   end
+
+  defp get_env(key), do: Application.get_env(:fermix_core, key)
+
+  defp restore({key, nil}), do: Application.delete_env(:fermix_core, key)
+  defp restore({key, value}), do: Application.put_env(:fermix_core, key, value)
+
+  defp coding_run, do: Builtin.from_tool_module(CodingRun)
 
   defp non_harness_cap do
     Capability.new(%{

@@ -10,7 +10,7 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   Second, a built-in that starts a host process the model steers
   (`metadata.host_command?`: `shell`, `git_write`, a command the owner
-  declared, and the local coding runs `codex_run` and `claude_code_run`) is
+  declared, and `coding_run`, a local coding run) is
   decided only when the turn read outside content and Fermix cannot sandbox the
   call. The taint is rule 5's `:outside_sources` half alone: a shared Buzz
   channel does not hold one by itself, since a Buzz session answers through
@@ -155,6 +155,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   alias FermixCore.Capabilities.ExternalEffect
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Capabilities.UntrustedContent
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Computers.Computer
   alias FermixCore.Cues.MandateGate
   alias FermixCore.Harness.Authorization
@@ -168,6 +169,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   alias FermixCore.Temporal.Access
   alias FermixCore.Timeouts
   alias FermixCore.Tools.Browser
+  alias FermixCore.Tools.HarnessSupport
   alias FermixCore.Tools.RequestDirectoryAccess
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
@@ -236,17 +238,17 @@ defmodule FermixCore.Capabilities.AccessGate do
     :os_sandbox
   ]
 
-  # What a confirmed coding run (`codex_run`, `claude_code_run`) reads beyond
-  # those to start as the turn's would have (`Harness.Authorization`,
-  # `Tools.HarnessRun`, `Harness.Delivery`): the attended-turn proof and the
+  # What a confirmed coding run (`coding_run`) reads beyond those to start as
+  # the turn's would have (`Harness.Authorization`, `Tools.CodingRun`,
+  # `Harness.Delivery`): the attended-turn proof and the
   # vendor-config acknowledgment's surface (`:reply_fn`, `:approval_fn`,
   # `:chat_type`, `:private_approval_button?`), where the outcome reports back
   # (`:conversation_store`, `:memory_repo`), the chain depth and finished run
   # (`:harness_continuation_depth`, `:harness_run_id`), what the turn had read
   # (`:outside_sources`, which an acknowledgment hands on so the request it
-  # re-runs is the same request), and the manager and executable seams
-  # (`:harness_manager`, `:find_executable`). `Pending.format_status/1` redacts
-  # the whole snapshot.
+  # re-runs is the same request), and the manager, list and executable seams
+  # (`:harness_manager`, `:harness_adapters`, `:find_executable`).
+  # `Pending.format_status/1` redacts the whole snapshot.
   @harness_snapshot_keys [
     :reply_fn,
     :approval_fn,
@@ -258,6 +260,7 @@ defmodule FermixCore.Capabilities.AccessGate do
     :harness_run_id,
     :outside_sources,
     :harness_manager,
+    :harness_adapters,
     :find_executable
   ]
 
@@ -1361,21 +1364,19 @@ defmodule FermixCore.Capabilities.AccessGate do
       (not confined_call?(capability) or not OsSandbox.seatbelt?(os_opts(context)))
   end
 
-  # What a chained run may carry: its task and folder, and settings that widen
-  # nothing it can reach or how. Every other argument (extra directories, a
+  # What a chained run may carry: its task and folder, its harness (only the
+  # finished run's: `chain_parent_allows?/2`), and settings that widen nothing it
+  # can reach or how. Every other argument (extra directories, a
   # sandbox or permission posture, a file of instructions, images, a schema
   # file, a session to resume, tool lists, extra instructions) would be chosen
   # from the finished run's report and was never shown to the owner.
-  @chain_argument_keys ~w(prompt cwd model effort max_turns timeout_minutes progress)
-
-  # The coding agent each run tool starts, as a ledger row names it.
-  @chain_vendors %{"codex_run" => "codex", "claude_code_run" => "claude"}
+  @chain_argument_keys ~w(prompt cwd harness model effort max_turns timeout_minutes progress)
 
   # Owner decision ("same folder only"): a finished coding run's follow-up turn
   # (`harness_continuation_depth` above zero) may start the next run of the
   # chain without asking, when that run's report is all the turn has read, its
   # arguments are only `@chain_argument_keys`, and the finished run's ledger row
-  # (by the notice's `:harness_run_id`) allows it (`chain_parent_allows?/3`).
+  # (by the notice's `:harness_run_id`) allows it (`chain_parent_allows?/2`).
   # The ledger records no posture for a run, so a posture-bearing argument is
   # never known to match it and is never chained. Anything else meets the rules
   # after it in `decide/3`, which refuse it: a follow-up turn is not the owner's
@@ -1384,29 +1385,30 @@ defmodule FermixCore.Capabilities.AccessGate do
   # depth on its row, and at the cap its outcome is delivered as text, with no
   # follow-up turn. Cheap checks first, so a turn that read anything else never
   # reads the ledger.
-  defp chained_run?(%Capability{metadata: %{coding_run?: true}} = capability, args, context) do
+  defp chained_run?(%Capability{metadata: %{coding_run?: true}}, args, context) do
     follow_up_turn?(context) and
       Map.get(context, :outside_sources) ==
         MapSet.new([UntrustedContent.harness_continuation_source()]) and
       Enum.all?(Map.keys(args), &(&1 in @chain_argument_keys)) and
-      chain_parent_allows?(capability, args, context)
+      chain_parent_allows?(args, context)
   end
 
   defp chained_run?(%Capability{}, _args, _context), do: false
 
   # The finished run, read from its row: the new run starts the same coding
-  # agent in the same starting folder, and no run yet names it as the run it
-  # continued (`Ledger.children/2`, which the admit records from the launching
-  # turn), so one finished run continues as one run, never a tree, whichever
+  # harness (`HarnessSupport.harness/2` answers no other on a follow-up turn) in
+  # the same starting folder, and no run yet names it as the run it continued
+  # (`Ledger.children/2`, which the admit records from the launching turn), so
+  # one finished run continues as one run, never a tree, whichever
   # turn asks: a resumed follow-up, or one after a restart. The Manager checks
   # the same again inside the admit (`sole_continuation`). A lookup that fails
   # chains nothing.
-  defp chain_parent_allows?(capability, args, context) do
+  defp chain_parent_allows?(args, context) do
     repo = Map.get(context, :memory_repo) || Repo
 
     with run_id when is_binary(run_id) <- Map.get(context, :harness_run_id),
-         {:ok, %{vendor: vendor, cwd: cwd}} <- Ledger.get(run_id, server: repo),
-         true <- Map.fetch!(@chain_vendors, capability.name) == vendor,
+         {:ok, _the_finished_runs} <- HarnessSupport.harness(args, context),
+         {:ok, %{cwd: cwd}} <- Ledger.get(run_id, server: repo),
          true <- same_folder?(Map.get(args, "cwd"), cwd),
          {:ok, []} <- Ledger.children(run_id, server: repo) do
       true
@@ -1593,11 +1595,30 @@ defmodule FermixCore.Capabilities.AccessGate do
     end
   end
 
-  defp park_command(%{capability: capability} = call, surface) do
-    cond do
-      surface == :voice ->
-        refuse(call, :voice_surface)
+  defp park_command(call, :voice), do: refuse(call, :voice_surface)
 
+  defp park_command(call, surface) do
+    case with_harness(call) do
+      {:ok, call} ->
+        park_shown(call, surface)
+
+      {:error, reason} ->
+        hold(call, HarnessSupport.sentence(reason), "refused_unconfirmable")
+    end
+  end
+
+  # The owner confirms a run of one harness, so the one a coding run would start is
+  # named in the call they are asked about, and the confirmed call starts that one,
+  # whatever the default is by then.
+  defp with_harness(%{capability: %Capability{metadata: %{coding_run?: true}}} = call) do
+    with {:ok, harness} <- HarnessSupport.harness(call.args, call.context),
+         do: {:ok, %{call | args: Map.put(call.args, "harness", harness)}}
+  end
+
+  defp with_harness(call), do: {:ok, call}
+
+  defp park_shown(%{capability: capability} = call, surface) do
+    cond do
       unshown_file?(call) ->
         hold(call, unshown_file_text(capability.name), "refused_unshown_file")
 
@@ -2224,6 +2245,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   # order; one not named here follows as JSON, so nothing that will run is
   # hidden from the owner.
   @coding_run_argument_lines [
+    {"harness", "Harness"},
     {"append_system_prompt", "Extra instructions"},
     {"append_system_prompt_file", "Extra instructions file"},
     {"add_dirs", "Extra directories"},
@@ -2231,7 +2253,7 @@ defmodule FermixCore.Capabilities.AccessGate do
     {"sandbox", "Sandbox"},
     {"allowed_tools", "Allowed tools"},
     {"disallowed_tools", "Disallowed tools"},
-    {"profile", "Codex profile"},
+    {"profile", "Profile"},
     {"model", "Model"},
     {"effort", "Effort"},
     {"images", "Images"},
@@ -2251,7 +2273,7 @@ defmodule FermixCore.Capabilities.AccessGate do
     named =
       for {key, label} <- @coding_run_argument_lines,
           Map.has_key?(args, key),
-          do: {label, argument_value(Map.fetch!(args, key))}
+          do: {label, shown_argument(key, Map.fetch!(args, key))}
 
     named ++ other_arguments(Map.drop(args, @coding_run_shown_keys))
   end
@@ -2260,6 +2282,9 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   defp other_arguments(rest) when map_size(rest) == 0, do: []
   defp other_arguments(rest), do: [{"Other arguments", Jason.encode!(rest)}]
+
+  defp shown_argument("harness", name), do: Harnesses.label(name)
+  defp shown_argument(_key, value), do: argument_value(value)
 
   # A file of extra instructions is passed to the vendor CLI by path, so the
   # owner cannot review its contents in a confirmation: such a held run is
@@ -2330,7 +2355,9 @@ defmodule FermixCore.Capabilities.AccessGate do
   defp coding_run_started(record, run_id) do
     folder = record.args |> Map.get("cwd") |> argument_value()
 
-    "#{record.tool} started coding run #{shown_outcome(run_id, record)} in " <>
+    "#{Harnesses.label(record.args["harness"])} started coding run " <>
+      shown_outcome(run_id, record) <>
+      " in " <>
       shown_outcome(folder, record) <>
       ". It reports back into the chat that asked for it when it finishes."
   end
@@ -2468,17 +2495,26 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   # A follow-up turn's coding run is refused when it left the chain's folder or
   # read something else (`chained_run?/3`); say what would have run it.
-  defp chain_note(%{capability: %{metadata: %{coding_run?: true}}, context: context}) do
+  defp chain_note(%{capability: %{metadata: %{coding_run?: true}}, context: context} = call) do
     if follow_up_turn?(context) do
       " A coding run's follow-up turn starts the next run without asking only in that " <>
         "run's own starting folder, with the same coding harness, once per run, before it " <>
-        "reads anything else, and carrying only its task, folder, model, effort and limits."
+        "reads anything else, and carrying only its task, folder, model, effort and limits." <>
+        harness_note(call)
     else
       ""
     end
   end
 
   defp chain_note(_call), do: ""
+
+  # A call that named another harness than the finished run's is told which it was.
+  defp harness_note(%{args: args, context: context}) do
+    case HarnessSupport.harness(args, context) do
+      {:ok, _the_finished_runs} -> ""
+      {:error, reason} -> " " <> HarnessSupport.sentence(reason)
+    end
+  end
 
   defp effect_rule(:worker),
     do: "A delegated worker cannot ask them. Report that the owner must ask for it directly."

@@ -15,8 +15,10 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Auth.ClientRejection
   alias FermixCore.Auth.OAuthProviders
   alias FermixCore.Auth.Redaction
+  alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.MCP.Config, as: McpConfig
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Computers
   alias FermixCore.Computers.Consent
   alias FermixCore.Computers.Facts, as: ComputerFacts
@@ -31,6 +33,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Cues.Mandates
   alias FermixCore.Cues.ProposalView
   alias FermixCore.Harness.SignIn
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Home.Archive
   alias FermixCore.Home.Candidate, as: HomeCandidate
   alias FermixCore.Home.Join, as: HomeJoin
@@ -90,6 +93,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Tools.CodingRun
   alias FermixTestSupport.TestSourceScan
 
   # What the two renderers really answer for a reason the plugin installer
@@ -2346,6 +2350,10 @@ defmodule FermixCore.Management.CopyTest do
 
     base = [capability_registry: registry, plugins: fn -> {:ok, [plugin, runtime_plugin]} end]
 
+    loaded = :"copy_follow_up_coding_#{System.unique_integer([:positive])}"
+    start_supervised!({CapabilityRegistry, name: loaded}, id: loaded)
+    :ok = CapabilityRegistry.register(loaded, Builtin.from_tool_module(CodingRun))
+
     harnesses = [
       [enabled: false],
       [enabled: true, approved: false],
@@ -2357,8 +2365,10 @@ defmodule FermixCore.Management.CopyTest do
     coding =
       for harness <- harnesses,
           path <- [[], ["codex", "claude"]],
-          tools <- [["codex_run"], ["claude_code_run"]] do
-        follow_up_check(tools, base,
+          caps <- [registry, loaded],
+          instructions <- ["Run the tests." | Enum.map(Vendors.vendors(), &Harnesses.label/1)] do
+        follow_up_check([CodingRun.name()], Keyword.put(base, :capability_registry, caps),
+          instructions: instructions,
           harness_config: harness,
           vendor_opts: [
             find_executable: fn name -> if name in path, do: "/stub/#{name}" end,
@@ -2520,7 +2530,7 @@ defmodule FermixCore.Management.CopyTest do
         job_id: "job_1",
         name: "Codex review",
         instructions: "Review the last day's commits on dev.",
-        tools: ["codex_run"],
+        tools: [CodingRun.name()],
         delivery: %{mode: "origin", target: %{"platform" => "telegram", "chat_id" => "1"}}
       },
       outside: %{

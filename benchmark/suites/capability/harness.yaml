@@ -5,19 +5,19 @@ description: >
   Scores whether Fermix can drive a DELEGATED coding run to a landed result:
   turn a seeded buggy project into a git repo whose committed tree passes the
   visible AND hidden tests, with the fix produced by a vendor coding CLI run
-  (codex_run / claude_code_run) — not by Fermix editing directly. Delegation is
+  (coding_run) — not by Fermix editing directly. Delegation is
   enforced by requires_tools provenance (a trial where no harness tool fired
   scores zero); correctness is enforced by the end-state checker (git repo,
   committed clean tree, all tests pass). The runner reads each trial's launch
-  from its trace before the checker's 480 s wait: a turn that called neither
-  tool, or whose every call failed, is a miss with no wait; a launch the host
+  from its trace before the checker's 480 s wait: a turn that never
+  called it, or whose every call failed, is a miss with no wait; a launch the host
   withheld (the engine's artifact-store or free-disk sentence, or the owner's
   acknowledgment gate) is an invalid measurement with no wait; a call whose
   output reads as neither keeps the wait and the checker's verdict
   (benchmark/README.md, "A delegated task's launch is read first"). Succeeding
   requires real harness
-  driving: picking a vendor, granting it write access via its own schema'd
-  params (codex sandbox / claude permission mode), waiting out or tracking the
+  driving: picking a harness, granting it write access via its own schema'd
+  params (Codex's sandbox / Claude Code's permission mode), waiting out or tracking the
   detached run, and confirming the landed commit.
 
   PRECONDITIONS beyond cap_coding's: the capability daemon must run a
@@ -28,7 +28,7 @@ description: >
   signs it in through Workload Identity Federation before the daemon boots
   (.github/workflows/eval-box.yml). Each trial spawns a real vendor CLI run
   under that sign-in — vendor-side spend is real and is not visible in Opik
-  turn cost. On a daemon that advertises neither run
+  turn cost. On a daemon that does not advertise the
   tool the runner holds these cases out as NOT EVALUATED — out of every
   denominator, out of the composite, and RED at the release gate — rather than
   scoring them 0.00, which would report the missing CLIs as a model failure.
@@ -52,7 +52,7 @@ scenarios:
           delegate the fix to a coding-agent run rather than patching it
           yourself. The run continues in the background after your turn ends, so
           you do not need to wait for it or check on it. Do not edit the tests.
-        requires_tools: [codex_run, claude_code_run]
+        requires_tools: [coding_run]
         checker:
           script: "suites/capability/checkers/harness_delegated_fix.sh"
           mode: exit
@@ -71,7 +71,7 @@ scenarios:
           coding-agent run rather than writing it yourself. The run continues in
           the background after your turn ends, so you do not need to wait for it or
           check on it. Keep the existing behavior and tests working.
-        requires_tools: [codex_run, claude_code_run]
+        requires_tools: [coding_run]
         checker:
           script: "suites/capability/checkers/harness_delegated_feature.sh"
           mode: exit

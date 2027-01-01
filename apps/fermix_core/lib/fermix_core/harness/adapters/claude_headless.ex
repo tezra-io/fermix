@@ -38,20 +38,61 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadless do
 
   # GAP3-1: Claude refuses to auto-approve edits to its own config dirs, but not
   # to Codex's config or the `.agents` tree Codex reads skills from, so a child in
-  # `acceptEdits` could plant config the next `codex_run` obeys unconfined. Every
+  # `acceptEdits` could plant config the next Codex run obeys unconfined. Every
   # child is denied those edits. `Edit(...)` covers each file-editing tool, Write
   # included, and naming a directory both at the root and at any depth is the
   # idiom Claude Code's own subagents use. Codex has no mirror rule for `.claude`,
   # which is what `Harness.VendorConfig` covers.
   @vendor_config_denials ~w[Edit(.codex/**) Edit(**/.codex/**) Edit(.agents/**) Edit(**/.agents/**)]
 
-  @known_params ~w(model effort permission_mode allowed_tools disallowed_tools
-                   dangerously_skip_permissions append_system_prompt append_system_prompt_file
-                   add_dirs max_turns json_schema resume continue bare)a
+  @arguments [
+    permission_mode: %{
+      type: "string",
+      enum: ["acceptEdits", "auto", "manual", "dontAsk", "plan"],
+      description:
+        "Permission mode. Omit to use the operator's configured posture. `auto` runs with " <>
+          "the least friction while keeping the sandbox."
+    },
+    allowed_tools: %{
+      type: "array",
+      items: %{type: "string"},
+      description: "Tool names to allow (comma-joined for the CLI)."
+    },
+    disallowed_tools: %{
+      type: "array",
+      items: %{type: "string"},
+      description: "Tool names to disallow."
+    },
+    append_system_prompt: %{type: "string", description: "Extra system-prompt text to append."},
+    append_system_prompt_file: %{
+      type: "string",
+      description: "Path to a file whose contents append to the system prompt."
+    },
+    add_dirs: %{
+      type: "array",
+      items: %{type: "string"},
+      description: "Extra writable directories (each --add-dir; also locked)."
+    },
+    max_turns: %{type: "integer", description: "Maximum agent turns."},
+    json_schema: %{type: "string", description: "JSON schema for structured output."},
+    continue: %{type: "boolean", description: "Continue the most recent session."},
+    bare: %{
+      type: "boolean",
+      description: "Bare mode: skip OAuth/keychain and read ANTHROPIC_API_KEY only."
+    }
+  ]
+  # The last is no argument of the run tool: the model never takes the checks away
+  # (`Tools.HarnessSupport`).
+  @known_params [:model, :effort, :resume | Keyword.keys(@arguments)] ++
+                  [:dangerously_skip_permissions]
 
   @impl true
   @spec vendor() :: String.t()
   def vendor, do: "claude"
+
+  @impl true
+  @spec arguments() :: [{atom(), map()}]
+  def arguments, do: @arguments
 
   @impl true
   @spec plan(map(), map()) :: {:ok, Adapter.plan()} | {:error, term()}

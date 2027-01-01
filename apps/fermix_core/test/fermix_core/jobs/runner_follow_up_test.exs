@@ -87,7 +87,7 @@ defmodule FermixCore.Jobs.RunnerFollowUpTest do
     registry = :"runner_follow_up_registry_#{System.unique_integer([:positive])}"
     start_supervised!({CapabilityRegistry, name: registry})
     :ok = CapabilityRegistry.register(registry, Builtin.from_tool_module(CueHistory))
-    :ok = CapabilityRegistry.register(registry, probe("codex_run"))
+    :ok = CapabilityRegistry.register(registry, probe("coding_run"))
 
     output_base_dir =
       Path.join(
@@ -110,14 +110,14 @@ defmodule FermixCore.Jobs.RunnerFollowUpTest do
     claim = claimed_follow_up!(ctx)
     TelemetryCapture.attach([[:fermix, :job, :run_start]], session_id: claim.run.session_id)
 
-    run!(ctx, claim, [%{tool_calls: [call("c1", "codex_run")]}, %{content: "Reviewed."}])
+    run!(ctx, claim, [%{tool_calls: [call("c1", "coding_run")]}, %{content: "Reviewed."}])
 
     assert_receive {:adapter_chat, [_guidance, _job_context, _date, user], offered}
     assert [_now_line, task] = String.split(user.content, "\n\n", parts: 2)
     assert [@prompt, line] = String.split(task, "\n\n")
     assert line =~ ~r/\AWatcher codex-limits set this off at \d{1,2}:\d{2} [AP]M \S+\.\z/
     refute user.content =~ "Codex usage limits"
-    assert offered == ["codex_run"]
+    assert offered == ["coding_run"]
     refute "cue_history" in offered
 
     assert_receive {:probe_context, context}
@@ -125,7 +125,7 @@ defmodule FermixCore.Jobs.RunnerFollowUpTest do
     assert context.conversation_key == {:scheduled_job, claim.job.id, claim.run.id}
     assert context.source_trust == :operator
     refute Map.has_key?(context, :cue)
-    assert :ok = Authorization.authorize("codex_run", context)
+    assert :ok = Authorization.authorize("coding_run", context)
 
     assert_receive {:telemetry, [:fermix, :job, :run_start], _measurements, meta}
     assert meta.trigger == "watcher"
@@ -156,7 +156,7 @@ defmodule FermixCore.Jobs.RunnerFollowUpTest do
       filter: "none",
       daily_cap: 5,
       sources: ["x-feed"],
-      follow_up: %{prompt: @prompt, allowed_tools: ["codex_run"]}
+      follow_up: %{prompt: @prompt, allowed_tools: ["coding_run"]}
     }
 
     opts = [repo: ctx.repo, now: @now, scheduler: nil, cues_config: []]

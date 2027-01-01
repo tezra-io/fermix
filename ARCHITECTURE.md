@@ -1546,9 +1546,9 @@ session bus, and any other system), a built-in marked `host_command?`
 goes through `Capabilities.AccessGate` like an access-sensitive plugin command.
 One that runs unconfined everywhere
 (`host_command_confined?` false: the `codex`/`claude_code` presets and the
-coding runs `codex_run`/`claude_code_run`) goes through it on every platform;
+coding runs `coding_run` starts) goes through it on every platform;
 the next run a finished coding run's follow-up turn starts with the same coding
-agent in that run's own starting folder (both read from its ledger row), once
+harness in that run's own starting folder (both read from its ledger row), once
 per finished run (the admit links the child to it in
 `harness_run_continuations`, beside `harness_runs`, and refuses a second
 chained child in the same transaction) and with
@@ -1919,7 +1919,7 @@ process that came, went or changed session reads the list at most every five
 seconds, one that only wrote its file, as it does at each turn, at most every
 thirty. A hold about to refuse a turn or a message has the list read once more
 first (`Shown.fresh/3`), as does a chat's or a job's run that resumes a Claude
-session (`Tools.HarnessRun`). The list names Fermix's own processes as it names a
+session (`Tools.CodingRun`). The list names Fermix's own processes as it names a
 terminal's; `ClaudeHost.agents/2` marks them by process number, as
 `WorkerManager.own/1` knows them, and they hold nothing. The last check comes
 right before a turn is sent (`ClaudeHost.claim/4`). Codex refuses the second

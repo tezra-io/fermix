@@ -7,8 +7,8 @@ defmodule FermixCore.Harness.Adapter do
   (binary + argv + cwd + lock roots), classifies the vendor's JSON event stream
   (`terminal?/1`, `extract/1`), and renders the human resume invocation
   (`resume_hint/1`). It does **not** normalize params across vendors: each
-  adapter owns and validates its own `params` map alone, because the two CLIs
-  expose different flags. Unknown keys and bad enums fail loud.
+  adapter declares (`arguments/0`) and validates its own `params` map alone, because
+  each CLI exposes different flags. Unknown keys and bad enums fail loud.
 
   ## The plan
 
@@ -49,8 +49,16 @@ defmodule FermixCore.Harness.Adapter do
           env_names: [String.t()]
         }
 
-  @doc ~S(The vendor tag: `"codex"` or `"claude"`.)
+  @doc "The harness's name, as `FermixCore.Coding.Harnesses` and a run's row have it."
   @callback vendor() :: String.t()
+
+  @doc """
+  Which arguments does this harness's run take beside the run tool's own
+  (`FermixCore.Tools.CodingRun`)? Each by the key `plan/2` reads it under, whose name is the
+  one the model gives, with its entry in the tool's schema. One that another adapter takes
+  too has the same entry in both.
+  """
+  @callback arguments() :: [{atom(), schema :: map()}]
 
   @doc """
   Validates `params` and renders the executable plan for `ctx`.

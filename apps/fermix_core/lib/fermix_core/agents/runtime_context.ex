@@ -113,7 +113,7 @@ defmodule FermixCore.Agents.RuntimeContext do
   # its outcome back (MILESTONE_29_ACP_AGENT_SURFACE §17.6): on a client-owned
   # channel that is an ACP session with no posting-capable identity, so every
   # harness tool self-hides. The M28 lesson is that the PROSE must move with the
-  # wire — steering repository work to `codex_run` while no harness tool is
+  # wire — steering repository work to a coding run while no harness tool is
   # advertised sends the model at a tool it cannot call — so this variant
   # excludes the whole `:harness` category from the ONE list the profile is built
   # from, dropping the catalog section and the advertised schemas together.

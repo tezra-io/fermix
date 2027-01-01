@@ -906,9 +906,11 @@ def test_coding_signed_out_puts_a_claude_first_that_fails_every_run_as_signed_ou
     assert events[2]["result"] == seed.CLAUDE_EXPIRED_WORDS
     assert events[2]["is_error"] is True and events[2]["api_error_status"] is None
 
-    # Nothing else in the home changes: the two switches stay the only harness keys,
-    # and Claude Code's sign-in folder is the host's own as in any other seed.
-    assert "harness" not in on["fermix_core"]
+    # Claude Code is the home's default, so that with --cues, whose stub Codex is the
+    # other one installed, a task that names neither has one to run with. This computer's
+    # own keys stay the two switches, and Claude Code's sign-in folder is the host's own as
+    # in any other seed.
+    assert on["fermix_core"]["harness"] == {"default_vendor": "claude"}
     assert _machine(home)["fermix_core"]["harness"] == _HARNESS_KEYS
 
 

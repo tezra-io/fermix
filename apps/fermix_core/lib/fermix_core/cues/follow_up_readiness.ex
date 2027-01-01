@@ -6,13 +6,13 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   must be one this computer offers, and a family with its own readiness says
   what is missing in its own words, with where to fix it:
 
-    * **Coding agents** (`codex_run`, `claude_code_run`):
-      the harness on and allowed (`[fermix_core.harness] enabled`, `approved`),
-      the vendor's program on `PATH`, and signed in: Codex by its sign-in file
-      (a refresh token or an API key), while Claude Code's `:unverified` (its
-      config dir, with the credentials in the Mac keychain, which Fermix never
-      reads) counts as signed in, unless its last run here failed to sign in
-      (`Harness.SignIn`'s mark, M98 D10).
+    * **A coding run** (`Tools.CodingRun`): coding harnesses on and allowed
+      (`[fermix_core.harness] enabled`, `approved`), and one of those a run can start
+      (`Harness.Vendors`) ready: its program on `PATH`, and signed in
+      (`Vendors.auth_state/2`). A sign-in Fermix never reads, such as one in the Mac
+      keychain, is `:unverified` and counts as signed in, unless the harness's last
+      run here failed to sign in (`Harness.SignIn`'s mark, M98 D10). Which one a run
+      starts is the run's own answer: when that one cannot, the run fails and says so.
     * **Plugins**: a tool no capability carries is looked up in the plugins'
       manifests, and the plugin that declares it is named with its state
       (`Plugins.Status`).
@@ -35,7 +35,7 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   follow-up that names a tool this computer does not offer at all (no
   capability carries it), since a tool loaded later was never checked against
   the turn that set the follow-up up. A tool it offers that is not ready yet
-  (Codex installed and signed out, a plugin not connected) is written, held.
+  (a coding harness signed out, a plugin not connected) is written, held.
   `unopenable/2` is its half for the folders: no grant opens a path the
   sandbox protects, and Fermix checks at most 10, so instructions naming
   either are not written, while a folder a grant would open is written, held.
@@ -43,7 +43,7 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   words.
 
   Cheap reads only, since the scheduler asks at every trigger: the
-  application's config, `PATH` lookups, the Codex sign-in file, this
+  application's config, `PATH` lookups, a harness's sign-in file, this
   machine's sign-in marks (a read-only connection to its coding store), the plugin
   manifests and the auth file, and for instructions that name a path, the
   sandbox's roots and the folders on each path's way. Never a subprocess, the
@@ -64,6 +64,7 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   require Logger
 
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors
@@ -73,6 +74,7 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.Mode
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixCore.Tools.CodingRun
 
   @seams [
     :harness_config,
@@ -83,11 +85,6 @@ defmodule FermixCore.Cues.FollowUpReadiness do
     :channel_ready?,
     :sandbox_config
   ]
-
-  # Each coding run tool and its vendor.
-  @coding_tools %{"codex_run" => "codex", "claude_code_run" => "claude"}
-  @vendor_tools %{"codex" => "codex_run", "claude" => "claude_code_run"}
-  @vendor_names %{"codex" => "Codex", "claude" => "Claude Code"}
 
   # The report platforms whose channel has a switch and credentials to set up;
   # the phone and the Mac app are reached through a paired device instead.
@@ -127,11 +124,11 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   """
   @spec check(map(), keyword()) :: :ready | {:not_ready, String.t()}
   def check(%{allowed_tools: tools} = job, opts) when is_list(tools) and is_list(opts) do
-    {gaps, unregistered} = Enum.reduce(tools, {[], []}, &tool_gap(&1, &2, opts))
+    {coding, others} = Enum.split_with(tools, &(&1 == CodingRun.name()))
 
     sentences =
-      Enum.reverse(gaps) ++
-        plugin_gaps(Enum.reverse(unregistered), opts) ++
+      if(coding == [], do: [], else: coding_gaps(opts)) ++
+        plugin_gaps(Enum.reject(others, &registered?(&1, opts)), opts) ++
         folder_gaps(job, opts) ++ delivery_gap(job, opts)
 
     case Enum.uniq(sentences) do
@@ -171,72 +168,34 @@ defmodule FermixCore.Cues.FollowUpReadiness do
     end
   end
 
-  @doc """
-  The coding run tool a follow-up uses when the owner names no coding agent
-  (§3.2): the configured default (`Harness.Vendors.run_default/1`), else
-  the one that is ready, else Fermix's sentence asking which.
-  """
-  @spec coding_agent(keyword()) :: {:ok, String.t()} | {:error, String.t()}
-  def coding_agent(opts) when is_list(opts) do
-    case Vendors.run_default(harness_config(opts)) do
-      vendor when is_binary(vendor) -> {:ok, Map.fetch!(@vendor_tools, vendor)}
-      nil -> the_one_ready(opts)
-    end
-  end
+  # --- a coding run -----------------------------------------------------------------
 
-  defp the_one_ready(opts) do
-    gaps = Map.new(@vendor_tools, fn {vendor, tool} -> {vendor, coding_gap(tool, opts)} end)
-
-    case for({vendor, nil} <- gaps, do: vendor) do
-      [vendor] ->
-        {:ok, Map.fetch!(@vendor_tools, vendor)}
-
-      [] ->
-        {:error,
-         "No coding harness is ready on this computer, so say which one the follow-up uses, " <>
-           "Codex or Claude Code. " <> (gaps |> Map.values() |> Enum.uniq() |> Enum.join(" "))}
-
-      _both ->
-        {:error,
-         "Codex and Claude Code are both ready and neither is the default, so say which one " <>
-           "the follow-up uses."}
-    end
-  end
-
-  # --- tools ------------------------------------------------------------------------
-
-  defp tool_gap(tool, {gaps, unregistered}, opts) do
-    cond do
-      Map.has_key?(@coding_tools, tool) -> {add(gaps, coding_gap(tool, opts)), unregistered}
-      registered?(tool, opts) -> {gaps, unregistered}
-      true -> {gaps, [tool | unregistered]}
-    end
-  end
-
-  defp add(gaps, nil), do: gaps
-  defp add(gaps, sentence), do: [sentence | gaps]
-
-  # The harness, the program, the sign-in, a run that failed to sign in, then
-  # whether the tool was loaded: a program installed after Fermix started is
-  # loaded at its next start.
-  defp coding_gap(tool, opts) do
+  # Coding harnesses on and allowed, the tool loaded (it is when Fermix starts, once one of
+  # them is installed), then one of those installed that can run.
+  defp coding_gaps(opts) do
     config = harness_config(opts)
 
     cond do
-      not HarnessConfig.enabled?(config) -> @agents_off
-      not HarnessConfig.approved?(config) -> @agents_not_allowed
-      true -> agent_gap(tool, Map.fetch!(@coding_tools, tool), opts)
+      not HarnessConfig.enabled?(config) -> [@agents_off]
+      not HarnessConfig.approved?(config) -> [@agents_not_allowed]
+      not registered?(CodingRun.name(), opts) -> [not_loaded(opts)]
+      true -> opts |> vendor_opts() |> Vendors.found() |> run_gaps(opts)
     end
   end
 
-  defp agent_gap(tool, vendor, opts) do
-    vendor_opts = Keyword.get(opts, :vendor_opts, [])
+  # Which of them the run starts is its own answer, and it says so itself when that one
+  # cannot. So nothing is read out of the instructions here, and nothing waits while one can.
+  defp run_gaps([], opts), do: [none_installed(opts)]
 
+  defp run_gaps(found, opts) do
+    gaps = Enum.map(found, &agent_gap(&1, opts))
+    if nil in gaps, do: [], else: gaps
+  end
+
+  defp agent_gap(vendor, opts) do
     cond do
-      not Vendors.available?(vendor, vendor_opts) -> not_installed(vendor)
-      Vendors.auth_state(vendor, vendor_opts) == :absent -> signed_out(vendor)
+      Vendors.auth_state(vendor, vendor_opts(opts)) == :absent -> signed_out(vendor)
       marked?(vendor, opts) -> SignIn.marked_sentence(vendor, machine(opts))
-      not registered?(tool, opts) -> restart(vendor)
       true -> nil
     end
   end
@@ -257,27 +216,33 @@ defmodule FermixCore.Cues.FollowUpReadiness do
   defp machine(opts), do: SignIn.machine_word(sign_in_opts(opts))
 
   defp sign_in_opts(opts) do
-    Keyword.merge(
-      [vendor_opts: Keyword.get(opts, :vendor_opts, [])],
-      Keyword.get(opts, :sign_in, [])
-    )
+    Keyword.merge([vendor_opts: vendor_opts(opts)], Keyword.get(opts, :sign_in, []))
   end
 
-  defp not_installed(vendor) do
-    "#{vendor_name(vendor)} is not installed on this computer: install its `#{vendor}` " <>
-      "program, then restart Fermix."
+  defp vendor_opts(opts), do: Keyword.get(opts, :vendor_opts, [])
+
+  defp not_loaded(opts) do
+    case Vendors.found(vendor_opts(opts)) do
+      [] ->
+        none_installed(opts)
+
+      found ->
+        "#{labels(found, " and ")} came to this computer after Fermix started: restart Fermix " <>
+          "to use coding harnesses."
+    end
   end
 
-  defp signed_out("codex"),
-    do: "Codex is not signed in on this computer: run `codex login` there."
+  defp none_installed(opts) do
+    "No coding harness is installed on this computer: install " <>
+      "#{labels(Vendors.vendors(vendor_opts(opts)), " or ")}, then restart Fermix."
+  end
 
-  defp signed_out("claude"),
-    do: "Claude Code is not signed in on this computer: run `claude` there once and sign in."
+  defp signed_out(vendor) do
+    "#{Harnesses.label(vendor)} is not signed in on this computer: run " <>
+      "`#{Harnesses.fetch!(vendor).login_command()}` in a terminal there and sign in."
+  end
 
-  defp restart(vendor),
-    do: "#{vendor_name(vendor)} was installed after Fermix started: restart Fermix to use it."
-
-  defp vendor_name(vendor), do: Map.fetch!(@vendor_names, vendor)
+  defp labels(vendors, joined_by), do: Enum.map_join(vendors, joined_by, &Harnesses.label/1)
 
   defp registered?(tool, opts) do
     registry = Keyword.get(opts, :capability_registry, CapabilityRegistry)
