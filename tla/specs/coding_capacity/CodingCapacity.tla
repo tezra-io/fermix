@@ -39,8 +39,11 @@
 (*    settings probe, history and listing reads, and the owner's rename of *)
 (*    a session at its CLI, rename.ex): each is one exchange bounded by    *)
 (*    its own limit that runs no turn and records no process group         *)
-(*    (record_group/3), so none holds a slot; a Claude Code rename holds   *)
-(*    the task's owner while it runs, so no turn of that task starts       *)
+(*    (record_group/3), so none holds a slot. Nor does the question what   *)
+(*    is left of the owner's plan that follows a turn refused at a limit:  *)
+(*    a task of its own asks it once the row is released (live.ex          *)
+(*    find_limits/3), and no step here waits for it. A Claude Code rename  *)
+(*    holds the task's owner while it runs, so no turn of that task starts *)
 (*    beside it, and a session kept loaded unloads first;                  *)
 (*  - a title Claude Code still makes for a new session as its turn ends:  *)
 (*    it holds up no Send, so the session rests as with nothing running    *)
@@ -77,7 +80,7 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 0ea913388e7b
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ f9bb3591eb25
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 946cafa9db07
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
