@@ -347,6 +347,114 @@ defmodule FermixCoding.ClaudeTest do
     end
   end
 
+  describe "what an MCP server asks" do
+    # As Claude Code sends it.
+    @asked %{
+      "subtype" => "elicitation",
+      "mcp_server_name" => "garden",
+      "message" => "Which colour?",
+      "mode" => "form",
+      "requested_schema" => %{
+        "type" => "object",
+        "properties" => %{
+          "colour" => %{"type" => "string", "title" => "Colour"},
+          "bed" => %{"type" => "string"}
+        },
+        "required" => ["colour"]
+      },
+      "property_order" => ["colour", "bed"]
+    }
+
+    test "is a card, and its answer goes back in the protocol's own words" do
+      {s, card} = server_asks(@asked)
+
+      assert {card["kind"], card["title"], card["detail"], card["item_id"]} ==
+               {"question", "MCP server garden needs input", "Which colour?", nil}
+
+      # In the order the server gave them.
+      assert [%{"id" => "colour", "label" => "Colour", "required" => true}, %{"id" => "bed"}] =
+               card["fields"]
+
+      assert {:ok, next, [{:write, packet}, {:event, resolved}]} =
+               answered(s, card, "submit", %{"colour" => "pear green"})
+
+      assert resolved == %{"type" => "resolved", "ref" => card["ref"]}
+      refute next.stopped
+
+      assert packet == %{
+               "type" => "control_response",
+               "response" => %{
+                 "subtype" => "success",
+                 "request_id" => "r",
+                 "response" => %{"action" => "accept", "content" => %{"colour" => "pear green"}}
+               }
+             }
+
+      for {kind, action} <- [{"deny", "decline"}, {"cancel", "cancel"}] do
+        assert {:ok, next, [{:write, %{"response" => %{"response" => reply}}}, _resolved]} =
+                 answered(s, card, kind, %{})
+
+        assert reply == %{"action" => action}
+        refute next.stopped
+      end
+
+      assert answered(s, card, "submit", %{}) == {:error, :invalid_choice}
+    end
+
+    test "by a link, or for a plain yes, is a card without fields" do
+      link =
+        @asked
+        |> Map.drop(["requested_schema", "property_order"])
+        |> Map.merge(%{"mode" => "url", "url" => "https://garden.example/in"})
+
+      {s, card} = server_asks(link)
+      assert card["detail"] =~ "https://garden.example/in"
+      assert {:ok, _s, [{:write, packet}, _resolved]} = answered(s, card, "allow_once", %{})
+      assert packet["response"]["response"] == %{"action" => "accept"}
+
+      {s, card} = server_asks(put_in(@asked, ["requested_schema", "properties"], %{}))
+      assert {card["kind"], card["fields"]} == {"elicitation", []}
+      assert {:ok, _s, [{:write, packet}, _resolved]} = answered(s, card, "allow_once", %{})
+      assert packet["response"]["response"] == %{"action" => "accept", "content" => %{}}
+    end
+
+    test "in a shape no card can show whole can only be refused, and the turn goes on" do
+      odd = put_in(@asked, ["requested_schema", "properties", "colour"], %{"type" => "object"})
+      {s, card} = server_asks(odd)
+      assert for(choice <- card["choices"], do: choice["kind"]) == ["deny", "cancel"]
+      assert {:ok, _s, [{:write, _packet}, _resolved]} = answered(s, card, "deny", %{})
+    end
+
+    test "is settled once Claude Code takes it back" do
+      {s, card} = server_asks(@asked)
+      taken_back = %{"type" => "control_cancel_request", "request_id" => "r"}
+
+      assert {:ok, s, [{:event, %{"type" => "resolved"} = resolved}]} =
+               Claude.native(s, taken_back)
+
+      assert resolved["ref"] == card["ref"]
+      assert s.pending == %{}
+    end
+
+    defp server_asks(asked) do
+      {s, _} = running()
+      request = %{"type" => "control_request", "request_id" => "r", "request" => asked}
+      assert {:ok, s, [{:event, card}]} = Claude.native(s, request)
+      {s, card}
+    end
+
+    defp answered(s, card, kind, answers) do
+      choice = Enum.find(card["choices"], &(&1["kind"] == kind))["id"]
+
+      Claude.control(s, %{
+        "type" => "answer",
+        "ref" => card["ref"],
+        "choice" => choice,
+        "answers" => answers
+      })
+    end
+  end
+
   test "a saved Claude rule names the requested destination and preserves its exact match" do
     {s, _} = running()
 

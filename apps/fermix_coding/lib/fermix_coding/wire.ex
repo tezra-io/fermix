@@ -117,6 +117,9 @@ defmodule FermixCoding.Wire do
   def failure_detail(%{"type" => "error"} = event), do: line(event["detail"], @detail_bytes)
   def failure_detail(_event), do: nil
 
+  # Longer than any number a person means. `Float.parse/1` raises on one no float can hold.
+  @number_bytes 64
+
   @doc """
   What a program offers to choose from in the session it opened, on the event that binds it, as
   the engine reads it. Each thing has its `kind`, the program's own `name` for it, the `value` it
@@ -145,6 +148,8 @@ defmodule FermixCoding.Wire do
   driver as it writes it.
   """
   @spec number(String.t(), String.t()) :: {:ok, number()} | :error
+  def number(_takes, text) when is_binary(text) and byte_size(text) > @number_bytes, do: :error
+
   def number("whole_number", text) when is_binary(text),
     do: whole(text |> String.trim() |> Integer.parse())
 

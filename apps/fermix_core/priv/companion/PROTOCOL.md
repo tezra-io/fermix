@@ -2779,6 +2779,20 @@ plan" whose `detail` is the plan's own markdown, which an app may render
 as markdown, offering only Approve plan (`allow_once`), Deny and Deny and
 stop. See `fixtures/coding_plan.jsonl`.
 
+An MCP server can ask the owner something while its tool runs, in Codex and in Claude
+Code. Its card is titled `MCP server <name> needs input`. A form is a `question` card with
+`fields` and the choice Answer (`submit`). A form with nothing to fill in and a link to
+open are `elicitation` cards without fields, whose yes (`allow_once`) reads Accept and
+Continue; the link is a line of `detail`, and the owner opens it. Each also has Decline
+(`deny`) and Cancel (`cancel`), and the turn goes on after either: show both by their
+labels, never as a stop. A request in a form no card can show is titled
+`MCP server needs input`, shows its raw form and has those two alone. Codex's request to
+run a server's tool is a `tool` card, titled `Use <tool> from MCP server <name>`, with
+Allow once, Deny, and Allow this tool for this session (`allow_session`) where Codex offers
+it; one whose words cannot be read is `Tool needs approval`, with Deny alone. Everything
+in such a card but the server's name in its title can be the server's own words: show the
+title whole.
+
 `queued`, in the `coding_live` and `coding_open` replies, holds the owner's
 messages to the running turn that its CLI still holds (the `queued: true` of
 a `coding_steer`), all of them each time and the oldest first, so every app

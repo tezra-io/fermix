@@ -2,12 +2,15 @@ defmodule FermixCoding.Codex.Approvals do
   @moduledoc "Request-specific decisions. The reply holds the original server request id and native value."
   alias FermixCoding.Codex.Cards
   alias FermixCoding.Driver
+  alias FermixCoding.McpRequest
 
   @command "item/commandExecution/requestApproval"
   @file_request "item/fileChange/requestApproval"
   @permissions "item/permissions/requestApproval"
   @ask "item/tool/requestUserInput"
   @elicitation "mcpServer/elicitation/request"
+  # The protocol's other no, `cancel`, does not end Codex's turn either.
+  @no_call {"deny", "Deny", %{"action" => "decline"}}
   @command_keys ~w(kind command cwd environmentId reason networkApprovalContext additionalPermissions proposedNetworkPolicyAmendments proposedExecpolicyAmendment availableDecisions)
 
   @spec receive_request(map(), map()) :: Driver.reply()
@@ -32,6 +35,10 @@ defmodule FermixCoding.Codex.Approvals do
   # helper's thread, in a turn of the helper's own.
   defp asker?(s, %{"threadId" => thread, "turnId" => turn}) when is_binary(turn),
     do: (thread == s.thread and turn == s.turn) or is_map_key(s.helpers, thread)
+
+  # Codex cannot always tell in which turn a tool server asks.
+  defp asker?(s, %{"threadId" => thread, "turnId" => nil}),
+    do: thread == s.thread or is_map_key(s.helpers, thread)
 
   defp asker?(_s, _params), do: false
 
@@ -101,18 +108,41 @@ defmodule FermixCoding.Codex.Approvals do
       else: {:error, :unsupported_decision}
   end
 
-  defp describe(@elicitation, %{"message" => msg} = p, _s) when is_binary(msg) do
-    options = [
-      {"deny", "Decline", %{"action" => "decline"}},
-      {"cancel", "Cancel", %{"action" => "cancel"}}
-    ]
+  # Codex asks for a tool server's call to be approved as that server would ask for
+  # input, and says in `_meta` what it asks. It passes on a `_meta` of the server's own
+  # too, so a server can write such a request itself: the card names the server, and an
+  # answer goes to whoever asked. Codex saves an "always" in the settings that name the
+  # server, which can be the project's. No card offers that.
+  defp describe(@elicitation, %{"_meta" => %{"codex_approval_kind" => kind} = call} = p, _s) do
+    raw = Map.take(p, ~w(serverName message mode url _meta requestedSchema))
 
-    raw = Map.take(p, ~w(serverName message mode requestedSchema url))
-    info = shown(Cards.elicitation(p), "Tool needs input", raw)
-    {:ok, "elicitation", Map.put(info, :choices, options), []}
+    case Cards.tool(p) do
+      {:ok, title, detail} when kind == "mcp_tool_call" ->
+        info = %{title: title, detail: detail, choices: tool_choices(call["persist"])}
+        {:ok, "tool", info, []}
+
+      _unreadable ->
+        info = shown(:error, "Tool needs approval", raw)
+        {:ok, "tool", Map.put(info, :choices, [@no_call]), []}
+    end
+  end
+
+  defp describe(@elicitation, p, _s) do
+    {kind, info, fields} = McpRequest.card(p)
+    {:ok, kind, info, fields}
   end
 
   defp describe(_, _, _), do: {:error, :unsupported_decision}
+
+  defp tool_choices(persist) do
+    session =
+      for "session" <- List.wrap(persist) do
+        answer = %{"action" => "accept", "_meta" => %{"persist" => "session"}}
+        {"allow_session", "Allow this tool for this session", answer}
+      end
+
+    [{"allow_once", "Allow once", %{"action" => "accept"}} | session] ++ [@no_call]
+  end
 
   # A card in words (`FermixCoding.Codex.Cards`), or the request's raw
   # form under the given title when its shape has no words.
@@ -240,6 +270,8 @@ defmodule FermixCoding.Codex.Approvals do
     {:ok, %{"answers" => values}}
   end
 
+  defp encode({:form, _taken} = form, answers), do: McpRequest.answer(form, answers)
+  defp encode(%{"action" => _} = reply, answers), do: McpRequest.answer(reply, answers)
   defp encode(value, answers) when is_map(value) and map_size(answers) == 0, do: {:ok, value}
   defp encode(_, _), do: :invalid
 

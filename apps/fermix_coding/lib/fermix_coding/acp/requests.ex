@@ -5,10 +5,10 @@ defmodule FermixCoding.Acp.Requests do
   program says nothing of an answer it took, so a card is settled as its answer is sent.
   """
   alias FermixCoding.Acp.Cards
-  alias FermixCoding.Acp.Form
   alias FermixCoding.Acp.Records
   alias FermixCoding.Acp.Rpc
   alias FermixCoding.Driver
+  alias FermixCoding.Form
 
   @permission "session/request_permission"
   @form "elicitation/create"

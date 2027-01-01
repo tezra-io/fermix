@@ -1,5 +1,8 @@
 defmodule FermixCore.Coding.DecisionTest do
   use ExUnit.Case, async: true
+  alias FermixCoding.Driver
+  alias FermixCoding.McpRequest
+  alias FermixCoding.Wire
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Decision
 
@@ -46,6 +49,38 @@ defmodule FermixCore.Coding.DecisionTest do
                @r,
                "w"
              )
+  end
+
+  test "whatever a tool server asks, its card is one the engine shows" do
+    asks = fn field -> %{"properties" => %{"size" => field}, "required" => ["size"]} end
+    choice = &%{"type" => "string", "enum" => &1}
+    plain = %{"type" => "string"}
+
+    for {schema, kind} <- [
+          {asks.(plain), "question"},
+          {asks.(%{plain | "type" => "boolean"}), "question"},
+          {asks.(%{"type" => "array", "items" => choice.(["a", "b"])}), "question"},
+          {asks.(choice.(["", "low"])), "elicitation"},
+          {asks.(choice.(Enum.map(1..25, &"#{&1}"))), "elicitation"},
+          {asks.(Map.put(choice.(["a"]), "enumNames", [""])), "elicitation"},
+          {%{"properties" => Map.new(1..13, &{"f#{&1}", plain})}, "elicitation"},
+          {%{"properties" => %{}}, "elicitation"},
+          {nil, "elicitation"}
+        ] do
+      request = %{"serverName" => "s", "message" => "Which?", "requestedSchema" => schema}
+      assert {^kind, info, fields} = McpRequest.card(request)
+      {card, _handle} = Driver.question(kind, Map.put(info, :item_id, nil), %{}, fields)
+      assert {:ok, %{view: %{kind: ^kind}}} = Decision.issue(card, @r, "worker")
+    end
+  end
+
+  test "a number too long for one is no number, and the card stays open" do
+    assert Wire.number("number", " 1.5 ") == {:ok, 1.5}
+
+    for takes <- ~w(number whole_number), long = String.duplicate("9", 400) do
+      assert Wire.number(takes, long) == :error
+      assert Wire.number(takes, long <> ".5") == :error
+    end
   end
 
   test "a multi-select native question accepts unique offered choices only", _ do

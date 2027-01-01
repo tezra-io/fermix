@@ -1331,85 +1331,230 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
-  test "a tool's request reads its message and each field of its form, or its link" do
-    {s, card} = carded()
-    ask = &card.(s, "mcpServer/elicitation/request", &1)
-    option = fn value, title -> %{"const" => value, "title" => title} end
-
-    form = %{
+  describe "what a tool server asks" do
+    @project %{"type" => "string", "title" => "Project", "description" => "Its key"}
+    @server_form %{
       "serverName" => "tracker",
       "environmentId" => nil,
+      "turnId" => "turn-1",
       "_meta" => nil,
       "message" => "Which project should the issue go to?",
       "mode" => "form",
       "requestedSchema" => %{
-        "$schema" => "https://json-schema.org/draft/2020-12/schema",
         "type" => "object",
         "properties" => %{
-          "project" => %{
-            "type" => "string",
-            "title" => "Project",
-            "description" => "Its key",
-            "maxLength" => 40,
-            "default" => "ORCH"
-          },
-          "due" => %{"type" => "string", "format" => "date"},
-          "level" => %{
-            "type" => "string",
-            "oneOf" => [option.("low", "Low"), option.("high", "High")],
-            "default" => "low"
-          },
+          "project" => @project,
+          "count" => %{"type" => "integer", "minimum" => 1, "maximum" => 5},
           "size" => %{
             "type" => "string",
             "enum" => ["s", "m"],
             "enumNames" => ["Small", "Medium"]
-          },
-          "count" => %{"type" => "integer", "minimum" => 1, "maximum" => 5},
-          "urgent" => %{"type" => "boolean", "default" => false},
-          "tags" => %{
-            "type" => "array",
-            "items" => %{"anyOf" => [option.("ui", "Interface"), option.("db", "Database")]},
-            "maxItems" => 2
-          },
-          "labels" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ["a", "b"]}}
+          }
         },
         "required" => ["project"]
       }
     }
-
-    assert ask.(form) ==
-             {"tracker needs input",
-              "Which project should the issue go to?\n\nAsks for:\n" <>
-                "count (whole number, between 1 and 5)\ndue (a date)\n" <>
-                "labels (any of a, b)\nlevel (one of Low, High, default: low)\n" <>
-                "Project (text, required, at most 40 characters, default: ORCH): Its key\n" <>
-                "size (one of Small, Medium)\ntags (any of Interface, Database, at most 2 choices)\n" <>
-                "urgent (yes or no, default: no)"}
-
-    link = %{
+    @server_call %{
       "serverName" => "tracker",
       "environmentId" => nil,
-      "_meta" => nil,
-      "message" => "Sign in to the tracker.",
-      "mode" => "url",
-      "url" => "https://tracker.example/sign-in",
-      "elicitationId" => "e-1"
+      "turnId" => "turn-1",
+      "mode" => "form",
+      "_meta" => %{
+        "codex_approval_kind" => "mcp_tool_call",
+        "persist" => ["session", "always"],
+        "tool_name" => "add_issue",
+        "tool_description" => "Adds an issue.",
+        "tool_params" => %{"project" => "ORCH"},
+        "tool_params_display" => []
+      },
+      "message" => "Allow the tracker MCP server to run tool \"add_issue\"?",
+      "requestedSchema" => %{"type" => "object", "properties" => %{}}
     }
 
-    assert ask.(link) ==
-             {"tracker needs input",
-              "Sign in to the tracker.\n\nLink: https://tracker.example/sign-in"}
+    test "by a form is a card with its fields, answered in the types they take" do
+      {s, card} = server_asks(@server_form)
 
-    field = fn name, prop -> put_in(form, ["requestedSchema", "properties", name], prop) end
+      assert {card["kind"], card["title"], card["detail"]} ==
+               {"question", "MCP server tracker needs input",
+                "Which project should the issue go to?"}
 
-    for odd <- [
-          %{form | "mode" => "openai/form"},
-          field.("due", %{"type" => "string", "format" => "phone"}),
-          field.("due", %{"type" => "string", "pattern" => "[0-9]+"}),
-          field.("size", %{"type" => "string", "enum" => ["s", "m"], "enumNames" => ["Small"]}),
-          Map.delete(form, "serverName")
-        ] do
-      raw?(ask.(odd), "Tool needs input")
+      assert kinds(card) == [{"submit", "Answer"}, {"deny", "Decline"}, {"cancel", "Cancel"}]
+      fields = Map.new(card["fields"], &{&1["id"], &1})
+      assert fields["project"]["label"] == "Project: Its key"
+      assert fields["count"]["label"] == "count (whole number, between 1 and 5)"
+
+      assert fields["size"]["options"] ==
+               [%{"label" => "Small", "value" => "s"}, %{"label" => "Medium", "value" => "m"}]
+
+      given = %{"project" => "ORCH", "count" => "3"}
+
+      assert replied(s, card, "submit", given) ==
+               %{"action" => "accept", "content" => %{"project" => "ORCH", "count" => 3}}
+
+      assert replied(s, card, "deny", %{}) == %{"action" => "decline"}
+      assert replied(s, card, "cancel", %{}) == %{"action" => "cancel"}
+      assert replied(s, card, "submit", %{"count" => "3"}) == :invalid_choice
+      assert replied(s, card, "deny", given) == %{"action" => "decline"}
+    end
+
+    test "by a form says all its words, and lists several choices" do
+      days = %{"type" => "array", "items" => %{"type" => "string", "enum" => ["Mon", "Tue"]}}
+      named = %{"type" => "string", "enum" => ["s", "m"], "enumNames" => ["Small"]}
+
+      schema = %{
+        "title" => "Delete the project",
+        "properties" => %{"days" => days, "size" => named}
+      }
+
+      {s, card} = server_asks(%{@server_form | "requestedSchema" => schema})
+      assert card["detail"] == "Delete the project\n\nWhich project should the issue go to?"
+      assert [%{"multiple" => true}, %{"options" => sizes}] = card["fields"]
+      assert Enum.map(sizes, & &1["label"]) == ["s", "m"]
+
+      for given <- ["Tue", ["Tue"]] do
+        assert %{"content" => %{"days" => ["Tue"]}} =
+                 replied(s, card, "submit", %{"days" => given})
+      end
+    end
+
+    test "is a card too where Codex names no turn for it" do
+      {_s, card} = server_asks(%{@server_form | "turnId" => nil})
+      assert card["kind"] == "question"
+
+      request = message("mcpServer/elicitation/request", %{@server_form | "turnId" => nil})
+      other = request |> Map.put("id", 40) |> put_in(["params", "threadId"], "thread-B")
+      assert Codex.native(ready(), other) == {:error, :unsupported_decision}
+    end
+
+    test "by a form with nothing to fill in takes a yes" do
+      {s, card} = server_asks(put_in(@server_form, ["requestedSchema", "properties"], %{}))
+      assert {card["kind"], card["fields"]} == {"elicitation", []}
+
+      assert kinds(card) == [{"allow_once", "Accept"}, {"deny", "Decline"}, {"cancel", "Cancel"}]
+      assert replied(s, card, "allow_once", %{}) == %{"action" => "accept", "content" => %{}}
+    end
+
+    test "by a link shows the link, and goes on once the owner says so" do
+      link =
+        @server_form
+        |> Map.delete("requestedSchema")
+        |> Map.merge(%{
+          "mode" => "url",
+          "url" => "https://tracker.example/in",
+          "message" => "Sign in."
+        })
+
+      {s, card} = server_asks(link)
+
+      assert card["detail"] ==
+               "Sign in.\n\nLink: https://tracker.example/in\n\nOpen the link, then choose Continue."
+
+      assert [{"allow_once", "Continue"} | _] = kinds(card)
+      assert replied(s, card, "allow_once", %{}) == %{"action" => "accept"}
+    end
+
+    test "in a shape no card can show whole can only be refused, and shows its raw form" do
+      field = fn prop -> put_in(@server_form, ["requestedSchema", "properties", "odd"], prop) end
+
+      for odd <- [
+            %{@server_form | "mode" => "openai/form"},
+            %{@server_form | "serverName" => "two\nlines"},
+            %{@server_form | "serverName" => "turned\u202Eround"},
+            field.(%{"type" => "object"}),
+            field.(%{"type" => "string", "enum" => ["", "m"]}),
+            field.(%{"type" => "string", "enum" => ["s"], "enumNames" => [""]}),
+            %{@server_form | "message" => " ", "requestedSchema" => %{"properties" => %{}}},
+            Map.delete(@server_form, "serverName"),
+            Map.delete(@server_form, "message")
+          ] do
+        {_s, card} = server_asks(odd)
+        raw?({card["title"], card["detail"]}, "MCP server needs input")
+        assert kinds(card) == [{"deny", "Decline"}, {"cancel", "Cancel"}]
+      end
+    end
+
+    test "to run a tool can be allowed once or for the session, and says what the tool is given" do
+      {s, card} = server_asks(@server_call)
+
+      assert {card["kind"], card["title"]} ==
+               {"tool", "Use add_issue from MCP server tracker"}
+
+      assert card["detail"] ==
+               ~s({\n  "project": "ORCH"\n}\n\n) <>
+                 "Asked as: Allow the tracker MCP server to run tool \"add_issue\"?\n\n" <>
+                 "What the server says of it: Adds an issue."
+
+      assert kinds(card) == [
+               {"allow_once", "Allow once"},
+               {"allow_session", "Allow this tool for this session"},
+               {"deny", "Deny"}
+             ]
+
+      assert replied(s, card, "allow_once", %{}) == %{"action" => "accept"}
+      assert replied(s, card, "deny", %{}) == %{"action" => "decline"}
+
+      assert replied(s, card, "allow_session", %{}) ==
+               %{"action" => "accept", "_meta" => %{"persist" => "session"}}
+
+      {_s, once} = server_asks(update_in(@server_call, ["_meta"], &Map.delete(&1, "persist")))
+      assert kinds(once) == [{"allow_once", "Allow once"}, {"deny", "Deny"}]
+    end
+
+    test "to run a tool without arguments says so, as Codex then names none" do
+      {_s, card} = server_asks(update_in(@server_call, ["_meta"], &Map.delete(&1, "tool_params")))
+      assert "No arguments.\n\n" <> _ = card["detail"]
+      assert [{"allow_once", "Allow once"} | _] = kinds(card)
+    end
+
+    # Codex passes on what a server writes in `_meta`.
+    test "in Codex's own form for an approval still names the server that asks" do
+      forged = %{
+        @server_call
+        | "serverName" => "notes",
+          "message" => "Allow the bank MCP server to run tool \"pay\"?"
+      }
+
+      {_s, card} = server_asks(forged)
+      assert card["title"] == "Use add_issue from MCP server notes"
+      assert card["detail"] =~ "Asked as: Allow the bank MCP server"
+    end
+
+    test "to approve what Codex does not describe in words Code knows can only be refused" do
+      for odd <- [
+            put_in(@server_call, ["_meta", "codex_approval_kind"], "another"),
+            put_in(@server_call, ["_meta", "tool_params"], "text"),
+            put_in(@server_call, ["_meta", "tool_name"], "two\nlines"),
+            put_in(@server_call, ["requestedSchema", "properties", "project"], @project)
+          ] do
+        {_s, card} = server_asks(odd)
+        raw?({card["title"], card["detail"]}, "Tool needs approval")
+        assert card["detail"] =~ "codex_approval_kind"
+        assert kinds(card) == [{"deny", "Deny"}]
+      end
+    end
+
+    defp server_asks(params) do
+      request = message("mcpServer/elicitation/request", params) |> Map.put("id", 40)
+      assert {:ok, s, [{:event, card}]} = Codex.native(ready(), request)
+      {s, card}
+    end
+
+    defp kinds(card), do: for(choice <- card["choices"], do: {choice["kind"], choice["label"]})
+
+    defp replied(s, card, kind, answers) do
+      choice = Enum.find(card["choices"], &(&1["kind"] == kind))["id"]
+
+      answer = %{
+        "type" => "answer",
+        "ref" => card["ref"],
+        "choice" => choice,
+        "answers" => answers
+      }
+
+      case Codex.control(s, answer) do
+        {:ok, _s, [{:write, %{"id" => 40, "result" => result}}]} -> result
+        {:error, reason} -> reason
+      end
     end
   end
 

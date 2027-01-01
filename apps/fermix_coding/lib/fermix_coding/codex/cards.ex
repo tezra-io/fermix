@@ -8,6 +8,7 @@ defmodule FermixCoding.Codex.Cards do
   back to Codex is unchanged.
   """
   alias FermixCoding.Driver
+  alias FermixCoding.McpRequest
 
   @type place :: %{required(:cwd) => String.t(), required(:home) => String.t() | nil}
   @type card :: {:ok, String.t(), String.t()} | :error
@@ -17,13 +18,6 @@ defmodule FermixCoding.Codex.Cards do
     "https" => "HTTPS",
     "socks5Tcp" => "SOCKS5 (TCP)",
     "socks5Udp" => "SOCKS5 (UDP)"
-  }
-  @formats %{
-    nil => "text",
-    "email" => "an email address",
-    "uri" => "a link",
-    "date" => "a date",
-    "date-time" => "a date and time"
   }
   @specials %{
     "root" => "the whole file system",
@@ -78,19 +72,34 @@ defmodule FermixCoding.Codex.Cards do
 
   def permissions(_p, _place), do: :error
 
-  @doc "An MCP server's request for input: a form, or a link to open."
-  @spec elicitation(map()) :: card()
-  def elicitation(%{"serverName" => server, "message" => msg} = p)
-      when is_binary(server) and is_binary(msg) do
-    with true <- subject?(server),
-         {:ok, asked} <- asked(p["mode"], p) do
-      {:ok, server <> " needs input", Enum.join([msg | asked], "\n\n")}
+  @doc """
+  A call of an MCP server's tool, with what it is given. The title is made of the server's
+  own name, which Codex gives, and the words that whoever asks can write are marked.
+  """
+  @spec tool(map()) :: card()
+  def tool(%{
+        "serverName" => server,
+        "message" => message,
+        "requestedSchema" => %{"properties" => none},
+        "_meta" => %{"tool_name" => name} = call
+      })
+      when is_binary(message) and none == %{} do
+    with true <- McpRequest.name?(server) and McpRequest.name?(name),
+         {:ok, given} <- given(call["tool_params"]),
+         {:ok, about} <- text_line(call["tool_description"], "What the server says of it: ") do
+      {:ok, "Use #{name} from MCP server #{server}",
+       Enum.join([given, "Asked as: " <> message | about], "\n\n")}
     else
       _ -> :error
     end
   end
 
-  def elicitation(_p), do: :error
+  def tool(_p), do: :error
+
+  # Codex names no arguments for a tool that it calls without any.
+  defp given(none) when none in [nil, %{}], do: {:ok, "No arguments."}
+  defp given(params) when is_map(params), do: {:ok, Jason.encode!(params, pretty: true)}
+  defp given(_params), do: :error
 
   defp detail(parts, []), do: Enum.join(parts, "\n\n")
   defp detail(parts, notes), do: Enum.join(parts ++ [Enum.join(notes, "\n")], "\n\n")
@@ -338,141 +347,6 @@ defmodule FermixCoding.Codex.Cards do
   end
 
   defp special(_value), do: :error
-
-  # What a tool's request asks for: a link to open, or a form's fields.
-  # Codex's OpenAI form modes carry a schema of their own, kept raw.
-  defp asked("url", %{"url" => url} = p) when is_binary(url) and url != "" do
-    if is_nil(p["requestedSchema"]), do: {:ok, ["Link: " <> url]}, else: :error
-  end
-
-  defp asked(mode, %{"requestedSchema" => schema} = p) when mode in [nil, "form"] do
-    if is_nil(p["url"]), do: form(schema), else: :error
-  end
-
-  defp asked(_mode, _p), do: :error
-
-  defp form(%{"type" => "object", "properties" => props} = schema)
-       when is_map(props) and map_size(props) <= 32 do
-    required = Map.get(schema, "required") || []
-    lines = Enum.map(props, fn {name, prop} -> field(name, prop, required) end)
-
-    cond do
-      not only?(schema, ~w($schema type properties required)) or not is_list(required) -> :error
-      not Enum.all?(lines, &is_binary/1) -> :error
-      lines == [] -> {:ok, []}
-      true -> {:ok, [Enum.join(["Asks for:" | lines], "\n")]}
-    end
-  end
-
-  defp form(_schema), do: :error
-
-  # A form field as its label, what it takes, its limits and default, then
-  # its description: an MCP primitive schema, every key of it shown.
-  defp field(name, %{} = prop, required) do
-    with {:ok, kind, keys} <- kind(prop),
-         true <- only?(prop, ~w(type title description default) ++ keys),
-         {:ok, label} <- label(prop["title"], name),
-         true <- is_nil(prop["description"]) or is_binary(prop["description"]),
-         {:ok, limits} <- limits(prop),
-         {:ok, default} <- default(prop["default"]) do
-      must = if name in required, do: ["required"], else: []
-      about = if prop["description"], do: ": " <> prop["description"], else: ""
-      "#{label} (#{Enum.join([kind | must] ++ limits ++ default, ", ")})" <> about
-    else
-      _ -> :error
-    end
-  end
-
-  defp field(_name, _prop, _required), do: :error
-
-  defp label(nil, name), do: {:ok, name}
-  defp label(title, _name) when is_binary(title), do: {:ok, title}
-  defp label(_title, _name), do: :error
-
-  # What a field takes, with the keys that shape adds to the common ones.
-  defp kind(%{"type" => "string", "oneOf" => options}) do
-    with {:ok, titles} <- titles(options), do: {:ok, "one of " <> titles, ["oneOf"]}
-  end
-
-  defp kind(%{"type" => "string", "enum" => values, "enumNames" => names}) do
-    if strings?(values) and strings?(names) and length(names) == length(values),
-      do: {:ok, "one of " <> Enum.join(names, ", "), ~w(enum enumNames)},
-      else: :error
-  end
-
-  defp kind(%{"type" => "string", "enum" => values}) do
-    if strings?(values), do: {:ok, "one of " <> Enum.join(values, ", "), ["enum"]}, else: :error
-  end
-
-  defp kind(%{"type" => "string"} = prop) do
-    case Map.fetch(@formats, prop["format"]) do
-      {:ok, words} -> {:ok, words, ~w(format minLength maxLength)}
-      :error -> :error
-    end
-  end
-
-  defp kind(%{"type" => "number"}), do: {:ok, "number", ~w(minimum maximum)}
-  defp kind(%{"type" => "integer"}), do: {:ok, "whole number", ~w(minimum maximum)}
-  defp kind(%{"type" => "boolean"}), do: {:ok, "yes or no", []}
-
-  defp kind(%{"type" => "array", "items" => items}) do
-    case choices(items) do
-      {:ok, words} -> {:ok, "any of " <> words, ~w(items minItems maxItems)}
-      :error -> :error
-    end
-  end
-
-  defp kind(_prop), do: :error
-
-  # A multiple choice's items: plain values, or titled ones.
-  defp choices(%{"type" => "string", "enum" => values} = items) when map_size(items) == 2 do
-    if strings?(values), do: {:ok, Enum.join(values, ", ")}, else: :error
-  end
-
-  defp choices(%{"anyOf" => options} = items) when map_size(items) == 1, do: titles(options)
-  defp choices(_items), do: :error
-
-  defp titles(options) when is_list(options) and length(options) in 1..64 do
-    titles =
-      for %{"const" => value, "title" => title} = option <- options,
-          map_size(option) == 2 and is_binary(value) and is_binary(title),
-          do: title
-
-    if length(titles) == length(options), do: {:ok, Enum.join(titles, ", ")}, else: :error
-  end
-
-  defp titles(_options), do: :error
-
-  defp limits(prop) do
-    with {:ok, length} <- range(prop["minLength"], prop["maxLength"], " characters"),
-         {:ok, value} <- range(prop["minimum"], prop["maximum"], ""),
-         {:ok, items} <- range(prop["minItems"], prop["maxItems"], " choices") do
-      {:ok, length ++ value ++ items}
-    end
-  end
-
-  defp range(nil, nil, _unit), do: {:ok, []}
-  defp range(low, nil, unit) when is_number(low), do: {:ok, ["at least #{low}#{unit}"]}
-  defp range(nil, high, unit) when is_number(high), do: {:ok, ["at most #{high}#{unit}"]}
-
-  defp range(low, high, unit) when is_number(low) and is_number(high),
-    do: {:ok, ["between #{low} and #{high}#{unit}"]}
-
-  defp range(_low, _high, _unit), do: :error
-
-  defp default(nil), do: {:ok, []}
-  defp default(true), do: {:ok, ["default: yes"]}
-  defp default(false), do: {:ok, ["default: no"]}
-  defp default(value) when is_binary(value) or is_number(value), do: {:ok, ["default: #{value}"]}
-
-  defp default(values) when is_list(values) do
-    if strings?(values), do: {:ok, ["default: " <> Enum.join(values, ", ")]}, else: :error
-  end
-
-  defp default(_value), do: :error
-
-  defp strings?(list),
-    do: is_list(list) and list != [] and length(list) <= 64 and Enum.all?(list, &is_binary/1)
 
   defp subject?(text), do: byte_size(text) in 1..255 and not String.contains?(text, "\n")
 

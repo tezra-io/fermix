@@ -1,9 +1,9 @@
-defmodule FermixCoding.Acp.Form do
+defmodule FermixCoding.Form do
   @moduledoc """
-  A form an ACP program asks the owner to fill in: a flat object of texts, numbers, yes or
-  no, and choices, which is all the protocol allows one. The card's fields give every
-  answer as text, or as a list of texts, and `content/2` makes of them what each field
-  takes.
+  A form the owner is asked to fill in, by an ACP program or by an MCP server
+  (`FermixCoding.McpRequest`): a flat object of texts, numbers, yes or no, and choices,
+  which is all either protocol allows one. The card's fields give every answer as text, or
+  as a list of texts, and `content/2` makes of them what each field takes.
   """
   alias FermixCoding.Wire
 
@@ -76,6 +76,11 @@ defmodule FermixCoding.Acp.Form do
   defp words(_none), do: nil
 
   defp takes(%{"type" => "string", "oneOf" => options}), do: chosen(:text, titled(options))
+
+  defp takes(%{"type" => "string", "enum" => values, "enumNames" => names})
+       when is_list(values) and is_list(names) and length(values) == length(names),
+       do: chosen(:text, Enum.zip_with(names, values, &option/2))
+
   defp takes(%{"type" => "string", "enum" => values}), do: chosen(:text, plain(values))
 
   defp takes(%{"type" => "string", "format" => format}) when is_binary(format),
@@ -113,8 +118,10 @@ defmodule FermixCoding.Acp.Form do
   defp plain(values) when is_list(values), do: Enum.map(values, &option(&1, &1))
   defp plain(_other), do: []
 
-  defp option(label, value) when is_binary(label) and is_binary(value),
-    do: %{"label" => label, "value" => value}
+  # An empty one is nothing the owner can choose by.
+  defp option(label, value)
+       when is_binary(label) and label != "" and is_binary(value) and value != "",
+       do: %{"label" => label, "value" => value}
 
   defp option(_label, _value), do: :error
 
@@ -171,7 +178,7 @@ defmodule FermixCoding.Acp.Form do
 
   defp value({:text, _}, text) when is_binary(text), do: {:ok, text}
   defp value({:yes_or_no, _}, text) when text in ["true", "false"], do: {:ok, text == "true"}
-  defp value({:several, _}, values) when is_list(values), do: {:ok, values}
+  defp value({:several, _}, values), do: {:ok, List.wrap(values)}
 
   defp value({number, _}, text) when number in @numbers and is_binary(text),
     do: Wire.number(number, text)

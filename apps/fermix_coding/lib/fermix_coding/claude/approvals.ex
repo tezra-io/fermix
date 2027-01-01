@@ -1,6 +1,7 @@
 defmodule FermixCoding.Claude.Approvals do
   @moduledoc "Claude Code permission requests and questions on the installed CLI's live control channel."
   alias FermixCoding.Driver
+  alias FermixCoding.McpRequest
 
   @deny [{"deny", "Deny", :deny}, {"cancel", "Deny and stop", :stop}]
   @declined "The owner declined."
@@ -29,7 +30,35 @@ defmodule FermixCoding.Claude.Approvals do
     end
   end
 
+  # What an MCP server asks while its tool runs. It names no call, and its answer is the
+  # protocol's own.
+  def receive_request(s, %{
+        "request_id" => id,
+        "request" => %{"subtype" => "elicitation"} = asked
+      })
+      when is_binary(id) and map_size(s.pending) < 8 do
+    if Enum.any?(s.pending, fn {_, h} -> h.id == id end) do
+      {:error, :unsupported_decision}
+    else
+      {kind, info, fields} = asked |> mcp_request() |> McpRequest.card()
+      handle = %{id: id, use_id: nil, input: nil, tool: nil}
+      {card, pending} = Driver.question(kind, Map.put(info, :item_id, nil), handle, fields)
+      {:ok, put_in(s.pending[pending.ref], pending), [{:event, card}]}
+    end
+  end
+
   def receive_request(_, _), do: {:error, :unsupported_decision}
+
+  # Claude Code's words for the request, as `FermixCoding.McpRequest` reads them.
+  defp mcp_request(asked) do
+    names = %{
+      "mcp_server_name" => "serverName",
+      "requested_schema" => "requestedSchema",
+      "property_order" => "propertyOrder"
+    }
+
+    Map.new(asked, fn {key, value} -> {Map.get(names, key, key), value} end)
+  end
 
   @doc """
   The card of what a session that Fermix does not run asks in the owner's own
@@ -469,24 +498,23 @@ defmodule FermixCoding.Claude.Approvals do
 
   def answer(_, _), do: {:error, :invalid_choice}
 
+  defp respond(s, ref, %{tool: nil} = h, {:ok, value}, answers) do
+    case McpRequest.answer(value, answers) do
+      {:ok, result} -> answered(s, ref, h, result)
+      :error -> {:error, :invalid_choice}
+    end
+  end
+
   defp respond(s, ref, h, {:ok, value}, answers) do
     case reply(h.input, value, answers) do
       {:ok, fields} ->
-        result = Map.put(fields, "toolUseID", h.use_id)
-
-        packet = %{
-          "type" => "control_response",
-          "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
-        }
-
         next = %{
           s
           | stopped: s.stopped or value == :stop,
             mode: mode_after(s.mode, h.tool, value)
         }
 
-        {settled, resolved} = settle(next, ref)
-        {:ok, settled, [{:write, packet} | resolved]}
+        answered(next, ref, h, Map.put(fields, "toolUseID", h.use_id))
 
       :invalid ->
         {:error, :invalid_choice}
@@ -494,6 +522,16 @@ defmodule FermixCoding.Claude.Approvals do
   end
 
   defp respond(_s, _ref, _h, :error, _answers), do: {:error, :invalid_choice}
+
+  defp answered(s, ref, h, result) do
+    packet = %{
+      "type" => "control_response",
+      "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
+    }
+
+    {settled, resolved} = settle(s, ref)
+    {:ok, settled, [{:write, packet} | resolved]}
+  end
 
   # Claude Code leaves plan mode for its default once its plan is allowed,
   # and its next turn in this one reports that mode.

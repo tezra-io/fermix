@@ -73,6 +73,10 @@ Every Codex and Claude Code session Fermix runs has two tools of Fermix's own: `
 
 Codex calls the tools at a port only this computer can reach, opened for the first Codex session, each session with a key of its own. A company policy that forbids Codex local tool servers takes them away without a word. Claude Code's own messaging still reaches its helpers and the sessions open in a terminal.
 
+## What an MCP server asks in Code
+
+An MCP server the owner added to Codex or Claude Code can ask for something while its tool runs. In a session Code runs it comes as a card that names the server: a form to fill in, or a link to open and then **Continue**. Declining it does not end the turn. Codex can also ask before it runs a server's tool, and the card offers to allow it once or for the session. Codex's own choice to remember a tool for good is not in Code: the owner makes it in Codex. Fermix adds no MCP server to either program; the owner sets those up there.
+
 ## Antigravity
 
 Antigravity is Google's coding CLI, the program `agy`. Fermix reads none of its files: it asks the program which sessions there are and what one says.
