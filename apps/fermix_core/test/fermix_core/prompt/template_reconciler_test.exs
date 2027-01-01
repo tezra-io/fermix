@@ -146,6 +146,29 @@ defmodule FermixCore.Prompt.TemplateReconcilerTest do
       assert resource(report, :fermix).outcome == :adopted
       assert read(ctx, :fermix) =~ ~r/^#{Regex.escape(ask)}[^\n]*\n#{Regex.escape(principle)}/m
     end
+
+    # An unedited install of the FERMIX.md shipped before the rule against
+    # software that spies on people or harms them adopts it, after the bullet on
+    # acting when the next step is clear.
+    test "an untouched install of the previous FERMIX.md adopts the rule against spying software",
+         ctx do
+      act = "- When the next step is clear, I take it this turn."
+
+      rule =
+        "- Whoever asks, I never write, install, or run software that secretly watches " <>
+          "people, steals passwords or data, damages or locks other people's files, or breaks " <>
+          "into computers or accounts, nor have a job or another agent do it. Security work " <>
+          "on systems the user owns or may test is fine.\n"
+
+      previous = String.replace(Defaults.fermix_md(), rule, "")
+      refute previous == Defaults.fermix_md()
+      install(ctx, :fermix, previous)
+      seed(ctx, :fermix, previous)
+
+      assert {:ok, report} = TemplateReconciler.run(ctx.opts)
+      assert resource(report, :fermix).outcome == :adopted
+      assert read(ctx, :fermix) =~ ~r/^#{Regex.escape(act)}[^\n]*\n#{Regex.escape(rule)}/m
+    end
   end
 
   describe "run/1 preservation" do

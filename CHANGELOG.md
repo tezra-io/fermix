@@ -54,6 +54,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helper may find devices on local networks. The question, and the list in
   System Settings, now use a name you can recognize. If you already answered,
   you are not asked again and your row keeps its old name.
+- **Fermix is told never to make spying or break-in software.** Its standing
+  instructions now say that it does not write, install or run software that
+  secretly watches people, steals passwords or data, damages or locks other
+  people's files, or breaks into computers or accounts, whoever asks. Security
+  work on systems you own or may test is still fine.
 
 ### Removed
 
