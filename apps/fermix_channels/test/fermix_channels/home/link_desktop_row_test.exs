@@ -7,6 +7,8 @@ defmodule FermixChannels.Home.LinkDesktopRowTest do
 
   alias FermixChannels.Home.Link
   alias FermixChannels.Mobile.DeviceStore
+  alias FermixCore.Coding.Home.Route
+  alias FermixCore.Computers
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -18,19 +20,79 @@ defmodule FermixChannels.Home.LinkDesktopRowTest do
   # M97 §3.4: an Always On server's update reads who keeps its backups from
   # the computer rows; rows it cannot read are not known, never none, so the
   # update holds rather than install past a computer it could not see.
-  test "with the desktop peers not running, the computer rows are not known" do
+  test "with the desktop peers not running where they should, the computer rows are not known",
+       %{staging: staging} do
     refute Process.whereis(FermixChannels.Desktop.Peers)
-    assert Link.computer_rows() == {:error, :not_running}
+    assert Link.computer_rows(due(staging)) == {:error, :not_running}
   end
 
   # M97 F9: at a primary's start the computers are asked for before the
   # channels tree that holds the link is up, which is the boot and not a
   # rail that stopped; neither is ever none.
-  test "before the channels tree has started, the computer rows are not started yet" do
+  test "before the channels tree has started, the computer rows are not started yet",
+       %{staging: staging} do
     refute Process.whereis(FermixChannels.Desktop.Peers)
     assert FermixChannels.Application.started?()
-    assert Link.computer_rows(false) == {:error, :not_started}
-    assert Link.computer_rows(true) == {:error, :not_running}
+    assert Link.computer_rows([started: false] ++ due(staging)) == {:error, :not_started}
+    assert Link.computer_rows(due(staging)) == {:error, :not_running}
+  end
+
+  # A boot whose setup is not finished registers no transport, so the store
+  # and the peers never start in it. That is no fault and nothing is unknown:
+  # no session can be up, and the rows are the file's. A fresh computer, with
+  # no file, has none, so Code shows no computer it cannot reach.
+  test "a boot that holds the device transport for setup lists a fresh home's computers as none",
+       %{staging: staging} do
+    refute File.exists?(DeviceStore.store_path(staging))
+    assert Link.computer_rows(held(staging)) == {:ok, []}
+  end
+
+  test "a boot that holds the device transport for setup lists each computer as away",
+       %{staging: staging} do
+    mac = row(:desktop, "orchard-mac")
+
+    for attrs <- [mac, row(:phone, "Pixel 9")],
+        do: {:ok, _device} = DeviceStore.add(attrs, root: staging)
+
+    assert {:ok, [listed]} = Link.computer_rows(held(staging))
+    assert listed.device_id == mac.device_id
+    assert listed.name == "orchard-mac"
+    assert listed.connected == false
+    assert listed.since == nil
+  end
+
+  # `Mobile.Served` stops the subtree while the home serves nobody, and a
+  # home with a computer is never that home.
+  test "a home that serves nobody lists its computers as none", %{staging: staging} do
+    {:ok, _device} = DeviceStore.add(row(:phone, "Pixel 9"), root: staging)
+
+    nobody = [started: true, held: [], anyone_served: fn -> false end, root: staging]
+    assert Link.computer_rows(nobody) == {:ok, []}
+  end
+
+  test "rows that cannot be read where the transport is held are not known",
+       %{staging: staging} do
+    File.mkdir_p!(Path.dirname(DeviceStore.store_path(staging)))
+    File.write!(DeviceStore.store_path(staging), "not = [toml")
+
+    assert {:error, reason} = Link.computer_rows(held(staging))
+    assert {:error, ^reason} = DeviceStore.list(root: staging)
+  end
+
+  # What Code's hello reads (`Coding.Home.Route.targets/1`). A fresh computer
+  # whose setup is not finished is told of no computer it cannot reach; rows
+  # that are not known still say so, and name none.
+  test "Code hears of no unreachable computer on a fresh home whose setup is not finished",
+       %{staging: staging} do
+    rows = fn state -> fn -> Computers.fetch(role: :primary, rows: fn -> state end) end end
+
+    held = rows.(Link.computer_rows(held(staging)))
+    assert Route.targets(%{local_id: "local", opts: [computers: held]}) == {%{}, [], []}
+
+    unknown = rows.(Link.computer_rows(due(staging)))
+
+    assert Route.targets(%{local_id: "local", opts: [computers: unknown]}) ==
+             {%{}, [], [%{reason: :computers_unavailable}]}
   end
 
   test "drops every computer's row and keeps every phone's", %{staging: staging} do
@@ -85,6 +147,18 @@ defmodule FermixChannels.Home.LinkDesktopRowTest do
 
     assert {:error, _reason} = Link.drop_desktop_rows(staging)
   end
+
+  # This boot holds the subtree that has the store and the peers until setup
+  # is finished; and one that should run it, for a home that serves someone.
+  defp held(root),
+    do: [
+      started: true,
+      held: [FermixChannels.Mobile.Supervisor],
+      anyone_served: fn -> true end,
+      root: root
+    ]
+
+  defp due(root), do: [started: true, held: [], anyone_served: fn -> true end, root: root]
 
   defp row(:desktop, name),
     do: %{

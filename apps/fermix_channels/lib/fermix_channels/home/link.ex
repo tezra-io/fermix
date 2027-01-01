@@ -40,6 +40,8 @@ defmodule FermixChannels.Home.Link do
   alias FermixChannels.Desktop.Uploads
   alias FermixChannels.Home.Enrollment
   alias FermixChannels.Mobile.DeviceStore
+  alias FermixChannels.Mobile.Served
+  alias FermixCore.Setup.ConfigStore
 
   @impl true
   def forward(%{method: method} = request, opts) when is_binary(method) and is_list(opts),
@@ -113,31 +115,59 @@ defmodule FermixChannels.Home.Link do
   end
 
   # The primary's computer rows (M97 §3.2), with whether each session is up;
-  # where the store or the peers are not running they are not known, which
-  # is never read as none.
+  # where the store or the peers should run and do not, they are not known,
+  # which is never read as none.
   @impl true
-  def computer_rows, do: computer_rows(FermixChannels.Application.started?())
+  def computer_rows, do: computer_rows([])
 
   @doc """
-  `computer_rows/0` where `started?` says whether this engine's channels tree
-  has started (`FermixChannels.Application.started?/0`): before it has, the
-  store and the peers are not up yet, as at a primary's boot, which is
-  `{:error, :not_started}`; after, `{:error, :not_running}` (M97 F9). Neither
-  is ever none.
-  """
-  @spec computer_rows(boolean()) ::
-          {:ok, [FermixCore.Home.Link.computer_row()]} | {:error, term()}
-  def computer_rows(started?) when is_boolean(started?) do
-    cond do
-      Process.whereis(DeviceStore) && Process.whereis(FermixChannels.Desktop.Peers) ->
-        listed_rows(DeviceStore.list())
+  `computer_rows/0`. The rows come from the running store and peers. Where
+  those are not up, what this engine does with the subtree that holds them
+  decides:
 
-      started? ->
-        {:error, :not_running}
+    * the channels tree has not started (`FermixChannels.Application.started?/0`),
+      as at a primary's boot: `{:error, :not_started}` (M97 F9);
+    * this boot does not run the subtree, because it holds it until setup is
+      finished (`FermixChannels.Application.held_at_boot/0`) or because the
+      home serves nobody (`Mobile.Served.anyone?/1`): no session can be up,
+      so the rows are the file's and none is connected. A computer that was
+      never linked to another has none;
+    * the subtree should run and is not up: `{:error, :not_running}`.
+
+  Neither error is ever none. `:started`, `:held`, `:anyone_served` and
+  `:root` replace the four reads in a test.
+  """
+  @spec computer_rows(keyword()) ::
+          {:ok, [FermixCore.Home.Link.computer_row()]} | {:error, term()}
+  def computer_rows(opts) when is_list(opts) do
+    if Process.whereis(DeviceStore) && Process.whereis(FermixChannels.Desktop.Peers),
+      do: listed_rows(DeviceStore.list()),
+      else: rows_without_subtree(opts)
+  end
+
+  defp rows_without_subtree(opts) do
+    root = Keyword.get_lazy(opts, :root, &ConfigStore.fermix_home/0)
+
+    cond do
+      not Keyword.get_lazy(opts, :started, &FermixChannels.Application.started?/0) ->
+        {:error, :not_started}
+
+      at_rest?(opts, root) ->
+        rows_at_rest(DeviceStore.list(root: root))
 
       true ->
-        {:error, :not_started}
+        {:error, :not_running}
     end
+  end
+
+  # Whether this boot does not run the subtree: held until setup is finished,
+  # which lasts until the restart that starts it, or stopped for a home that
+  # serves nobody.
+  defp at_rest?(opts, root) do
+    held = Keyword.get_lazy(opts, :held, &FermixChannels.Application.held_at_boot/0)
+
+    FermixChannels.Mobile.Supervisor in held or
+      not Keyword.get(opts, :anyone_served, fn -> Served.anyone?(root) end).()
   end
 
   # A live view that started asks every open session's family to say its
@@ -157,6 +187,12 @@ defmodule FermixChannels.Home.Link do
   end
 
   defp listed_rows({:error, _reason} = error), do: error
+
+  # No session is up where the subtree does not run, so none is connected.
+  defp rows_at_rest({:ok, devices}),
+    do: {:ok, for(%{kind: :desktop} = row <- devices, do: computer_row(row, nil))}
+
+  defp rows_at_rest({:error, _reason} = error), do: error
 
   defp computer_row(row, since) do
     %{
