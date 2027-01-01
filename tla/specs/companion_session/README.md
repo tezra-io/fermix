@@ -1478,4 +1478,6 @@ the spec changed.
 for a desktop app by itself (`coding_continue`). That is the Code stream's own,
 which opens beside the chat socket this spec models: it writes no row, request
 or approval of a conversation, and the rules for a client's timeline, outbox and
-approval cards are as they were, so nothing in the spec changed.
+approval cards are as they were, so nothing in the spec changed. It was read once
+more when such a computer came to be named in `unavailable` until that ends,
+which is the Code stream's own too.
