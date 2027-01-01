@@ -3,7 +3,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   The vendor's own name for each model id, as this computer's CLI last
   listed it, kept per agent so a page names a session's models in the same
   words after a restart and for sessions Fermix did not start.
-  `Coding.Executor.Options` records a list's names whenever it holds one;
+  `Coding.Executor.Options` records a list's names whenever it holds one,
+  and `Coding.Executor.Live` those a program says as it opens a session;
   every projection that shows a model id reads its name beside it (`sql/2`).
   A name recorded for the first time, changed or no longer kept changes the
   row of every session of that agent whose thread or turn names that model,

@@ -912,6 +912,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp event(%{bound: false, resume_cli: nil} = s, %{"type" => "bound", "native_id" => id} = ev) do
     with {:ok, s} <- authorized(s),
+         :ok <- named(s, ev["model_names"]),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
          {:ok, text} <- told(s) do
@@ -1158,6 +1159,20 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp tasks(s), do: Keyword.get(s.scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
+
+  # A program that has no list of models to ask for says its own name for each as a
+  # session opens. They are recorded as a list's are (`Store.ModelLabels`), before the
+  # session's row names its model, and the apps read again the rows that they changed.
+  defp named(s, names) when is_map(names) and map_size(names) > 0 do
+    save = {:catalog, {:model_labels, s.c.agent, names}}
+
+    with {:ok, rows} <- MachineStore.operation(save, server: s.scope.store) do
+      if rows > 0, do: Activity.announce(s.scope, {:coding_index, s.scope.executor_id})
+      :ok
+    end
+  end
+
+  defp named(_s, _none), do: :ok
 
   defp bind_failure(_s, :vendor_config_changed), do: "access_changed"
 

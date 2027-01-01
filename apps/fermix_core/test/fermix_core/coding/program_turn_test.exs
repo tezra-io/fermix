@@ -70,6 +70,37 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert "turn" in actions and "fork" in actions
   end
 
+  # The program has no list of models to ask for, so its own words for a session's model
+  # are what the opening of that session says.
+  test "a session names its model in the words its program has for it", ctx do
+    ends = [FakeAgy.reply(@session, "step-1", "All wet."), FakeAgy.ends("end_turn")]
+    plays(ctx, opens("session/new", @session) ++ ends)
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+    assert %{"model" => "marble-2", "model_label" => "Marble 2"} = row = row!(ctx, id)
+    assert %{"effective_model" => "marble-2", "effective_model_label" => "Marble 2"} = row
+
+    # A name that is another by the session's next opening is the program's from then on,
+    # and the apps are told to read the list again.
+    assert {:ok, 1} = catalog(ctx, {:model_labels, ctx.agent, %{"marble-2" => "Slate"}})
+    assert %{"model_label" => "Slate"} = row!(ctx, id)
+    flush_index()
+    plays(ctx, opens("session/resume", @session) ++ ends)
+    sent!(ctx, row!(ctx, id), "continue", "Again")
+    assert_receive {:coding_index, _executor}, @turn_ms
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert %{"model_label" => "Marble 2"} = row!(ctx, id)
+  end
+
+  defp flush_index do
+    receive do
+      {:coding_index, _executor} -> flush_index()
+    after
+      0 -> :ok
+    end
+  end
+
   test "a session started outside goes on in a copy, which is Fermix's own", ctx do
     plays(ctx, lists([FakeAgy.row("slate", ctx.dir, "Slate", "2027-01-15T07:00:00Z")]))
     assert {:ok, %{changed: 1}} = scan(ctx)

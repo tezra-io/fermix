@@ -50,6 +50,10 @@ defmodule FermixCoding.Acp do
   @unread 8
   @unread_length 64
 
+  # The most models whose names an opening passes on, and the longest ID or name of one.
+  @named 100
+  @name_bytes 200
+
   @outcomes %{"end_turn" => "completed", "cancelled" => "interrupted"}
   # The turn ended short of its answer, for the reason the program names.
   @short ~w(max_tokens max_turn_requests refusal)
@@ -261,9 +265,11 @@ defmodule FermixCoding.Acp do
     do: Rpc.ended(s, :binding_mismatch, "a copy with the ID of its original")
 
   defp opened(s, {:ok, id}, result) do
-    model = model(result["configOptions"])
+    options = result["configOptions"]
+    model = model(options)
     bound = %{"type" => "bound", "native_id" => id, "model" => model, "can" => s.can}
-    {:ok, %{s | stage: :bound, session: id, model: model}, [{:event, bound}]}
+    named = Map.put(bound, "model_names", model_names(options))
+    {:ok, %{s | stage: :bound, session: id, model: model}, [{:event, named}]}
   end
 
   defp opened(s, {:other, _id}, _result),
@@ -279,6 +285,25 @@ defmodule FermixCoding.Acp do
   end
 
   defp model(_none), do: nil
+
+  # The program's own name for each model it offers, by the ID it says a session's model
+  # with. A session's model is shown by that name. What has none is shown by its ID.
+  defp model_names(options) when is_list(options) do
+    offered =
+      Enum.find_value(options, [], fn
+        %{"category" => "model", "options" => offered} when is_list(offered) -> offered
+        _other -> nil
+      end)
+
+    for %{"value" => id, "name" => name} <- Enum.take(offered, @named),
+        name?(id) and name?(name),
+        into: %{},
+        do: {id, name}
+  end
+
+  defp model_names(_none), do: %{}
+
+  defp name?(text), do: is_binary(text) and byte_size(text) in 1..@name_bytes
 
   # The owner is asked only in a turn that runs. What comes before one or after its stop is
   # cancelled at once.

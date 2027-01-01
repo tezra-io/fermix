@@ -145,6 +145,7 @@ defmodule FermixCoding.AcpTest do
                  "type" => "bound",
                  "native_id" => @session,
                  "model" => "marble-2",
+                 "model_names" => %{"marble-2" => "Marble 2"},
                  "can" => @can
                }
              ]
@@ -667,6 +668,41 @@ defmodule FermixCoding.AcpTest do
       assert {:ok, state, [{:write, %{"id" => 3}}]} = Acp.control(state, @go)
       {_state, said} = hear(state, FakeAgy.reply(@session, "step-1", "A new one"))
       assert [%{"type" => "started", "native_turn" => "step-1"}, _reply] = events(said)
+    end
+
+    # Its own name for a model is passed on as it says it. What is no name is none, and a
+    # list longer than any program's is cut.
+    test "passes on the name of each model that has one" do
+      names = fn offered ->
+        option = %{"category" => "model", "currentValue" => "a", "options" => offered}
+        {state, _said} = greeted()
+        opened = %{FakeAgy.opened(@session) | "configOptions" => [option]}
+        {_state, said} = answered(state, 2, opened)
+        assert [%{"type" => "bound", "model" => "a", "model_names" => names}] = events(said)
+        names
+      end
+
+      long = String.duplicate("n", 201)
+
+      assert names.([
+               %{"value" => "a", "name" => "A"},
+               %{"value" => "b"},
+               %{"value" => 3, "name" => "C"},
+               %{"value" => "d", "name" => ""},
+               %{"value" => "e", "name" => long},
+               %{"value" => long, "name" => "F"},
+               "g"
+             ]) == %{"a" => "A"}
+
+      assert names.(nil) == %{}
+      assert names.(%{"a" => "A"}) == %{}
+
+      many = for n <- 1..101, do: %{"value" => "m#{n}", "name" => "M #{n}"}
+      assert names.(many) == Map.new(1..100, &{"m#{&1}", "M #{&1}"})
+
+      {state, _said} = greeted()
+      {_state, said} = answered(state, 2, Map.delete(FakeAgy.opened(@session), "configOptions"))
+      assert [%{"type" => "bound", "model" => nil, "model_names" => %{}}] = events(said)
     end
 
     # The protocol gives a session that was opened again no ID of its own to say.
