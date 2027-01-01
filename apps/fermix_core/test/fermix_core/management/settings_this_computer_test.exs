@@ -153,8 +153,11 @@ defmodule FermixCore.Management.SettingsThisComputerTest do
       opts = [computer?: true, macos?: mac, coding_v: 1]
       assert {:ok, %{"rows" => rows}} = Settings.get("computer", opts)
 
-      assert %{"value" => false, "restart" => false} =
+      assert %{"value" => false, "restart" => false, "footer" => footer} =
                Enum.find(rows, &(&1["key"] == "computer_coding"))
+
+      # The switch is the owner's yes for their desktop apps, so what it allows is said at it.
+      assert footer =~ "session" and footer =~ "permissions"
 
       for value <- [true, false] do
         assert {:ok, %{"applied" => ["computer_coding"]}} =

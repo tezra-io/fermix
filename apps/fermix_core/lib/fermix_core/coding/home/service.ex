@@ -5,6 +5,8 @@ defmodule FermixCore.Coding.Home.Service do
   No request on this path is a personal-agent message.
   """
 
+  require Logger
+
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
@@ -323,29 +325,47 @@ defmodule FermixCore.Coding.Home.Service do
     end
   end
 
+  @doc """
+  Continue on the linked computer `id`, for the desktop app of `scope` and with
+  nobody asked: that computer is in reach only while its own Coding harnesses
+  switch is on, which the owner turned on there. The home asks by itself, so the
+  time the app has to act does not bound it. As with any Continue, the app's
+  alerts of that computer start with it, so a phone, which the owner carries
+  away from there, is asked once.
+
+  A device has one grant of a computer. Where another app of this device holds it,
+  one with alerts beside one without, only the owner's own Continue moves it here.
+  """
+  @spec continue(map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def continue(%{client: :desktop, local_id: local} = scope, id)
+      when is_binary(id) and id != local do
+    with {:ok, there} <- Route.select(scope, id),
+         {:ok, false} <- home(there, {:held_by_another, there}) do
+      call(%{scope | expires_at: System.system_time(:second) + @window_s}, %{
+        "type" => "coding_continue",
+        "coding_v" => Protocol.version(),
+        "request_id" => Protocol.id(),
+        "executor_id" => id,
+        "binding_revision" => there.binding_revision,
+        "action_window" => scope.window,
+        "expected_rev" => 0
+      })
+    else
+      {:ok, true} -> {:error, :continued_by_another_app}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   # Continue itself authorizes this one activation. The durable grant is
   # published only after the chosen computer has acknowledged the binding.
   defp perform(s, %{"type" => "coding_continue"} = request) do
     token = Protocol.id()
 
-    check = fn ->
-      enabled(s.opts) == :ok and home(s, {:continuing, s, token}) == {:ok, true}
-    end
-
     with {:ok, :pending} <- home(s, {:begin_continue, s, token}),
-         {:ok, view} <- Route.call(Map.put(s, :authorized?, check), request),
-         true <- view["continued"] == true,
-         :ok <- enabled(s.opts),
-         :ok <- validate_window(s, request),
-         {:ok, current} <- Route.select(s, s.executor_id),
-         :ok <- target(current, request),
-         {:ok, :granted} <- home(current, {:grant_device, current, token}) do
+         {:ok, view} <- s |> continued(request, token) |> settled(s, token) do
       :ok = Follow.reconcile(s.opts)
       :ok = Route.changed(s.opts)
       {:ok, view}
-    else
-      false -> {:error, :invalid_receipt}
-      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -356,6 +376,35 @@ defmodule FermixCore.Coding.Home.Service do
       if request["type"] in @keeping, do: :ok = Follow.reconcile(s.opts)
       {:ok, view}
     end
+  end
+
+  defp continued(s, request, token) do
+    check = fn ->
+      enabled(s.opts) == :ok and home(s, {:continuing, s, token}) == {:ok, true}
+    end
+
+    with {:ok, view} <- Route.call(Map.put(s, :authorized?, check), request),
+         true <- view["continued"] == true,
+         :ok <- enabled(s.opts),
+         :ok <- validate_window(s, request),
+         {:ok, current} <- Route.select(s, s.executor_id),
+         :ok <- target(current, request),
+         {:ok, :granted} <- home(current, {:grant_device, current, token}) do
+      {:ok, view}
+    else
+      false -> {:error, :invalid_receipt}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The grant took the ticket. A Continue that came to nothing leaves none.
+  defp settled({:ok, view}, _s, _token), do: {:ok, view}
+
+  defp settled({:error, reason}, s, token) do
+    with {:error, kept} <- home(s, {:end_continue, s, token}),
+         do: Logger.warning("Code could not end a pending Continue: #{inspect(kept)}")
+
+    {:error, reason}
   end
 
   defp announce(s, type) when type in @index_changes,

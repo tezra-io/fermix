@@ -352,6 +352,101 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     refute Enum.find(reopened.targets, &(&1.executor_id == ctx.id)).continued
   end
 
+  # The owner's desktop app on any of their computers.
+  defp desktop(ctx), do: %{ctx.identity | client: :desktop, device: "other-mac"}
+
+  defp linked_target(targets, ctx), do: Enum.find(targets, &(&1.executor_id == ctx.id))
+
+  test "the home continues a linked computer for a desktop app, whose switch was the yes", ctx do
+    assert {:ok, scope, hello} = Service.open(desktop(ctx), ctx.opts)
+    target = linked_target(hello.targets, ctx)
+
+    read = %{
+      "type" => "coding_list",
+      "request_id" => "list",
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "coding_v" => 2
+    }
+
+    assert {:error, :continue_required} = Service.call(scope, read)
+
+    # However long ago the app connected.
+    assert {:ok, %{"continued" => true}} = Service.continue(%{scope | expires_at: 0}, ctx.id)
+    assert_receive {:native, source}, 10_000
+    assert source.executor_id == ctx.id and source.home == scope.home
+    assert {:ok, %{"rows" => []}} = Service.call(scope, read)
+
+    # The home's own computer has no such switch, so it is still asked about once.
+    assert {:ok, _, now} = Service.targets(scope)
+    assert linked_target(now.targets, ctx).continued
+    refute Enum.find(now.targets, &(&1.executor_id == scope.local_id)).continued
+  end
+
+  test "the home's own Continue takes no computer from another app of the same device", ctx do
+    first = Keyword.put(ctx.opts, :notice_pairing, "with-alerts")
+    assert {:ok, app, hello} = Service.open(desktop(ctx), first)
+    target = linked_target(hello.targets, ctx)
+    assert {:ok, %{"continued" => true}} = Service.continue(app, ctx.id)
+
+    # Another program on that computer, which takes no alerts, only connects.
+    assert {:ok, other, _} = Service.open(desktop(ctx), ctx.opts)
+    assert {:error, :continued_by_another_app} = Service.continue(other, ctx.id)
+
+    read = %{
+      "type" => "coding_list",
+      "request_id" => "list",
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "coding_v" => 2
+    }
+
+    assert {:ok, %{"rows" => []}} = Service.call(app, read)
+    assert {:error, :continue_required} = Service.call(other, read)
+  end
+
+  test "two Continues of one app at the same time both stand", ctx do
+    test = self()
+
+    # The home's own waits for the computer while the app's comes and goes.
+    held = fn peer, capability, op, args, scope, opts ->
+      send(test, {:asking, self()})
+
+      receive do
+        :go -> Computers.call(peer, capability, op, args, scope, opts)
+      after
+        10_000 -> raise "the test never let the home ask"
+      end
+    end
+
+    assert {:ok, scope, hello} = Service.open(desktop(ctx), ctx.opts)
+    target = linked_target(hello.targets, ctx)
+    slow = %{scope | opts: Keyword.put(scope.opts, :invoke, held)}
+    own = Task.async(fn -> Service.continue(slow, ctx.id) end)
+    assert_receive {:asking, asking}, 10_000
+
+    pressed = %{
+      "type" => "coding_continue",
+      "request_id" => "pressed",
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "coding_v" => 2,
+      "action_window" => scope.window,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, %{"continued" => true}} = Service.call(scope, pressed)
+    send(asking, :go)
+    assert {:ok, %{"continued" => true}} = Task.await(own, 30_000)
+  end
+
+  test "without the switch nothing is continued for a desktop app", ctx do
+    assert {:ok, scope, _} = Service.open(desktop(ctx), ctx.opts)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    assert {:error, :link_denied} = Service.continue(scope, ctx.id)
+    assert {:ok, []} = Repo.coding(:watch_bindings, server: ctx.opts[:repo])
+  end
+
   defp paired(ctx) do
     assert {:ok, scope, hello} = Service.open(ctx.identity, ctx.opts)
     assert hello.always_on_executor_id == scope.local_id

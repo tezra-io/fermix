@@ -3178,7 +3178,9 @@ the computer its row belongs to.
 
 On a linked computer, a local app may also select the `computer` section
 with `coding_v = 1`. The `computer_coding` toggle starts off and applies
-live on macOS and Linux. The home cannot write it over a link. The
+live on macOS and Linux. Its footer says what it lets the owner's desktop apps
+do here, because they ask nothing more of this computer before they list its
+sessions (`priv/companion/PROTOCOL.md`, `coding_continue`). The home cannot write it over a link. The
 computer-wide master switch remains authoritative. Moves never preselect
 this permission. An engine from before Code refuses a machine file this writer
 saved, and going back to one is not supported.

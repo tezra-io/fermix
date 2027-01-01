@@ -241,14 +241,23 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(conn, {:sweep, now}, _file), do: CodingInbox.sweep(conn, now)
 
-  # A pending check must not appear in device grants or subscriptions. One
-  # ticket per device and target, invalidated by revocation or a Repo restart.
+  # A pending check must not appear in device grants or subscriptions. Each has
+  # a ticket of its own, so two of one device at once both stand: the grant or the
+  # check's end takes it, and revocation or a Repo restart takes them all.
   def execute(conn, {:begin_continue, s, token}, _file) when is_binary(token) do
-    sql = "INSERT OR REPLACE INTO temp.code_checks(device,executor,token) VALUES(?,?,?)"
+    sql = "INSERT INTO temp.code_checks(device,executor,token) VALUES(?,?,?)"
 
     with :ok <- checks(conn),
          :ok <- DB.execute(conn, sql, [s.device, s.executor_id, token]),
          do: {:ok, :pending}
+  end
+
+  def execute(conn, {:end_continue, s, token}, _file) when is_binary(token) do
+    sql = "DELETE FROM temp.code_checks WHERE device=? AND executor=? AND token=?"
+
+    with :ok <- checks(conn),
+         :ok <- DB.execute(conn, sql, [s.device, s.executor_id, token]),
+         do: {:ok, :ended}
   end
 
   def execute(conn, {:continuing, s, token}, _file) when is_binary(token) do
@@ -294,6 +303,18 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     end
   end
 
+  # Another app of this device has that computer, over the same link: the same
+  # device and binding, under another grant.
+  def execute(conn, {:held_by_another, s}, _file) do
+    sql = """
+    SELECT 1 FROM coding_devices WHERE home=? AND owner=? AND device=? AND executor_id=?
+      AND generation!=? AND epoch=? AND binding_revision=?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, device(s) ++ [s.epoch, s.binding_revision]),
+         do: {:ok, rows == [[1]]}
+  end
+
   # Unpairing withdraws the device's queued Stops; the warning of one not
   # delivered closes once the revocation commits.
   def execute(conn, {:revoke_all, device}, _file) when is_binary(device) do
@@ -321,7 +342,8 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       conn,
       """
       CREATE TEMP TABLE IF NOT EXISTS code_checks(
-        device TEXT NOT NULL, executor TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(device,executor)
+        device TEXT NOT NULL, executor TEXT NOT NULL, token TEXT NOT NULL,
+        PRIMARY KEY(device,executor,token)
       )
       """,
       []

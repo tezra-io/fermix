@@ -102,7 +102,7 @@ defmodule FermixCore.Management.Settings.ThisComputer do
     systems = [:macos, :linux]
 
     [@enabled_footer | Enum.map(systems, &master_footer(false, &1))] ++
-      Enum.map(systems, &switch_footer(:computer_use, &1))
+      for(switch <- [:computer_use, :coding], os <- systems, do: switch_footer(switch, os))
   end
 
   # A switch is a row where every offer it decides can work on this system.
@@ -111,6 +111,14 @@ defmodule FermixCore.Management.Settings.ThisComputer do
 
   defp switch_footer(:computer_use, os),
     do: "Fermix on your server can see this #{machine(os)}'s screen, click and type."
+
+  # What the Code page would ask a desktop app about this computer: the switch is
+  # that answer (`Coding.Home.Service`).
+  defp switch_footer(:coding, os),
+    do:
+      "Your desktop apps can see the coding sessions on this #{machine(os)}, start new ones " <>
+        "and alert you about them. " <>
+        "Each harness's own permissions and its provider's terms still apply."
 
   defp switch_footer(_switch, _os), do: nil
 

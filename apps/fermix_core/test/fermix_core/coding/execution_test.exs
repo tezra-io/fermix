@@ -3224,11 +3224,29 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, _} = Registry.register(ctx.opts[:registry], :clients, s.device)
     assert :ok = stop_supervised(Index)
     assert {:ok, :pending} = Repo.coding({:begin_continue, s, "late"}, server: s.repo)
+    assert {:ok, :pending} = Repo.coding({:begin_continue, s, "later"}, server: s.repo)
     assert :ok = Service.revoke(s.device, s.opts)
     assert_receive :coding_revoked
     refute Service.permitted?(s)
     assert Service.permitted?(ctx.desktop)
-    assert {:error, :not_authorized} = Repo.coding({:grant_device, s, "late"}, server: s.repo)
+
+    for token <- ["late", "later"],
+        do:
+          assert(
+            {:error, :not_authorized} =
+              Repo.coding({:grant_device, s, token}, server: s.repo)
+          )
+  end
+
+  test "a Continue that came to nothing leaves no pending consent, and ends no other", ctx do
+    s = ctx.phone
+    repo = [server: s.repo]
+    for token <- ["a", "b"], do: {:ok, :pending} = Repo.coding({:begin_continue, s, token}, repo)
+    assert {:ok, :ended} = Repo.coding({:end_continue, s, "a"}, repo)
+    assert {:ok, false} = Repo.coding({:continuing, s, "a"}, repo)
+    assert {:ok, true} = Repo.coding({:continuing, s, "b"}, repo)
+    assert {:ok, :granted} = Repo.coding({:grant_device, s, "b"}, repo)
+    assert {:ok, false} = Repo.coding({:continuing, s, "b"}, repo)
   end
 
   test "disabling Code interrupts its managed worker even when discovery is down", ctx do

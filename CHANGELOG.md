@@ -45,6 +45,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Sentences about it say computer use, where they said your screen, and the
   ones that sent you to This Mac or This computer name the page the setting is on.
 
+- **Code asks once for a computer on your server, not twice.** The **Coding
+  harnesses** switch on a linked computer is your yes for your desktop apps, so
+  Code no longer asks you to press **Continue** for that computer: its sessions
+  appear by themselves, and so do the alerts about them. The switch now says what
+  it allows. A phone still asks once before it shows a computer's sessions and
+  alerts you about them, and the computer Fermix itself runs on is still asked
+  about once. Folders are allowed one by one, as before.
 - **A second phone is told that another is pairing.** A phone that asked to
   pair while another waited for your answer was dropped with no reason. It is
   now told that a pairing is in progress, and the pairing link names the kinds

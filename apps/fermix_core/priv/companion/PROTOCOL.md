@@ -2044,7 +2044,7 @@ What Code can reach changes while an app is connected. Each change comes as
 one `coding_targets` frame, which carries `targets` and `unavailable` as the
 hello does and replaces both: a computer that came or went, its name, its
 binding, whether this device may use Code there (`continued`, so an app's
-own first `coding_continue` brings one too), or its `projects_rev`. No frame
+own first `coding_continue`, or the home's for it, brings one too), or its `projects_rev`. No frame
 comes while nothing changed. What was open on a linked computer ended with its
 link, and a request that was running there is answered as for any computer
 that cannot be reached: once the computer is online again, open its sessions
@@ -2053,7 +2053,17 @@ and came back between the two: open again what is open on linked computers.
 
 Use `coding_continue` after the first-use disclosure for that computer.
 It authorizes discovery for this pairing, separately from any folder
-approval. Its reply (`coding_continue_result`) carries `continued: true`,
+approval. A desktop app is not asked about a linked computer: one is in reach
+only while its own **Coding harnesses** switch is on, which the owner turned on
+there, so the home continues it for that app by itself as the app connects or
+the computer comes in reach. The app hears of it in a `coding_targets` frame,
+within seconds as a rule. Where the computer does not answer, or another app of
+the same device holds it, `continued` stays false and the app's own Continue is
+there. Either way the alerts of that
+computer's sessions start for that app with it. A phone is still asked once for
+each computer, and every app once for the home's own.
+
+The reply (`coding_continue_result`) carries `continued: true`,
 the computer's `executor_id`, its `total_memory_bytes` and
 `code_session_limit` or, when its memory cannot be read,
 `code_capacity_error`, and each agent as the computer checked it:
