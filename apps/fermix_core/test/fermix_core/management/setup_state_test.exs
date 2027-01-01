@@ -242,7 +242,8 @@ defmodule FermixCore.Management.SetupStateTest do
   test "one channel row per readiness channel, and a disabled one has no status or mode" do
     Application.put_env(:fermix_channels, :telegram, enabled: false)
 
-    report = SetupState.report(sources())
+    # iMessage has a row only where a Mac is (the test below).
+    report = SetupState.report(Keyword.put(sources(), :macos?, true))
 
     assert Enum.map(report["channels"], & &1["name"]) ==
              Enum.map(Readiness.channels(), &Atom.to_string/1) ++ ["mobile"]
