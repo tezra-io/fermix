@@ -19,6 +19,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   alias FermixChannels.Companion.Inbox
   alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
 
@@ -77,10 +78,9 @@ defmodule FermixChannels.Companion.CodeChannel do
          hello = if(pairing, do: Map.put(hello, :notices_v, 1), else: hello),
          :ok <- :inet.setopts(state.socket, high_watermark: @budget, low_watermark: 131_072),
          :ok <- subscribe(scope, state),
-         code = started(scope),
-         reached = Map.take(hello, [:targets, :unavailable]),
-         {state, view} =
-           offered(%{state | version: version, scope: :code, code: code}, reached, false),
+         code = started(scope, Map.take(hello, [:targets, :unavailable])),
+         state = continue(%{state | version: version, scope: :code, code: code}, hello.targets),
+         view = offered(state.code),
          hello = Map.merge(hello, view),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
       {:ok, put_in(state.code.told, %{routes: scope.routes, view: view})}
@@ -92,10 +92,13 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   def open(_, _, _, _), do: {:error, :not_authorized}
 
-  defp started(scope) do
+  # `seen` is what the last look found. `tried` has the link the home last continued
+  # each computer over, and `taken` what each that took it is held by, until a look
+  # begun since says how it stands.
+  defp started(scope, seen) do
     code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}, inboxes: %{}}
     told = %{routes: %{}, view: %{targets: [], unavailable: []}}
-    Map.merge(code, %{told: told, stale: false, looks: %{}, tried: %{}})
+    Map.merge(code, %{seen: seen, told: told, stale: false, looks: %{}, tried: %{}, taken: %{}})
   end
 
   # Files a Code message names come from the owner's media store, the one
@@ -500,39 +503,39 @@ defmodule FermixChannels.Companion.CodeChannel do
   # What is in reach, as the app is told it. A linked computer in reach has its
   # own switch on, so the owner's desktop app is not asked about it again: the home
   # continues it (`Service.continue/2`), and until that ends the computer is one
-  # that has yet to say what it offers, not one that waits for the owner. `older?`
-  # says that another look follows this one, which may have begun before the end.
-  defp offered(state, %{targets: targets} = view, older?) do
-    state = continue(state, targets)
-    trying = for {_ref, {{:continue, id}, _}} <- state.code.looks, do: id
-    waiting = if older?, do: trying ++ awaited(state.code), else: trying
-    waits? = &(&1.online and not &1.continued and &1.executor_id in waiting)
-    {waiting, reached} = Enum.split_with(targets, waits?)
+  # that has yet to say what it offers, not one that waits for the owner.
+  defp offered(%{seen: view} = code) do
+    {waiting, targets} =
+      view.targets
+      |> Enum.map(&taken(&1, code))
+      |> Enum.split_with(&(waits?(&1) and looking?(code, {:continue, &1.executor_id})))
 
     waiting =
       for t <- waiting do
         t |> Map.take([:name, :online, :executor_id]) |> Map.put(:reason, :executor_unavailable)
       end
 
-    {state, %{view | targets: reached, unavailable: view.unavailable ++ waiting}}
+    %{view | targets: targets, unavailable: view.unavailable ++ waiting}
   end
 
-  # The computers tried over their link as it is, which the app was last told to
-  # wait for.
-  defp awaited(%{told: told, tried: tried, scope: %{routes: routes}}) do
-    for %{executor_id: id} <- told.view.unavailable,
-        is_map_key(tried, id) and tried[id] == routes[id],
-        do: id
+  # A look can have begun before the computer took the home's Continue.
+  defp taken(%{executor_id: id} = target, %{taken: taken, scope: %{routes: routes}})
+       when is_map_key(taken, id) and is_map_key(routes, id) do
+    if taken[id] == Route.held(routes[id]), do: %{target | continued: true}, else: target
   end
+
+  defp taken(target, _code), do: target
+
+  defp waits?(target), do: target.online and not target.continued
 
   # A connection tries each once per link of that computer: what fails is not
   # asked on and on, and the app's own Continue is there then.
-  defp continue(%{code: %{scope: %{client: :desktop} = scope, tried: tried}} = state, targets) do
-    ids = for t <- targets, t.online and not t.continued, do: t.executor_id
+  defp continue(%{code: %{scope: %{client: :desktop} = scope} = code} = state, targets) do
+    ids = for t <- targets, t |> taken(code) |> waits?(), do: t.executor_id
 
     ids
-    |> Enum.reject(&(&1 == scope.local_id or tried[&1] == scope.routes[&1]))
-    |> Enum.reject(&continuing?(state.code, &1))
+    |> Enum.reject(&(&1 == scope.local_id or code.tried[&1] == scope.routes[&1]))
+    |> Enum.reject(&continuing?(code, &1))
     |> Enum.reduce(state, fn id, state ->
       state = put_in(state.code.tried[id], scope.routes[id])
       start_look(state, {:continue, id}, fn -> Service.continue(scope, id) end)
@@ -579,12 +582,14 @@ defmodule FermixChannels.Companion.CodeChannel do
          do: {:noreply, if(stale, do: look(state, :targets), else: state)}
   end
 
-  # However it ended, the app is told how the computer stands now.
+  # The app is told how the computer stands at once, whatever comes of the look after
+  # it. One that did not take it, and whose link came anew meanwhile, is tried over that.
   defp answered(state, {:continue, host}, _, result) do
-    with {:error, reason} <- result,
-         do: Logger.info("Code on #{host} waits for Continue in the app: #{inspect(reason)}")
+    state = ended(state, host, result)
+    it = Enum.filter(state.code.seen.targets, &(&1.executor_id == host))
 
-    {:noreply, look(state, :targets)}
+    with {:noreply, state} <- state |> continue(it) |> tell(),
+         do: {:noreply, look(state, :targets)}
   end
 
   # A place that moved meanwhile answers another read of the app's own; its
@@ -605,26 +610,43 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
+  # `older?` says that another look follows this one, which may have begun before
+  # what it is for.
   defp reached(state, {:ok, %{routes: routes}, view}, older?) do
-    %{told: told, scope: %{local_id: local}, opened: opened} = state.code
-    {state, view} = offered(put_in(state.code.scope.routes, routes), view, older?)
-
-    if told == %{routes: routes, view: view} do
-      {:noreply, state}
-    else
-      # What was open on a computer ended with its link.
-      gone? = fn {host, _} -> host != local and routes[host] != told.routes[host] end
-      state = shut(state, Enum.filter(Map.keys(opened), gone?))
-      state = put_in(state.code.told, %{routes: routes, view: view})
-
-      with {:noreply, state} <- emit(state, Map.put(view, :type, "coding_targets")),
-           do: {:noreply, Enum.reduce(Map.keys(state.code.inboxes), state, &look(&2, &1))}
-    end
+    state = put_in(state.code.scope.routes, routes)
+    taken = if older?, do: state.code.taken, else: %{}
+    state = %{state | code: %{state.code | seen: view, taken: taken}}
+    state |> continue(view.targets) |> tell()
   end
 
   defp reached(state, {:error, reason}, _older?) do
     Logger.warning("Code could not look at its computers again: #{inspect(reason)}")
     {:noreply, state}
+  end
+
+  defp ended(state, host, {:ok, _view}),
+    do: put_in(state.code.taken[host], Route.held(state.code.tried[host]))
+
+  defp ended(state, host, {:error, reason}) do
+    Logger.info("Code on #{host} waits for Continue in the app: #{inspect(reason)}")
+    state
+  end
+
+  defp tell(%{code: %{told: told, opened: opened, scope: scope} = code} = state) do
+    %{local_id: local, routes: routes} = scope
+    now = %{routes: routes, view: offered(code)}
+
+    if told == now do
+      {:noreply, state}
+    else
+      # What was open on a computer ended with its link.
+      gone? = fn {host, _} -> host != local and routes[host] != told.routes[host] end
+      state = shut(state, Enum.filter(Map.keys(opened), gone?))
+      state = put_in(state.code.told, now)
+
+      with {:noreply, state} <- emit(state, Map.put(now.view, :type, "coding_targets")),
+           do: {:noreply, Enum.reduce(Map.keys(state.code.inboxes), state, &look(&2, &1))}
+    end
   end
 
   defp moved(state, host, inbox, result) do

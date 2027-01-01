@@ -2036,7 +2036,8 @@ again meanwhile, two computers go by that `executor_id`, or the home has yet to
 hear one computer's. So does a read whose answer comes just as its computer
 drops out; a request that does work answers `outcome_unknown` then, since it
 may have run. None of these says anything of access. Nor does `wrong_executor`, for an `executor_id` that is no
-computer's of this home.
+computer's of this home. A request to a computer the home is continuing answers
+`continue_required`, as to any that this device may not use yet.
 The client suggests that target for an unbound draft only when ready.
 An explicit choice, a project destination or a saved preference wins.
 Never retarget work automatically.
@@ -2058,8 +2059,8 @@ approval. A desktop app is not asked about a linked computer: one is in reach
 only while its own **Coding harnesses** switch is on, which the owner turned on
 there, so the home continues it for that app by itself as the app connects or
 the computer comes in reach. Until that ends, within seconds as a rule, the
-computer is in `unavailable` with `executor_unavailable`, in the hello too. The
-next `coding_targets` frame then has it as a target. Where the computer did not
+computer is in `unavailable` with `executor_unavailable`, in the hello too. As
+it ends, a `coding_targets` frame has it as a target. Where the computer did not
 answer, or another app of the same device holds it, its `continued` is false and
 the app's own Continue is there. Either way the alerts of that
 computer's sessions start for that app with it. A phone is still asked once for

@@ -247,10 +247,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   end
 
   # Whether a linked computer acknowledges a Continue, which one on `:hold` does
-  # as the test lets it.
-  defp answers?(:hold) do
+  # as the test lets it, and one on `:refuse` does not, as late.
+  defp answers?(held) when held in [:hold, :refuse] do
     receive do
-      :answer -> true
+      :answer -> held == :hold
     after
       10_000 -> raise "the test never let the computer answer"
     end
@@ -1674,6 +1674,20 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     came(frame!(ctx), true)
   end
 
+  @tag linked: @linked, acknowledges: [:hold, false]
+  test "a computer that took the Continue as its link came anew is asked nothing more", ctx do
+    waits(hello(ctx))
+    assert_receive {:continuing, asking}, 10_000
+    relink(ctx, %{since: 2, name: "Studio Five"})
+    waits(frame!(ctx))
+
+    # What it took holds for the computer, whichever link it is on.
+    send(asking, :answer)
+    assert came(frame!(ctx), true) == "Studio Five"
+    settled(ctx, connection(ctx))
+    refute_received {:continuing, _}
+  end
+
   @tag linked: @linked, acknowledges: [:hold]
   test "a look from before the computer answered does not bring the question back", ctx do
     waits(hello(ctx))
@@ -1690,6 +1704,24 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert_receive {:DOWN, ^watch, :process, _, _}, 10_000
     send(connection, {ref, before})
     came(frame!(ctx), true)
+  end
+
+  # The end of a try is told from what the home knows by then, and no look has to
+  # come through for it.
+  for {answer, continued} <- [{:hold, true}, {:refuse, false}] do
+    @tag linked: @linked, acknowledges: [answer]
+    test "a try that ends (#{answer}) is told though no look at the computers works", ctx do
+      name = waits(hello(ctx))
+      assert_receive {:continuing, asking}, 10_000
+
+      # The try goes on with the store it began with.
+      :sys.replace_state(connection(ctx), fn state ->
+        put_in(state.code.scope.repo, :"no_store_#{System.unique_integer([:positive])}")
+      end)
+
+      send(asking, :answer)
+      assert came(frame!(ctx), unquote(continued)) == name
+    end
   end
 
   @tag linked: @linked, acknowledges: [false, true]
@@ -1729,6 +1761,18 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     came(frame!(ctx), false)
     settled(ctx, connection(ctx))
     refute_received {:continued, _}
+
+    # It is answered, and a try of another computer ends before the look that says so.
+    other = make_ref()
+    looks = %{other => {{:continue, "other"}, nil}, make_ref() => {:targets, nil}}
+
+    :sys.replace_state(connection(ctx), fn %{code: code} = state ->
+      %{state | code: %{code | pending: Map.delete(code.pending, ref), looks: looks}}
+    end)
+
+    send(connection(ctx), {other, {:error, :executor_offline}})
+    left = :sys.get_state(connection(ctx)).code.looks
+    assert Map.values(left) == [{:targets, nil}]
   end
 
   defp ask(ctx, base, binding) do

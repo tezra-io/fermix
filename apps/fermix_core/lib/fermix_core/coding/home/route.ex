@@ -110,7 +110,7 @@ defmodule FermixCore.Coding.Home.Route do
       facts = %{online: c.connected, name: c.name, continued: accepted, projects_rev: rev}
       view = t |> Map.merge(facts) |> shown(scope, c.device_id)
       # The last part changes with the link itself, so a computer that went
-      # and came back between two looks still reads as changed.
+      # and came back between two looks still reads as changed (`held/1`).
       route = {c.device_id, t.binding_revision, if(c.connected, do: Map.get(c, :since))}
       {Map.put(routes, t.executor_id, route), [view | targets], other}
     else
@@ -137,6 +137,13 @@ defmodule FermixCore.Coding.Home.Route do
     do: if(id in reached, do: Map.delete(entry, :executor_id), else: entry)
 
   defp unclaimed(entry, _reached), do: entry
+
+  @doc """
+  What an app that may use the computer of `route` holds: that computer as it is bound
+  now, whichever link it is on.
+  """
+  @spec held({String.t(), pos_integer(), term()}) :: {String.t(), pos_integer()}
+  def held({device, binding, _since}), do: {device, binding}
 
   @spec select(map(), String.t(), :executor | :home) :: {:ok, map()} | {:error, term()}
   def select(scope, id, authority \\ :executor)
