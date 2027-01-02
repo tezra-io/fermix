@@ -45,6 +45,18 @@
 (*    find_limits/3), and no step here waits for it. A Claude Code rename  *)
 (*    holds the task's owner while it runs, so no turn of that task starts *)
 (*    beside it, and a session kept loaded unloads first;                  *)
+(*  - the same question asked before a turn is recorded (live.ex           *)
+(*    plan_asked/1, its state in plan_check and worker_gone): a harness    *)
+(*    can end a turn as done when the owner's plan stopped it, and only    *)
+(*    what is left of the plan says so. The CLI is asked to end as in      *)
+(*    EndTurn and the worker confirms it, but the settle waits for the     *)
+(*    answer, within the question's own bound, so the row stays busy that  *)
+(*    long with no process left. That is EndTurn taken later: the row      *)
+(*    counts and is never displaced, and the owner takes no message,       *)
+(*    answer or Stop. A worker that dies after it confirmed the end        *)
+(*    changes nothing, since the settle frees the row by that              *)
+(*    confirmation; an end it did not confirm drops the question and       *)
+(*    fences the row as TurnLost does;                                     *)
 (*  - a title Claude Code still makes for a new session as its turn ends:  *)
 (*    it holds up no Send, so the session rests as with nothing running    *)
 (*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2),     *)
@@ -80,7 +92,7 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 4b28329de2b3
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 8b7c9ff4f35e
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 9378af4c3170
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
