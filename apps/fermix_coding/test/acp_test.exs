@@ -529,6 +529,28 @@ defmodule FermixCoding.AcpTest do
                "completed"
     end
 
+    # Each message has a program of its own, so the second knows nothing of the first.
+    test "that the plan stopped says each time that its last words used no model", %{tmp_dir: dir} do
+      fresh = [FakeAgy.hears("session/prompt"), FakeAgy.used(@session, 0)]
+      again = [FakeAgy.hears("session/prompt")]
+
+      for {open, method, steps} <- [
+            {@open, "session/new", fresh},
+            {%{@open | "native_id" => @session}, "session/resume", again}
+          ] do
+        steps = greets_and(method, @session) ++ steps ++ FakeAgy.refuses(@session, "step-1")
+        link = dir |> FakeAgy.launch(steps) |> connect() |> tell(open)
+        assert [%{"type" => "bound"}] = until(link, "bound")
+        events = link |> tell(@go) |> until("result")
+
+        assert %{"type" => "result", "outcome" => "completed", "unmetered" => true} ==
+                 List.last(events)
+
+        assert [%{"kind" => "reply", "text" => "The garden is closed" <> _} | _] =
+                 Enum.reverse(items(events))
+      end
+    end
+
     test "ends where the program does", %{tmp_dir: dir} do
       opened = greets_and("session/new", @session)
       half = [FakeAgy.hears("session/prompt"), FakeAgy.reply(@session, "step-1", "Half a")]
@@ -1175,7 +1197,8 @@ defmodule FermixCoding.AcpTest do
         FakeAgy.update(@session, "weather_update", %{"sky" => "grey"}),
         FakeAgy.update(@session, "weather_update", %{"sky" => "blue"}),
         FakeAgy.notifies("_garden/gate", %{}),
-        FakeAgy.reply(@session, "step-1", "Done")
+        FakeAgy.reply(@session, "step-1", "Done"),
+        FakeAgy.used(@session, 1300)
       ]
 
       {state, _said} = hear(running(), steps)
@@ -1238,6 +1261,66 @@ defmodule FermixCoding.AcpTest do
         {_state, said} = answered(spoken(), 3, result)
         assert [%{"type" => "error", "code" => @unreadable}] = events(said)
       end
+    end
+
+    # What the program says of a turn from its message on, and the event that ends it.
+    defp ends(steps, reason \\ "end_turn") do
+      {state, _said} = hear(running(), steps)
+      {_state, said} = answered(state, 3, %{"stopReason" => reason})
+      said |> events() |> List.last()
+    end
+
+    @plain %{"type" => "result", "outcome" => "completed"}
+    @unmetered Map.put(@plain, "unmetered", true)
+    @closed "The garden is closed for today."
+
+    test "says so where its last words used no model, by the program's own count" do
+      used = &FakeAgy.used(@session, &1)
+      says = &FakeAgy.reply(@session, &1, @closed)
+      dug = call("call_a", %{"title" => "Dig", "status" => "completed"})
+
+      for {name, steps} <- [
+            {"a new session, counted before the words", [used.(0), says.("step-1")]},
+            {"a session it had, in which it counts nothing", [says.("step-7")]},
+            {"a count of nothing that comes late", [says.("step-1"), used.(0)]},
+            {"a turn stopped between two calls of a model",
+             [FakeAgy.reply(@session, "step-1", "I dig."), used.(700), dug, says.("step-4")]},
+            {"a count that is none", [says.("step-1"), used.("many"), used.(nil)]}
+          ],
+          do: assert({name, ends(steps)} == {name, @unmetered})
+    end
+
+    test "says nothing of it where a model said the last of its words, or nobody did" do
+      used = &FakeAgy.used(@session, &1)
+      says = &FakeAgy.reply(@session, &1, &2)
+      dug = call("call_a", %{"title" => "Dig", "status" => "completed"})
+      thinks = FakeAgy.thought(@session, "step-1", "Which bed?")
+      quoted = "The sign says: \"Individual quota reached. Resets in 3h.\""
+
+      for {name, steps} <- [
+            {"a good turn", [used.(0), says.("step-1", "Dug."), used.(900)]},
+            {"words counted before the last of them came",
+             [says.("step-1", "Dug"), used.(900), says.("step-1", " and wet.")]},
+            {"words that go on after a call",
+             [says.("step-1", "Dug"), used.(900), dug, says.("step-1", " and wet.")]},
+            {"no words after its last call", [says.("step-1", "I dig."), used.(700), dug]},
+            {"no words at all", [dug]},
+            {"thoughts alone", [thinks]},
+            {"the owner's words alone", [FakeAgy.asked(@session, "Dig the bed")]},
+            {"a message with nothing in it", [says.("step-1", "")]},
+            {"one with nothing in it after its words",
+             [says.("step-1", "Dug."), used.(900), says.("step-2", "")]},
+            {"words that quote a plan used up", [says.("step-1", quoted), used.(900)]}
+          ],
+          do: assert({name, ends(steps)} == {name, @plain})
+    end
+
+    test "says nothing of it where the turn was stopped, or ended short" do
+      said = [FakeAgy.reply(@session, "step-1", @closed)]
+      assert ends(said, "cancelled") == %{"type" => "result", "outcome" => "interrupted"}
+
+      for reason <- ~w(max_tokens max_turn_requests refusal),
+          do: assert(%{"type" => "error", "vendor_message" => ^reason} = ends(said, reason))
     end
 
     # The engine shows the message a turn ran for once the turn says that it started.

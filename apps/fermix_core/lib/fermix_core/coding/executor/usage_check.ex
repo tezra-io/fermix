@@ -8,9 +8,9 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   A harness is asked only when something shows the answer, and what is held is older than a
   minute. A view of its choices (`shown/4`) gets what is held at once, with the harness asked
   behind it. A refresh (`beside/4`) waits for the answer. The owner's own check (`again/4`) asks
-  whatever is held. So does a turn that its harness refused at a limit, whichever app sent it, for
-  the limit it is to name (`LimitsReached`). There is no timer, and nothing is asked with nobody
-  asking.
+  whatever is held. So does a turn that its harness refused at a limit, or may have, whichever app
+  sent it, for the limit it is to name (`LimitsReached`). There is no timer, and nothing is asked
+  with nobody asking.
 
   Only an account with a plan is asked about: one that is signed in and does not pay for what it
   uses (`billing: :api`). So the account check comes first. Where a refresh finds an old answer
@@ -101,9 +101,9 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
   end
 
   @doc """
-  The same for the owner's own check, and for a turn refused at a limit: the harness is asked
-  whatever is held, and always after `check`. An app sends that check again and again during a
-  sign-in.
+  The same for the owner's own check, and for a turn whose limits are looked for
+  (`LimitsReached`): the harness is asked whatever is held, and always after `check`. An app sends
+  that check again and again during a sign-in.
   """
   @spec again(key(), keyword(), scope(), (-> map())) :: {map(), Usage.t() | nil}
   def again(key, vendor_opts, scope, check)
@@ -167,7 +167,7 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
     asked = Task.async(ask)
 
     case Task.yield(asked, limit) || Task.shutdown(asked, :brutal_kill) do
-      {:ok, {:ok, limits}} -> {:ok, Enum.map(limits, &Usage.limit/1)}
+      {:ok, {:ok, answer}} -> {:ok, Usage.answer(answer)}
       {:ok, {:error, {step, reason}}} when is_binary(step) -> {:error, {step, reason}}
       nil -> {:error, {"answer", :timeout}}
     end
@@ -317,7 +317,7 @@ defmodule FermixCore.Coding.Executor.UsageCheck do
     state
   end
 
-  defp usage(_key, {:ok, limits}, now), do: Usage.read(limits, now)
+  defp usage(_key, {:ok, answer}, now), do: Usage.read(answer, now)
 
   defp usage({_home, _owner, vendor}, {:error, {step, reason}}, now) do
     Logger.warning(

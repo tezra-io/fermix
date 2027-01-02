@@ -473,11 +473,12 @@ defmodule FermixCore.Coding.Harness do
   limit in the one form (`t:FermixCore.Coding.Usage.limit/0`), and its marks are decided here,
   where its own words are known: that it will not go on, or that paid use carries on. An answer
   that it does not know is an error and no guess, with the step the question failed at and why,
-  in Fermix's own terms and with none of the program's output. It is asked only for an account
-  that has a plan (`billing: :subscription`).
+  in Fermix's own terms and with none of the program's output. One that names families of models
+  and no model of them says so where those are all it has (`t:FermixCore.Coding.Usage.answer/0`).
+  It is asked only for an account that has a plan (`billing: :subscription`).
   """
   @callback usage(program :: Path.t(), opts :: keyword()) ::
-              {:ok, [FermixCore.Coding.Usage.limit()]}
+              {:ok, FermixCore.Coding.Usage.answer()}
               | {:error, {step :: String.t(), reason :: term()}}
 
   @doc """

@@ -14,6 +14,15 @@ defmodule FermixCoding.Driver do
   @typedoc """
   A native message to the child, an event for the engine, or a control the
   session hands back to the driver after `ms`: a pure driver's only clock.
+
+  The event that ends a turn the program ended is a `result`, with its `outcome`
+  (`completed`, `interrupted` or `failed`). It can also say:
+
+    * `idle`, true where nothing of the session is left running, so that it can stay loaded.
+    * `unmetered`, true where the turn's last words used no model, by the program's own count
+      and never by what they say: the program said them itself. The engine then asks what is
+      left of the owner's plan before it takes the turn for done.
+    * `unread`, the names of what the program said that the driver does not know.
   """
   @type action :: {:write, map()} | {:event, map()} | {:after, pos_integer(), map()}
   @typedoc """

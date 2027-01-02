@@ -149,7 +149,7 @@ defmodule FermixCore.Coding.Protocol do
 
   @doc """
   The failures of a turn that its harness refused at a limit, of the plan or not: what is left
-  of the plan is asked after one (`Coding.Executor.LimitsReached`).
+  of the plan is asked after one, unless that is how it was found (`Coding.Executor.LimitsReached`).
   """
   @spec limit_failures() :: [String.t(), ...]
   def limit_failures, do: @limit_failures

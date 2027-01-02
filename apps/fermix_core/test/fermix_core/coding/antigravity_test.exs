@@ -594,6 +594,78 @@ defmodule FermixCore.Coding.AntigravityTest do
     end
   end
 
+  # It ends such a turn as done, with a sentence of its own, which nothing here reads.
+  describe "a turn that its plan stopped" do
+    test "fails at the limit of each family, in a new session and again in the same", ctx do
+      ctx = with_plan(ctx, %{"Marble Models" => 0, "Pebble Models" => 0})
+      plays(ctx, opens("session/new", @session) ++ FakeAgy.refuses(@session, "step-1"))
+      id = start!(ctx, "Water it")
+      assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+      refused!(ctx, id)
+
+      plays(ctx, opens("session/resume", @session) ++ FakeAgy.refuses(@session, "step-2"))
+      sent!(ctx, row!(ctx, id), "continue", "Water it now")
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+      refused!(ctx, id)
+      refute_received {:coding_activity, _, ^id, :completed}
+    end
+
+    # Which family the turn ran on is not said, so a limit of one proves nothing of it.
+    test "is done where a family has something left", ctx do
+      ctx = with_plan(ctx, %{"Marble Models" => 0, "Pebble Models" => 0.4})
+      plays(ctx, opens("session/new", @session) ++ FakeAgy.refuses(@session, "step-1"))
+      done!(ctx, start!(ctx, "Water it"))
+    end
+
+    test "is not one that a model ended, whatever its words say and the plan has left", ctx do
+      ctx = with_plan(ctx, %{"Marble Models" => 0, "Pebble Models" => 0})
+      quoted = FakeAgy.reply(@session, "step-1", ~s(It says: "Your quota is used up."))
+      plays(ctx, opens("session/new", @session) ++ [quoted, FakeAgy.ends("end_turn")])
+      done!(ctx, start!(ctx, "What does the gate say?"))
+    end
+
+    # The plan is asked of its program, as on a computer.
+    defp with_plan(ctx, left) do
+      answer =
+        "../../fixtures/harness/antigravity_1_6_7_usage.json"
+        |> Path.expand(__DIR__)
+        |> File.read!()
+        |> Jason.decode!()
+
+      answer =
+        for {family, share} <- left, reduce: answer do
+          answer ->
+            group = Access.filter(&(&1["name"] == family))
+            bucket = ["buckets", Access.all(), "remaining_fraction"]
+            put_in(answer, ["command", "data", "groups", group | bucket], share)
+        end
+
+      File.write!(Path.join(ctx.home, "usage"), Jason.encode!(answer))
+      update_in(ctx.s.opts, &Keyword.delete(&1, :ask_usage))
+    end
+
+    # Its limits are kept once it is told, so an app reads it again at a change of its row.
+    defp refused!(ctx, id) do
+      case view!(ctx, id) do
+        %{"limits_reached" => limits} = view ->
+          assert %{"last_result" => "failed", "failure" => "quota"} = view
+          assert Enum.map(limits, & &1["model"]) == ["Marble Models", "Pebble Models"]
+          assert Enum.all?(limits, &(&1["mark"] == "used_up" and is_integer(&1["opens_at"])))
+
+        %{"failure" => "quota"} ->
+          assert_receive {:coding_index, _}, @turn_ms
+          refused!(ctx, id)
+      end
+    end
+
+    defp done!(ctx, id) do
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert %{"last_result" => "completed", "failure" => nil} = view = view!(ctx, id)
+      refute is_map_key(view, "limits_reached")
+    end
+  end
+
   # --- the harness ----------------------------------------------------------------
 
   defp ends(step), do: [FakeAgy.reply(@session, step, "All wet."), FakeAgy.ends("end_turn")]

@@ -1749,7 +1749,11 @@ One question comes from no app: once a turn that its harness refused at a limit
 (`Protocol.limit_failures/0`) is recorded and told, `Executor.LimitsReached` asks that owner
 anew, in a task that nobody waits for, and keeps the used-up limits that count for the turn's
 model (`Coding.Usage.reached/2`) with the turn. Every app that reads the turn gets them as its
-`limits_reached`.
+`limits_reached`. A program can also end such a turn as done, with last words that used no model
+by its own count (`unmetered`, `FermixCoding.Driver`). Then `Executor.Live` starts the same
+question as the turn ends, and records the turn once the answer is there and the program is gone:
+as failed `quota`, with those limits, or as completed where nothing that counts is used up or no
+answer came. The words themselves are never read.
 
 `Coding.RoleBoundaryTest` scans the source and holds six
 rules: no in-store module names a store process or a Home or Executor

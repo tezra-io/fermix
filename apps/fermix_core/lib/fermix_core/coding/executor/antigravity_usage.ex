@@ -13,14 +13,17 @@ defmodule FermixCore.Coding.Executor.AntigravityUsage do
   # CLI by itself, so this start says so in agy's own switch.
   @no_update %{"AGY_CLI_DISABLE_AUTO_UPDATE" => "true"}
 
-  @doc "The limits Antigravity says the plan has (`c:FermixCore.Coding.Harness.usage/2`)."
-  @spec ask(Path.t(), keyword()) :: {:ok, [Usage.limit()]} | {:error, {String.t(), term()}}
+  @doc """
+  The limits Antigravity says the plan has (`c:FermixCore.Coding.Harness.usage/2`). Each model it
+  runs is of one of the families it has them for, so they cover every model between them.
+  """
+  @spec ask(Path.t(), keyword()) :: {:ok, Usage.answer()} | {:error, {String.t(), term()}}
   def ask(program, opts) when is_binary(program) and is_list(opts) do
     with {:ok, spec} <- Native.setup("antigravity", program, ["usage", "--json"], opts),
          spec = Map.update!(spec, :env, &Map.merge(&1, @no_update)),
          {:ok, ended} <- Native.run(spec, opts),
          {:ok, limits} <- read(ended) do
-      {:ok, limits}
+      {:ok, {:labels_cover_all, limits}}
     else
       {:error, reason} -> {:error, {"usage", reason}}
     end

@@ -499,6 +499,22 @@ defmodule FermixCore.Coding.UsageCheckTest do
       assert_received {:question, _}
     end
 
+    # Whoever reads which limits a turn ran into needs it. An app draws the same without it.
+    test "keeps what an answer says of its labels, and tells the apps nothing of it", ctx do
+      marble = week(100, %{model: %{label: "Marble Models", names: []}, mark: :used_up})
+      set(ctx.answer, {:ok, {:labels_cover_all, [marble]}})
+
+      assert {_, %{state: :read, limits: [^marble], labels_cover_all: true} = usage} = again(ctx)
+      told = drawn([marble])
+      assert_received {:coding_usage, "lab", "claude", ^told}
+      assert Usage.reached(usage, "marble-2-high") == [marble]
+
+      set(ctx.answer, {:ok, [marble]})
+      assert {_, usage} = again(ctx)
+      refute is_map_key(usage, :labels_cover_all)
+      refute_received {:coding_usage, _, _, _}
+    end
+
     test "asks anew where the answer of a refresh waits for its check", ctx do
       stale(ctx)
       slow = held(ctx)

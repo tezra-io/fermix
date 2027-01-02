@@ -358,6 +358,12 @@ defmodule FermixCore.Coding.Executor.Live do
       # The agent gave the turn's result, its outcome known whatever its
       # process's end turns out to be.
       reported: false,
+      # What the plan says of a turn whose last words used no model (`plan_asked/1`): nil where it
+      # is not asked, `{:asking, task}`, and then `{:used_up, limits}`, `:not_used_up` or
+      # `:no_answer`, which the turn is recorded with.
+      plan_check: nil,
+      # Its program ended first, and the turn is recorded once the plan's answer is there.
+      worker_gone: false,
       binding: nil,
       seen: nil,
       rest: nil,
@@ -736,6 +742,15 @@ defmodule FermixCore.Coding.Executor.Live do
   def handle_info({:DOWN, ref, :process, _, _}, %{calls: calls} = s) when is_map_key(calls, ref),
     do: {:noreply, tool_answered(s, ref, :outcome_unknown)}
 
+  def handle_info({ref, answer}, %{plan_check: {:asking, %Task{ref: ref}}} = s) do
+    Process.demonitor(ref, [:flush])
+    s |> plan_told(answer) |> over()
+  end
+
+  # A crash's own report names what it was; its terms may hold what the harness said.
+  def handle_info({:DOWN, ref, :process, _, _}, %{plan_check: {:asking, %Task{ref: ref}}} = s),
+    do: s |> plan_told({:error, :crashed}) |> over()
+
   def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, outcome: nil} = s) do
     :ok = WorkerManager.ack(s.stream)
     decode(s, data)
@@ -761,6 +776,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
     cond do
       WorkerManager.unconfirmed?(result) -> unconfirmed(s, Wire.reason(result))
+      match?({:asking, _}, s.plan_check) -> {:noreply, %{s | worker_gone: true}}
       s.outcome -> settle(s, s.outcome, s.reason)
       s.stopping -> settle(s, "interrupted", s.reason)
       true -> closed(s, result)
@@ -795,6 +811,10 @@ defmodule FermixCore.Coding.Executor.Live do
     soon = Process.send_after(self(), :stop_group, min(left, @engine_stop_ms))
     {:noreply, %{s | stop_timer: soon}}
   end
+
+  # The turn is over, and is recorded in the time that the stop has with what is known.
+  def handle_info(:engine_stopping, %{plan_check: {:asking, _}} = s),
+    do: s |> plan_dropped() |> over()
 
   def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
       when is_nil(s.outcome) and not s.stopping,
@@ -1066,6 +1086,15 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # The program ended the turn as done and said the last of it itself (`FermixCoding.Driver`).
+  # Its session does not stay loaded.
+  defp event(
+         %{bound: true, cards: cards} = s,
+         %{"type" => "result", "outcome" => "completed", "unmetered" => true}
+       )
+       when cards == %{},
+       do: {:end_turn, plan_asked(%{s | reported: true}), "completed", nil}
+
   defp event(
          %{bound: true, cards: cards} = s,
          %{"type" => "result", "outcome" => "completed", "idle" => true}
@@ -1302,6 +1331,11 @@ defmodule FermixCore.Coding.Executor.Live do
     :ok
   end
 
+  def terminate(_, %{plan_check: {:asking, job}}) do
+    Task.shutdown(job, :brutal_kill)
+    :ok
+  end
+
   def terminate(_, _), do: :ok
 
   defp answered(s, %{"kind" => "reply", "phase" => "final", "text" => text}),
@@ -1480,11 +1514,55 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # Whether the plan stopped a turn that its program ended as done is asked before the turn is
+  # recorded: an app is told once how it ended. The question has the bounds of its own parts
+  # (`LimitsReached.used_up/2`). Where there is nothing to ask the turn is done.
+  defp plan_asked(s) do
+    scope = s.scope
+    turn = at_limit(s)
+
+    if LimitsReached.asks?(turn) do
+      job = Task.Supervisor.async_nolink(tasks(s), fn -> LimitsReached.used_up(scope, turn) end)
+      %{s | plan_check: {:asking, job}}
+    else
+      s
+    end
+  end
+
+  defp plan_told(s, {:ok, []}), do: %{s | plan_check: :not_used_up}
+
+  defp plan_told(s, {:ok, limits}),
+    do: %{s | plan_check: {:used_up, limits}, outcome: "failed", reason: "quota"}
+
+  defp plan_told(s, {:error, reason}) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: its last words used no model, and the plan could not be asked whether it is used up (#{inspect(reason)}), so the turn counts as completed"
+    )
+
+    %{s | plan_check: :no_answer}
+  end
+
+  # Nobody waits for the answer any more, but one that is here already counts.
+  defp plan_dropped(%{plan_check: {:asking, job}} = s) do
+    case Task.shutdown(job, :brutal_kill) do
+      {:ok, answer} -> plan_told(s, answer)
+      _none -> plan_told(s, {:error, :not_waited_for})
+    end
+  end
+
+  defp plan_dropped(s), do: s
+
+  # The plan's part is over. The turn is recorded now where its program went first.
+  defp over(%{worker_gone: true} = s), do: settle(s, s.outcome, s.reason)
+  defp over(s), do: {:noreply, s}
+
   # An end of the CLI the worker could not confirm fences the session's
   # row: it counts, and its folder stays reserved, until the fence check
   # proves the process group gone. A turn whose agent gave its result keeps
   # that outcome and its words; any other is unknown, for the worker's reason.
   defp unconfirmed(%{reported: true} = s, why) do
+    s = plan_dropped(s)
+
     Logger.warning(
       "Coding turn #{s.r.turn_id}: its CLI's end was not confirmed (#{why}); it keeps its outcome #{s.outcome} and its folder stays reserved until its process group is proven gone"
     )
@@ -1640,6 +1718,10 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # A harness that refused the turn at a limit is asked which, once the turn is recorded and
   # told. This process does not wait for it, and the turn gets what was found as a row change.
+  # One whose plan was asked before it was recorded is asked nothing more.
+  defp find_limits(%{plan_check: {:used_up, limits}} = s, _outcome, _failure),
+    do: LimitsReached.keep(s.scope, at_limit(s), limits)
+
   defp find_limits(s, "failed", failure) do
     if failure in Protocol.limit_failures(),
       do: LimitsReached.find(s.scope, at_limit(s)),

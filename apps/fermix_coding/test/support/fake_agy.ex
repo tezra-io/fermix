@@ -11,9 +11,11 @@ defmodule FermixTestSupport.FakeAgy do
   version. Every value in them is invented. The recordings of 31 December also have a command
   that ended well and an edit of a file there was, as the tests have them. A file it reads, and
   its asking for that where the file is in no folder of the session, are of 1 January too. Read
-  back that day, it said the words of a message again and no picture of it. What a test calls
-  built from the protocol was in no recording: a form of any other fields, a plan and a picture
-  read back. They prove nothing of the real program.
+  back that day, it said the words of a message again and no picture of it. What it counts of its
+  context after each call of a model, and how it ends a turn that the owner's plan stopped
+  (`refuses/2`), are of both days. What a test calls built from the protocol was in no
+  recording: a form of any other fields, a plan and a picture read back. They prove nothing of
+  the real program.
   """
 
   @script Path.join(__DIR__, "fake_agy.sh")
@@ -25,7 +27,11 @@ defmodule FermixTestSupport.FakeAgy do
   ]
 
   @type step ::
-          {:hear, String.t()} | {:say, map()} | {:line, String.t()} | {:exit, non_neg_integer()}
+          {:hear, String.t()}
+          | {:say, map()}
+          | {:line, String.t()}
+          | {:exit, non_neg_integer()}
+          | {:all, [step()]}
 
   @doc "A launch of the fake that plays `steps`, as a turn of a driver reads one."
   @spec launch(String.t(), [step()], map()) :: map()
@@ -56,6 +62,7 @@ defmodule FermixTestSupport.FakeAgy do
   defp written({:say, message}), do: ["say\t", Jason.encode!(message), "\n"]
   defp written({:line, line}), do: ["say\t", line, "\n"]
   defp written({:exit, status}), do: ["exit\t", Integer.to_string(status), "\n"]
+  defp written({:all, steps}), do: Enum.map(steps, &written/1)
 
   @doc """
   The shell script of a program that greets and, once it was asked for `session` and `then`
@@ -235,10 +242,15 @@ defmodule FermixTestSupport.FakeAgy do
 
     [
       update(session, "available_commands_update", %{"availableCommands" => commands}),
-      update(session, "usage_update", %{"used" => 1200, "size" => 9000}),
+      used(session, 1200),
       update(session, "session_info_update", %{"title" => "Plan the herb bed"})
     ]
   end
+
+  @doc "What its context holds by its own count, which it says after each call of a model."
+  @spec used(String.t(), integer()) :: step()
+  def used(session, tokens),
+    do: update(session, "usage_update", %{"used" => tokens, "size" => 9000})
 
   @doc "One piece of its reply, under the ID it gives a message live and read back."
   @spec reply(String.t(), String.t(), String.t()) :: step()
@@ -256,11 +268,29 @@ defmodule FermixTestSupport.FakeAgy do
 
   defp words(text), do: %{"type" => "text", "text" => text}
 
-  @doc "It ends the turn."
+  @doc """
+  It ends the turn. Where a model said the last of it, what its context holds is counted anew
+  just before, of the session it was asked for last.
+  """
   @spec ends(String.t()) :: step()
-  def ends(reason) do
+  def ends("end_turn"), do: {:all, [used("@SESSION@", 1300), ended("end_turn")]}
+  def ends(reason), do: ended(reason)
+
+  defp ended(reason) do
     counts = %{"inputTokens" => 1100, "outputTokens" => 100, "totalTokens" => 1200}
     answer(%{"stopReason" => reason, "usage" => counts})
+  end
+
+  @doc """
+  It ends a turn that the owner's plan stopped: in words of its own, of which it counts
+  nothing, and as it ends one that went well.
+  """
+  @spec refuses(String.t(), String.t()) :: [step()]
+  def refuses(session, id) do
+    [
+      reply(session, id, "The garden is closed for today. It opens in the morning."),
+      answer(%{"stopReason" => "end_turn"})
+    ]
   end
 
   @doc "All it says of a command, as each of its updates says it again."

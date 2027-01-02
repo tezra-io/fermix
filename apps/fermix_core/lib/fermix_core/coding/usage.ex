@@ -14,7 +14,8 @@ defmodule FermixCore.Coding.Usage do
   was read before it.
 
   An app hears of a plan only when it says that it draws it (`told_to?/1`). For any other no harness
-  is asked, but after a turn refused at a limit, whose own limits every app that reads it is told.
+  is asked, but for a turn refused at a limit, or that may have been, whose own limits every app
+  that reads it is told.
   """
 
   alias FermixCore.Coding.AppWords
@@ -56,12 +57,38 @@ defmodule FermixCore.Coding.Usage do
           mark: :ok | :close | :used_up
         }
 
+  @typedoc """
+  What a harness answers: the limits of the plan. One that names no model in them, only families,
+  says `:labels_cover_all` with them where every model it has is of one of those.
+  """
+  @type answer :: [limit()] | {:labels_cover_all, [limit()]}
+
+  @typedoc """
+  What was read of a plan, and when. `labels_cover_all` is there where the harness said so of its
+  answer: the labels of its limits cover every model between them, so where each of them has
+  nothing left, no model has (`reached/2`). No app is told that.
+  """
   @type t ::
-          %{state: :read, read_at: non_neg_integer(), limits: [limit()]}
+          %{
+            required(:state) => :read,
+            required(:read_at) => non_neg_integer(),
+            required(:limits) => [limit()],
+            optional(:labels_cover_all) => true
+          }
           | %{state: :unreadable, read_at: non_neg_integer()}
 
-  @doc "The limits a harness gave, read at that time."
-  @spec read([limit()], non_neg_integer()) :: t()
+  @doc "That answer, held to the form, limit for limit (`limit/1`)."
+  @spec answer(answer()) :: answer()
+  def answer({:labels_cover_all, limits}) when is_list(limits),
+    do: {:labels_cover_all, answer(limits)}
+
+  def answer(limits) when is_list(limits), do: Enum.map(limits, &limit/1)
+
+  @doc "The answer a harness gave, read at that time."
+  @spec read(answer(), non_neg_integer()) :: t()
+  def read({:labels_cover_all, limits}, at),
+    do: limits |> read(at) |> Map.put(:labels_cover_all, true)
+
   def read(limits, at) when is_list(limits) and is_integer(at) and at >= 0,
     do: %{state: :read, read_at: at, limits: limits}
 
@@ -130,7 +157,7 @@ defmodule FermixCore.Coding.Usage do
   def same?(one, other), do: drawn(one) == drawn(other)
 
   defp drawn(nil), do: nil
-  defp drawn(%{state: _} = usage), do: Map.delete(usage, :read_at)
+  defp drawn(%{state: _} = usage), do: Map.drop(usage, [:read_at, :labels_cover_all])
 
   @doc """
   Whether the app of `scope` draws what is left of a plan, which it says in its hello
@@ -199,18 +226,31 @@ defmodule FermixCore.Coding.Usage do
   it: those used up that count for the turn, in the answer's order. `model` is what the turn ran
   on, by the program's own name for it, nil where that is not known. A limit for every model
   counts. One for a model alone counts only where its `names` have that very name: a label, a
-  family or a part of a name proves nothing. None where no answer came, where it could not be
-  read, and where nothing is used up, as when too many requests came at once.
+  family or a part of a name proves nothing. One with no names counts only where its answer's
+  labels cover every model (`labels_cover_all`) and each of them has a limit that is used up: then
+  the turn's model, whichever it is, has nothing left. None where no answer came, where it could
+  not be read, and where nothing is used up, as when too many requests came at once.
   """
   @spec reached(t() | nil, String.t() | nil) :: [limit()]
-  def reached(%{state: :read, limits: limits}, model) when is_binary(model) or is_nil(model),
-    do: Enum.filter(limits, &(&1.mark == :used_up and counts?(&1.model, model)))
+  def reached(%{state: :read, limits: limits} = usage, model)
+      when is_binary(model) or is_nil(model) do
+    full = Enum.filter(limits, &(&1.mark == :used_up))
+    full_labels = labels(full)
+
+    none_left? =
+      is_map_key(usage, :labels_cover_all) and Enum.all?(labels(limits), &(&1 in full_labels))
+
+    Enum.filter(full, &counts?(&1.model, model, none_left?))
+  end
 
   def reached(%{state: :unreadable}, model) when is_binary(model) or is_nil(model), do: []
   def reached(nil, model) when is_binary(model) or is_nil(model), do: []
 
-  defp counts?(nil, _model), do: true
-  defp counts?(%{names: names}, model), do: model in names
+  defp labels(limits), do: for(%{model: %{label: label}} <- limits, do: label)
+
+  defp counts?(nil, _model, _none_left?), do: true
+  defp counts?(%{names: []}, _model, none_left?), do: none_left?
+  defp counts?(%{names: names}, model, _none_left?), do: model in names
 
   @doc "These limits as an app is told of an agent's, with no row of a menu named."
   @spec lines([limit()]) :: [map()]

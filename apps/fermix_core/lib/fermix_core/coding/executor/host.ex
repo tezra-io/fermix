@@ -83,7 +83,7 @@ defmodule FermixCore.Coding.Executor.Host do
   the step that failed and why, in Fermix's own terms.
   """
   @spec usage(String.t(), keyword()) ::
-          {:ok, [Usage.limit()]} | {:error, {step :: String.t(), reason :: term()}}
+          {:ok, Usage.answer()} | {:error, {step :: String.t(), reason :: term()}}
   def usage(vendor, opts) when is_binary(vendor) and is_list(opts) do
     case {Keyword.get(opts, :deployment, :owner), Vendors.binary(vendor, opts)} do
       {:managed, _} -> {:error, {"program", :not_permitted}}

@@ -13,6 +13,8 @@ defmodule FermixCore.Coding.UsageTest do
     mark: :close
   }
 
+  defp json(said), do: said |> Jason.encode!() |> Jason.decode!()
+
   describe "a limit" do
     test "is close from three quarters, where its harness has no mark of its own" do
       assert Enum.map([0, 74, 75, 100], &Usage.mark/1) == [:ok, :ok, :close, :close]
@@ -139,6 +141,39 @@ defmodule FermixCore.Coding.UsageTest do
       refute Usage.same?(usage, nil)
       refute Usage.same?(nil, Usage.read([], @at))
     end
+
+    test "is the same where an answer says that its labels cover every model" do
+      limits = [@every, @one]
+      plain = Usage.read(limits, @at)
+      covering = Usage.read({:labels_cover_all, limits}, @at)
+      assert covering == Map.put(plain, :labels_cover_all, true)
+
+      for ids <- [nil, fn ["meadow-5-2"] -> ["id_03"] end],
+          do: assert(Usage.told(covering, ids) == Usage.told(plain, ids))
+
+      assert covering |> Usage.told() |> json() |> Usage.told?()
+
+      refute covering
+             |> Usage.told()
+             |> Map.put(:labels_cover_all, true)
+             |> json()
+             |> Usage.told?()
+
+      assert Usage.same?(plain, covering)
+    end
+  end
+
+  describe "an answer" do
+    test "has each of its limits held to the form, and nothing beside them but what it may say" do
+      assert Usage.answer([@every, @one]) == [@every, @one]
+      covering = {:labels_cover_all, [@every, @one]}
+      assert Usage.answer(covering) == covering
+
+      wrong = [%{@every | used: 101}]
+
+      for answer <- [wrong, {:labels_cover_all, wrong}, {:another, [@every]}, nil],
+          do: assert_raise(FunctionClauseError, fn -> Usage.answer(answer) end)
+    end
   end
 
   # `reached/2` says which limits a turn that was refused ran into, of an answer read after it.
@@ -146,8 +181,13 @@ defmodule FermixCore.Coding.UsageTest do
     @full %{@every | used: 100, mark: :used_up}
     @of_one %{@one | used: 100, mark: :used_up}
 
+    # A harness that names families of models alone, and those cover every model it has.
+    @marble %{@full | model: %{label: "Marble Models", names: []}}
+    @pebble %{@full | model: %{label: "Pebble Models", names: []}}
+    @pebble_left %{@pebble | used: 62, mark: :ok}
+
     defp reached(limits, model), do: limits |> Usage.read(@at) |> Usage.reached(model)
-    defp json(lines), do: lines |> Jason.encode!() |> Jason.decode!()
+    defp covering(limits, model), do: reached({:labels_cover_all, limits}, model)
 
     test "are those used up that count for every model, each in its place" do
       day = %{@full | minutes: 1_440, used: 97}
@@ -167,6 +207,42 @@ defmodule FermixCore.Coding.UsageTest do
           do: assert(reached([@of_one], model) == [])
 
       assert reached([put_in(@of_one.model.names, [])], "meadow-5-2") == []
+    end
+
+    # Whichever model the turn ran on, it is of a family with nothing left.
+    test "are of a family too where every family there is has nothing left" do
+      for model <- ["marble-2-high", nil] do
+        assert covering([@marble], model) == [@marble]
+        assert covering([@marble, @pebble], model) == [@marble, @pebble]
+        assert covering([@every, @marble, @pebble], model) == [@marble, @pebble]
+      end
+    end
+
+    test "are of no family where one of them has something left" do
+      assert covering([@marble, @pebble_left], "marble-2-high") == []
+      assert covering([@pebble_left, @marble], "marble-2-high") == []
+      assert covering([@full, @marble, @pebble_left], "marble-2-high") == [@full]
+      assert covering([@marble, %{@pebble | mark: :close}], "marble-2-high") == []
+    end
+
+    # A family with nothing left of its day goes no further, whatever is left of its week.
+    test "are of a family by any of its lengths" do
+      day = %{@marble | minutes: 1_440}
+      week = %{@marble | used: 30, mark: :ok}
+      assert covering([day, week], "marble-2-high") == [day]
+      assert covering([week, day, @pebble], "marble-2-high") == [day, @pebble]
+      assert covering([day, week, @pebble_left], "marble-2-high") == []
+    end
+
+    test "are of no family where the answer does not say that its families cover every model" do
+      for limits <- [[@marble], [@marble, @pebble], [@marble, @pebble_left]],
+          do: assert(reached(limits, "marble-2-high") == [])
+    end
+
+    test "are of a model with names by those alone, whatever the answer says of its labels" do
+      assert covering([@of_one], "meadow-5-2") == [@of_one]
+      assert covering([@of_one], "fern-2") == []
+      assert covering([@of_one, @marble], "fern-2") == [@marble]
     end
 
     test "are none where no answer came, or none that could be read" do

@@ -2655,8 +2655,8 @@ sends a change of another's session as one of kind `forgotten`, so that the
 home takes in each number in its turn.
 
 What is left of a harness's plan is read on the computer that has the harness, and
-only for an app that draws it (`usage_v` in the companion `PROTOCOL.md`), or once after
-a turn that the harness refused at a limit, to name that limit with the turn. So a
+only for an app that draws it (`usage_v` in the companion `PROTOCOL.md`), or once for
+a turn that a limit stopped, or may have, to name that limit with the turn. So a
 computer that takes that word says `usage_v: 1` in its offer, whatever harnesses it
 has. To one that does, and for an app that said `usage_v = 1`, the home adds
 `usage_v: 1` to the invocation, beside `knows`. Any other computer would refuse the

@@ -3474,7 +3474,7 @@ engine sends none, and so does one whose home is of an older engine: that home h
 app that said `usage_v`, and no word for it on the link.
 
 A harness is asked only about an account that is signed in with a plan, and only as one
-of these requests comes in, or once after a turn that it refused at a limit (*How a turn
+of these requests comes in, or once for a turn that a limit stopped, or may have (*How a turn
 failed*). It is asked one question at a time, and its last answer is kept for the next.
 There is no timer, so an app that shows the numbers sends the request:
 
@@ -3671,13 +3671,18 @@ what `failure_message` and the harness's words say, and never work out a limit
 or a time from them. It is a record of that moment: no later answer moves it,
 and one that has opened since stays on its turn.
 
-The turn is told as failed before the harness is asked, so the first read of it
-has none. Once it has, the session's row changes, at the `revision` it had and
-with nothing else new to it. So while the newest turn shown is a `quota` or a
+A program can also end such a turn as if it were done, with words of its own that
+used no model. The harness is then asked before the turn is told: it runs until the
+answer is there, and ends `quota` where the plan is used up, or `completed` where it
+is not, or where no answer came.
+
+A turn that its harness refused is told as failed before the harness is asked.
+Either way the limits are kept once the turn is told, so the first read of it can
+have none. Once it has them, the session's row changes, at the `revision` it had
+and with nothing else new to it. So while the newest turn shown is a `quota` or a
 `rate_limited` one without `limits_reached`, read the session again with
-`coding_open` when its row changes. A linked computer's come from that
-computer: one of an older engine names none, and a home of an older engine
-passes them on.
+`coding_open` when its row changes. A linked computer's come from that computer:
+one of an older engine names none, and a home of an older engine passes them on.
 
 | `failure` | `failure_message` | Account issue |
 |---|---|---|

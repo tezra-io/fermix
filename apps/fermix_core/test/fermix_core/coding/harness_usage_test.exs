@@ -707,9 +707,8 @@ defmodule FermixCore.Coding.HarnessUsageTest do
       answers(ctx, @antigravity)
       program(ctx, "agy", ~S(cat "$HOME/answer"))
 
-      assert Host.usage("antigravity", ctx.opts) ==
-               AntigravityUsage.limits(recorded(@antigravity))
-
+      {:ok, limits} = AntigravityUsage.limits(recorded(@antigravity))
+      assert Host.usage("antigravity", ctx.opts) == {:ok, {:labels_cover_all, limits}}
       assert said(ctx, "started") == "usage --json\n"
     end
 
@@ -717,7 +716,7 @@ defmodule FermixCore.Coding.HarnessUsageTest do
     test "tells Antigravity not to update itself", ctx do
       answers(ctx, @antigravity)
       program(ctx, "agy", ~S(env > "$HOME/environment"; cat "$HOME/answer"))
-      assert {:ok, [_ | _]} = Host.usage("antigravity", ctx.opts)
+      assert {:ok, {:labels_cover_all, [_ | _]}} = Host.usage("antigravity", ctx.opts)
 
       env = environment(ctx)
       assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"

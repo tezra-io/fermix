@@ -45,7 +45,7 @@ defmodule FermixCoding.Acp do
   @requests Requests.methods()
 
   # What changes nothing an app shows. A session's title comes with the list.
-  @passed ~w(usage_update available_commands_update session_info_update current_mode_update
+  @passed ~w(available_commands_update session_info_update current_mode_update
              config_option_update)
   @calls ~w(tool_call tool_call_update)
   # The words it says that nobody here knows are named at the end, the first few of them.
@@ -79,6 +79,11 @@ defmodule FermixCoding.Acp do
       chosen: Choices.chosen(spec),
       bound: nil,
       records: Records.new(),
+      # What its context holds by the program's own count, and how that stood as a message of the
+      # agent began: the newest, with its place, and the newest that has words, nil with none.
+      used: 0,
+      message_began: nil,
+      words_began: nil,
       unread: [],
       pending: %{},
       # Which read of the connection this is, and how many records it has said.
@@ -252,6 +257,7 @@ defmodule FermixCoding.Acp do
 
   defp answered(s, :prompt, %{"stopReason" => reason}) when is_map_key(@outcomes, reason) do
     result = %{"type" => "result", "outcome" => @outcomes[reason]}
+    result = if unmetered?(s, reason), do: Map.put(result, "unmetered", true), else: result
     Rpc.closed(s, Rpc.put_any(result, "unread", s.unread))
   end
 
@@ -262,6 +268,11 @@ defmodule FermixCoding.Acp do
     do: Rpc.ended(s, :invalid_event, "a turn that ended for no reason of the protocol")
 
   defp answered(s, read, result), do: Reads.answered(s, read, result)
+
+  # Whether the turn's last words used no model, by the program's own count alone: it counts its
+  # context anew after each call of a model, and had none to count after these words. A program
+  # that ends a turn so has said something itself, such as that the owner's plan is used up.
+  defp unmetered?(s, reason), do: reason == "end_turn" and s.words_began == s.used
 
   # Loading a session was in the protocol first, and is reported in a place of its own.
   defp abilities(%{} = said) do
@@ -388,8 +399,16 @@ defmodule FermixCoding.Acp do
   defp updated(s, kind, _update) when kind in @passed, do: {:ok, s, []}
   defp updated(s, "agent_thought_chunk", said), do: noted(s, Records.thought(s.records, said))
 
-  defp updated(s, "agent_message_chunk", said),
-    do: noted(s, Records.message(s.records, "agent", said))
+  # A number that is none is nothing an app shows, as all of this is.
+  defp updated(s, "usage_update", %{"used" => used}) when is_integer(used),
+    do: {:ok, %{s | used: used}, []}
+
+  defp updated(s, "usage_update", _update), do: {:ok, s, []}
+
+  defp updated(s, "agent_message_chunk", said) do
+    heard = Records.message(s.records, "agent", said)
+    noted(spoken(s, heard), heard)
+  end
 
   defp updated(s, "user_message_chunk", said),
     do: noted(s, Records.message(s.records, "user", said))
@@ -405,6 +424,15 @@ defmodule FermixCoding.Acp do
 
   defp updated(s, kind, _update) when is_binary(kind), do: unknown(s, kind)
   defp updated(s, _kind, _update), do: Rpc.ended(s, :invalid_event, "an update of no kind")
+
+  # A message begins once: what comes of it later, also after a call, finds the count that stood
+  # then. One with no words in it says nothing.
+  defp spoken(s, {:ok, %{message: %{"at" => at} = message}, _changes}) do
+    s = if match?({^at, _used}, s.message_began), do: s, else: %{s | message_began: {at, s.used}}
+    if message["text"] == "", do: s, else: %{s | words_began: elem(s.message_began, 1)}
+  end
+
+  defp spoken(s, :error), do: s
 
   defp noted(s, :error), do: Rpc.ended(s, :invalid_event, "an update in no form of its kind")
 
