@@ -46,7 +46,9 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
     setup :listed
 
     test "is told who else has, at once and while it stays open", ctx do
-      shown = asks(ctx)
+      # One that no other test's sessions reach, as they would one of that name.
+      shown = asks(ctx, name: nil)
+      ctx = put_in(ctx.s.opts[:shown], shown)
       assert row(ctx, "one") == %{"holder" => "idle", "restriction" => nil}
       has(ctx, %{"one" => :quiet})
       id = opened(ctx, "one")
@@ -325,16 +327,17 @@ defmodule FermixCore.Coding.ThirdHarnessHoldsTest do
   end
 
   # Under the name it has in the tree. Its next look comes when the test sends it.
-  defp asks(ctx) do
-    start_supervised!(
-      {Shown,
-       harness: "pencil",
-       store: ctx.store,
-       registry: ctx.s.opts[:registry],
-       task_supervisor: start_supervised!(Task.Supervisor),
-       vendor_opts: ctx.vendor_opts,
-       every_ms: 86_400_000}
-    )
+  defp asks(ctx, named \\ []) do
+    opts = [
+      harness: "pencil",
+      store: ctx.store,
+      registry: ctx.s.opts[:registry],
+      task_supervisor: start_supervised!(Task.Supervisor),
+      vendor_opts: ctx.vendor_opts,
+      every_ms: 86_400_000
+    ]
+
+    start_supervised!({Shown, named ++ opts})
   end
 
   # It is asked in a process of its own: once that is gone, its answer is taken in.

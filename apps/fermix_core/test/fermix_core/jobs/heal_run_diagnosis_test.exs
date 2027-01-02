@@ -633,7 +633,7 @@ defmodule FermixCore.Jobs.HealRunDiagnosisTest do
 
       {_result, log} = with_log(fn -> run!(ctx, heal, overrides) end)
 
-      refute log =~ "did not start"
+      refute log =~ "#{heal.id}: its rerun did not start"
       assert log =~ "stopped while it held the request"
 
       assert_received {:telemetry, @heal_event, _m,
