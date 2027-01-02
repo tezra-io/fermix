@@ -469,8 +469,9 @@ defmodule FermixCore.Coding.UnmeteredTurnTest do
   defp owner(ctx, id) do
     s = ctx.s
 
+    # The registry drops a name a moment after its process ended.
     case Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id}) do
-      [{pid, _}] -> pid
+      [{pid, _}] -> if Process.alive?(pid), do: pid
       [] -> nil
     end
   end
