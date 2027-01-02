@@ -1787,13 +1787,13 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   one after a newer.
 - **When the owner goes quiet.** The client decides, and sends
   `dictation_finish`; the numbers here are advice, and the daemon holds nobody
-  to them. The microphone tells first: end after two quiet seconds, or after
+  to them. The microphone tells first: end after three quiet seconds, or after
   eight when nobody has spoken yet. The words come later than the voice, so a
   client that has only them to go by, or whose microphone never goes quiet in
   a noisy place, ends the dictation when `dictation_text` has not changed for
-  4 seconds, or when no word has come within 8. A client may use both. A guess
-  that comes again unchanged is no change. Four seconds without a new word
-  allow about the pause two quiet ones do: measured with OpenAI and SpaceXAI,
+  5 seconds, or when no word has come within 8. A client may use both. A guess
+  that comes again unchanged is no change. Five seconds without a new word
+  allow about the pause three quiet ones do: measured with OpenAI and SpaceXAI,
   on an engine on the same machine, the text stood still for 1.3 seconds at
   most in speech without a pause, and for up to 1.6 seconds longer than a
   pause itself. Deepgram and a phone's link are not measured. Other people
