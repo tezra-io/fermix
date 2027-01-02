@@ -698,10 +698,13 @@ defmodule FermixCore.Coding.Executor do
       else: {:error, :frame_too_large}
   end
 
+  # A harness that reads a session by starting its program in the session's folder asks first
+  # whether one may start there, as a turn does (`ReplayHistory`).
   defp history_opts(scope, context) do
     scope.opts
     |> Keyword.get(:vendor_opts, [])
     |> Keyword.put(:reference, context)
     |> Keyword.put(:copies, Attachments.copies_dir(scope.opts))
+    |> Keyword.put(:before_launch, &ConfigReview.before_launch(scope, &1))
   end
 end

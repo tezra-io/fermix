@@ -923,8 +923,9 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{last_result: "unknown", holder: "unknown", fenced: true}, _),
     do: {"outcome_unknown", ~w(open history)}
 
-  # A pending settings review refuses every launch; reading the history
-  # launches nothing.
+  # A pending settings review refuses every launch. Reading the history
+  # launches nothing, save for a harness whose program says it, which is
+  # refused then as it asks (`Executor.ReplayHistory`).
   defp actions(%{configuration_pending: true}, _),
     do: {"vendor_config_changed", ~w(open history configuration)}
 

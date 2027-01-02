@@ -22,6 +22,7 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.FakeAgy
   alias FermixTestSupport.WireSchema
 
@@ -75,6 +76,24 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert {:ok, _} = scan(ctx)
     assert %{"restriction" => nil, "allowed_actions" => actions} = row!(ctx, id)
     assert "turn" in actions and "fork" in actions
+  end
+
+  # Its program is started in the session's folder to say the session again, where that
+  # folder's rules and hooks are its to read, so it is started there no sooner than for a turn.
+  test "a history is read by no start of its program while the startup files wait for a review",
+       ctx do
+    id = watered(ctx)
+    read = plays(ctx, says([FakeAgy.asked(@session, "Water it")]))
+    :ok = CodingStore.lose_turn!(ctx.store, ctx.s.home, ctx.dir)
+    File.write!(Path.join(ctx.dir, ".mcp.json"), ~s({"mcpServers":{"shelf":{}}}))
+
+    assert history(ctx, id) == {:error, :vendor_config_changed}
+    open = request(ctx.s, "open", %{"task_id" => id, "history" => true})
+
+    assert {:ok, %{"history" => nil, "history_error" => "vendor_config_changed"}} =
+             Service.call(ctx.s, open)
+
+    assert FakeAgy.heard(read) == []
   end
 
   # The program has no list of models to ask for, so its own words for a session's model

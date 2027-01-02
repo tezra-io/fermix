@@ -4171,6 +4171,12 @@ the message that did it.
 `history_unavailable` means the original history cannot be verified.
 `history_too_large` means that it is more than the computer can read at once:
 nothing of it is shown, and reading again answers the same.
+`vendor_config_changed` is the answer where reading a page means starting the
+harness's own program in the session's folder, as Antigravity's history is
+read, while that folder's startup settings wait for a review: the program is
+started there no sooner than for a turn. A page of what was read before is
+still answered, and so is what a step in it printed or changed. Review the
+settings, then read again.
 Some harnesses keep a session's history in no file the computer can follow, and
 their program says all of it again when it is asked. Such a session has no `tail`:
 what another app adds there shows once the newest page is read again, and a

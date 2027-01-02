@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Preview do
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.Checkout
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Reference
@@ -44,7 +45,7 @@ defmodule FermixCore.Coding.Executor.Preview do
 
   defp content(s, t, id, "output") do
     with {:ok, ctx} <- Reference.context(s, t),
-         do: History.output(t, ctx, id, Keyword.get(s.opts, :vendor_opts, []))
+         do: History.output(t, ctx, id, history_opts(s))
   end
 
   defp content(s, t, id, "file"), do: Files.get(s, t, id)
@@ -59,7 +60,7 @@ defmodule FermixCore.Coding.Executor.Preview do
   # working file, which may have changed since.
   defp diff(s, t, id, %{"position" => _, "file" => _}) do
     with {:ok, ctx} <- Reference.context(s, t),
-         do: History.change(t, ctx, id, Keyword.get(s.opts, :vendor_opts, []))
+         do: History.change(t, ctx, id, history_opts(s))
   end
 
   # A change list's deleted file has no working file: its diff removes
@@ -75,6 +76,14 @@ defmodule FermixCore.Coding.Executor.Preview do
 
   defp diff(s, t, id, ref) do
     with {:ok, file} <- Files.get(s, t, id), do: Checkout.diff(t, file, ref["blob"])
+  end
+
+  # A harness that reads a step again by starting its program in the session's folder asks
+  # first whether one may start there, as a turn does (`ReplayHistory`).
+  defp history_opts(s) do
+    s.opts
+    |> Keyword.get(:vendor_opts, [])
+    |> Keyword.put(:before_launch, &ConfigReview.before_launch(s, &1))
   end
 
   defp start(s, t, aad, file) do

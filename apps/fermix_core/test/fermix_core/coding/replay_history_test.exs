@@ -41,10 +41,19 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
       worker: ctx.worker,
       active: active,
       replays: replays,
-      reference: %{key: :crypto.strong_rand_bytes(32), aad: "owner"}
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "owner"},
+      before_launch: fn _root -> :ok end
     ]
 
-    task = %{agent: "chalk", task_id: "t1", native_id: @session, cwd: dir, source_path: nil}
+    task = %{
+      agent: "chalk",
+      task_id: "t1",
+      native_id: @session,
+      root: Path.dirname(dir),
+      cwd: dir,
+      source_path: nil
+    }
+
     %{dir: dir, opts: opts, task: task, part: part, replays: replays}
   end
 
@@ -104,6 +113,29 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
       assert {:ok, %{items: again}} = page(ctx, from(more, 5))
       assert named(again) == named(older)
       assert {starts(first), starts(second)} == {1, 1}
+    end
+
+    # The copy is one start of the program in the session's folder, as a turn is.
+    test "starts its program only where whoever reads says that one may start there", ctx do
+      test = self()
+      waits = fn root -> send(test, {:asked, root}) && {:error, :vendor_config_changed} end
+      held = %{ctx | opts: Keyword.put(ctx.opts, :before_launch, waits)}
+      launch = says(ctx, Enum.flat_map(1..2, &turn/1))
+
+      assert page(held) == {:error, :vendor_config_changed}
+      assert_received {:asked, root}
+      assert root == ctx.task.root
+      assert starts(launch) == 0
+
+      # A page of the copy there is starts nothing, and is read.
+      assert {:ok, %{items: [_, _, _], next_cursor: more}} = page(ctx, %{"limit" => 3})
+      assert {:ok, %{items: [_, _, _], next_cursor: nil}} = page(held, from(more, 3))
+      refute_received {:asked, _root}
+      assert starts(launch) == 1
+
+      # Whoever reads always says it: a read that says nothing of it is none.
+      unasked = %{ctx | opts: Keyword.delete(ctx.opts, :before_launch)}
+      assert_raise KeyError, fn -> page(unasked) end
     end
 
     # No record of this program's shows more than one, and Paper's driver has one that does.

@@ -12,6 +12,12 @@ defmodule FermixCore.Coding.Executor.ReplayHistory do
   A turn that Fermix runs in the session is left out of its history until it ended. All of it
   is in its own view, and the program tells another reader that a step which still runs
   failed.
+
+  A copy is one start of the program in the session's folder, and whatever starts there asks
+  first whether the folder's startup files wait for the owner, as a turn does. So whoever
+  reads says how that is asked (`before_launch` of the options, a function of the session's
+  checkout: `FermixCore.Coding.Executor.ConfigReview.before_launch/2`), and no copy is made
+  where it refuses. What a copy there is holds is read without a start.
   """
   alias FermixCore.Coding.Executor.HistoryPage
   alias FermixCore.Coding.Executor.HistoryRecord
@@ -52,11 +58,14 @@ defmodule FermixCore.Coding.Executor.ReplayHistory do
 
   defp key(session), do: Map.take(session, [:agent, :native_id, :cwd])
 
-  defp copy(session, args, opts) do
+  # Every read names how a start is asked for, also one that the copy there is answers.
+  defp copy(%{root: root} = session, args, opts) when is_binary(root) do
     asked = key(session)
+    before_launch = Keyword.fetch!(opts, :before_launch)
 
     fn ->
-      with {:ok, records} <- ProgramSessions.replay(asked, args, opts),
+      with :ok <- before_launch.(root),
+           {:ok, records} <- ProgramSessions.replay(asked, args, opts),
            do: {:ok, entries(records)}
     end
   end
