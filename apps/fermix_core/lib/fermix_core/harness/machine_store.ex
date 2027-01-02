@@ -189,7 +189,7 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   def operation({:config_review, {:lists, dirs}}, opts) when is_list(dirs) and is_list(opts) do
-    with {:ok, physical} <- Workspace.physical_roots(dirs),
+    with {:ok, physical} <- physical_dirs(dirs),
          do: call({:sql, :operation, [{:config_review, {:lists, physical}}]}, opts)
   end
 
@@ -201,6 +201,19 @@ defmodule FermixCore.Harness.MachineStore do
 
   def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),
     do: call({:sql, :operation, [op]}, opts)
+
+  # A run names its directories as it was given them, and one review can move more of
+  # them than are resolved at a time.
+  defp physical_dirs(dirs) do
+    dirs
+    |> Enum.chunk_every(128)
+    |> Enum.reduce_while({:ok, []}, fn lot, {:ok, done} ->
+      case Workspace.physical_roots(lot) do
+        {:ok, physical} -> {:cont, {:ok, physical ++ done}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
 
   # A folder and the main checkouts beside it, spelled as the checks there are.
   defp place(root) do

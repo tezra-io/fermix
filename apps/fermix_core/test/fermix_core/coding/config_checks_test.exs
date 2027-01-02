@@ -940,6 +940,13 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       assert told(ctx) == nobody()
     end
 
+    # A review can clear a thousand checks, each with its directory and its checkout.
+    test "is told once however many directories one write moved", ctx do
+      moved = for n <- 1..300, do: Path.join(ctx.root, "part-#{n}")
+      assert :ok = ConfigReview.moved(ctx.s, moved ++ [ctx.root])
+      assert told(ctx) == everybody()
+    end
+
     test "is not told where the store can't say who that is, and who acted still is", ctx do
       lost!(ctx, "one")
       plant(ctx)
