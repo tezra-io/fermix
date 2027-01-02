@@ -13,6 +13,9 @@ defmodule FermixCore.Coding.WatcherTest do
   @silent_ms 10_000
   @times 5
 
+  # Each system compiles the tests of both, so what would warn on one is seen on the other.
+  @system :os.type() |> elem(1)
+
   setup do
     root = SafeRm.make_tmp_dir!("code-observer")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -92,7 +95,9 @@ defmodule FermixCore.Coding.WatcherTest do
     assert Port.info(port) == nil
   end
 
-  if match?({:unix, :darwin}, :os.type()) do
+  describe "on a Mac" do
+    @describetag skip: if(@system == :darwin, do: false, else: "the Mac's own listener")
+
     test "the bundled Mac listener follows new folders, and asks for a full scan when a folder moves",
          ctx do
       port = started(ctx.source)
@@ -141,7 +146,9 @@ defmodule FermixCore.Coding.WatcherTest do
     end
   end
 
-  if match?({:unix, :linux}, :os.type()) do
+  describe "on Linux" do
+    @describetag skip: if(@system == :linux, do: false, else: "Linux's own listener")
+
     test "one unrepresentable folder reports incomplete coverage and preserves other watches",
          ctx do
       File.mkdir!(Path.join(ctx.source.dir, "invalid\nname"))
