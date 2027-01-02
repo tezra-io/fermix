@@ -84,7 +84,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
   @others [
     # A run that a chat, a job or a preset starts once, by an adapter of its own
     # (`FermixCore.Harness.Adapter`) or a command named after the program: what the
-    # adapters do and why one refuses, and the names the table of those runs takes.
+    # adapters do and why one refuses, and the names the table of those runs took at first.
     {"a run started once",
      [
        @core <> "coding/executor/preset.ex",

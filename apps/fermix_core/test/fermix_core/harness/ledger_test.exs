@@ -4,9 +4,9 @@ defmodule FermixCore.Harness.LedgerTest do
   # env, and restores it on exit (hermetic-config discipline).
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
-  alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
@@ -17,13 +17,10 @@ defmodule FermixCore.Harness.LedgerTest do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-ledger-#{unique}.db")
     repo_name = :"harness_ledger_repo_#{unique}"
+    store = FermixTestSupport.CodingStore.start!()
 
     start_supervised!(
-      {Repo,
-       name: repo_name,
-       enabled: true,
-       coding_store: FermixTestSupport.CodingStore.start!(),
-       database_path: db_path}
+      {Repo, name: repo_name, enabled: true, coding_store: store, database_path: db_path}
     )
 
     on_exit(fn ->
@@ -37,7 +34,7 @@ defmodule FermixCore.Harness.LedgerTest do
       end)
     end)
 
-    %{repo: repo_name, db_path: db_path}
+    %{repo: repo_name, db_path: db_path, store_path: :sys.get_state(store).path}
   end
 
   test "loss of the authority marker blocks admission but preserves the home history", ctx do
@@ -80,13 +77,29 @@ defmodule FermixCore.Harness.LedgerTest do
     assert {:ok, ^run} = Ledger.get(run.id, server: repo)
   end
 
-  # The table names the harnesses it takes, so one added to the list needs its migration.
-  test "a run of each harness a chat or job can start is admitted", %{repo: repo} do
-    for vendor <- Vendors.vendors() do
-      assert {:ok, run} = Ledger.admit(base_attrs(%{vendor: vendor}), server: repo)
-      assert run.vendor == vendor
+  # The table takes any name, so the next harness needs no migration. The test build knows
+  # three harnesses more than ship.
+  test "a run of each known harness is admitted under its name", %{repo: repo} do
+    for harness <- Harnesses.all() do
+      assert {:ok, run} = Ledger.admit(base_attrs(%{vendor: harness.name()}), server: repo)
+      assert run.vendor == harness.name()
+      assert {:ok, ^run} = Ledger.get(run.id, server: repo)
       assert {:ok, _ended} = Ledger.terminalize(run.id, "completed", %{}, server: repo)
     end
+  end
+
+  # A name a row may still hold is no harness to start either.
+  test "a run that names no known harness is refused before it claims anything", ctx do
+    for name <- ["paper-none", "codex_cloud", ""] do
+      assert {:error, {:unknown_harness, ^name}} =
+               Ledger.admit(base_attrs(%{vendor: name}), server: ctx.repo)
+    end
+
+    assert {:ok, []} = Ledger.list(%{}, server: ctx.repo)
+    assert count(ctx.db_path, "coding_routes") == 0
+
+    for table <- ~w(coding_runs coding_requests coding_reservations coding_writes),
+        do: assert({table, count(ctx.store_path, table)} == {table, 0})
   end
 
   test "continuation_depth defaults to 0 and round-trips a launched chain depth", %{repo: repo} do
@@ -430,5 +443,18 @@ defmodule FermixCore.Harness.LedgerTest do
 
   defp continued(parent_id, root) do
     base_attrs(%{continued_from_run_id: parent_id, worktree_root: root, lock_roots: [root]})
+  end
+
+  defp count(path, table) do
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    try do
+      {:ok, stmt} = Exqlite.Sqlite3.prepare(db, "SELECT COUNT(*) FROM #{table}")
+      {:ok, [[count]]} = Exqlite.Sqlite3.fetch_all(db, stmt)
+      :ok = Exqlite.Sqlite3.release(db, stmt)
+      count
+    after
+      :ok = Exqlite.Sqlite3.close(db)
+    end
   end
 end

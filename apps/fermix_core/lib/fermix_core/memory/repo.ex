@@ -28,6 +28,7 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Repo.CuesSql
   alias FermixCore.Memory.Repo.CuesWatchersSql
   alias FermixCore.Memory.Repo.FtsMatch
+  alias FermixCore.Memory.Repo.HarnessRunsRebuildSql
   alias FermixCore.Memory.Repo.InboundEventsSql
   alias FermixCore.Memory.Repo.JobHealsSql
   alias FermixCore.Memory.Repo.JobRetriesSql
@@ -136,6 +137,7 @@ defmodule FermixCore.Memory.Repo do
   @coding_project_status_version 88
   @coding_settled_version 89
   @coding_run_rename_migration_version 90
+  @harness_runs_rebuild_migration_version 91
 
   # Every migration's floor (`StoreFloor`): the migration an engine must know
   # to read this store once it ran, or 0 when an older engine reads past it.
@@ -157,7 +159,13 @@ defmodule FermixCore.Memory.Repo do
   # 90 (M135) writes the one coding-run tool's name for the two it replaced in what
   # a job may use. An engine without it reads every row as ever: a run of such a job
   # fails there and says which tool it lacks, as it does for any tool that is gone.
-  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..90), &{&1, 0})
+  # 91 (M135) makes the table of coding runs again, its rows and columns as they were,
+  # so that it takes any harness's name and a third rail. An engine without it writes
+  # only what the table still takes. It lists, reads and delivers a run of a harness it
+  # does not know under its stored name. When it starts it ends an active one on a rail
+  # it knows, and leaves one on `code` as it is, with a line in its log, for a newer
+  # engine to end.
+  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..91), &{&1, 0})
   @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
 
@@ -4371,9 +4379,9 @@ defmodule FermixCore.Memory.Repo do
   def base_schema_sql, do: @base_schema_sql
 
   @doc """
-  The `harness_runs` table as a store holds it from migration 14 on. Public for
-  the same reason as `base_schema_sql/0`: a later migration alters this table
-  (35 appends the vendor-config columns).
+  The `harness_runs` table as migration 14 left it. Public for the same reason
+  as `base_schema_sql/0`: a later migration alters this table (35 appends the
+  vendor-config columns, 91 makes it again).
   """
   @spec harness_runs_schema_sql() :: String.t()
   def harness_runs_schema_sql do
@@ -5965,7 +5973,8 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_coding_migration(conn, versions, @coding_inbox_version),
          :ok <- apply_coding_migration(conn, versions, @coding_project_status_version),
          :ok <- apply_coding_migration(conn, versions, @coding_settled_version),
-         :ok <- apply_coding_run_rename_migration(conn, versions) do
+         :ok <- apply_coding_run_rename_migration(conn, versions),
+         :ok <- apply_harness_runs_rebuild_migration(conn, versions) do
       :ok
     end
   end
@@ -6023,6 +6032,32 @@ defmodule FermixCore.Memory.Repo do
         "INSERT INTO schema_migrations(version) VALUES (#{@coding_run_rename_migration_version});"
       )
     end
+  end
+
+  # The table of coding runs takes any harness's name (`HarnessRunsRebuildSql`), with its
+  # version in one transaction. No foreign key, view or trigger refers to the table, so
+  # foreign keys stay on, and what stood on it is read from the store before the drop and
+  # made again after. Reapplying it changes nothing: a table already rebuilt is known by
+  # its rails, and one that holds other columns is refused, never cut.
+  defp apply_harness_runs_rebuild_migration(conn, versions) do
+    if @harness_runs_rebuild_migration_version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn
+        |> harness_runs_rebuild()
+        |> record_version(conn, @harness_runs_rebuild_migration_version)
+        |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp harness_runs_rebuild(conn) do
+    with {:ok, rebuilds} <- pending_rebuilds(conn, [HarnessRunsRebuildSql.rebuild()]),
+         tables = Enum.map(rebuilds, & &1.table),
+         {:ok, indexes} <- table_indexes(conn, tables),
+         {:ok, triggers} <- table_triggers(conn, tables),
+         do: execute_each(conn, Enum.map(rebuilds, & &1.sql) ++ indexes ++ triggers)
   end
 
   defp record_coding_migration(conn, version) do
@@ -7012,12 +7047,16 @@ defmodule FermixCore.Memory.Repo do
 
   # An index a UNIQUE or PRIMARY KEY constraint made has no DDL: the rebuilt
   # table's own constraint makes it again.
-  defp table_indexes(conn, tables) do
+  defp table_indexes(conn, tables), do: made_on(conn, "index", tables)
+
+  defp table_triggers(conn, tables), do: made_on(conn, "trigger", tables)
+
+  defp made_on(conn, type, tables) do
     sql =
-      "SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL " <>
+      "SELECT sql FROM sqlite_master WHERE type = ? AND sql IS NOT NULL " <>
         "AND tbl_name IN (#{Enum.map_join(tables, ", ", fn _table -> "?" end)}) ORDER BY name"
 
-    with {:ok, rows} <- query_all(conn, sql, tables), do: {:ok, List.flatten(rows)}
+    with {:ok, rows} <- query_all(conn, sql, [type | tables]), do: {:ok, List.flatten(rows)}
   end
 
   defp replay_indexes(conn, indexes) do

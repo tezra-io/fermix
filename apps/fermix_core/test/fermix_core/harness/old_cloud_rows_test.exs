@@ -216,7 +216,8 @@ defmodule FermixCore.Harness.OldCloudRowsTest do
   end
 
   # The row as an earlier engine wrote it. In the coding store it stands in both
-  # files, admitted there and then moved on by that engine.
+  # files, admitted there and then moved on by that engine. No run is admitted
+  # under that name any more, so one that is gets the name afterwards.
   defp seed(%{era: :before_the_coding_store} = ctx, status) do
     id = Ledger.generate_id()
 
@@ -237,8 +238,17 @@ defmodule FermixCore.Harness.OldCloudRowsTest do
 
   defp seed(%{era: :in_the_coding_store} = ctx, status) do
     assert {:ok, %{id: id}} = Ledger.admit(cloud_run(ctx), server: ctx.repo)
-    sql!(ctx.db_path, moved_on(id, status))
-    sql!(ctx.store_path, "UPDATE coding_runs SET status = '#{status}' WHERE run_id = '#{id}';")
+
+    sql!(
+      ctx.db_path,
+      "UPDATE harness_runs SET vendor = 'codex_cloud', rail = 'cloud' WHERE id = '#{id}';" <>
+        moved_on(id, status)
+    )
+
+    sql!(
+      ctx.store_path,
+      "UPDATE coding_runs SET vendor = 'codex_cloud', status = '#{status}' WHERE run_id = '#{id}';"
+    )
 
     if status == "completed",
       do: sql!(ctx.store_path, "DELETE FROM coding_reservations WHERE holder = '#{id}';")
@@ -269,8 +279,6 @@ defmodule FermixCore.Harness.OldCloudRowsTest do
 
   defp cloud_run(ctx) do
     Map.merge(local_run(ctx), %{
-      vendor: "codex_cloud",
-      rail: "cloud",
       cwd: "cloud:proj-web",
       worktree_root: "cloud:proj-web",
       lock_roots: [],

@@ -185,7 +185,12 @@ defmodule FermixCore.Home.ReadableTest do
     # it replaced in what a job may use, and changes no table. An engine without it
     # reads the row, and a run of such a job fails there naming the tool it lacks, as
     # for any tool that is gone: the format stays.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..90)
+    # 91 (M135, a run of any harness) rebuilds `harness_runs` with no list of harness names
+    # and one more word in its rail CHECK, every row and column kept and in its place. The
+    # table takes every row an engine at this format writes, and that engine reads a run of
+    # a harness it does not know by its stored name: the format stays. One that was active
+    # on the new rail it leaves active, for a newer engine to end.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..91)
     # Each home format with the memory.db floors (`StoreFloor`) its homes may
     # hold. A floor is a migration an older engine cannot read, so a home
     # whose store holds one that engine lacks is a home it cannot read either:

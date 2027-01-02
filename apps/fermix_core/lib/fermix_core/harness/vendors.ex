@@ -22,10 +22,10 @@ defmodule FermixCore.Harness.Vendors do
   `@adapters` is the one list of it: each harness by the adapter that runs it once
   (`FermixCore.Harness.Adapter`), in the order they are offered. To add one, write its
   adapter and add its line here. (The table of these runs, `harness_runs` in `Memory.Repo`,
-  takes the names of those it was made for alone, so until a migration widens that, it also
-  refuses another's row.) Whoever starts, offers or checks such a run asks this module, and
-  `resolve/3` alone answers which harness a run starts. Once a run is a session of Code
-  (M135), the answer is `FermixCore.Coding.Harnesses`', and this list goes.
+  takes a run of any harness Code knows, which `FermixCore.Harness.Ledger.admit/2` checks.)
+  Whoever starts, offers or checks such a run asks this module, and `resolve/3` alone
+  answers which harness a run starts. Once a run is a session of Code (M135), the answer is
+  `FermixCore.Coding.Harnesses`', and this list goes.
 
   A caller hands in another list as `:adapters`, and other coding harness settings than the
   home's as `:config`.

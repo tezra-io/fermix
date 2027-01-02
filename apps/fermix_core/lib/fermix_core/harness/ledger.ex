@@ -10,6 +10,7 @@ defmodule FermixCore.Harness.Ledger do
   """
 
   alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Config
@@ -40,6 +41,10 @@ defmodule FermixCore.Harness.Ledger do
   @doc """
   Atomically admits a run, assigning a fresh id when `attrs` has none.
 
+  A run starts under the name of a harness there is (`Coding.Harnesses`), so any other is
+  refused before it claims anything: `{:error, {:unknown_harness, name}}`. The reads here
+  ask no such question: a row keeps the name it was stored with.
+
   Reads `Config.max_active/0` and passes it to the machine’s `BEGIN IMMEDIATE`
   admission. Returns `{:error, :max_active}` at capacity or
   `{:error, {:workspace_locked, root}}` when another active run already holds a
@@ -49,11 +54,13 @@ defmodule FermixCore.Harness.Ledger do
           {:ok, map()}
           | {:error,
              :max_active
+             | {:unknown_harness, term()}
              | {:workspace_locked, String.t()}
              | {:invalid_admit_status, term()}
              | term()}
   def admit(attrs, opts \\ []) when is_map(attrs) and is_list(opts) do
-    with :ok <- ensure_admit_status(attrs),
+    with :ok <- ensure_known_harness(attrs.vendor),
+         :ok <- ensure_admit_status(attrs),
          {:ok, roots} <- Workspace.physical_roots(attrs.lock_roots),
          {:ok, context} <- Cutover.ensure(opts),
          :ok <- reviewed(roots, context.store) do
@@ -334,6 +341,10 @@ defmodule FermixCore.Harness.Ledger do
   def mark_delivery(id, fields, opts \\ [])
       when is_binary(id) and is_map(fields) and map_size(fields) > 0 and is_list(opts) do
     Repo.update_harness_run(id, fields, opts)
+  end
+
+  defp ensure_known_harness(name) do
+    if Harnesses.member?(name), do: :ok, else: {:error, {:unknown_harness, name}}
   end
 
   defp ensure_admit_status(attrs) do
