@@ -146,6 +146,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a question in Codex itself showed with the tags Codex puts around it. It now shows
   as you gave it. And a message that one Codex session sent another, which Code left
   out, now shows as that session's.
+- **A Claude Code session no longer shows as running for days.** One that had
+  answered you in a terminal, with a command such as a server still running in the
+  background, showed as at work for as long as that command ran, under the day it
+  began. It now shows as resting, at the time it last wrote, and **Notify when
+  finished** comes when its turn ends.
 - **A tool server can ask you something in Code.** When an MCP server that Claude Code
   uses asked for input while its tool ran, the turn ended. In Codex you could only
   decline, a form as well as a tool that Codex asks you about before it runs it. Both

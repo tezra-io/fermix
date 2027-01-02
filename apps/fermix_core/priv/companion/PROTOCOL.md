@@ -2383,7 +2383,8 @@ that session's time is that of the last record a turn wrote at the end of its
 transcript, or the file's own where that end holds no date, such as inside one
 very long reply. A session another app keeps idle at its prompt
 writes nothing and works in nothing, so it reads `idle`, with `holder`
-`external` while that app holds it (below). An outcome
+`external` while that app holds it (below). So does one whose turn is over
+while a command it left in the background still runs. An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is

@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Harness.Identity
 
   @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
            --permission-prompt-tool stdio --permission-prompts host)
@@ -46,6 +47,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   result is lost. Wait for a command whose result you need before you end your turn, however long \
   it takes.\
   """
+
+  # A live process's own file is a few hundred bytes.
+  @file_bytes 65_536
 
   # What Claude Code's own screen says fast mode costs. Its list of models says nothing of it.
   @fast_note "Draws from usage credits, even if your plan has usage left."
@@ -318,11 +322,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp elsewhere?(entry, id), do: active?(entry, id) and not is_map_key(entry, :own)
 
   # The one place busy and quiet are decided. A process holds a session
-  # quietly only while its interactive entry reads `idle`, at its prompt; a
-  # background session that has not finished, and any other word, one this
-  # engine does not know included, is working in it.
+  # quietly only while its interactive entry reads that no turn runs: `idle`, or
+  # `shell` (`rested/2`). A background session that has not finished, and any other
+  # word, one this engine does not know included, is working in it.
+  @resting ~w(idle shell)
+
   defp working?(entry, id),
-    do: active?(entry, id) and not (entry["status"] == "idle" and is_nil(entry["state"]))
+    do: active?(entry, id) and not (entry["status"] in @resting and is_nil(entry["state"]))
 
   @doc "The other apps' processes a list `agents/2` read says have a session, as `{session, pid}`."
   @spec held([map()]) :: [{String.t(), integer()}]
@@ -384,11 +390,30 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
            Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
          {:ok, entries} when is_list(entries) <- Jason.decode(data),
          true <- Enum.all?(entries, &is_map/1) do
-      {:ok, entries}
+      dir = Path.join(Identity.profile_dir("claude", opts), "sessions")
+      {:ok, Enum.map(entries, &rested(&1, dir))}
     else
       _unreadable -> {:error, :agent_list_unavailable}
     end
   end
+
+  # The list says `busy` too of a session at its prompt while a command that a turn
+  # left in the background still runs, which is for days where that is a server. What
+  # tells the two apart is the file each process keeps of itself: `shell` there. A
+  # file that cannot be read leaves the list's word, which is work.
+  defp rested(%{"status" => "busy", "pid" => pid, "sessionId" => id} = entry, dir)
+       when is_integer(pid) do
+    with {:ok, {:ok, said}} <- read(Path.join(dir, "#{pid}.json")),
+         {:ok, %{"sessionId" => ^id, "status" => "shell"}} <- Jason.decode(said) do
+      %{entry | "status" => "shell"}
+    else
+      _at_work -> entry
+    end
+  end
+
+  defp rested(entry, _dir), do: entry
+
+  defp read(path), do: File.open(path, [:read, :raw], &:file.read(&1, @file_bytes))
 
   defp metadata(conn) do
     with {:ok, %{"models" => rows} = init, next} when is_list(rows) and length(rows) <= 100 <-

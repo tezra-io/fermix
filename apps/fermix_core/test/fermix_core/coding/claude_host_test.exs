@@ -177,6 +177,8 @@ defmodule FermixCore.Coding.ClaudeHostTest do
       %{"sessionId" => "answering", "pid" => 12, "status" => "busy"},
       %{"sessionId" => "both", "pid" => 13, "status" => "idle"},
       %{"sessionId" => "both", "pid" => 14, "status" => "busy"},
+      %{"sessionId" => "command-left", "pid" => 17, "status" => "shell"},
+      %{"sessionId" => "asking", "pid" => 18, "status" => "waiting"},
       %{"sessionId" => "new-word", "pid" => 15, "status" => "thinking"},
       %{
         "sessionId" => "background",
@@ -192,6 +194,8 @@ defmodule FermixCore.Coding.ClaudeHostTest do
              "at-prompt" => :quiet,
              "answering" => :working,
              "both" => :working,
+             "command-left" => :quiet,
+             "asking" => :working,
              "new-word" => :working,
              "background" => :working
            }
@@ -202,6 +206,8 @@ defmodule FermixCore.Coding.ClaudeHostTest do
              {"answering", 12},
              {"both", 13},
              {"both", 14},
+             {"command-left", 17},
+             {"asking", 18},
              {"new-word", 15}
            ]
   end
@@ -322,6 +328,37 @@ defmodule FermixCore.Coding.ClaudeHostTest do
         lists(ctx, holders)
         assert claims(ctx, turn) == answer, inspect(holders)
       end
+    end
+
+    # Its list says `busy` of both; the file each process keeps of itself tells them apart.
+    test "reads a session as at its prompt while only a command a turn left there runs", ctx do
+      dir = Path.join(ctx.home, "config")
+      ctx = %{ctx | opts: [claude_config_dir: dir] ++ ctx.opts}
+      File.mkdir_p!(Path.join(dir, "sessions"))
+      says = &File.write!(Path.join(dir, "sessions/99.json"), &1)
+      file = &Jason.encode!(%{pid: 99, sessionId: &1, status: &2})
+      # No file yet.
+      assert {%{"session" => :working}, _held} = lists(ctx, [{99, "busy"}])
+
+      for {said, hold} <- [
+            {file.("session", "shell"), :quiet},
+            {file.("session", "busy"), :working},
+            {file.("session", "a word of a later version"), :working},
+            {file.("another", "shell"), :working},
+            {"{\"pid\":99,", :working},
+            {"[]", :working}
+          ] do
+        says.(said)
+        assert {%{"session" => ^hold}, [{"session", 99}]} = lists(ctx, [{99, "busy"}]), said
+      end
+
+      %{pgid: turn} = started(ctx)
+      says.(file.("session", "shell"))
+      lists(ctx, [{turn, "idle"}, {99, "busy"}])
+      assert claims(ctx, turn) == {:error, :held_elsewhere}
+
+      # Where the list tells more than the file, it counts.
+      assert {%{"session" => :working}, _held} = lists(ctx, [{99, "waiting"}])
     end
 
     # Its words are not the owner's, and it works there as any other app does.
