@@ -15,6 +15,11 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   alias FermixCore.Cues.Proposals
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.Manager, as: RunManager
+  alias FermixCore.Harness.RequestConfirmations
+  alias FermixCore.Harness.RunQuestion
+  alias FermixCore.Harness.SessionRun
+  alias FermixCore.Memory.Scope
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.ConfigMutation
   alias FermixCore.Sandbox.Mode
@@ -66,12 +71,17 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   owner to acknowledge before the next harness launch (GAP3-1), or an
   access-sensitive plugin command parked by `Capabilities.AccessGate` (its
   intent id; the call itself stays in core). The two that re-run a request
-  hand what their turn had read (`provenance`).
+  hand what their turn had read (`provenance`). What the harness of a coding
+  run asks comes from the run's own process (`Harness.RequestConfirmations`).
   """
   @type grant_request ::
           %{path: String.t(), reason: String.t(), diff: String.t(), provenance: map()}
           | %{acknowledge_vendor_config: String.t(), provenance: map()}
           | %{required(:access_sensitive) => String.t(), optional(:ttl_ms) => pos_integer()}
+          | %{run_request: run_request(), ttl_ms: pos_integer()}
+
+  @typedoc "One request of a coding run's harness, as it was when the chat was asked."
+  @type run_request :: %{run_id: String.t(), decision_id: String.t(), digest: String.t()}
 
   # The longest window a request may name for its token (`AccessGate.Pending`'s
   # own bound): an effect whose owner reads a whole brief waits longer.
@@ -247,7 +257,8 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   pending record for the same mutation + origin already exists (no second owner
   prompt), otherwise stores a new record and returns `{:ok, token, :new}`. An
   access-sensitive request may name its token's window (`ttl_ms`, at most 15
-  minutes); every other lives for 60 seconds.
+  minutes), and what a coding run asks names the time that the run has left;
+  every other lives for 60 seconds.
   """
   @spec store_pending_grant(grant_request(), grant_origin()) ::
           {:ok, String.t(), :new | :existing}
@@ -270,10 +281,18 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
        when is_integer(ttl_ms) and ttl_ms > 0 and ttl_ms <= @max_ttl_ms,
        do: ttl_ms
 
-  defp grant_ttl_ms(%{ttl_ms: ttl_ms}),
-    do: raise(ArgumentError, "a grant's window must be 1..#{@max_ttl_ms} ms: #{inspect(ttl_ms)}")
+  # A run's harness waits for its answer, so that can take as long as the run.
+  defp grant_ttl_ms(%{run_request: _request, ttl_ms: ttl_ms}) do
+    longest = SessionRun.longest_ms()
+    if ttl_ms in 1..longest, do: ttl_ms, else: refuse_window(ttl_ms, longest)
+  end
+
+  defp grant_ttl_ms(%{ttl_ms: ttl_ms}), do: refuse_window(ttl_ms, @max_ttl_ms)
 
   defp grant_ttl_ms(_request), do: @ttl_ms
+
+  defp refuse_window(ttl_ms, longest),
+    do: raise(ArgumentError, "a grant's window must be 1..#{longest} ms: #{inspect(ttl_ms)}")
 
   defp grant_mutation(%{path: path}) when is_binary(path), do: {:add_allowed_root, path}
 
@@ -282,6 +301,9 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
 
   defp grant_mutation(%{access_sensitive: intent_id}) when is_binary(intent_id),
     do: {:access_sensitive, intent_id}
+
+  defp grant_mutation(%{run_request: %{run_id: _, decision_id: _, digest: _} = request}),
+    do: {:run_request, request}
 
   defp find_live_pending(mutation, origin) do
     now = now_ms()
@@ -295,7 +317,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   end
 
   defp live_match?(record, mutation, origin, now) do
-    Map.get(record, :mutation) == mutation and record.expires_at >= now and
+    Map.get(record, :mutation) == mutation and waits?(record, now) and
       record.channel == origin.channel and record.chat_id == origin.chat_id and
       record.thread_ts == origin.thread_ts and record.user_id == origin.user_id and
       Map.get(record, :ingress_context) == Map.get(origin, :ingress_context)
@@ -314,13 +336,41 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
     |> maybe_put(:ingress_context, Map.get(origin, :ingress_context))
   end
 
+  # Until it was answered, ended otherwise or ran out of time.
+  defp waits?(record, now), do: record.expires_at >= now and not is_map_key(record, :ended)
+
+  @doc """
+  What the harness of the coding run `run_id` asked waits for no answer of this
+  chat's any more: the requests of these IDs, or all there are. Their tokens
+  stay, to say `how` that came. One whose message never reached the chat
+  (`:unsent`) is gone.
+  """
+  @spec end_run_requests(String.t(), [String.t()] | :all, RequestConfirmations.ended()) :: :ok
+  def end_run_requests(run_id, decisions, how)
+      when is_binary(run_id) and (decisions == :all or is_list(decisions)) do
+    for {token, %{mutation: {:run_request, %{run_id: ^run_id} = asked}}} <- Confirmations.list(),
+        decisions == :all or asked.decision_id in decisions,
+        do: end_run_request(token, how)
+
+    :ok
+  end
+
+  defp end_run_request(token, :unsent), do: Confirmations.take(token)
+  defp end_run_request(token, how), do: Confirmations.finish(token, how)
+
   # An answer tells the apps its card's end first, then replies; the reply is
   # given the token and whether they were told (`echo/2`).
   defp confirm(token, message, reply_fn, context) do
     case take_pending(token, message) do
+      {:ok, %{mutation: {:run_request, asked}}} ->
+        answer_run(asked, :allow_once, reply_fn, context)
+
       {:ok, record} ->
         told = notify_approval(context, :sandbox, token, :approved)
         apply_confirmed(record, {token, told}, reply_fn, context)
+
+      {:error, {:ended, how}} ->
+        reply(reply_fn, RunQuestion.gone(how))
 
       {:error, reason} ->
         reply(reply_fn, "Confirmation failed: #{inspect(reason)}")
@@ -329,13 +379,38 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
 
   defp deny(token, message, reply_fn, context) do
     case take_pending(token, message) do
+      {:ok, %{mutation: {:run_request, asked}}} ->
+        answer_run(asked, :deny, reply_fn, context)
+
       {:ok, record} ->
         told = notify_approval(context, :sandbox, token, :denied)
         reply_part(reply_fn, deny_record(record, {token, told}))
 
+      {:error, {:ended, how}} ->
+        reply(reply_fn, RunQuestion.gone(how))
+
       {:error, reason} ->
         reply(reply_fn, "Denial failed: #{inspect(reason)}")
     end
+  end
+
+  # What the harness of a coding run asked, answered by the owner: the run passes
+  # it on, and the chat is told what became of it. That can take as long as the
+  # harness does, so it is done on the task supervisor (the `spawn_resume/2`
+  # hop). No card in an app stands for such a request, so none is ended.
+  defp answer_run(%{run_id: run_id} = asked, answer, reply_fn, context) do
+    finish = defer_command(context)
+    manager = Map.get(context, :harness_manager, RunManager)
+    given = asked |> Map.take([:decision_id, :digest]) |> Map.put(:answer, answer)
+
+    {:ok, _pid} =
+      Task.Supervisor.start_child(FermixCore.TaskSupervisor, fn ->
+        result = RunManager.answer(run_id, given, manager)
+        reply(reply_fn, RunQuestion.said(answer, result))
+        settle_command(finish, result)
+      end)
+
+    :ok
   end
 
   # Every deny reaches the gate (M84 D3): a call waiting in its own process for
@@ -704,7 +779,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
 
     Confirmations.list()
     |> Enum.filter(fn {_token, record} ->
-      record.expires_at >= now and same_origin?(record, message)
+      waits?(record, now) and same_origin?(record, message)
     end)
     |> Enum.sort_by(fn {_token, record} -> record.expires_at end)
   end
@@ -715,6 +790,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   defp held_title(%{mutation: {:acknowledge_vendor_config, _run_id}}),
     do: "A coding harness's config change"
 
+  defp held_title(%{mutation: {:run_request, _request}}), do: "What a coding run asks"
   defp held_title(%{mutation: {:add_allowed_root, path}}), do: "Access to #{path}"
   defp held_title(_record), do: "A sandbox change"
 
@@ -752,6 +828,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   end
 
   defp settle_command(nil, _result), do: :ok
+  defp settle_command(finish, :ok), do: finish.(:completed)
   defp settle_command(finish, {:ok, _outcome}), do: finish.(:completed)
   defp settle_command(finish, {:error, reason}), do: finish.({:failed, reason})
 
@@ -828,7 +905,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   defp take_pending(token, message) do
     with {:ok, record} <- Confirmations.peek(token),
          {:ok, ^record} <- validate_pending(record, message),
-         {:ok, taken} <- Confirmations.take(token) do
+         {:ok, taken} <- take(token, record) do
       {:ok, taken}
     else
       :error -> {:error, :unknown_token}
@@ -836,10 +913,20 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
     end
   end
 
+  # What a coding run asked may be answered in Code as well, so its token says
+  # later that it was.
+  defp take(token, %{mutation: {:run_request, _request}}),
+    do: Confirmations.finish(token, :settled)
+
+  defp take(token, _record), do: Confirmations.take(token)
+
   defp validate_pending(record, message) do
+    here? = same_origin?(record, message)
+
     cond do
+      here? and is_map_key(record, :ended) -> {:error, {:ended, record.ended}}
       record.expires_at < now_ms() -> {:error, :expired}
-      same_origin?(record, message) -> {:ok, record}
+      here? -> {:ok, record}
       true -> {:error, :origin_mismatch}
     end
   end
@@ -860,13 +947,16 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   # chat of its own, `Gateway.OwnerInboxApproval`) is answered from the app's
   # one origin, which a message typed on the Mac chat or on a paired phone
   # carries (`OwnerInbox.answered_in_app/2`); a turn's record never holds it.
+  # What a coding run asked is bound to the chat as the run's row has it, and a
+  # row has every thread as text.
   defp same_origin?(record, message) do
-    {record.channel, record.chat_id, record.thread_ts, record.user_id} in answer_origins(message)
+    origin = {record.channel, record.chat_id, thread(record.thread_ts), record.user_id}
+    origin in answer_origins(message)
   end
 
   defp answer_origins(message) do
     own =
-      {message.channel, message.chat_id, message.thread_ts,
+      {message.channel, message.chat_id, thread(message.thread_ts),
        stable_user_id(message.metadata || %{})}
 
     case OwnerInbox.answered_in_app(message.channel, message.chat_id) do
@@ -874,6 +964,9 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
       :error -> [own]
     end
   end
+
+  defp thread(nil), do: nil
+  defp thread(thread_ts), do: Scope.normalize_thread_scope(thread_ts)
 
   defp token do
     5 |> :crypto.strong_rand_bytes() |> Base.encode32(padding: false) |> binary_part(0, 8)

@@ -104,6 +104,7 @@ defmodule FermixCore.Setup.ReleaseBootConfigTest do
       :computers_transport,
       :context_window_limit,
       :harness_continuation_dispatcher,
+      :harness_request_confirmations,
       :home_link,
       :iteration_limits,
       :log,

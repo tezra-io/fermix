@@ -27,16 +27,21 @@ defmodule FermixCore.Harness.SessionRun do
   reply in `result.txt`, where every reader looks for one) before the Manager hears of it. It is
   the Manager that says it was taken, once the home's own record of the end is kept.
 
+  ## Questions
+
+  What the harness of a run asks waits in Code where a chat started it. At each look the task
+  reads what waits (`Runs.requests/2`) and has the chat asked each of that once
+  (`Harness.RunQuestion`), however quiet the run was asked to be. An answer given there comes by
+  the Manager (`answer/3`) and is passed on to Code, which takes one answer to a request, from
+  whomever it is. What waits no more can be answered in the chat no more either, and nothing of
+  a run that is over or is to be stopped can. A run that a job started asks nobody: Code has its
+  requests refused as they come.
+
   ## Notices
 
-  A run asked with `progress: :milestones` has two things to say while it works, each by
-  `notice_fn` and in Fermix's words: that its session is at work, and that it waits for an answer,
-  which its owner gives in Code. Code's signal is all there is to go by: `:needs_input` says that a
-  request waits, which none of a run that a job started does, and anything but `:running` after it
-  that none does any more. No two notices come
-  within `@notice_ms`. One that has to wait for that is sent at the next look after, if it is true
-  still. A process that takes up a run where another was lost does not know what that one said, so
-  it says nothing of the start, and waits as long as if a notice had just gone.
+  A run asked with `progress: :milestones` says by `notice_fn` that its session is at work, once
+  it is. A process that takes up a run where another was lost does not know whether that one
+  said so, and says nothing.
 
   ## Bounds
 
@@ -54,18 +59,18 @@ defmodule FermixCore.Harness.SessionRun do
 
   require Logger
 
+  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.RunQuestion
   alias FermixCore.Harness.SessionOutcome
 
   # Past every limit that the steps of a start have of their own.
   @start_ms 360_000
   @asks 3
   @look_ms 60_000
-  # As seldom as the phases of an adapter's run (`Harness.Run`).
-  @notice_ms 60_000
   # What a turn may take to stop once its time is over, and the longest time a run can have
   # (`coding_run`'s `timeout_minutes`), for one whose own is not known any more.
   @overtime_ms 600_000
@@ -78,8 +83,10 @@ defmodule FermixCore.Harness.SessionRun do
   What a run's process gets: the run's row, the work to ask of Code for it (`task_id` of the
   session it goes on in, or the `agent` and the `folder` of a new one), nil for a run that an
   earlier engine started, whether it is to be stopped, and the home's own `repo`, `runs_root`
-  and options of Code's. With `progress: :milestones` its notices go to `notice_fn`, by `clock` (in
-  milliseconds, the VM's own unless named).
+  and options of Code's. What it asks goes to its chat by `question_fn`, and `confirmations` gives
+  out the tokens for the answers (`Harness.RequestConfirmations`), which are good for the time
+  that is left by `clock` (in milliseconds, the VM's own unless named). With `progress:
+  :milestones` its notice goes to `notice_fn`.
   """
   @type args :: %{
           required(:row) => map(),
@@ -89,6 +96,8 @@ defmodule FermixCore.Harness.SessionRun do
           required(:repo) => GenServer.server(),
           required(:runs_root) => String.t() | nil,
           required(:code) => keyword(),
+          required(:question_fn) => (String.t() -> {:ok, term()} | {:error, term()}),
+          required(:confirmations) => module() | nil,
           optional(:waits_ms) => [non_neg_integer()] | nil,
           optional(:progress) => atom() | String.t(),
           optional(:notice_fn) => (String.t() -> term()),
@@ -111,6 +120,18 @@ defmodule FermixCore.Harness.SessionRun do
 
   defp place(%{task_id: task}), do: %{task_id: task}
   defp place(%{vendor: agent, cwd: folder}), do: %{agent: agent, folder: folder}
+
+  @doc """
+  Has the run of process `pid` pass the owner's answer on to what waits in its turn
+  (`Runs.answer/3`). Whoever asked for that (`from`, of a call to a GenServer) gets the answer.
+  """
+  @spec answer(pid(), GenServer.from(), Executor.answer()) :: :ok
+  def answer(pid, from, %{decision_id: _, digest: _, answer: _} = answer) when is_pid(pid),
+    do: GenServer.cast(pid, {:harness_answer, from, answer})
+
+  @doc "The longest time that a run can have, in milliseconds, and its chat to answer it."
+  @spec longest_ms() :: pos_integer()
+  def longest_ms, do: @longest_ms
 
   @spec child_spec(args()) :: Supervisor.child_spec()
   def child_spec(%{row: %{id: id}} = args) do
@@ -141,10 +162,19 @@ defmodule FermixCore.Harness.SessionRun do
     do: {:noreply, state}
 
   def handle_cast({:harness_cancel, _reason}, state) do
-    case Task.shutdown(state.task, :brutal_kill) do
+    ended = Task.shutdown(state.task, :brutal_kill)
+    :ok = unanswerable(state)
+
+    case ended do
       {:ok, ended} -> report(ended, state)
       _nothing_yet -> {:noreply, at_work(put_in(state.args.stop?, true))}
     end
+  end
+
+  # Code may take long to take it, so that is waited for in a process of its own.
+  def handle_cast({:harness_answer, from, answer}, %{args: args} = state) do
+    _pid = spawn_link(fn -> GenServer.reply(from, Runs.answer(args.row, answer, args.code)) end)
+    {:noreply, state}
   end
 
   @impl true
@@ -160,7 +190,11 @@ defmodule FermixCore.Harness.SessionRun do
 
   defp at_work(%{args: args} = state), do: %{state | task: Task.async(fn -> work(args) end)}
 
+  defp unanswerable(%{args: args}), do: RunQuestion.close(args.row, :all, :over, seams(args))
+  defp seams(args), do: %{send: args.question_fn, confirmations: args.confirmations}
+
   defp report({status, fields}, %{args: args} = state) do
+    :ok = unanswerable(state)
     send(args.manager, {:harness_report_terminal, args.row.id, status, fields})
     {:stop, :normal, state}
   end
@@ -182,24 +216,28 @@ defmodule FermixCore.Harness.SessionRun do
       ending: ending(args),
       listens?: false,
       turn: nil,
-      timed?: false,
+      # By when its turn is over by its time limit, once that is at work, as `clock` has it.
+      ends_at: nil,
+      clock: args[:clock] || fn -> System.monotonic_time(:millisecond) end,
       stopped?: false,
       asks: @asks,
       unanswered: "outcome_unknown",
-      notices: notices(args),
+      # The requests its chat was asked, by ID, and nil for a run that asks nobody.
+      asked: if(Runs.attended?(args.row) and not args.stop?, do: []),
+      seams: seams(args),
+      # How its chat is told that it is at work, and whether that is yet to be said.
+      tell: tell(args),
+      begun?: false,
       all_waits: waits,
       waits: waits
     })
   end
 
-  # What is to be said (`next`), when something was last (`at`), and whether a request waits.
-  defp notices(%{progress: progress, notice_fn: tell} = args)
-       when progress in [:milestones, "milestones"] and is_function(tell, 1) do
-    clock = args[:clock] || fn -> System.monotonic_time(:millisecond) end
-    %{tell: tell, clock: clock, at: clock.(), next: nil, waits?: false}
-  end
+  defp tell(%{progress: progress, notice_fn: tell})
+       when progress in [:milestones, "milestones"] and is_function(tell, 1),
+       do: tell
 
-  defp notices(_quiet), do: nil
+  defp tell(_quiet), do: nil
 
   defp ending(%{stop?: true}), do: {"cancelled", nil}
   defp ending(%{work: nil}), do: {"interrupted", nil}
@@ -245,7 +283,7 @@ defmodule FermixCore.Harness.SessionRun do
 
   defp ask(run) do
     case started(run) do
-      {:ok, _row} -> answered(begun(%{run | asks: run.asks - 1}), asked(run))
+      {:ok, _row} -> answered(%{run | asks: run.asks - 1, begun?: true}, asked(run))
       {:error, reason} -> later(run, reason)
     end
   end
@@ -307,10 +345,20 @@ defmodule FermixCore.Harness.SessionRun do
 
   defp follow(run, task) do
     case stop(run) do
-      {:ok, run} -> run |> noticed() |> wait(task)
+      {:ok, run} -> run |> noticed() |> questioned(task)
       {:error, reason} -> later(run, reason)
     end
   end
+
+  # In a process that nothing waits for and that takes nothing along, as any notice of a run is
+  # sent. This one asked for the turn itself, so nothing was said of that yet.
+  defp noticed(%{begun?: true, stop?: false, tell: tell} = run) when tell != nil do
+    text = "[run #{run.id}] #{SessionOutcome.at_work(run.row)}"
+    _pid = spawn(fn -> tell.(text) end)
+    %{run | begun?: false}
+  end
+
+  defp noticed(run), do: run
 
   defp stop(%{stop?: true, stopped?: false} = run) do
     case Runs.stop(run.row, run.code) do
@@ -325,12 +373,12 @@ defmodule FermixCore.Harness.SessionRun do
   defp limit_ms(_unknown), do: @longest_ms
 
   # Once, as its turn is first seen at work.
-  defp timed(%{timed?: true} = run, _ms), do: run
-
-  defp timed(run, ms) do
+  defp timed(%{ends_at: nil} = run, ms) do
     _timer = Process.send_after(self(), :over, ms)
-    %{run | timed?: true}
+    %{run | ends_at: run.clock.() + limit_ms(run)}
   end
+
+  defp timed(run, _ms), do: run
 
   defp wait(run, task) do
     timer = Process.send_after(self(), :look, @look_ms)
@@ -339,51 +387,44 @@ defmodule FermixCore.Harness.SessionRun do
 
     if heard == :over,
       do: give_up(run, "timeout", "its turn is at work past its time"),
-      else: look(%{changed(run, heard) | waits: run.all_waits})
+      else: look(%{run | waits: run.all_waits})
   end
 
   # It hears of every session of the owner's. Every other is let go of.
   defp hear(task) do
     receive do
-      {:coding_activity, _computer, ^task, status} -> {:now, status}
+      {:coding_activity, _computer, ^task, _status} -> :look
       word when word in [:look, :over] -> word
       _of_another -> hear(task)
     end
   end
 
-  # --- its notices ------------------------------------------------------------------
+  # --- what it asks its chat ---------------------------------------------------------
 
-  # This process asks for the turn itself, so nothing was said of that yet.
-  defp begun(%{notices: nil} = run), do: run
-  defp begun(run), do: %{run | notices: %{run.notices | next: :at_work, at: nil}}
+  defp questioned(%{asked: nil} = run, task), do: wait(run, task)
 
-  defp changed(%{notices: %{waits?: false} = notices} = run, {:now, :needs_input}),
-    do: %{run | notices: %{notices | waits?: true, next: :waits}}
-
-  defp changed(%{notices: %{waits?: true} = notices} = run, {:now, status})
-       when status not in [:needs_input, :running] do
-    %{run | notices: %{notices | waits?: false, next: nil}}
-  end
-
-  defp changed(run, _heard), do: run
-
-  defp noticed(%{notices: %{next: next} = notices, stop?: false} = run) when next != nil do
-    now = notices.clock.()
-
-    if is_nil(notices.at) or now - notices.at >= @notice_ms do
-      :ok = tell(notices.tell, "[run #{run.id}] #{SessionOutcome.stands(run.row, next)}")
-      %{run | notices: %{notices | at: now, next: nil}}
-    else
-      run
+  defp questioned(run, task) do
+    case Runs.requests(run.row, run.code) do
+      {:ok, waiting} -> run |> question(waiting) |> wait(task)
+      {:error, :inactive} -> run |> unasked() |> wait(task)
+      {:error, reason} -> later(run, reason)
     end
   end
 
-  defp noticed(run), do: run
+  # What waits no more while its turn goes on was answered in Code, or taken back.
+  defp question(run, waiting) do
+    ids = Enum.map(waiting, & &1.decision_id)
+    :ok = RunQuestion.close(run.row, run.asked -- ids, :settled, run.seams)
+    left_ms = min(run.ends_at - run.clock.(), @longest_ms)
+    new = Enum.reject(waiting, &(&1.decision_id in run.asked))
+    if left_ms > 0, do: Enum.each(new, &RunQuestion.ask(run.row, &1, left_ms, run.seams))
+    %{run | asked: ids}
+  end
 
-  # In a process that nothing waits for and that takes nothing along, as any notice of a run is sent.
-  defp tell(tell, text) do
-    _pid = spawn(fn -> tell.(text) end)
-    :ok
+  # Its turn is over or is being stopped, which takes a while.
+  defp unasked(run) do
+    :ok = RunQuestion.close(run.row, run.asked, :over, run.seams)
+    %{run | asked: []}
   end
 
   # --- its end ------------------------------------------------------------------

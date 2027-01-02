@@ -114,6 +114,14 @@ defmodule FermixCore.Coding.Executor.Live do
   def question(s, task, id) when is_map(s) and is_binary(task) and is_binary(id),
     do: call(s, task, {:question, id})
 
+  @doc """
+  What waits for an answer in `turn` of session `task`, the oldest first, for the run whose turn
+  that is (`OneShot`). It is `:inactive` where that turn runs no more, or is being stopped.
+  """
+  @spec requests(map(), String.t(), String.t()) :: {:ok, [Decision.request()]} | {:error, term()}
+  def requests(s, task, turn) when is_map(s) and is_binary(task) and is_binary(turn),
+    do: call(s, task, {:requests, turn})
+
   @spec start_link(tuple()) :: GenServer.on_start()
   def start_link({scope, task, caller})
       when is_map(scope) and is_binary(task) and is_pid(caller) do
@@ -664,6 +672,13 @@ defmodule FermixCore.Coding.Executor.Live do
       nil -> {:reply, {:error, :expired_decision}, s}
     end
   end
+
+  def handle_call({:requests, turn}, _, %{r: %{turn_id: turn}, stopping: false, outcome: nil} = s) do
+    waiting = for {_id, card} <- s.cards, not is_map_key(card, :answered), do: card
+    {:reply, {:ok, waiting |> Enum.sort_by(& &1.asked) |> Enum.map(&Decision.request/1)}, s}
+  end
+
+  def handle_call({:requests, _turn}, _, s), do: {:reply, {:error, :inactive}, s}
 
   def handle_call(:goal, _, %{goal: :unknown} = s),
     do: {:reply, {:error, :goal_unavailable}, s}

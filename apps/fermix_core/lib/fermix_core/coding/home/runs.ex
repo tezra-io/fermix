@@ -2,8 +2,10 @@ defmodule FermixCore.Coding.Home.Runs do
   @moduledoc """
   The home's own run as a caller of Code: what a chat or a job asked for, done as a turn of a
   session on the home's own computer. A run can start a session, go on in one its lineage
-  started, stop its own turn and ask what became of its start. Everything else Code can do is
-  refused to it where every request comes in (`Coding.Executor.call/2`).
+  started, stop its own turn and ask what became of its start. One that a chat started can also
+  read what waits for an answer in its own turn, and pass on its owner's: yes for this once, or
+  no. Everything else Code can do is refused to it where every request comes in
+  (`Coding.Executor.call/2`).
 
   Nothing else makes a run's scope. Its `run` says whose it is (`Protocol.is_run/1`), and it
   has nothing of an app's: no device or pairing, whose grants are for what an owner does by
@@ -83,6 +85,29 @@ defmodule FermixCore.Coding.Home.Runs do
   """
   @spec status(run(), keyword()) :: {:ok, map()} | {:error, term()}
   def status(run, opts \\ []), do: ask(run, :status, opts)
+
+  @doc """
+  Whether somebody is there to answer what the harness of `run` asks, by who started it
+  (`OneShot.attended?/1`).
+  """
+  @spec attended?(run()) :: boolean()
+  def attended?(%{id: _} = run), do: run |> OneShot.lineage() |> OneShot.attended?()
+
+  @doc """
+  What waits for an answer in the turn that is the work of `run`, the oldest first. It is
+  `:inactive` once that turn is over or is being stopped.
+  """
+  @spec requests(run(), keyword()) :: {:ok, [Executor.request()]} | {:error, term()}
+  def requests(run, opts \\ []), do: ask(run, :requests, opts)
+
+  @doc """
+  Pass on the owner's answer to one of those (`requests/2`), which their chat gave. One that was
+  answered meanwhile is `:already_resolved`, and one whose digest is another is
+  `:changed_action`, and neither gets an answer.
+  """
+  @spec answer(run(), Executor.answer(), keyword()) :: {:ok, map()} | {:error, term()}
+  def answer(run, %{decision_id: _, digest: _, answer: _} = answer, opts \\ []),
+    do: ask(run, {:answer, answer}, opts)
 
   defp ask(run, asked, opts),
     do: with({:ok, scope} <- scope(run, opts), do: Executor.run(scope, asked))

@@ -32,6 +32,16 @@ defmodule FermixCore.Harness.DeliveryTest do
     def send_message(_destination, _text, _opts), do: {:error, :permanent}
   end
 
+  # No connection is to be had for the first send.
+  defmodule BusyAdapter do
+    def send_message(destination, text, opts) do
+      :ok = RecordingAdapter.send_message(destination, text, opts)
+      sent = Agent.get(:harness_delivery_recorder, &length/1)
+      none = "unable to provide a connection during checkout timeout"
+      if sent == 1, do: {:error, %RuntimeError{message: none}}, else: :ok
+    end
+  end
+
   setup do
     start_supervised!(%{
       id: @recorder,
@@ -509,6 +519,27 @@ defmodule FermixCore.Harness.DeliveryTest do
 
       assert text =~
                "Not logged in · Please run /login\nClaude Code is signed out on this computer"
+    end
+  end
+
+  describe "question/3" do
+    test "sends to the run's chat and thread, again where no connection was to be had" do
+      row = completed_row(%{thread: "77"})
+      opts = [adapter: BusyAdapter, delivery_backoff_ms: 0]
+
+      assert {:ok, :sent} = Delivery.question(row, "May it crease?", opts)
+      assert [{"chat-1", "May it crease?", opts}, _first] = recorded()
+      assert Keyword.get(opts, :message_thread_id) == "77"
+    end
+
+    test "says that the chat was not reached" do
+      assert {:error, :permanent} =
+               Delivery.question(completed_row(), "May it crease?", adapter: FailingAdapter)
+
+      for row <- [completed_row(%{platform: "acp"}), completed_row(%{platform: nil})] do
+        assert {:error, {:unsupported_delivery_platform, _}} =
+                 Delivery.question(row, "May it crease?", channels: %{})
+      end
     end
   end
 

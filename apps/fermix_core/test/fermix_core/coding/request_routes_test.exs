@@ -62,7 +62,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
   #   run      the home's own run may ask it too, and nothing else (`@of_a_run`)
   @routes %{
     "coding_acknowledge" => {:executor, [:refresh]},
-    "coding_answer" => {:executor, []},
+    "coding_answer" => {:executor, [:run]},
     "coding_approve_spec" => {:executor, [:select]},
     "coding_blob" => {:executor, []},
     "coding_cancel" => {:executor, [:home, :run]},

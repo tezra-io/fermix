@@ -50,7 +50,7 @@ defmodule FermixCore.Coding.Executor do
   @spec_requests Protocol.subset!(~w(coding_spec_files coding_spec_read coding_approve_spec))
   @controls Protocol.subset!(~w(coding_steer coding_stop_step coding_rule_preview coding_answer))
   # All that the home's own run may ask, which a chat or a job started.
-  @of_a_run Protocol.subset!(~w(coding_turn coding_status coding_cancel))
+  @of_a_run Protocol.subset!(~w(coding_turn coding_status coding_cancel coding_answer))
 
   # What a session's reply says of its row.
   @opened [
@@ -123,14 +123,27 @@ defmodule FermixCore.Coding.Executor do
           optional(atom()) => term()
         }
 
-  @typedoc "What the home's own run asks: `:status` is what became of its start, or of its go-on."
-  @type asked :: {:start, work()} | {:go_on, work()} | :stop | :status
+  @typedoc "A request that waits for an answer in a run's turn, as the run reads it."
+  @type request :: Decision.request()
+
+  @typedoc """
+  The owner's answer to a request of their run's turn, by its ID and its digest as the run read
+  them (`t:request/0`).
+  """
+  @type answer :: %{decision_id: String.t(), digest: String.t(), answer: :allow_once | :deny}
+
+  @typedoc """
+  What the home's own run asks: `:status` is what became of its start, or of its go-on, and
+  `:requests` what waits for an answer in its turn.
+  """
+  @type asked ::
+          {:start, work()} | {:go_on, work()} | :stop | :status | :requests | {:answer, answer()}
 
   @doc """
   What the home's own run asks of this computer (`Coding.Home.Runs`), for a run's scope only.
   Its requests are made here (`OneShot`), and come in where every other does (`call/2`).
   """
-  @spec run(map(), asked()) :: {:ok, map()} | {:error, term()}
+  @spec run(map(), asked()) :: {:ok, map() | [request()]} | {:error, term()}
   def run(scope, asked) when is_run(scope), do: OneShot.ask(scope, asked)
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -360,9 +373,8 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
-  def call(scope, %{"type" => type, "task_id" => id} = request) when type in @controls do
-    with {:ok, task} <- task(scope, id), do: control(scope, task, request)
-  end
+  def call(scope, %{"type" => type, "task_id" => _} = request) when type in @controls,
+    do: controlled(scope, request)
 
   def call(_scope, _request), do: {:error, :unsupported_operation}
 
@@ -377,6 +389,16 @@ defmodule FermixCore.Coding.Executor do
       {:ok, %{}} -> :ok
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # The owner's answer, which their run passes on to its own turn. As a stop, it needs no folder
+  # that the owner approved.
+  defp controlled(scope, request) when is_run(scope) do
+    with :ok <- OneShot.own_answer(scope, request), do: control(scope, request)
+  end
+
+  defp controlled(scope, %{"task_id" => id} = request) do
+    with {:ok, task} <- task(scope, id), do: control(scope, task, request)
   end
 
   # The answer to a request that waits in the owner's terminal goes there. None waits

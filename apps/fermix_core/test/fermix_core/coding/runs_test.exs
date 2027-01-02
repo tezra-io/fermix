@@ -39,7 +39,7 @@ defmodule FermixCore.Coding.RunsTest do
   @limit_ms 30 * 60_000
 
   # What a run may ask of Code.
-  @asked ~w(coding_cancel coding_status coding_turn)
+  @asked ~w(coding_answer coding_cancel coding_status coding_turn)
 
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
           |> File.read!()
@@ -108,7 +108,7 @@ defmodule FermixCore.Coding.RunsTest do
 
   describe "the way in" do
     # The store it names is none, so an answer that asked it for anything is another.
-    test "is closed to a run but for its own three requests, with one reason", ctx do
+    test "is closed to a run but for its own four requests, with one reason", ctx do
       assert {:ok, scope} = Runs.scope(run(ctx, "hr_pear"), ctx.s.opts)
       nowhere = %{scope | store: :no_such_store, repo: :no_such_repo, opts: []}
 
@@ -120,7 +120,8 @@ defmodule FermixCore.Coding.RunsTest do
       for {type, fields} <- [
             {"coding_turn", %{"intent" => "continue", "task_id" => "t", "text" => "Go on"}},
             {"coding_status", %{"original_request_id" => "turn.hr_pear"}},
-            {"coding_cancel", %{"task_id" => "t", "turn_id" => "u"}}
+            {"coding_cancel", %{"task_id" => "t", "turn_id" => "u"}},
+            {"coding_answer", %{"task_id" => "t", "turn_id" => "u", "decision_id" => "d"}}
           ] do
         asked = Map.put(fields, "type", type)
         taken = Executor.call(%{nowhere | opts: scope.opts}, asked)

@@ -136,6 +136,12 @@ config :fermix_core,
        :harness_continuation_dispatcher,
        FermixChannels.Harness.ContinuationDispatcher
 
+# Who gives out the tokens with which a chat answers what a coding run of its own
+# asks (`Harness.RequestConfirmations`). Injected by module for the same reason.
+config :fermix_core,
+       :harness_request_confirmations,
+       FermixChannels.Harness.RequestConfirmations
+
 # A phone call's backend turns (M94 §07): the channels-side module that runs
 # one scoped turn on the call's own conversation and queue lane. Injected by
 # module for the same reason as the dispatcher above (`PhoneCalls.Delegate`).

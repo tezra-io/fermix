@@ -26,6 +26,27 @@ defmodule FermixChannels.Gateway.Commands.Sandbox.Confirmations do
   end
 
   @doc """
+  Takes the record as `take/1` does, and leaves under its token that it ended, and `how`, for
+  whoever sends the token later. Of two that end it only the one that gets the record did: the
+  other is told how it had ended.
+  """
+  @spec finish(String.t(), atom()) :: {:ok, map()} | {:error, {:ended, atom()}} | :error
+  def finish(token, how) when is_binary(token) and is_atom(how) do
+    case take(token) do
+      {:ok, %{ended: ended} = record} ->
+        :ok = store(token, record)
+        {:error, {:ended, ended}}
+
+      {:ok, record} ->
+        :ok = store(token, Map.put(record, :ended, how))
+        {:ok, record}
+
+      :error ->
+        :error
+    end
+  end
+
+  @doc """
   Look up a pending record without consuming it. Read-only, so origin/TTL
   validation can reject a bad `/confirm` *before* the single-use `take/1`
   burns the owner's live token. `take/1` remains the sole consume authority.
@@ -46,6 +67,10 @@ defmodule FermixChannels.Gateway.Commands.Sandbox.Confirmations do
   """
   @spec list() :: [{String.t(), map()}]
   def list, do: :ets.tab2list(@table)
+
+  @doc "Whether there is anywhere to keep one: this application may not be at work."
+  @spec running?() :: boolean()
+  def running?, do: :ets.whereis(@table) != :undefined
 
   @impl true
   def init(_opts) do

@@ -259,13 +259,15 @@ defmodule FermixCore.Harness.SessionOutcome do
   end
 
   @doc "What a notice says of the run of `row` while it works (`Harness.SessionRun`)."
-  @spec stands(map(), :at_work | :waits) :: String.t()
-  def stands(row, :at_work), do: "at work in Code: #{session(row)}"
-  def stands(row, :waits), do: "waits for an answer in Code: #{session(row)}"
+  @spec at_work(map()) :: String.t()
+  def at_work(row), do: "at work in Code: #{session(row)}"
 
-  # The session as Code's list has it, by its harness and its folder. Its title is Code's own,
-  # which nobody asks for a message.
-  defp session(%{cwd: cwd} = row) do
+  @doc """
+  The session of the run of `row` as Code's list has it, by its harness and its folder. Its title
+  is Code's own, which nobody asks for a message.
+  """
+  @spec session(map()) :: String.t()
+  def session(%{cwd: cwd} = row) do
     case Pages.folder_name(cwd) do
       nil -> label(row)
       name -> "#{label(row)}, in the folder #{name}"

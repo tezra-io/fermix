@@ -16,6 +16,8 @@ defmodule FermixCore.Harness.Delivery do
       mode `local` is "sent" without a channel send (jobs precedent).
     * `notice/2` — a best-effort advisory send (watchdog escalation / milestone),
       never retried, never recorded in `delivery_status`.
+    * `question/3` — the send of what a run asks its chat, whose failure the
+      caller hears of.
 
   Composition is a single pure function (`compose/2`, golden-tested): every
   message begins with `[run <id>]` (at-least-once run-id dedup), carries a status
@@ -92,6 +94,23 @@ defmodule FermixCore.Harness.Delivery do
       mode when mode in ["origin", "channel"] -> send_notice(row, text, opts)
       _no_channel -> :ok
     end
+  end
+
+  @doc """
+  Sends `text`, for which a run waits (`Harness.RunQuestion`), to `row`'s destination. Nothing
+  sends it again later, so it is tried again here where no connection was to be had
+  (`ChannelSend.send/5`), within the bound of one `deliver/2`.
+  """
+  @spec question(map(), String.t(), keyword()) :: {:ok, :sent} | {:error, term()}
+  def question(row, text, opts \\ []) when is_map(row) and is_binary(text) and is_list(opts) do
+    {platform, destination} = {row[:platform] || "", row[:destination] || ""}
+
+    send = fn ->
+      ChannelSend.send(platform, destination, text, FrozenSend.send_opts(row), opts)
+    end
+
+    sent = ChannelSend.with_timeout(Keyword.get(opts, :timeout_ms, @deliver_timeout_ms), send)
+    with :ok <- sent, do: {:ok, :sent}
   end
 
   @doc """

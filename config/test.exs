@@ -167,6 +167,11 @@ config :fermix_core, :open_loops, enabled: false
 # Manager's `:continuation_dispatcher` seam.
 config :fermix_core, :harness_continuation_dispatcher, nil
 
+# Nobody gives out tokens for what a coding run asks in tests: the tokens are the
+# application's, and core's own tests have no channels. A test names its own through
+# the Manager's `:request_confirmations` seam, or sets this key.
+config :fermix_core, :harness_request_confirmations, nil
+
 # A phone call's backend turns are OFF in tests for the same reason: `mix test`
 # must never put a call's turn on the live gateway queue. Tests inject their
 # own delegate, or start the bridge against a queue of their own.

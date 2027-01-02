@@ -19,7 +19,9 @@ defmodule FermixCore.Harness.SessionRunTest do
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Manager
+  alias FermixCore.Harness.RequestConfirmations
   alias FermixCore.Harness.Run
+  alias FermixCore.Harness.RunQuestion
   alias FermixCore.Harness.RunSupervisor
   alias FermixCore.Harness.SessionRun
   alias FermixCore.Harness.VendorConfig
@@ -69,10 +71,28 @@ defmodule FermixCore.Harness.SessionRunTest do
   defmodule Post do
     def address, do: self() |> :erlang.term_to_binary() |> Base.encode64()
 
-    def send_message(address, text, _opts) do
-      address |> Base.decode64!() |> :erlang.binary_to_term() |> send({:delivered, text})
+    def send_message(address, text, _opts), do: tell(address, {:delivered, text})
+
+    def tell(address, said) do
+      address |> Base.decode64!() |> :erlang.binary_to_term() |> send(said)
       :ok
     end
+  end
+
+  # Whoever gives out the tokens of that chat.
+  defmodule Tokens do
+    @behaviour RequestConfirmations
+
+    @impl true
+    def open(run, request, window_ms) do
+      token = "T" <> binary_part(request.decision_id, 0, 7)
+      Post.tell(run.destination, {:opened, token, run.run_id, request, window_ms})
+      {:ok, token, :new}
+    end
+
+    @impl true
+    def close(run, requests, how),
+      do: Post.tell(run.destination, {:closed, run.run_id, requests, how})
   end
 
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
@@ -228,6 +248,9 @@ defmodule FermixCore.Harness.SessionRunTest do
         assert {:ok, %{output: listed}} = ListCodingRuns.execute(%{}, attended)
         refute listed =~ "efused"
       end
+
+      refute_received {:opened, _, _, _, _}
+      refute_received {:delivered, _}
     end
 
     test "is stopped when its time is over", ctx do
@@ -772,89 +795,207 @@ defmodule FermixCore.Harness.SessionRunTest do
     end
   end
 
-  describe "the notices of a run" do
-    test "come to its chat from the run manager, where it was asked with milestones", ctx do
+  describe "what a run asks" do
+    test "its chat is asked once, however quiet it was to be, and answers once", ctx do
       manager = manager!(ctx)
-      gate = gate(ctx, "gate")
-      says!(ctx, [waits("gate"), reply("A folded crane."), done()])
-      assert {:ok, id} = Manager.start_run(asked(ctx, %{progress: :milestones}), manager)
-      assert_receive {:delivered, notice}, @turn_ms
-      place = "Paper Harness, in the folder #{Path.basename(ctx.dir)}"
-      assert notice == "[run #{id}] at work in Code: #{place}"
-      open = CodingDriver.open_gate(gate)
-      assert %{row: %{status: "completed"}} = told!(ctx, manager, id)
-      File.close(open)
-      refute_received {:delivered, _}
-    end
+      also = [{%{}, :allow_once, "yes"}, {%{progress: :quiet}, :deny, "no"}]
 
-    # Its first look at the clock after a change shows that the change was heard.
-    test "say that it waits for an answer, and none comes within a minute of another", ctx do
-      %{clock: clock, place: place} = ctx = noticed!(ctx, %{progress: :milestones})
-      assert_receive {:notice, at_work}, @turn_ms
-      assert at_work =~ "at work in Code: #{place}"
+      for {more, answer, given} <- also do
+        name = "gate-#{given}"
+        gate = gate(ctx, name)
+        says!(ctx, asks(@card, given) ++ [waits(name), reply("A folded crane."), done()])
+        assert {:ok, id} = Manager.start_run(asked(ctx, more), manager)
+        request = asked!(ctx, id)
+        assert Manager.answer(id, Map.put(request, :answer, answer), manager) == :ok
+        decision = request.decision_id
+        assert_receive {:closed, ^id, [^decision], :settled}, @turn_ms
+        assert given(ctx, given) == given
 
-      moved!(clock, 59_999)
-      signal!(ctx, :needs_input)
-      assert_receive {:clock_read, 59_999}, @turn_ms
-      signal!(ctx, :running)
-      assert_receive {:clock_read, 59_999}, @turn_ms
-      refute_received {:notice, _}
+        for late <- [:allow_once, :deny] do
+          late = Map.put(request, :answer, late)
+          assert Manager.answer(id, late, manager) == {:error, :already_resolved}
+        end
 
-      moved!(clock, 60_000)
-      signal!(ctx, :running)
-      assert_receive {:notice, waits}, @turn_ms
-      assert waits == "[run #{ctx.id}] waits for an answer in Code: #{place}"
-
-      # It waits for a second one beside the first, which is no change.
-      moved!(clock, 200_000)
-      signal!(ctx, :needs_input)
-      # One that is answered within the minute is nothing to act on any more.
-      moved!(clock, 200_001)
-      signal!(ctx, :resolved)
-      signal!(ctx, :needs_input)
-      assert_receive {:notice, ^waits}, @turn_ms
-      moved!(clock, 200_002)
-      signal!(ctx, :resolved)
-      signal!(ctx, :needs_input)
-      assert_receive {:clock_read, 200_002}, @turn_ms
-      signal!(ctx, :resolved)
-      moved!(clock, 900_000)
-      ended!(ctx)
-      refute_received {:notice, _}
-      refute_received {:clock_read, 900_000}
-    end
-
-    test "are none where it was asked to be quiet", ctx do
-      for asked <- [%{}, %{progress: :quiet}] do
-        ctx = noticed!(ctx, asked)
-        signal!(ctx, :needs_input)
-        ended!(ctx)
-        refute_received {:notice, _}
-        refute_received {:clock_read, _}
+        open = CodingDriver.open_gate(gate)
+        assert %{row: %{status: "completed"}} = told!(ctx, manager, id)
+        File.close(open)
+        assert_received {:closed, ^id, :all, :over}
+        refute_received {:opened, _, _, _, _}
+        refute_received {:delivered, _}
       end
     end
 
-    # Nobody knows what the one before it said last, or when.
-    test "of a further process of the same run start a minute after it did, with a change", ctx do
+    test "and its owner answers in Code can be answered in the chat no more", ctx do
+      manager = manager!(ctx)
+      gate = gate(ctx, "gate")
+      says!(ctx, asks(@card, "told") ++ [waits("gate"), reply("A folded crane."), done()])
+      assert {:ok, id} = Manager.start_run(asked(ctx), manager)
+      request = asked!(ctx, id)
+      decision = request.decision_id
+      assert {:ok, %{"accepted" => true}} = in_code!(ctx, id, "deny")
+      assert_receive {:closed, ^id, [^decision], :settled}, @turn_ms
+      late = Map.put(request, :answer, :allow_once)
+      assert Manager.answer(id, late, manager) == {:error, :already_resolved}
+      assert given(ctx, "told") == "no"
+      open = CodingDriver.open_gate(gate)
+      assert %{text: text} = told!(ctx, manager, id)
+      File.close(open)
+      assert text =~ "1 step was refused, because the owner said no."
+    end
+
+    test "takes no answer to what it asked before", ctx do
+      manager = manager!(ctx)
+      again = %{@card | ref: "ask-2", detail: "paper crease --twice"}
+      says = asks(@card, "first") ++ asks(again, "second") ++ [reply("A crane."), done()]
+      says!(ctx, says)
+      assert {:ok, id} = Manager.start_run(asked(ctx), manager)
+      first = asked!(ctx, id)
+      assert Manager.answer(id, Map.put(first, :answer, :deny), manager) == :ok
+      second = asked!(ctx, id)
+
+      for {stale, why} <- [
+            {first, :already_resolved},
+            {%{second | digest: first.digest}, :changed_action}
+          ] do
+        stale = Map.put(stale, :answer, :allow_once)
+        assert {why, Manager.answer(id, stale, manager)} == {why, {:error, why}}
+      end
+
+      assert Manager.answer(id, Map.put(second, :answer, :allow_once), manager) == :ok
+      assert %{row: %{status: "completed"}} = told!(ctx, manager, id)
+      assert {given(ctx, "first"), given(ctx, "second")} == {"no", "yes"}
+    end
+
+    test "can be answered no more once it is over, is stopped or has had its time", ctx do
+      manager = manager!(ctx)
+
+      ways = [
+        {"cancelled", fn id, _at -> Manager.cancel(id, :owner, manager) end},
+        {"cancelled", fn _id, at -> stop_in_code!(ctx, at) end},
+        {"failed", fn _id, at -> time_over!(at) end}
+      ]
+
+      for {status, over} <- ways do
+        name = "gate-#{System.unique_integer([:positive])}"
+        gate = gate(ctx, name)
+        [hears, ends] = stopped()
+        # The stop is under way until the test lets its program end.
+        says!(ctx, [print(@card), hears, waits(name), ends])
+        assert {:ok, id} = Manager.start_run(asked(ctx), manager)
+        at = at_work!(ctx)
+        request = asked!(ctx, id)
+        _ = over.(id, at)
+        assert_receive {:closed, ^id, _asked, :over}, @turn_ms
+        late = Map.put(request, :answer, :allow_once)
+        assert Manager.answer(id, late, manager) in [{:error, :stopping}, {:error, :inactive}]
+        open = CodingDriver.open_gate(gate)
+        assert %{row: %{status: ^status}} = told!(ctx, manager, id)
+        File.close(open)
+        assert Manager.answer(id, late, manager) == {:error, :already_terminal}
+        refute_received {:opened, _, _, _, _}
+        refute_received {:delivered, _}
+      end
+    end
+
+    test "and takes more than a yes or a no is said to wait in Code", ctx do
+      manager = manager!(ctx)
+      field = %{id: "fold", label: "Which fold?", options: [], free_text: true}
+      says!(ctx, [print(Map.put(@card, :fields, [field])) | stopped()])
+      assert {:ok, id} = Manager.start_run(asked(ctx), manager)
+      assert_receive {:delivered, text}, @turn_ms
+      assert text =~ "paper crease"
+      assert text =~ "It can be answered in Code only."
+      refute_received {:opened, _, _, _, _}
+      assert :ok = Manager.cancel(id, :owner, manager)
+      assert %{row: %{status: "cancelled"}} = told!(ctx, manager, id)
+    end
+
+    # Code lets nothing of a job's wait, so here a request of the chat's stands in its turn.
+    test "is put to no chat where a job started it, whatever waits", ctx do
+      row = admitted!(ctx)
+      says!(ctx, asks(@card, "told") ++ [reply("A folded crane."), done()])
+      assert {:ok, %{task_id: task}} = Runs.start(row, work(ctx), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^task, :needs_input}, @turn_ms
+      job = Map.merge(row, %{origin_kind: "scheduled", parent_job_id: "job-7"})
+      %{id: id} = followed!(Map.put(ctx, :task, task), %{}, [], job)
+      assert_receive {:clock_read, 0}, @turn_ms
+      assert {:ok, [waits]} = Runs.requests(row, ctx.s.opts)
+      pass_on!(Map.put(ctx, :row, row), waits)
+      assert_receive {:harness_report_terminal, ^id, "completed", _}, @turn_ms
+      refute_received {:opened, _, _, _, _}
+    end
+
+    # Its next process starts only as the test says so.
+    test "is answered by its next process where one was lost", ctx do
+      manager = manager!(ctx, timer_enabled: false)
+      says!(ctx, asks(@card, "told") ++ [reply("A folded crane."), done()])
+      assert {:ok, id} = Manager.start_run(asked(ctx), manager)
+      request = asked!(ctx, id)
+      kill!(ctx)
+      answer = Map.put(request, :answer, :allow_once)
+      await(fn -> :sys.get_state(manager).repair end)
+      assert Manager.answer(id, answer, manager) == {:error, :not_running}
+      repair!(manager)
+      # It does not know that the chat was asked, so it asks for the token once more.
+      assert asked!(ctx, id) == request
+      assert Manager.answer(id, answer, manager) == :ok
+      assert %{row: %{status: "completed"}} = told!(ctx, manager, id)
+      assert given(ctx, "told") == "yes"
+    end
+
+    test "can be answered there for as long as the run has left, and not after", ctx do
+      cards = for n <- 1..3, do: %{@card | ref: "ask-#{n}"}
+      %{task: task} = ctx = followed!(ctx, %{}, Enum.flat_map(cards, &asks(&1, "told")))
+      assert_receive {:opened, _, _, first, 60_000}, @turn_ms
+      moved!(ctx.clock, 12_345)
+      pass_on!(ctx, first)
+      assert_receive {:opened, _, _, second, 47_655}, @turn_ms
+      moved!(ctx.clock, 60_000)
+      pass_on!(ctx, second)
+      for _ <- 1..3, do: assert_receive({:coding_activity, _, ^task, :needs_input}, @turn_ms)
+
+      # The third waits by now, and of two more looks of the run's the later finds it.
+      forget_reads()
+      for _ <- 1..2, do: signal!(ctx)
+      for _ <- 1..2, do: assert_receive({:clock_read, 60_000}, @turn_ms)
+      refute_received {:opened, _, _, _, _}
+      assert {:ok, [third]} = Runs.requests(ctx.row, ctx.s.opts)
+      pass_on!(ctx, third)
+      ended!(ctx)
+    end
+  end
+
+  describe "the notice of a run" do
+    test "comes to its chat from the run manager, where it was asked with milestones", ctx do
+      manager = manager!(ctx)
+      says!(ctx, asks(@card, "told") ++ [reply("A folded crane."), done()])
+      assert {:ok, id} = Manager.start_run(asked(ctx, %{progress: :milestones}), manager)
+      place = "Paper Harness, in the folder #{Path.basename(ctx.dir)}"
+      notice = "[run #{id}] at work in Code: #{place}"
+      assert_receive {:delivered, ^notice}, @turn_ms
+      # Nothing but the question is said of its waiting for an answer.
+      request = asked!(ctx, id)
+      assert Manager.answer(id, Map.put(request, :answer, :allow_once), manager) == :ok
+      assert %{row: %{status: "completed"}} = told!(ctx, manager, id)
+      refute_received {:delivered, _}
+    end
+
+    test "is none where it was asked to be quiet, or an earlier process may have said it", ctx do
       row = admitted!(ctx)
       gate = gate(ctx, "gate")
       says!(ctx, [waits("gate"), reply("A folded crane."), done()])
       assert {:ok, %{task_id: task}} = Runs.start(row, work(ctx), ctx.s.opts)
       _ = at_work!(ctx)
-      ctx = Map.merge(ctx, %{task: task, gate: gate})
-      %{clock: clock} = ctx = noticed!(ctx, %{progress: :milestones}, row)
-      assert_receive {:clock_read, 0}, @turn_ms
-      # Two looks at the clock within the minute: the notice is there, and waits.
-      signal!(ctx, :needs_input)
-      assert_receive {:clock_read, 0}, @turn_ms
-      signal!(ctx, :running)
-      assert_receive {:clock_read, 0}, @turn_ms
-      moved!(clock, 60_000)
-      signal!(ctx, :running)
-      assert_receive {:notice, waits}, @turn_ms
-      assert waits =~ "waits for an answer in Code"
-      ended!(ctx)
-      refute_received {:notice, _}
+      taken_up = Map.merge(ctx, %{task: task, gate: gate})
+
+      for {ctx, asked, row} <- [
+            {taken_up, %{progress: :milestones}, row},
+            {ctx, %{}, nil},
+            {ctx, %{progress: :quiet}, nil}
+          ] do
+        ended!(followed!(ctx, asked, [], row))
+        refute_received {:notice, _}
+      end
     end
   end
 
@@ -975,6 +1116,13 @@ defmodule FermixCore.Harness.SessionRunTest do
   # --- the program --------------------------------------------------------------
 
   defp hear, do: "IFS= read -r line"
+
+  # It asks, keeps the choice it is given in the file `name` of the folder it works in, and goes on.
+  defp asks(card, name) do
+    kept = ~S{printf '%s' "$line" | sed -E 's/.*"choice":"([^"]+)".*/\1/' > } <> name
+    [print(card), hear(), kept, print(%{type: "resolved", ref: card.ref})]
+  end
+
   defp waits(gate), do: "IFS= read -r passed < #{gate}"
 
   defp print(event) do
@@ -1043,6 +1191,7 @@ defmodule FermixCore.Harness.SessionRunTest do
       run_supervisor: ctx.run_sup,
       artifacts_opts: [runs_root: ctx.runs_root, quota_gb: 1000, min_free_gb: 0],
       delivery_opts: [adapter: Post],
+      request_confirmations: Tokens,
       sign_in: [store: ctx.store],
       code: ctx.s.opts,
       code_waits_ms: [0, 0, 0],
@@ -1121,27 +1270,23 @@ defmodule FermixCore.Harness.SessionRunTest do
       repo: ctx.s.repo,
       runs_root: ctx.runs_root,
       code: ctx.s.opts,
+      question_fn: fn _text -> {:ok, :sent} end,
+      confirmations: Tokens,
       waits_ms: [0, 0, 0]
     }
   end
 
-  # A run whose own process tells the test each notice, and each time it reads its clock. Without
-  # its `row` it is to start, and its turn is at work.
-  defp noticed!(ctx, asked, row \\ nil) do
+  # A run whose own process tells the test its notice and goes by the test's clock. Without its
+  # `row` it is to start, and its turn `does` that first.
+  defp followed!(ctx, asked, does, row \\ nil) do
     test = self()
     clock = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
-
-    seams = %{
-      notice_fn: &send(test, {:notice, &1}),
-      clock: fn -> now(test, clock) end
-    }
-
-    {row, ctx} = if row, do: {row, ctx}, else: to_start(ctx)
+    seams = %{notice_fn: &send(test, {:notice, &1}), clock: fn -> now(test, clock) end}
+    {row, ctx} = if row, do: {row, ctx}, else: to_start(ctx, does)
     args = ctx |> args(row, work(ctx)) |> Map.merge(seams) |> Map.merge(asked)
-    pid = start_supervised!({SessionRun, args})
+    pid = start_supervised!({SessionRun, args}, id: row.id)
     ctx = if ctx[:task], do: ctx, else: Map.put(ctx, :task, at_work!(ctx).task)
-    place = "Paper Harness, in the folder #{Path.basename(ctx.dir)}"
-    Map.merge(ctx, %{pid: pid, clock: clock, id: row.id, place: place})
+    Map.merge(ctx, %{clock: clock, pid: pid, id: row.id, row: row})
   end
 
   defp now(test, clock) do
@@ -1150,20 +1295,68 @@ defmodule FermixCore.Harness.SessionRunTest do
     now
   end
 
-  defp to_start(ctx) do
+  defp forget_reads do
+    receive do
+      {:clock_read, _} -> forget_reads()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp to_start(ctx, does) do
     name = "gate-#{System.unique_integer([:positive])}"
     gate = gate(ctx, name)
-    says!(ctx, [waits(name), reply("A folded crane."), done()])
+    says!(ctx, does ++ [waits(name), reply("A folded crane."), done()])
     {admitted!(ctx), Map.put(ctx, :gate, gate)}
   end
 
   defp moved!(clock, now), do: Agent.update(clock, fn _ -> now end)
 
-  # What Code tells every app of the owner's as the turn changes so.
-  defp signal!(ctx, status) do
+  # What Code tells every app of the owner's as the turn goes on.
+  defp signal!(ctx) do
     worker = :sys.get_state(ctx.pid).task.pid
-    send(worker, {:coding_activity, ctx.s.executor_id, ctx.task, status})
+    send(worker, {:coding_activity, ctx.s.executor_id, ctx.task, :running})
   end
+
+  # What the chat of the run was asked last, which is all of what waits in it, and by which ID and
+  # digest it is answered.
+  defp asked!(ctx, id) do
+    assert_receive {:opened, token, ^id, request, window_ms}, @turn_ms
+    assert window_ms > 0
+    row = row!(ctx, id)
+    assert {:ok, [asked]} = Runs.requests(row, ctx.s.opts)
+    assert Map.take(asked, [:decision_id, :digest]) == request
+    text = RunQuestion.text(row, asked, token)
+    assert_receive {:delivered, ^text}, @turn_ms
+    assert text =~ "/confirm #{token}"
+    request
+  end
+
+  defp pass_on!(ctx, request) do
+    answer = request |> Map.take([:decision_id, :digest]) |> Map.put(:answer, :allow_once)
+    assert {:ok, %{accepted: true}} = Runs.answer(ctx.row, answer, ctx.s.opts)
+  end
+
+  # The owner's answer in Code to the one card of the run's session, by the kind of its choice.
+  defp in_code!(ctx, id, kind) do
+    open = request(ctx.s, "open", %{"task_id" => route!(ctx, id)["task_id"]})
+    assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(ctx.s, open)
+    assert %{"id" => choice} = Enum.find(card["choices"], &(&1["kind"] == kind))
+    asked = Map.take(card, ~w(task_id turn_id decision_id digest))
+    asked = Map.merge(asked, %{"choice_id" => choice, "expected_rev" => rev})
+    Service.call(ctx.s, request(ctx.s, "answer", asked))
+  end
+
+  # What the program was given, as `asks/2` has it kept.
+  defp given(ctx, name), do: ctx.dir |> Path.join(name) |> File.read!() |> String.trim()
+
+  defp stop_in_code!(ctx, %{task: task, pid: pid}) do
+    this = %{"task_id" => task, "turn_id" => :sys.get_state(pid).r.turn_id}
+    this = Map.put(this, "expected_rev", revision!(ctx, task))
+    assert {:ok, _stopping} = Service.call(ctx.s, request(ctx.s, "cancel", this))
+  end
+
+  defp time_over!(at), do: send(at.pid, {:timeout, :sys.get_state(at.pid).clock, :time_over})
 
   # Its turn goes on to its end, and so does the run.
   defp ended!(ctx) do

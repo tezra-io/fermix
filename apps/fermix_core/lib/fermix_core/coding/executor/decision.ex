@@ -219,17 +219,53 @@ defmodule FermixCore.Coding.Executor.Decision do
   fields, a question and a plan, none of which a no settles.
   """
   @spec no(map()) :: {:ok, map()} | :error
-  def no(%{fields: [], view: %{kind: kind, choices: choices}} = card)
-      when kind not in ~w(question plan) do
-    with nil <- Enum.find(choices, &(&1.kind == "deny")),
-         nil <- Enum.find(choices, &(&1.kind == "cancel")) do
-      :error
-    else
+  def no(card) when is_map(card) do
+    case refusal(card) do
       %{id: id} -> {:ok, %{"decision_id" => card.id, "choice_id" => id, "digest" => card.digest}}
+      nil -> :error
     end
   end
 
-  def no(card) when is_map(card), do: :error
+  defp refusal(%{fields: [], view: %{kind: kind, choices: choices}})
+       when kind not in ~w(question plan) do
+    Enum.find(choices, &(&1.kind == "deny")) || Enum.find(choices, &(&1.kind == "cancel"))
+  end
+
+  defp refusal(_card), do: nil
+
+  @typedoc """
+  A request as the run that it waits in reads it (`OneShot`): in its harness's own words, whose
+  `detail` is nil where Code itself has no room for it, and with the choices that the run may
+  pass on, which are two or none.
+  """
+  @type request :: %{
+          decision_id: String.t(),
+          digest: String.t(),
+          title: String.t(),
+          detail: String.t() | nil,
+          choices: [%{id: String.t(), kind: String.t()}]
+        }
+
+  @doc """
+  `card` for the run that it waits in. Its choices are the one that allows it once and the one
+  that refuses it (`no/1`), in this order. A card without both, or with more than one that allows
+  it once, has none for a run: its answer needs all of the card.
+  """
+  @spec request(map()) :: request()
+  def request(%{view: view} = card) do
+    whole? = not is_map_key(view, :blocked_reason)
+
+    %{
+      decision_id: card.id,
+      digest: card.digest,
+      title: if(whole?, do: view.title, else: card.step.title),
+      detail: if(whole?, do: view.detail),
+      choices: yes_or_no(Enum.filter(view.choices, &(&1.kind == "allow_once")), refusal(card))
+    }
+  end
+
+  defp yes_or_no([yes], %{} = no), do: Enum.map([yes, no], &Map.take(&1, [:id, :kind]))
+  defp yes_or_no(_yes, _no), do: []
 
   @spec answer(map(), map(), String.t() | nil) :: {:ok, map()} | {:error, atom()}
   def answer(%{choices: choices} = card, req, actor \\ nil) when is_map(req) do

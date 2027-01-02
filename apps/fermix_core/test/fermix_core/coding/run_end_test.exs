@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.RunEndTest do
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
@@ -363,6 +364,20 @@ defmodule FermixCore.Coding.RunEndTest do
       assert rows(ctx, "coding_questions") == []
     end
 
+    test "has no answer that somebody passes on", ctx do
+      gate = gate(ctx)
+      says = ["IFS= read -r passed < #{gate}", reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says, %{from: @job})
+      refute Runs.attended?(at.run)
+      assert Runs.attended?(Map.merge(at.run, @chat))
+      assert Runs.requests(at.run, ctx.s.opts) == {:ok, []}
+      asked = %{decision_id: "d", digest: "d"}
+      assert pass_on(ctx, at, asked, :allow_once) == {:error, :not_for_a_run}
+      open = CodingDriver.open_gate(gate)
+      assert %{status: "completed"} = ended!(ctx, at, :completed)
+      File.close(open)
+    end
+
     # The report names the last of them, and how many there were.
     test "is kept as far as there is room for it", ctx do
       long = String.duplicate("crease ", 90)
@@ -416,6 +431,134 @@ defmodule FermixCore.Coding.RunEndTest do
       assert {:ok, %{"accepted" => true}} = answer_in_code(ctx, at, "allow_once")
       assert %{status: "completed", report: report} = ended!(ctx, at, :completed)
       refute is_map_key(report, "refused")
+    end
+  end
+
+  describe "a chat's run" do
+    test "passes its owner's answer on to what waits in its turn, once", ctx do
+      for {id, answer, given, no} <- [
+            {"hr_pear", :allow_once, "yes", 0},
+            {"hr_plum", :deny, "no", 1}
+          ] do
+        says = [print(@card), kept(id), resolved(), reply("A folded crane."), done()]
+        at = start!(ctx, id, says)
+        asked = waits!(ctx, at)
+        assert {asked.title, asked.detail} == {"Run a command", "paper crease"}
+        assert Enum.map(asked.choices, & &1.kind) == ~w(allow_once deny)
+        assert {:ok, %{accepted: true}} = pass_on(ctx, at, asked, answer)
+        again = for answer <- [:allow_once, :deny], do: pass_on(ctx, at, asked, answer)
+        assert Enum.all?(again, &(&1 in [{:error, :already_resolved}, {:error, :inactive}]))
+
+        assert %{status: "completed", report: report} = ended!(ctx, at, :completed)
+        said = %{"type" => "answer", "ref" => "ask-1", "choice" => given, "answers" => %{}}
+        assert told!(ctx, id) == said
+        assert get_in(report, ["refused", "owner"]) == if(no == 1, do: 1)
+      end
+
+      assert [_, _] = asked = rows(ctx, "coding_questions")
+      assert Enum.all?(asked, &(&1["state"] == "resolved" and &1["actor"] =~ "chat:"))
+    end
+
+    test "and its owner in Code answer the same request once", ctx do
+      says = [print(@card), kept("told"), resolved(), reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says)
+      asked = waits!(ctx, at)
+      in_code = in_code(ctx, at, "deny")
+      ways = [fn -> pass_on(ctx, at, asked, :deny) end, fn -> Service.call(ctx.s, in_code) end]
+      answers = ways |> Enum.map(&Task.async/1) |> Task.await_many(@turn_ms)
+      assert [_one] = for({:ok, _} = taken <- answers, do: taken)
+      assert %{report: %{"refused" => %{"owner" => 1}}} = ended!(ctx, at, :completed)
+      assert told!(ctx, "told")["choice"] == "no"
+    end
+
+    test "answers nothing but what waits in its own turn, and no more than yes or no", ctx do
+      more = %{id: "always", kind: "allow_session", label: "Allow for this session"}
+      card = %{@card | choices: [more | @card.choices]}
+      says = [print(card), kept("told"), resolved(), reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says)
+      asked = waits!(ctx, at)
+      assert Enum.map(asked.choices, & &1.kind) == ~w(allow_once deny)
+
+      assert pass_on(ctx, at, %{asked | digest: "another"}, :allow_once) ==
+               {:error, :changed_action}
+
+      assert pass_on(ctx, at, %{asked | decision_id: "another"}, :allow_once) ==
+               {:error, :already_resolved}
+
+      other = %{at | run: Map.merge(at.run, %{id: "hr_fig", origin_session_id: "main-2"})}
+      assert Runs.requests(other.run, ctx.s.opts) == {:error, :not_found}
+      assert pass_on(ctx, other, asked, :allow_once) == {:error, :not_found}
+
+      # What a run's scope could send by itself, past the one way in there is.
+      [yes, _no] = Enum.map(asked.choices, & &1.id)
+      sent = %{"task_id" => at.task, "turn_id" => at.turn, "digest" => asked.digest}
+      sent = Map.merge(sent, %{"decision_id" => asked.decision_id, "choice_id" => yes})
+      sent = Map.merge(sent, %{"expected_rev" => 1, "action_window" => "hr_pear"})
+      always = Enum.find(card!(ctx, at)["choices"], &(&1["kind"] == "allow_session"))["id"]
+
+      for wrong <- [
+            %{"choice_id" => always},
+            %{"reason" => "Fold it twice."},
+            %{"answers" => [%{"field_id" => "f", "value" => "v"}]}
+          ] do
+        assert {wrong, by_hand(ctx, at, Map.merge(sent, wrong))} ==
+                 {wrong, {:error, :not_for_a_run}}
+      end
+
+      assert by_hand(ctx, at, %{sent | "turn_id" => "another"}) == {:error, :wrong_turn}
+      assert Runs.requests(at.run, ctx.s.opts) == {:ok, [asked]}
+      assert {:ok, _} = pass_on(ctx, at, asked, :allow_once)
+      assert %{status: "completed"} = ended!(ctx, at, :completed)
+      assert told!(ctx, "told")["choice"] == "yes"
+    end
+
+    # The no that ends its harness's turn is one where the harness has no other.
+    test "has no part in what its session asks in its owner's next turn", ctx do
+      at = start!(ctx, "hr_pear", [reply("A folded crane."), done()])
+      assert %{status: "completed"} = ended!(ctx, at, :completed)
+      go_on = %{"intent" => "continue", "task_id" => at.task}
+      says = [print(@card), kept("told"), resolved(), reply("A smaller crane."), done()]
+      %{task: task} = own = sent!(ctx, go_on, "p.hr_pear", says)
+      assert_receive {:coding_activity, _, ^task, :needs_input}, @turn_ms
+      assert Runs.requests(at.run, ctx.s.opts) == {:error, :inactive}
+      %{"decision_id" => id, "digest" => digest} = card!(ctx, own)
+      theirs = %{decision_id: id, digest: digest}
+      assert pass_on(ctx, at, theirs, :allow_once) == {:error, :inactive}
+      assert {:ok, _} = answer_in_code(ctx, own, "deny")
+      assert_receive {:coding_activity, _, ^task, :completed}, @turn_ms
+      assert told!(ctx, "told")["choice"] == "no"
+    end
+
+    test "is given both answers only where its harness's request takes them", ctx do
+      stop = %{id: "stop", kind: "cancel", label: "Deny and stop"}
+      field = %{id: "fold", label: "Which fold?", options: [], free_text: true}
+      [yes, no] = @card.choices
+      long = String.duplicate("crease ", 5_000)
+
+      for {id, changed, kinds} <- [
+            {"hr_pear", %{choices: [yes, stop]}, ~w(allow_once cancel)},
+            {"hr_plum", %{choices: [no]}, []},
+            {"hr_fig", %{choices: [yes]}, []},
+            {"hr_lime", %{choices: [yes, %{yes | id: "too"}, no]}, []},
+            {"hr_date", %{fields: [field]}, []},
+            {"hr_sloe", %{kind: "question"}, []},
+            {"hr_kiwi", %{detail: long}, []}
+          ] do
+        at = start!(ctx, id, [print(Map.merge(@card, changed)) | stopped()])
+        asked = waits!(ctx, at)
+        assert {id, Enum.map(asked.choices, & &1.kind)} == {id, kinds}
+        assert asked.title == "Run a command"
+        # What a card says of an action it cannot show is for an app.
+        assert asked.detail == if(id != "hr_kiwi", do: "paper crease")
+
+        if kinds == [],
+          do: assert(pass_on(ctx, at, asked, :deny) == {:error, :not_for_a_run})
+
+        assert {:ok, _} = stop(ctx, at)
+        assert Runs.requests(at.run, ctx.s.opts) == {:error, :inactive}
+        assert pass_on(ctx, at, asked, :deny) == {:error, :inactive}
+        assert %{status: "cancelled"} = ended!(ctx, at, :interrupted)
+      end
     end
   end
 
@@ -574,13 +717,39 @@ defmodule FermixCore.Coding.RunEndTest do
   end
 
   # The owner's answer in Code to the one card that waits, by the kind of its choice.
-  defp answer_in_code(ctx, at, kind) do
+  defp answer_in_code(ctx, at, kind), do: Service.call(ctx.s, in_code(ctx, at, kind))
+
+  defp in_code(ctx, at, kind) do
     open = request(ctx.s, "open", %{"task_id" => at.task})
     assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(ctx.s, open)
     assert %{"id" => choice} = Enum.find(card["choices"], &(&1["kind"] == kind))
     asked = Map.take(card, ~w(task_id turn_id decision_id digest))
-    asked = Map.merge(asked, %{"choice_id" => choice, "expected_rev" => rev})
-    Service.call(ctx.s, request(ctx.s, "answer", asked))
+    request(ctx.s, "answer", Map.merge(asked, %{"choice_id" => choice, "expected_rev" => rev}))
+  end
+
+  # What the run finds waiting in its turn, as its owner is told that something does.
+  defp waits!(ctx, at) do
+    task = at.task
+    assert_receive {:coding_activity, _, ^task, :needs_input}, @turn_ms
+    assert {:ok, [asked]} = Runs.requests(at.run, ctx.s.opts)
+    asked
+  end
+
+  defp pass_on(ctx, at, asked, answer) do
+    given = asked |> Map.take([:decision_id, :digest]) |> Map.put(:answer, answer)
+    Runs.answer(at.run, given, ctx.s.opts)
+  end
+
+  defp card!(ctx, at) do
+    open = request(ctx.s, "open", %{"task_id" => at.task})
+    assert {:ok, %{"pending" => [card]}} = Service.call(ctx.s, open)
+    card
+  end
+
+  # A `coding_answer` in the run's own scope.
+  defp by_hand(ctx, at, fields) do
+    assert {:ok, scope} = Runs.scope(at.run, ctx.s.opts)
+    Executor.call(scope, Map.put(fields, "type", "coding_answer"))
   end
 
   # What the program was told, as `kept/1` has it.

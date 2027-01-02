@@ -30,7 +30,9 @@ defmodule FermixCore.Harness.Manager do
       each such row that is active has one, which reads the record before anything
       ends. Once the home's own record of the end is kept, this process tells the
       machine that the run's report was taken; a report that was not, because the
-      engine stopped there, is taken as it starts again.
+      engine stopped there, is taken as it starts again. What its harness asks is
+      put to its chat by that process, and an answer given there comes back to it
+      through this one (`answer/3`).
     * **Terminalization (`report_terminal`).** `Harness.Run` never writes the
       terminal ledger row — it reports to this process, which is the single
       terminal writer: `Ledger.terminalize` (the P0 `:already_terminal` guard is
@@ -78,6 +80,7 @@ defmodule FermixCore.Harness.Manager do
 
   require Logger
 
+  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
@@ -98,6 +101,8 @@ defmodule FermixCore.Harness.Manager do
   alias FermixCore.Memory.Repo
 
   @start_call_timeout_ms 60_000
+  # Past the 15 s that Code has for each thing it is asked of a turn (`Executor.Live`).
+  @answer_call_timeout_ms 60_000
   @default_gc_interval_ms 86_400_000
 
   # Matches `DeliveryWorker`'s ceiling for the same column.
@@ -191,6 +196,25 @@ defmodule FermixCore.Harness.Manager do
   end
 
   @doc """
+  Passes the owner's answer, which the chat that run `run_id` is from gave, on to what the run's
+  harness asked (`Coding.Home.Runs.answer/3`): `:ok` once the harness was given it. One for a run
+  that waits for none any more is refused, as `:already_terminal` or `:stopping`, and so is one
+  to a request that was answered or changed meanwhile. Whether an answer of which nothing was
+  heard in time was given is `:outcome_unknown`.
+  """
+  @spec answer(run_id(), Executor.answer(), GenServer.server()) :: :ok | {:error, term()}
+  def answer(run_id, %{decision_id: _, digest: _, answer: _} = answer, server \\ __MODULE__)
+      when is_binary(run_id) do
+    with {:ok, _accepted} <-
+           GenServer.call(server, {:answer, run_id, answer}, @answer_call_timeout_ms),
+         do: :ok
+  catch
+    :exit, reason ->
+      Logger.warning("harness run #{run_id}: no word of an answer to it: #{inspect(reason)}")
+      {:error, :outcome_unknown}
+  end
+
+  @doc """
   Cancels every active run (owner intent) and returns the count. The `/stop`
   third participant (spec C2 / D9) — global, not per-conversation.
   """
@@ -245,6 +269,24 @@ defmodule FermixCore.Harness.Manager do
     case Map.get(state.runs, run_id) do
       nil -> cancel_untracked(run_id, from, state)
       run_info -> {:reply, :ok, request_cancel(state, run_id, run_info)}
+    end
+  end
+
+  # Its own process answers the caller. While another takes its place the request waits in Code.
+  def handle_call({:answer, run_id, answer}, from, state) do
+    case Map.get(state.runs, run_id) do
+      %{session: %{stop?: true}} ->
+        {:reply, {:error, :stopping}, state}
+
+      %{session: _, pid: pid} when is_pid(pid) ->
+        :ok = SessionRun.answer(pid, from, answer)
+        {:noreply, state}
+
+      %{session: _} ->
+        {:reply, {:error, :not_running}, state}
+
+      _none_that_asks ->
+        {:reply, {:error, :already_terminal}, state}
     end
   end
 
@@ -514,6 +556,8 @@ defmodule FermixCore.Harness.Manager do
       repo: state.repo,
       runs_root: Keyword.get(state.artifacts_opts, :runs_root),
       code: state.code_opts,
+      question_fn: fn text -> Delivery.question(row, text, state.delivery_opts) end,
+      confirmations: state.request_confirmations,
       waits_ms: state.code_waits_ms
     }
   end
@@ -1315,6 +1359,12 @@ defmodule FermixCore.Harness.Manager do
       # injected per-instance by tests and resolved from app env otherwise (the
       # `Delivery.ChannelSend` adapter precedent).
       continuation_opts: [dispatcher: Keyword.get(opts, :continuation_dispatcher)],
+      # Who gives out the tokens for the answers to a run's requests, as the app env
+      # names it, or a test.
+      request_confirmations:
+        Keyword.get_lazy(opts, :request_confirmations, fn ->
+          Application.get_env(:fermix_core, :harness_request_confirmations)
+        end),
       # What Code is asked with (`Coding.Home.Runs`), and a test's own waits for it.
       code_opts: Keyword.merge([repo: Keyword.get(opts, :repo, Repo)], opts[:code] || []),
       code_waits_ms: Keyword.get(opts, :code_waits_ms),

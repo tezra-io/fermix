@@ -5,7 +5,8 @@ defmodule FermixCore.Coding.Executor.OneShot do
   requests of the contract here, since only this computer knows what they have to name: the ID
   of a folder, a harness's models, and the run's own row. An app was given all three in a
   listing. Here is said too whether the run is at work still, how long its turn may take
-  (`clock/1`), and how it ends with that (`ended/4`).
+  (`clock/1`), and how it ends with that (`ended/4`). What its harness asks, the run may read and
+  pass the owner's answer on to (`own_answer/2`).
 
   The records, and whose session is whose, are `Coding.Store.OneShot`.
   """
@@ -15,7 +16,9 @@ defmodule FermixCore.Coding.Executor.OneShot do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.OneShot, as: Records
@@ -26,8 +29,10 @@ defmodule FermixCore.Coding.Executor.OneShot do
   alias FermixCore.Text
   alias FermixCore.Timeouts
 
-  # How often a stop is asked for while the revision of its session moves on.
-  @stops 5
+  # How often a stop or an answer is asked for while the revision of its session moves on.
+  @asks 5
+  # What an answer to a request can say beside its choice.
+  @more_said ~w(answers reason confirmation_id)
   # What ends a turn because somebody wanted that.
   @wanted ~w(owner_stop access_revoked)
   # The most bytes each part of a report takes as JSON. Together they are under what the store
@@ -71,7 +76,7 @@ defmodule FermixCore.Coding.Executor.OneShot do
   was cancelled while its start was prepared starts nothing. Nothing is prepared for work that
   comes without the time it may take, or with more than any run has.
   """
-  @spec ask(map(), Executor.asked()) :: {:ok, map()} | {:error, term()}
+  @spec ask(map(), Executor.asked()) :: {:ok, map() | [Decision.request()]} | {:error, term()}
   def ask(s, asked) when is_run(s) do
     with {:ok, s} <- limited(s, asked),
          do: asked(Map.put(s, :authorized?, fn -> at_work(s) == :ok end), asked)
@@ -83,7 +88,7 @@ defmodule FermixCore.Coding.Executor.OneShot do
        do: {:ok, %{s | run: Map.put(s.run, :limit_ms, ms)}}
 
   defp limited(_s, {op, _work}) when op in [:start, :go_on], do: {:error, :invalid_field}
-  defp limited(s, _stop_or_status), do: {:ok, s}
+  defp limited(s, _of_its_turn), do: {:ok, s}
 
   defp asked(s, {:start, %{agent: agent, folder: folder} = work}) when is_binary(folder) do
     with {:ok, %{folder_id: id} = found} <- Folders.folder(folder, s, s.opts),
@@ -99,10 +104,23 @@ defmodule FermixCore.Coding.Executor.OneShot do
     with {:ok, request} <- turn(s, work, fields), do: Executor.call(s, request)
   end
 
-  defp asked(s, :stop) do
-    case row(s) do
-      {:ok, %{turn_id: turn} = row} when is_binary(turn) -> stop(s, row, 1, @stops)
-      {:ok, _no_turn} -> {:error, :wrong_turn}
+  defp asked(s, :stop),
+    do: with({:ok, turn} <- its_turn(s), do: at_revision(s, "coding_cancel", turn, 1, @asks))
+
+  defp asked(s, :requests),
+    do: with({:ok, turn} <- its_turn(s), do: Live.requests(s, turn["task_id"], turn["turn_id"]))
+
+  defp asked(s, {:answer, %{decision_id: id, digest: digest, answer: answer}})
+       when is_binary(id) and is_binary(digest) and answer in [:allow_once, :deny] do
+    with :ok <- attended(s),
+         {:ok, turn} <- its_turn(s),
+         {:ok, %{digest: ^digest, choices: [yes, no]}} <- waits(s, turn, id) do
+      choice = if answer == :allow_once, do: yes, else: no
+      given = %{"decision_id" => id, "digest" => digest, "choice_id" => choice.id}
+      at_revision(s, "coding_answer", Map.merge(turn, given), 1, @asks)
+    else
+      {:ok, %{digest: ^digest, choices: []}} -> {:error, :not_for_a_run}
+      {:ok, _changed} -> {:error, :changed_action}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -136,17 +154,42 @@ defmodule FermixCore.Coding.Executor.OneShot do
     |> then(&valid(s, "coding_turn", &1))
   end
 
-  # The store names the revision there is to a stop that came with another.
-  defp stop(_s, _row, rev, 0), do: {:error, {:stale_revision, rev}}
+  defp its_turn(s) do
+    case row(s) do
+      {:ok, %{turn_id: turn, task_id: task}} when is_binary(turn) ->
+        {:ok, %{"task_id" => task, "turn_id" => turn}}
 
-  defp stop(s, row, rev, left) do
-    asked = %{"task_id" => row.task_id, "turn_id" => row.turn_id, "expected_rev" => rev}
+      {:ok, _no_turn} ->
+        {:error, :wrong_turn}
 
-    case request(s, "coding_cancel", Map.put(asked, "action_window", row.run_id)) do
-      {:error, {:stale_revision, now}} -> stop(s, row, now, left - 1)
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The store names the revision there is to what came with another.
+  defp at_revision(_s, _type, _asked, rev, 0), do: {:error, {:stale_revision, rev}}
+
+  defp at_revision(s, type, asked, rev, left) do
+    fields = Map.merge(asked, %{"expected_rev" => rev, "action_window" => s.run.id})
+
+    case request(s, type, fields) do
+      {:error, {:stale_revision, now}} -> at_revision(s, type, asked, now, left - 1)
       answer -> answer
     end
   end
+
+  # One that waits no more was answered, by whoever that was, or its harness took it back.
+  defp waits(s, %{"task_id" => task, "turn_id" => turn}, id) do
+    with {:ok, waiting} <- Live.requests(s, task, turn) do
+      case Enum.find(waiting, &(&1.decision_id == id)) do
+        nil -> {:error, :already_resolved}
+        request -> {:ok, request}
+      end
+    end
+  end
+
+  defp attended(s), do: if(attended?(s), do: :ok, else: {:error, :not_for_a_run})
 
   defp request(s, type, fields),
     do: with({:ok, request} <- valid(s, type, fields), do: Executor.call(s, request))
@@ -203,6 +246,23 @@ defmodule FermixCore.Coding.Executor.OneShot do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @doc """
+  Whether the answer `request` (`coding_answer`) is one that the run of scope `s` may pass on for
+  its owner: to what waits in its own turn, with one of the two choices it has for a run
+  (`Decision.request/1`) and no word beside it. A run that no chat started has nobody's.
+  """
+  @spec own_answer(map(), map()) :: :ok | {:error, term()}
+  def own_answer(s, %{"turn_id" => turn, "decision_id" => id} = request) when is_run(s) do
+    with :ok <- attended(s),
+         :ok <- own_turn(s, turn),
+         {:ok, %{choices: choices}} <- waits(s, request, id) do
+      theirs? = request["choice_id"] in Enum.map(choices, & &1.id)
+      if theirs? and plain?(request), do: :ok, else: {:error, :not_for_a_run}
+    end
+  end
+
+  defp plain?(request), do: not Enum.any?(@more_said, &is_map_key(request, &1))
 
   defp row(s),
     do: MachineStore.operation({:one_shot, s.executor_id, {:read, s.run.id}}, server: s.store)

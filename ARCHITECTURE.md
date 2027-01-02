@@ -1590,7 +1590,14 @@ Manager starts one that is lost again, and after a restart ends no such run
 before one has read the record. It says that the report was taken once the
 home's own record of the end is kept. `SessionOutcome` has the words for how
 such a run ended, for its message, its chat's next turn and the tool
-that reads one run.
+that reads one run. What its harness asks waits as a card in Code. In a run
+that a job started nobody is there to answer, so Code refuses each request as
+it comes (`Coding.Executor.Live`). In a run that a chat started `RunQuestion`
+puts it to that chat too, and the `/confirm` or `/deny` typed there comes back
+through `Manager.answer/3` and the run's own process to Code, which takes one
+answer to a request. The tokens are the channels' own: core reaches them
+through the `RequestConfirmations` behaviour, which the config names as it
+names the continuation dispatcher.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 `machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a new home
