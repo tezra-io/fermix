@@ -181,11 +181,13 @@ defmodule FermixCoding.Claude.Items do
        do: if(row["isSidechain"] == true, do: [], else: answered(id, result, answer, row))
 
   # Claude Code writes the summary a compaction carries forward in the
-  # owner's voice; the compaction item stands for it, so it is never shown.
+  # owner's voice, and behind it the command that asked for one, typed in a
+  # terminal or sent by Fermix. The compaction item stands for both, so
+  # neither is ever shown.
   defp shown(%{"type" => role, "message" => %{"content" => body}} = row, place)
        when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true or row["isCompactSummary"] == true or
-         synthetic?(row),
+         synthetic?(row) or (role == "user" and compacts?(body)),
        do: [],
        else: content(body, role, of_row(row, place))
   end
@@ -194,6 +196,8 @@ defmodule FermixCoding.Claude.Items do
     do: [%{kind: "compaction"}]
 
   defp shown(_, _), do: []
+
+  defp compacts?(body), do: body |> List.wrap() |> Enum.any?(&(command(&1) == "/compact"))
 
   defp typed_midway?(%{"isMeta" => true}), do: false
   defp typed_midway?(%{"origin" => %{"kind" => kind}}), do: kind == "human"
@@ -478,9 +482,18 @@ defmodule FermixCoding.Claude.Items do
 
   @doc "Whether a part of a message is a command the owner ran in Claude Code."
   @spec command?(term()) :: boolean()
-  def command?(%{"type" => "text", "text" => text}), do: command?(text)
-  def command?(text) when is_binary(text), do: match?({:command, _}, OwnerWords.read(text))
-  def command?(_block), do: false
+  def command?(block), do: command(block) != nil
+
+  # The command's name, with no word that came after it.
+  defp command(%{"type" => "text", "text" => text}), do: command(text)
+
+  defp command(text) when is_binary(text) do
+    with {:command, words} <- OwnerWords.read(text),
+         do: words |> String.split(" ", parts: 2) |> hd(),
+         else: (_ -> nil)
+  end
+
+  defp command(_block), do: nil
 
   @doc """
   The line Claude Code writes after an interrupt, in the owner's voice

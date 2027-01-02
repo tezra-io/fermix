@@ -388,7 +388,7 @@ defmodule FermixCore.Coding.CatalogTest do
     # The terminal closes, as Claude Code's list or a scan that read it says.
     assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{}, later})
     assert [%{holder: "idle", restriction: nil} = free] = list(ctx, s)
-    assert free.allowed_actions == ~w(open history options turn fork update forget)
+    assert free.allowed_actions == ~w(open history options turn fork compact update forget)
     assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
     listed = %{row | holder: "idle", quiet: false, updated_at: 3}
     assert {:ok, 1} = catalog(ctx, {:delta, s, [listed]})

@@ -871,6 +871,49 @@ defmodule FermixCore.Coding.HistoryTest do
            })
   end
 
+  # What Claude Code writes at its own command, typed in a terminal or sent by Fermix: the
+  # boundary, and then four rows in the owner's voice.
+  test "a compaction that was asked for shows once, in the turn before it, and its command never",
+       ctx do
+    line = &row(&1, Map.merge(%{sessionId: @id, cwd: ctx.root}, &2))
+    user = &line.(&1, Map.merge(%{type: "user", message: %{content: &2}}, &3))
+    boundary = %{type: "system", subtype: "compact_boundary"}
+    command = "<command-name>/compact</command-name>\n<command-args>Keep it</command-args>"
+
+    asked = [
+      line.("b1", Map.put(boundary, :compact_metadata, %{trigger: "manual"})),
+      user.("s1", "The session so far: twelve crates.", %{isCompactSummary: true}),
+      user.("m1", "<local-command-caveat>Not for it</local-command-caveat>", %{isMeta: true}),
+      user.("c1", command, %{}),
+      user.("o1", "<local-command-stdout>Compacted</local-command-stdout>", %{})
+    ]
+
+    path = ctx.task.source_path
+    first = [user.("u1", "Count the crates", %{}), line.("a1", assistant_body("Twelve"))]
+    File.write!(path, first)
+    {:ok, at, _, _} = History.anchor(ctx.task, :phone, ctx.opts)
+    File.write!(path, asked, [:append])
+    assert {:ok, [%{kind: "compaction"}], _next} = History.since(ctx.task, :phone, at, ctx.opts)
+    assert {:ok, %{native_turn: "u1"}} = ClaudeTranscript.header(path)
+
+    File.write!(path, [user.("u2", "And the baskets", %{}), line.("a2", assistant_body("Six"))], [
+      :append
+    ])
+
+    for client <- [:phone, :desktop] do
+      assert {:ok, %{items: items, turns: turns}} = History.page(ctx.task, client, %{}, ctx.opts)
+      assert Enum.map(items, & &1.kind) == ~w(user reply compaction user reply)
+      assert [one, one, one, two, two] = Enum.map(items, & &1.turn_ref)
+      assert Enum.map(turns, & &1.turn_ref) == [one, two]
+    end
+
+    # A page that ends at any of those rows is followed as it would be without them.
+    for limit <- 1..3 do
+      shown = ctx |> pages(%{"limit" => limit}) |> Enum.concat() |> Enum.map(& &1.kind)
+      assert shown == ~w(user reply compaction user reply), "limit #{limit}"
+    end
+  end
+
   test "a prompt that shows its pictures before its words opens its own turn", ctx do
     picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
     words = %{type: "text", text: "This one"}

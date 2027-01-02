@@ -927,7 +927,7 @@ defmodule FermixCore.Coding.Executor.Live do
          {:ok, text} <- told(s) do
       Activity.publish(s.scope, s.r, :running)
       s = if had?(s), do: s, else: read(s, s.c[:message_id])
-      asked = said(text, s.c[:attached])
+      asked = if text, do: said(text, s.c[:attached])
       {:ok, %{s | bound: true, prompt: nil, asked: asked, binding: ev}}
     else
       {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
@@ -937,15 +937,15 @@ defmodule FermixCore.Coding.Executor.Live do
   # Each item the turn shows names its turn as history names it, so an app
   # groups a live item where the same item from history goes. The message
   # that started the turn waits for that name.
-  defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
-    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}) do
-      if ev["model"], do: Activity.publish(s.scope, s.r, :running)
-      # The turn takes a steer from here on, so a message that waits may go.
-      :ok = Activity.look(s.scope.opts)
-      ref = Segments.reference(s.r.task_id, id)
-      opened(%{s | started: true, seen: ev["model"], turn_ref: ref})
-    end
-  end
+  defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev)
+       when is_binary(id),
+       do: begins(s, id, ev["model"])
+
+  # Claude Code's history has no turn of its own for a session that was shortened,
+  # so neither has the live view: what it shows stands beside the turns.
+  defp event(%{bound: true, c: %{action: "compact"}} = s, %{"type" => "started"} = ev)
+       when not is_map_key(ev, "native_turn"),
+       do: begins(s, nil, ev["model"])
 
   # An item can come before the session is bound: Claude Code may start a
   # turn of its own as a session reopens, before the owner's message reaches
@@ -1034,6 +1034,15 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp event(_, _), do: {:error, :unexpected_event}
+
+  defp begins(s, id, model) do
+    with {:ok, :observed} <- transition(s, {:observed, id, model}) do
+      if model, do: Activity.publish(s.scope, s.r, :running)
+      # The turn takes a steer from here on, so a message that waits may go.
+      :ok = Activity.look(s.scope.opts)
+      opened(%{s | started: true, seen: model, turn_ref: Segments.reference(s.r.task_id, id)})
+    end
+  end
 
   defp logged(_s, _code, nil), do: :ok
 
@@ -1351,6 +1360,14 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # Hands the agent its message, which it has already where it was part of the launch.
+  # A session that is to be shortened is sent none: its driver says so to the program
+  # in the program's own way, with the owner's words on what to keep. They are no
+  # message of theirs in the view.
+  defp told(%{c: %{action: "compact"}} = s) do
+    words = if is_binary(s.prompt), do: %{text: s.prompt}, else: %{}
+    with :ok <- input(s, Map.put(words, :type, "compact")), do: {:ok, nil}
+  end
+
   defp told(s) do
     if had?(s), do: {:ok, s.prompt}, else: sent(s)
   end
@@ -1599,14 +1616,15 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # What the next Send must match to run in this process: the same thread,
   # CLI account, permissions, effort, positions of Ultracode and fast mode,
-  # model and project configuration.
+  # model and project configuration. The turn is the last that has a name in
+  # the session's history, which a shortened session's own may not.
   defp loaded_with(s) do
     %{
       thread_id: s.r.thread_id,
       agent: s.c.agent,
       login: s.c[:login],
       generation: s.r.generation,
-      turn_ref: s.turn_ref,
+      turn_ref: s.turn_ref || s.loaded[:turn_ref] || s.c[:turn_before],
       host: s.c[:host],
       permissions: s.c[:permissions],
       effort: s.c[:effort],

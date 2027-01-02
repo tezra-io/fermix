@@ -337,6 +337,10 @@
             "fast_v": {
               "const": 1,
               "description": "The app draws fast mode, the switch of a model that can be run faster (PROTOCOL.md, Agent choices and login). Without it coding_options has no fast, on a model or beside them. Echoed by a server that takes it; repeated as client_hello.fast_v on the Code stream."
+            },
+            "compact_v": {
+              "const": 1,
+              "description": "The app can ask for a session to be compressed (PROTOCOL.md, Compress a session). Without it no harness has compact and no session's allowed_actions have it. Echoed by a server that takes it; repeated as client_hello.compact_v on the Code stream."
             }
           }
         }
@@ -353,6 +357,7 @@
         "agents_v": { "const": 1 },
         "usage_v": { "const": 1 },
         "fast_v": { "const": 1 },
+        "compact_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

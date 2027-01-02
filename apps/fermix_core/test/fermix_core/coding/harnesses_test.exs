@@ -146,6 +146,12 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert can.(:rule_files) == ~w(claude)
     end
 
+    test "is told of how the owner can have a session shortened, and whether with words" do
+      said = for name <- ~w(codex claude antigravity paper pencil), do: Harnesses.compact(name)
+      assert said == [%{words: false}, %{words: true}, nil, nil, nil]
+      assert_raise ArgumentError, fn -> Harnesses.compact("cursor") end
+    end
+
     test "is told of what is left of the owner's plan too" do
       can = fn question ->
         Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))
@@ -196,6 +202,7 @@ defmodule FermixCore.Coding.HarnessesTest do
       end
 
       assert asked.("fork") == ~w(codex claude pencil)
+      assert asked.("compact") == ~w(codex claude)
       # What any harness's session can do is no question of its harness's.
       for action <- ~w(open turn update forget),
           do: assert(asked.(action) == ~w(codex claude paper pencil))
@@ -214,6 +221,7 @@ defmodule FermixCore.Coding.HarnessesTest do
 
       # Its driver has words for more than an app is offered.
       assert Harnesses.reported(["close", "list", "fork"]) == ["fork"]
+      assert Harnesses.reported(["compact", "list"]) == ["compact"]
       assert Harnesses.reported(["list"]) == []
     end
   end

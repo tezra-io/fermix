@@ -51,6 +51,7 @@ defmodule FermixCore.Coding.Harness do
       answered as it asks, its driver does that.
     * `c:tools/0`: a session can call the tools Fermix gives it.
     * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
+    * `c:compact/0`: the owner can ask for a session's history to be shortened.
     * `c:aside/2`: a copy of a session can be asked a question, which a recap is made of.
     * `c:terminal_children/0`: what it asks in a terminal can be answered from an app.
     * `c:login/2`, or `c:terminal_login/0` where only its own command signs it in: an app can
@@ -666,6 +667,14 @@ defmodule FermixCore.Coding.Harness do
             }
 
   @doc """
+  How can the owner ask its program to shorten a session's history, so that the session goes on
+  with a summary of it? `words` is whether they can say with it what the summary is to keep. That
+  is a turn as any other, for which the harness's driver is told `compact` in place of a message
+  (`FermixCoding.Driver`), and it takes no steer.
+  """
+  @callback compact() :: %{words: boolean()}
+
+  @doc """
   How is a copy of this session asked a question, on the session's own model? The copy can do
   nothing, is saved nowhere, and leaves the session as it was. The answer may take
   `opts[:answer_ms]`. An error is why this one cannot be asked, before anything is started.
@@ -781,6 +790,7 @@ defmodule FermixCore.Coding.Harness do
                       rename: 4,
                       rename_opens?: 0,
                       image_limits: 0,
+                      compact: 0,
                       aside: 2,
                       terminal_children: 0,
                       settings: 0,

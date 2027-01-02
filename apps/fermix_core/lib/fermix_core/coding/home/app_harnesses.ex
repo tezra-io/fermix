@@ -8,8 +8,11 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
 
   What a harness takes none of goes with it, asked of its module here as its name to show is,
   whichever computer it is on. A linked computer sends no word of it, so an older home is sent
-  none that it does not know.
+  none that it does not know. So does how it is asked to shorten a session, for an app that
+  draws that (`AppWords`). Whether one session can be asked now is its row's to say, and no row of
+  a computer from before it does.
   """
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Config
@@ -23,7 +26,7 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
     agents =
       for %{vendor: name} = agent <- agents,
           told?(scope, name),
-          do: agent |> Map.put(:label, Harnesses.label(name)) |> Map.merge(takes_none(name))
+          do: agent |> Map.put(:label, Harnesses.label(name)) |> Map.merge(takes(scope, name))
 
     %{target | agents: agents}
   end
@@ -35,10 +38,10 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   @spec answer(map(), map()) :: map()
   def answer(%{"agents" => agents} = view, scope) when is_list(agents) and is_map(scope) do
     told = Enum.filter(agents, &told?(scope, &1["vendor"]))
-    %{view | "agents" => Enum.map(told, &looked_at/1)}
+    %{view | "agents" => Enum.map(told, &looked_at(&1, scope))}
   end
 
-  def answer(%{"vendor" => _} = agent, scope) when is_map(scope), do: looked_at(agent)
+  def answer(%{"vendor" => _} = agent, scope) when is_map(scope), do: looked_at(agent, scope)
 
   def answer(view, scope) when is_map(view) and is_map(scope), do: view
 
@@ -53,12 +56,17 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   end
 
   # A linked computer's answer can name a harness that this home does not know.
-  defp looked_at(agent) do
+  defp looked_at(agent, scope) do
     name = agent["vendor"]
 
     if Harnesses.member?(name),
-      do: Map.merge(agent, Protocol.wire(takes_none(name))),
+      do: Map.merge(agent, Protocol.wire(takes(scope, name))),
       else: agent
+  end
+
+  defp takes(scope, name) do
+    compact = AppWords.draws?(scope, :compact) and Harnesses.compact(name)
+    if compact, do: Map.put(takes_none(name), :compact, compact), else: takes_none(name)
   end
 
   # Each word is only ever false: what a harness takes is left out, as before there were any.

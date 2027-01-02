@@ -567,8 +567,14 @@ defmodule FermixCore.Coding.ExecutionTest do
       printf '%s\n' "$1" >> sent
       mkdir -p "$HOME/projects/work"
       id=$(printf '%s' "$1" | sed -E 's/.*"uuid":"([^"]+)".*/\1/')
-      printf '{"type":"user","uuid":"%s","sessionId":"SID","cwd":"%s","message":{"content":"asked"}}\n' \
-        "$id" "$PWD" >> "$HOME/projects/work/SID.jsonl"
+      said=asked
+      case "$1" in *'"text":"/compact'*)
+        said='<command-name>/compact</command-name>'
+        printf '{"type":"system","subtype":"compact_boundary","uuid":"boundary-1","sessionId":"SID"}\n' \
+          >> "$HOME/projects/work/SID.jsonl";;
+      esac
+      printf '{"type":"user","uuid":"%s","sessionId":"SID","cwd":"%s","message":{"content":"%s"}}\n' \
+        "$id" "$PWD" "$said" >> "$HOME/projects/work/SID.jsonl"
     }
     # A change of its settings is answered whenever it comes, as a turn ends too.
     changed() {
@@ -1074,6 +1080,245 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert %{"ultracode" => true, "fast" => true} = claude_options(s, detail(s, fork))
   end
 
+  # What Claude Code says of a turn, and of one that shortens its session at its own command.
+  @shortens @opens <>
+              "\n" <>
+              ~S"""
+              case "${line:-$prompt}" in *'"text":"/compact'*)
+                echo '{"type":"system","subtype":"status","status":"compacting","session_id":"SID"}'
+                echo '{"type":"system","subtype":"compact_boundary","session_id":"SID","uuid":"boundary-1"}';;
+              esac
+              """
+
+  # The choice of permissions that `view` calls `label`, as a Send names it.
+  defp permission(view, label) do
+    assert %{"id" => id} = Enum.find(view["permissions"], &(&1["label"] == label))
+    %{"permission_id" => id}
+  end
+
+  # Asks for the session to be shortened, as the app that draws that does.
+  defp shorten(s, id, more \\ %{}) do
+    fields = %{
+      "intent" => "compact",
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "policy_revision" => claude_options(s, detail(s, id))["policy_revision"]
+    }
+
+    Service.call(s, request(s, "turn", Map.merge(fields, more)))
+  end
+
+  # Claude Code is sent its own command. Its history has no turn for what comes of it, so the
+  # process that is kept is still at the session's last turn for the message behind it.
+  test "a Claude session is shortened in a turn of its own, with all that it runs with", ctx do
+    hold = %{holder: "idle"}
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false, %{}, hold, @shortens)
+    manual = fn -> permission(claude_options(s, detail(s, id)), "Manual") end
+    first = Map.merge(manual.(), %{"intent" => "continue", "ultracode" => true})
+    assert {:ok, _} = ultracode_turn(s, id, first)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    title = detail(s, id)["title"]
+
+    words = %{"request_id" => "shorten", "text" => "Keep the crates"}
+    assert {:ok, %{"task_id" => ^id, "turn_id" => turn}} = shorten(s, id, words)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert {:ok, %{"status" => "completed", "turn_id" => ^turn}} = asked(s, "shorten")
+
+    # History has the compaction, in the turn before it, and nothing of the command.
+    history = send!(s, request(s, "history", %{"task_id" => id}))
+    assert [%{"turn_ref" => ref}, compacted] = Enum.take(history["items"], -2)
+    assert %{"kind" => "compaction", "turn_ref" => ^ref} = compacted
+    refute inspect(history) =~ "/compact"
+    assert %{"title" => ^title, "last_result" => "completed"} = detail(s, id)
+
+    details = send!(s, request(s, "details", %{"task_id" => id}))
+    assert ["compact", "continue" | _] = Enum.map(details["turns"], & &1["intent"])
+
+    # It said nothing of Ultracode, and the message behind it runs where both did.
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(manual.(), "intent", "continue"))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert [_, command, _] = Enum.map(sent(ctx), & &1["message"]["content"])
+    assert [%{"text" => "/compact Keep the crates"}] = command
+  end
+
+  test "a Claude session that is not loaded is opened to be shortened, and words are no must",
+       ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, %{}, %{holder: "idle"}, @shortens)
+    assert {:error, :stale_options} = shorten(s, id, %{"policy_revision" => "older"})
+    # Nobody chose yet what Fermix runs it with, which it must be told as by a message.
+    assert {:error, :permission_required} = shorten(s, id)
+    assert {:ok, _} = shorten(s, id, permission(claude_options(s, detail(s, id)), "Manual"))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    ref = Process.monitor(pid)
+    send(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+
+    assert {:ok, _} = shorten(s, id)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    opened = loaded_owner(ctx, s, id)
+    refute opened == pid
+    assert "--resume" in launched(ctx)
+    assert [%{"text" => "/compact"}] = List.last(sent(ctx))["message"]["content"]
+    history = send!(s, request(s, "history", %{"task_id" => id}))
+    assert %{"kind" => "compaction"} = List.last(history["items"])
+
+    # The message behind it runs in the process that was opened for it.
+    manual = permission(claude_options(s, detail(s, id)), "Manual")
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(manual, "intent", "continue"))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == opened
+  end
+
+  test "only an app that can ask for it is offered to have a session shortened", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, %{}, %{holder: "idle"}, @shortens)
+    asks = %{s | opts: Keyword.put(s.opts, :draws_compact, true)}
+
+    rows = fn s ->
+      assert %{"rows" => [row], "change_cursor" => cursor} = send!(s, request(s, "list"))
+      list_thread(ctx, %{holder: "idle", updated_at: System.unique_integer([:positive])})
+      assert %{"rows" => [moved]} = send!(s, request(s, "changes", %{"cursor" => cursor}))
+      assert %{} = opened = send!(s, request(s, "open", %{"task_id" => id}))
+      for row <- [row, moved, opened], do: row["allowed_actions"]
+    end
+
+    free = ~w(open history options turn fork compact update forget)
+    assert rows.(asks) == [free, free, free]
+    assert rows.(s) == List.duplicate(free -- ["compact"], 3)
+
+    # While a terminal has it there is no turn to start, and none that shortens it.
+    list_thread(ctx, %{holder: "external", updated_at: System.unique_integer([:positive])})
+    refute "compact" in detail(asks, id)["allowed_actions"]
+    assert {:error, refusal} = shorten(asks, id)
+    assert refusal in [:external_writer, :held_elsewhere]
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  # A turn that shortens its session, told to a driver as one and not as a message. It ends
+  # only as it is stopped, or at once where the folder says that there is nothing to do, or
+  # that a turn of the harness's own came before it.
+  defp shortening_driver(task, _, _) do
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    echo '{"type":"bound","native_id":"thread-k"}'
+    IFS= read -r told
+    printf '%s\n' "$told" >> told
+    case "$told" in
+      *'"type":"compact"'*)
+        echo '{"type":"started","model":"meadow"}'
+        if [ -e nothing ]; then
+          echo '{"type":"error","code":"not_compacted","vendor_message":"Nothing to shorten."}'
+          exit 0
+        fi
+        if [ -e queued ]; then
+          echo '{"type":"item","kind":"reply","item_id":"k2","phase":"final","text":"Forty crates."}'
+          echo '{"type":"item","kind":"compaction","item_id":"k1","phase":"final"}'
+          echo '{"type":"result","outcome":"completed"}'
+          exit 0
+        fi
+        echo '{"type":"item","kind":"compaction","item_id":"k1","phase":"started"}'
+        IFS= read -r stop
+        printf '%s\n' "$stop" >> told
+        echo '{"type":"result","outcome":"interrupted"}' ;;
+      *)
+        echo '{"type":"started","native_turn":"turn-k"}'
+        echo '{"type":"result","outcome":"completed"}' ;;
+    esac
+    """
+
+    {:ok,
+     %{
+       program: "/bin/sh",
+       launch: CodingDriver.stays_up(),
+       argv: ["-c", script],
+       cwd: task.cwd,
+       env: %{},
+       interrupt: true,
+       steer: true
+     }}
+  end
+
+  test "a turn that shortens its session is stopped as any is, and takes no steer", ctx do
+    opts = Keyword.merge(ctx.opts, prepare: &shortening_driver/3, draws_compact: true)
+    s = %{ctx.phone | opts: opts}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    id = finished(ctx, s, start)
+
+    compact = fn more ->
+      fields = %{"intent" => "compact", "task_id" => id}
+      fields = Map.put(fields, "expected_rev", detail(s, id)["revision"])
+      request(s, "turn", Map.merge(fields, more))
+    end
+
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :desktop)
+    # Codex has no words for it.
+    assert {:error, :unknown_field} = Service.call(s, compact.(%{"text" => "Keep the crates"}))
+    assert {:error, {:stale_revision, _}} = Service.call(s, compact.(%{"expected_rev" => 99}))
+    assert {:ok, %{"turn_id" => turn} = r} = Service.call(s, compact.(%{}))
+    progressed(id, 1)
+
+    running = detail(s, id)
+    assert %{"activity" => "running", "items" => [%{"kind" => "compaction"} = item]} = running
+    refute is_map_key(item, "turn_ref")
+    assert "cancel" in running["allowed_actions"]
+    for action <- ~w(steer turn compact), do: refute(action in running["allowed_actions"])
+
+    attrs = %{"task_id" => id, "turn_id" => turn, "expected_rev" => r["revision"]}
+    steer = request(s, "steer", Map.put(attrs, "text", "And the baskets"))
+    assert {:error, :steering_unavailable} = Service.call(s, steer)
+    assert {:error, :turn_active} = Service.call(s, compact.(%{}))
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    ended(ctx, s, id)
+    assert %{"last_result" => "stopped", "allowed_actions" => actions} = detail(s, id)
+    assert "compact" in actions
+
+    told = read_requests(ctx.project, "told")
+    assert [%{"type" => "send"}, compact, %{"type" => "interrupt"}] = told
+    assert compact == %{"type" => "compact"}
+  end
+
+  test "a session that was not shortened says so, in its harness's words, until its next turn",
+       ctx do
+    opts = Keyword.merge(ctx.opts, prepare: &shortening_driver/3, draws_compact: true)
+    s = %{ctx.phone | opts: opts}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    id = finished(ctx, s, start)
+    File.write!(Path.join(ctx.project, "nothing"), "")
+
+    turn = fn result, fields ->
+      fields = Map.merge(fields, %{"task_id" => id, "expected_rev" => detail(s, id)["revision"]})
+      assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+      how = String.to_existing_atom(result)
+      assert_receive {:coding_activity, _, ^id, ^how}, 15_000
+      ended(ctx, s, id)
+      view = detail(s, id)
+      assert WireSchema.errors(view, WireSchema.ref("coding_open_result"), @schema) == []
+      assert view["last_result"] == result
+      [newest | _] = send!(s, request(s, "details", %{"task_id" => id}))["turns"]
+      said = ~w(failure failure_message vendor_message)
+      assert Map.take(newest, said) == Map.take(view, said)
+      Enum.map(said, &view[&1])
+    end
+
+    why = "The session was not compressed. It is as it was, and you can go on with it."
+    told = ["not_compacted", why, "Nothing to shorten."]
+    assert turn.("failed", %{"intent" => "compact"}) == told
+    assert turn.("completed", %{"intent" => "continue", "text" => "Go on"}) == [nil, nil, nil]
+
+    # What the harness says in a turn of its own before it is not about it.
+    SafeRm.rm!(Path.join(ctx.project, "nothing"))
+    File.write!(Path.join(ctx.project, "queued"), "")
+    assert turn.("completed", %{"intent" => "compact"}) == [nil, nil, nil]
+  end
+
   # A request that waits in the listed session's terminal, as the store has one.
   defp terminal_card(ctx) do
     ask = &MachineStore.operation({:turn, {:terminal, &1}}, server: ctx.store)
@@ -1507,6 +1752,14 @@ defmodule FermixCore.Coding.ExecutionTest do
           printf '%s\n' "$line" >> "$HOME/names"
           printf '{"id":%s,"result":{}}\n' "$id"
           if [ -n "${held:-}" ]; then completed "$held"; held=; fi ;;
+        *'"method":"thread/compact/start"'*)
+          printf '%s\n' "$line" >> "$PWD/sent"
+          printf '{"id":%s,"result":{}}\n' "$id"
+          printf '{"method":"turn/started","params":{"threadId":"codex-thread","turn":{"id":"turn-%s"}}}\n' "$id"
+          for said in item/started item/completed; do
+            printf '{"method":"%s","params":{"threadId":"codex-thread","turnId":"turn-%s","item":{"id":"cmp-1","type":"contextCompaction"}}}\n' "$said" "$id"
+          done
+          completed "$id" ;;
         *'"method":"turn/start"'*)
           printf '%s\n' "$line" >> "$PWD/sent"
           printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
@@ -1628,6 +1881,50 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert length(read_requests(ctx.project, "sent")) == 2
     # The Send checked the account once more and ran in the kept process.
     assert app_servers(ctx) == before <> String.duplicate("started\n", 3)
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  test "a Codex session is shortened at Codex's own request, in the process that is kept", ctx do
+    s = codex_client(ctx)
+    {start, grant} = draft(s)
+    send!(s, grant)
+    view = send!(s, request(s, "options", Map.take(start, ~w(agent folder_id))))
+    policy = &Map.take(&1, ["policy_revision"])
+    choice = Map.merge(policy.(view), permission(view, "Read-only · You"))
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+
+    for intent <- ["compact", "continue"] do
+      fields = %{"intent" => intent, "task_id" => id}
+      fields = Map.put(fields, "expected_rev", detail(s, id)["revision"])
+      fields = if intent == "continue", do: Map.put(fields, "text", "Next step"), else: fields
+
+      kept =
+        send!(
+          s,
+          request(s, "options", %{
+            "task_id" => id,
+            "agent" => "codex",
+            "folder_id" => start["folder_id"]
+          })
+        )
+
+      assert %{"task_id" => ^id} = send!(s, request(s, "turn", Map.merge(fields, policy.(kept))))
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      assert loaded_owner(ctx, s, id) == pid
+      # Codex has a turn for it, as for any message.
+      [newest | _] = send!(s, request(s, "details", %{"task_id" => id}))["turns"]
+      assert %{"intent" => ^intent, "status" => "completed", "turn_ref" => ref} = newest
+      assert is_binary(ref)
+    end
+
+    assert [
+             %{"method" => "turn/start"},
+             %{"method" => "thread/compact/start", "params" => %{"threadId" => "codex-thread"}},
+             %{"method" => "turn/start"}
+           ] = read_requests(ctx.project, "sent")
+
     refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
   end
 

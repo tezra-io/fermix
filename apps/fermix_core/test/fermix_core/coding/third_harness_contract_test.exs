@@ -85,6 +85,47 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       end
     end
 
+    # Its module answers how it can be asked to shorten a session, where it can.
+    test "is told how each can be asked to shorten a session, where it said that it can ask",
+         ctx do
+      how = %{"codex" => %{"words" => false}, "claude" => %{"words" => true}, "paper" => nil}
+
+      for {word, said} <- [{[draws_compact: true], how}, {[], Map.new(how, &{elem(&1, 0), nil})}] do
+        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        words = fn agents -> Map.new(agents, &{&1["vendor"], &1["compact"]}) end
+        assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
+        assert words.(agents) == said
+        assert {:ok, _scope, frame} = Service.targets(s)
+        assert %{"targets" => [%{"agents" => ^agents}]} = Protocol.wire(frame)
+
+        for {ask, more} <- [{"continue", %{"expected_rev" => 0}}, {"refresh", %{}}] do
+          assert {:ok, %{"agents" => agents} = view} = Service.call(s, request(s, ask, more))
+          assert errors(view, "coding_#{ask}_result") == []
+          assert words.(agents) == said
+        end
+
+        for {name, answer} <- said do
+          check = request(s, "check", %{"agent" => name})
+          assert {:ok, %{"vendor" => ^name} = agent} = Service.call(s, check)
+          assert errors(agent, "coding_check_result") == []
+          assert agent["compact"] == answer
+        end
+      end
+    end
+
+    test "is offered no such thing of a session whose harness cannot be asked", ctx do
+      {s, _hello} = opened(ctx, every_harness: true, draws_compact: true)
+      id = start!(ctx, s)
+      assert %{"allowed_actions" => actions, "revision" => rev} = row!(s, id)
+      assert "turn" in actions and "compact" not in actions
+      fields = %{"intent" => "compact", "task_id" => id, "expected_rev" => rev}
+
+      for more <- [%{}, %{"text" => "Keep the crane"}] do
+        ask = request(s, "turn", Map.merge(fields, more))
+        assert {:error, :unsupported_operation} = Service.call(s, ask)
+      end
+    end
+
     # Its module answers the question, and that is all it took: nothing else in the tree
     # knows that it has a plan. Pencil's answers none.
     test "is told what is left of the plan of any harness that can say so", ctx do

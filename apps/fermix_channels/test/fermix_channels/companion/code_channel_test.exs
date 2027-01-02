@@ -633,7 +633,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {"it draws what is left of a plan", %{usage_v: 1}, %{"usage_v" => 1}},
         {"that in words this home does not read", %{usage_v: 2}, %{}},
         {"it draws fast mode", %{fast_v: 1}, %{"fast_v" => 1}},
-        {"that in another version", %{fast_v: 2}, %{}}
+        {"that in another version", %{fast_v: 2}, %{}},
+        {"it can have a session compressed", %{compact_v: 1}, %{"compact_v" => 1}},
+        {"that as no number", %{compact_v: true}, %{}}
       ] do
     test "an app that says #{said} is told what was taken of it", ctx do
       caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
@@ -645,12 +647,14 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   for {said, things} <- [
         {%{usage_v: 1}, [:usage]},
         {%{fast_v: 1}, [:fast]},
-        {%{usage_v: 1, fast_v: 1}, [:usage, :fast]},
-        {%{fast_v: 2}, []}
+        {%{compact_v: 1}, [:compact]},
+        {%{usage_v: 1, fast_v: 1, compact_v: 1}, [:usage, :fast, :compact]},
+        {%{fast_v: 2, compact_v: 2}, []}
       ] do
     test "a Code stream of an app that says #{inspect(said)} draws #{inspect(things)}", ctx do
       %{scope: scope} = continued(ctx, unquote(Macro.escape(said)))
-      assert Enum.filter([:usage, :fast], &AppWords.draws?(scope, &1)) == unquote(things)
+      drawn = Enum.filter([:usage, :fast, :compact], &AppWords.draws?(scope, &1))
+      assert drawn == unquote(things)
     end
   end
 

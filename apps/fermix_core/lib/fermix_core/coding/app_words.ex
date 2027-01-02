@@ -14,7 +14,8 @@ defmodule FermixCore.Coding.AppWords do
   # Each word, the option that keeps it, and what it says the app draws.
   @words [
     {:usage_v, :draws_usage, :usage},
-    {:fast_v, :draws_fast, :fast}
+    {:fast_v, :draws_fast, :fast},
+    {:compact_v, :draws_compact, :compact}
   ]
 
   @type scope :: %{required(:opts) => keyword(), optional(atom()) => term()}

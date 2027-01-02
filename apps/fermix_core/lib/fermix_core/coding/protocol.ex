@@ -16,6 +16,8 @@ defmodule FermixCore.Coding.Protocol do
   @version 2
   @line_bytes 1_048_576
   @item_bytes 700_000
+  # The longest word of the owner's on what a compressed session's summary is to keep.
+  @compact_bytes 4_000
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema
@@ -327,6 +329,8 @@ defmodule FermixCore.Coding.Protocol do
       "The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing.",
     "native_error" =>
       "The harness reported an error. Check its history on the execution computer.",
+    "not_compacted" =>
+      "The session was not compressed. It is as it was, and you can go on with it.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
     "confirmation_required" =>
       "Review the exact rule and its scope before confirming it on this device.",
@@ -776,6 +780,10 @@ defmodule FermixCore.Coding.Protocol do
   defp validate_revision(%{"intent" => action, "expected_rev" => n})
        when action in ["start", "build"] and n != 0,
        do: {:error, :invalid_revision}
+
+  defp validate_revision(%{"intent" => "compact", "text" => text})
+       when byte_size(text) > @compact_bytes,
+       do: {:error, :invalid_field}
 
   defp validate_revision(%{"type" => "coding_presented", "expected_rev" => 0}),
     do: {:error, :invalid_revision}

@@ -95,10 +95,12 @@ defmodule FermixCore.Coding.Executor.Execution do
          :ok <- carried(program, req),
          true <- s.authorized?.(),
          {:ok, attached} <- Attachments.take(s, req, task.agent) do
+      program = heard(program, req)
       extra = %{attached: attached, host: host, login: login, displace: round == 1}
       claim = Map.merge(claim(s, req, task, program, limit), extra)
       program = readable(program, claim)
       loaded = current(s, task, Live.loaded(s, task))
+      claim = Map.put(claim, :turn_before, before(s, req, task, loaded))
       retry(s, req, {round, task}, reserve(s, req, claim, program, loaded))
     else
       false -> {:error, :not_authorized}
@@ -149,14 +151,21 @@ defmodule FermixCore.Coding.Executor.Execution do
   # Where another app has the session open, at work in it or at its prompt, no
   # turn goes in, the owner's or a message's: that app shows none of it and goes
   # on from its own conversation.
-  defp target(s, %{"intent" => "continue", "task_id" => id}) do
-    with {:ok, task} <- catalog(s, {:open, s, id}),
-         {:ok, task} <- anew(s, task, Pages.hold(task)) do
+  defp target(s, %{"intent" => "continue", "task_id" => id}), do: standing(s, id)
+
+  # A session is shortened in a turn of its own, which starts where a continue does.
+  # Only some harnesses can, and only some of those take words on what to keep.
+  defp target(s, %{"intent" => "compact", "task_id" => id} = req) do
+    with {:ok, task} <- standing(s, id) do
       cond do
-        word = Pages.hold(task) -> {:error, elsewhere(task, word)}
-        task.holder == "managed" -> {:error, :turn_active}
-        is_nil(task.native_id) -> {:error, :missing_native_session}
-        true -> {:ok, task}
+        not Harnesses.offers?(task.agent, "compact", task.abilities) ->
+          {:error, :unsupported_operation}
+
+        is_map_key(req, "text") and not Harnesses.compact(task.agent).words ->
+          {:error, :unknown_field}
+
+        true ->
+          {:ok, task}
       end
     end
   end
@@ -177,6 +186,18 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   defp target(_s, _), do: {:error, :unsupported_operation}
+
+  defp standing(s, id) do
+    with {:ok, task} <- catalog(s, {:open, s, id}),
+         {:ok, task} <- anew(s, task, Pages.hold(task)) do
+      cond do
+        word = Pages.hold(task) -> {:error, elsewhere(task, word)}
+        task.holder == "managed" -> {:error, :turn_active}
+        is_nil(task.native_id) -> {:error, :missing_native_session}
+        true -> {:ok, task}
+      end
+    end
+  end
 
   # The refusal says to fork only a session that can be copied.
   defp elsewhere(%{agent: agent} = task, word) when word in [:held_elsewhere, :hold_unknown],
@@ -294,6 +315,10 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
+  # The program hears nothing more of the owner's while it shortens a session.
+  defp heard(program, %{"intent" => "compact"}), do: Map.put(program, :steer, false)
+  defp heard(program, _req), do: program
+
   # A message that is part of its launch is words alone.
   defp carried(%{launch: %{message: :argument}}, %{"attach_ids" => _}),
     do: {:error, :attachments_unsupported}
@@ -370,15 +395,33 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   defp own(s, task, %{turn_ref: ref} = loaded) do
-    with {:ok, task} <- Options.resumable(s, task),
-         {:ok, %{native_turn: id}} <- NativeEvidence.read(task, nil, Options.vendor_opts(s)),
-         ^ref <- Segments.reference(task.task_id, id) do
-      loaded
-    else
-      _ ->
+    case newest(s, task) do
+      {:ok, ^ref} ->
+        loaded
+
+      _other ->
         Logger.info("Code loads a kept session afresh: its history does not end in its own turn")
         nil
     end
+  end
+
+  # A turn that shortens its session may have no name in the history, and a process that is
+  # opened for one has had no other. So it is kept at the turn the history then ends in.
+  defp before(s, %{"intent" => "compact"}, task, nil) do
+    with true <- Harnesses.can?(task.agent, :claim),
+         {:ok, ref} <- newest(s, task) do
+      ref
+    else
+      _unread -> nil
+    end
+  end
+
+  defp before(_s, _req, _task, _loaded), do: nil
+
+  defp newest(s, task) do
+    with {:ok, task} <- Options.resumable(s, task),
+         {:ok, %{native_turn: id}} <- NativeEvidence.read(task, nil, Options.vendor_opts(s)),
+         do: {:ok, Segments.reference(task.task_id, id)}
   end
 
   # A follow-up runs in a kept session only with what that session was
@@ -389,7 +432,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
-    c.action == "continue" and rules(c) == [] and
+    c.action in ~w(continue compact) and rules(c) == [] and
       (is_nil(c.model) or c.model in loaded.models) and
       Enum.all?(@loaded_with, &(Map.fetch!(c, &1) == Map.fetch!(loaded, &1)))
   end

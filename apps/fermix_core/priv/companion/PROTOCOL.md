@@ -1968,8 +1968,9 @@ Both apps use the same companion 8 scope and Code revision 2, negotiated
 separately from the chat and list vocabularies. On the normal desktop
 `client_hello` offer `caps.coding.version = 2` and optionally
 `caps.coding.notices_v = 1`, `caps.coding.agents_v = 1` (*The harnesses an
-app is told of*), and `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
-(*Agent choices and login*). A
+app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
+(*Agent choices and login*), and `caps.coding.compact_v = 1` (*Compress a
+session*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2553,6 +2554,10 @@ it did before there were any:
   archived and grouped like any. An update of one with a `title` is refused
   `unsupported_operation`.
 
+An app that said `compact_v = 1` is told one thing more, of a harness that can be asked to
+compress a session: `compact: {"words": true}`, or `false` where it takes no words on what
+to keep (*Compress a session*).
+
 They come wherever the harness is told of: in the `agents` of `coding_hello` and
 `coding_targets`, in those of `coding_continue_result` and
 `coding_refresh_result`, and on the one agent a `coding_check` or a finished
@@ -2577,6 +2582,10 @@ See `fixtures/coding_usage.jsonl`.
 `fast_v = 1` says that this app draws the switch of fast mode (`fast`, in *Agent choices
 and login*). It too is offered, echoed and repeated in the same way, and stands by itself.
 See `fixtures/coding_fast.jsonl`.
+
+`compact_v = 1` says that this app can ask for a session to be compressed (*Compress a
+session*). It too is offered, echoed and repeated in the same way, and stands by itself.
+See `fixtures/coding_compact.jsonl`.
 
 ### List changes
 
@@ -2849,6 +2858,39 @@ A request with no usable answer ends visibly as unsupported.
 `coding_read` marks its results as seen (*Code inbox and delivery receipts*).
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
+
+### Compress a session
+
+A harness can shorten a long session itself: it goes on with a summary in place of what
+came before. An app that said `compact_v = 1` can ask for that. A harness that can be
+asked has `compact` on its entry (*The harnesses an app is told of*), and a session has
+`compact` in its `allowed_actions` exactly while it takes a continue and has a history
+of its own to shorten. Offer it there and nowhere else. An app that does not say the word is
+told neither, and a computer of an older engine offers it on no session.
+
+Ask with `coding_turn` and `intent: "compact"`, its `task_id`, the row's revision as
+`expected_rev`, and `policy_revision` as a continue has it. Where the harness's `words`
+is `true` it can have `text` too, what the owner wants the summary to keep, of at most
+4,000 bytes. `text` for a harness that takes none is refused `unknown_field`, a longer one
+`invalid_field`, and a session whose harness cannot be asked `unsupported_operation`; the
+session then stands as it was. It names no model, effort or switch, and no file: it runs with what
+the session runs with. It names a `permission_id` only where a continue must, which is where
+the options select none.
+
+It is a turn like any other: it counts, has a receipt and a `coding_status`, can be
+stopped, and ends with an outcome, a failure and the owner's notice. While it runs the
+session takes no other turn, and no steer. It shows one `compaction` item, as one that the
+harness makes by itself does, and no `user` item: the words are no message of the
+owner's. It is `completed` only where the session was shortened. Where it was not, such as
+one with nothing to shorten, the turn is `failed` with `not_compacted` or with the
+provider's own failure, and what the harness said of it is the `vendor_message`. It gives
+the session no title and asks for no recap.
+
+Claude Code's history has no turn of its own for it. So its live item carries no
+`turn_ref`, and `coding_history` gives the same item, by its `kind` and `item_id`, in the
+turn before it. Codex has a turn for it, and its item carries that.
+
+See `fixtures/coding_compact.jsonl`.
 
 ### Requests that wait in a terminal
 
@@ -3519,6 +3561,7 @@ passes them on.
 | `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
 | `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
 | `native_error` | The harness reported an error. Check its history on the execution computer. |  |
+| `not_compacted` | The session was not compressed. It is as it was, and you can go on with it. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
 | `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |
@@ -3725,7 +3768,8 @@ taken out of `text`, and no path is sent. A message of pictures alone is a
 A command the owner typed in Claude Code is a `user` item as it was typed,
 `/name` with its arguments or `! ` with a shell command; what the command
 printed, and what Claude Code itself puts before the owner's words, are not
-shown. A command Claude answers opens a turn as any message does. One it does
+shown. Nor is `/compact`, whoever asked for it: its `compaction` item stands for it
+(*Compress a session*). A command Claude answers opens a turn as any message does. One it does
 not answer, such as `/model`, is in no turn: it carries no `turn_ref`.
 The `text` of a `user`, `reply`, `plan` or `summary` item is the whole
 message, live and in history. Only one past 262,144 bytes is cut, at a

@@ -1966,6 +1966,7 @@ computer's record; a phone sends none of it.
 | `agents?` | the harnesses the computer has beside the two its `detail` has a digit for (`coding`, while on; see *Linked execution*): 1 to 32 of `{vendor, state}`, both `^[a-z][a-z0-9_]{0,31}$`, each `vendor` named once; absent from a computer that has no other, and from one older than it |
 | `usage_v?` | that a request may say its app draws what is left of a harness's plan (`coding`, while on; see *Linked execution*): `1`, an integer of 1 or more; a fact of the computer's engine, decided by no setting; absent from a computer older than it |
 | `fast_v?` | that a request may say its app draws fast mode (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `compact_v?` | that a request may say its app can ask for a session to be compressed (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2668,6 +2669,9 @@ Fast mode goes the same way: a computer that takes the word says `fast_v: 1` in 
 offer, and the home adds `fast_v: 1` to a request of an app that said it. Where a
 request has none, `coding_options` answers without `fast`.
 
+So does the word of an app that can ask for a session to be compressed, `compact_v: 1`.
+Where a request has none, no session's `allowed_actions` in its answer have `compact`.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2709,6 +2713,9 @@ and login* and *How a turn failed*).
 
 A phone that draws the switch of fast mode includes `fast_v = 1` in the same place, and
 repeats it in the same way (companion `PROTOCOL.md`, *Agent choices and login*).
+
+A phone that can ask for a session to be compressed includes `compact_v = 1` there too, and
+repeats it in the same way (companion `PROTOCOL.md`, *Compress a session*).
 
 ### Code alerts
 

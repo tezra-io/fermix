@@ -19,7 +19,7 @@ defmodule FermixCore.Coding.Harnesses do
 
   # The actions of a session's row that only some harnesses can take, each with the callback
   # that takes it. Every other is Fermix's own to do, whatever the harness.
-  @some_can %{"fork" => :fork}
+  @some_can %{"fork" => :fork, "compact" => :compact}
 
   # All there were when the first app, the first home and the first linked computer shipped.
   @first ~w(codex claude)
@@ -175,6 +175,13 @@ defmodule FermixCore.Coding.Harnesses do
       nil -> false
     end
   end
+
+  @doc """
+  How the owner can ask the harness of that name to shorten a session
+  (`c:FermixCore.Coding.Harness.compact/0`), nil where they can't. Any other name raises.
+  """
+  @spec compact(term()) :: %{words: boolean()} | nil
+  def compact(name), do: if(can?(name, :compact), do: fetch!(name).compact())
 
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()

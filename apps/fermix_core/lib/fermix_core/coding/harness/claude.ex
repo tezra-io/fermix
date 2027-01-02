@@ -206,6 +206,9 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def image_limits, do: FermixCoding.Claude.image_limits()
 
+  @impl true
+  def compact, do: %{words: true}
+
   # Its copy keeps the session's model unasked.
   @impl true
   def aside(session, opts), do: {:ok, &ClaudeHost.aside(session, &1, &2, opts)}

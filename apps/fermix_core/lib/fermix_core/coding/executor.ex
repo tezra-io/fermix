@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
   require Logger
 
+  alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
@@ -206,7 +207,8 @@ defmodule FermixCore.Coding.Executor do
       _asked = Changes.refresh(scope, task)
       :ok = shown(scope, task, &Shown.open/3)
       {tail, read} = tailed(scope, task)
-      view = if tail, do: Map.put(opened(task), :tail, true), else: opened(task)
+      view = task |> opened() |> askable(scope)
+      view = if tail, do: Map.put(view, :tail, true), else: view
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       view = view |> Map.merge(activity) |> Map.put(:executor_id, scope.executor_id)
       view = with_observed(view, scope, task, :warning)
@@ -353,6 +355,13 @@ defmodule FermixCore.Coding.Executor do
     })
   end
 
+  # An app that says nothing of shortening a session is told of no such action.
+  defp askable(row, scope) do
+    if AppWords.draws?(scope, :compact),
+      do: row,
+      else: Map.update!(row, :allowed_actions, &List.delete(&1, "compact"))
+  end
+
   # What the other app runs the session with, where that app ran its newest turn.
   defp with_observed(view, scope, %{outside: true} = task, level) do
     source = Watcher.source(%{vendor: task.agent}, Keyword.get(scope.opts, :vendor_opts, []))
@@ -362,10 +371,14 @@ defmodule FermixCore.Coding.Executor do
 
   defp with_observed(view, _scope, _task, _level), do: view
 
-  defp observation(scope, %{coverage: []} = page),
-    do: Map.put(page, :executor_id, scope.executor_id)
-
   defp observation(scope, page) do
+    page = %{page | rows: Enum.map(page.rows, &askable(&1, scope))}
+    observed(scope, Map.put(page, :executor_id, scope.executor_id))
+  end
+
+  defp observed(_scope, %{coverage: []} = page), do: page
+
+  defp observed(scope, page) do
     monitors = Index.status(Keyword.get(scope.opts, :index, Index))
 
     coverage =
@@ -374,7 +387,7 @@ defmodule FermixCore.Coding.Executor do
         Map.put(row, :observation, observation_status(status))
       end
 
-    Map.merge(page, %{executor_id: scope.executor_id, coverage: coverage})
+    %{page | coverage: coverage}
   end
 
   defp observation_status(%{watching: :native}), do: "live"

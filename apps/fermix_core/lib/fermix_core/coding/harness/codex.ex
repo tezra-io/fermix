@@ -187,6 +187,9 @@ defmodule FermixCore.Coding.Harness.Codex do
   @impl true
   def image_limits, do: FermixCoding.Codex.image_limits()
 
+  @impl true
+  def compact, do: %{words: false}
+
   # It starts a copy that names no model on the account's default, which can be a far dearer
   # one than the session's.
   @impl true

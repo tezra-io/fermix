@@ -148,6 +148,7 @@ defmodule FermixCoding.Codex do
       commands: %{},
       starting: 3,
       counter: 4,
+      compact: nil,
       controls: %{},
       steers: [],
       door: nil,
@@ -180,8 +181,6 @@ defmodule FermixCoding.Codex do
              (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
       do: initialize(s, open, nil)
 
-  # The first turn starts with the request ID the opening leaves free; a
-  # retained thread's next turn takes the next free ID.
   def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
       when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
@@ -194,10 +193,18 @@ defmodule FermixCoding.Codex do
         "additionalContext" => context(s.note)
       }
 
-      {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}
-      next = %{s | stage: :sent, starting: id, counter: counter, patches: %{}, commands: %{}}
-      named(next, [rpc(id, "turn/start", args)])
+      next = next_turn(s)
+      named(next, [rpc(next.starting, "turn/start", args)])
     end
+  end
+
+  # Codex shortens a thread at a request of its own, which takes no words. It answers
+  # at once, and what it then does is a turn like any other, whose ID comes with its
+  # start. The turn is `:asked` until it has what it was asked for (`compressed/2`).
+  def control(%{stage: stage} = s, %{"type" => "compact"} = cmd)
+      when stage in [:bound, :idle] and not is_map_key(cmd, "text") do
+    next = %{next_turn(s) | compact: :asked}
+    {:ok, next, [rpc(next.starting, "thread/compact/start", %{"threadId" => s.thread})]}
   end
 
   # Codex answers a steer at once, so one goes at a time, and the agent reads
@@ -235,6 +242,14 @@ defmodule FermixCoding.Codex do
   # Once the turn ends no request waits on an answer.
   def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
   def control(_, _), do: {:error, :invalid_control}
+
+  # The first turn starts with the request ID the opening leaves free; a
+  # retained thread's next turn takes the next free ID.
+  defp next_turn(%{stage: stage} = s) do
+    {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}
+    next = %{s | stage: :sent, starting: id, counter: counter}
+    %{next | compact: nil, patches: %{}, commands: %{}}
+  end
 
   # Codex answers each control by its ID; an error answers only that control.
   defp sent(s, control, method, params) do
@@ -360,6 +375,10 @@ defmodule FermixCoding.Codex do
   def native(%{starting: start} = s, %{"id" => start, "result" => %{"turn" => %{"id" => id}}})
       when is_binary(id),
       do: started(s, id)
+
+  def native(%{starting: start, compact: asked} = s, %{"id" => start, "result" => _})
+      when not is_nil(asked),
+      do: {:ok, s, []}
 
   # A steer the native turn took is the one control the engine waits on.
   def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id) do
@@ -578,6 +597,7 @@ defmodule FermixCoding.Codex do
 
     cond do
       outcome == "failed" -> failure(s, turn["error"])
+      outcome == "completed" and s.compact == :asked -> Driver.failed(s, :not_compacted)
       outcome == "completed" and quiet?(s) -> rest(s, result)
       true -> {:ok, %{s | stage: :done}, [{:event, unnamed(s, result)}]}
     end
@@ -615,7 +635,8 @@ defmodule FermixCoding.Codex do
   defp notification(s, method, %{"item" => item})
        when method in ["item/started", "item/completed"] and is_map(item) do
     state = s |> patches(item, method) |> commands(item, method)
-    {:ok, state, project(item, method, s.cwd)}
+    shown = project(item, method, s.cwd)
+    {:ok, compressed(state, shown), shown}
   end
 
   defp notification(s, "error", %{"willRetry" => true}),
@@ -744,6 +765,16 @@ defmodule FermixCoding.Codex do
   end
 
   defp commands(s, _, _), do: s
+
+  # Whether a turn that was to shorten the thread has what it was asked for, which is the
+  # compaction alone.
+  defp compressed(%{compact: :asked} = s, shown),
+    do: if(Enum.any?(shown, &compaction?/1), do: %{s | compact: :done}, else: s)
+
+  defp compressed(s, _shown), do: s
+
+  defp compaction?({:event, %{"phase" => "final", "kind" => "compaction"}}), do: true
+  defp compaction?(_shown), do: false
 
   # Nothing of the turn runs on: no command, helper, question or control.
   # The thread can take the next send as it is, so it may stay loaded.

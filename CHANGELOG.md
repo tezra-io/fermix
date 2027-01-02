@@ -74,6 +74,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   chose, on every device, and a fork starts from its source's. A model that
   cannot run faster has no switch. The apps show it once they are updated; this
   is the engine's half.
+- **Compress a session in Code.** A long session fills up what its agent can
+  keep in mind. You no longer have to wait until Codex or Claude Code makes room
+  by itself: you can ask for it between two messages, and the session goes on
+  with a summary of what came before. Claude Code also takes a few words on what
+  the summary must keep. It runs as a turn with the session's own settings, so
+  you can stop it, and it shows one line in the session, never a message of
+  yours. Where the session could not be compressed, such as one with nothing in
+  it yet, you are told so, with the agent's own words for why. Antigravity has
+  no way to be asked. The apps show it once they are updated; this is the
+  engine's half.
 
 ### Changed
 

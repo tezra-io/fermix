@@ -45,6 +45,7 @@
         "options",
         "turn",
         "fork",
+        "compact",
         "update",
         "forget",
         "grant",
@@ -91,6 +92,7 @@
         "message_unread",
         "model_unavailable",
         "native_error",
+        "not_compacted",
         "open_failed",
         "operation_failed",
         "output_limit",
@@ -233,6 +235,7 @@
         "model_unavailable",
         "models_unavailable",
         "native_error",
+        "not_compacted",
         "never_started",
         "no_coding_agent",
         "no_commit",
@@ -3885,6 +3888,9 @@
         "rename": {
           "description": "On a harness whose sessions take no new name. Left out where they do.",
           "const": false
+        },
+        "compact": {
+          "$ref": "#/$defs/coding_agent_compact"
         }
       }
     },
@@ -6367,6 +6373,20 @@
         "worker_unavailable"
       ]
     },
+    "coding_agent_compact": {
+      "description": "On a harness that can be asked to compress a session, to an app whose hello has `compact_v`. Left out where it cannot.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "words"
+      ],
+      "properties": {
+        "words": {
+          "description": "Whether the owner can say what the summary is to keep.",
+          "type": "boolean"
+        }
+      }
+    },
     "coding_agent_status": {
       "type": "object",
       "additionalProperties": false,
@@ -6438,6 +6458,9 @@
         "rename": {
           "description": "On a harness whose sessions take no new name. Left out where they do.",
           "const": false
+        },
+        "compact": {
+          "$ref": "#/$defs/coding_agent_compact"
         }
       }
     },
@@ -7699,6 +7722,63 @@
         "intent",
         "task_id",
         "text"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "compact"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "description": "What the summary is to keep, in the owner's words. Only for a harness whose `compact` has `words` true.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?![\\s\\S]*\\x00)[\\s\\S]*\\S[\\s\\S]*$",
+          "x-max-bytes": 4000
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "task_id"
       ]
     },
     {

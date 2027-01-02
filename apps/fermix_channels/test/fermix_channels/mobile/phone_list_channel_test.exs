@@ -182,8 +182,8 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     refute inspect(response) =~ "noise_pk"
   end
 
-  # That it can start a session of any harness, and what it draws: what is left of a plan, and
-  # fast mode.
+  # That it can start a session of any harness, and what it draws: what is left of a plan, fast
+  # mode, and a session that is compressed.
   test "what a phone says it can do in Code is told back, and nothing of what it does not say",
        ctx do
     code_ready!(ctx)
@@ -195,6 +195,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
           {%{"usage_v" => 2}, %{}},
           {%{"usage_v" => 1, "fast_v" => 1}, %{"usage_v" => 1, "fast_v" => 1}},
           {%{"fast_v" => true}, %{}},
+          {%{"compact_v" => 1}, %{"compact_v" => 1}},
           {%{}, %{}}
         ] do
       asked = Map.put(more, "version", 2)

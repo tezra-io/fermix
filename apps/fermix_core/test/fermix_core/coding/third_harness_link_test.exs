@@ -342,6 +342,26 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       refute is_map_key(hd(sent), "fast_v") or Enum.any?(sent, &is_map_key(&1, "usage_v"))
     end
 
+    # Its home says how a harness is asked, and its computer which session can be now.
+    test "offers to shorten a session there to an app that can ask, and to no other", ctx do
+      {s, hello} = opened(ctx, every_harness: true, draws_compact: true)
+      assert [codex, claude, paper] = json(List.last(hello.targets).agents)
+      assert {codex["compact"], claude["compact"]} == {%{"words" => false}, %{"words" => true}}
+      refute is_map_key(paper, "compact")
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert [%{"words" => true}, %{"words" => false}, nil] = Enum.map(checked, & &1["compact"])
+      assert_received {:answered, %{"result" => %{"agents" => sent}}}
+      for agent <- sent, do: refute(is_map_key(agent, "compact"))
+
+      there = listed!(ctx, s, List.last(hello.targets))
+      closed!(ctx)
+      silent = %{there | opts: Keyword.delete(there.opts, :draws_compact)}
+      assert offered_to(there) == %{"claude" => true, "paper" => false}
+      assert offered_to(silent) == %{"claude" => false, "paper" => false}
+      # The newest first: a list and two openings for each of the two apps.
+      assert [nil, nil, nil, 1, 1, 1 | _] = Enum.map(sent_args(), & &1["compact_v"])
+    end
+
     # The words of one request are its own app's, so another's brings nothing here.
     test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
       ctx = ctx |> choices() |> unanswered()
@@ -710,6 +730,25 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
 
     assert {:ok, _} = machine.({:grant, hd(sources), folder.folder_id, 1})
+  end
+
+  # The app that had those sessions open closed them.
+  defp closed!(ctx) do
+    assert {:ok, sources} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    none = {%{}, System.os_time(:second)}
+    for source <- sources, do: assert(:ok = Shown.take(source, none, ctx.store, nil))
+  end
+
+  # By its harness, whether the app of `there` can have each session there shortened.
+  defp offered_to(there) do
+    assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
+
+    for %{"agent" => agent, "allowed_actions" => actions, "task_id" => id} <- rows, into: %{} do
+      assert "turn" in actions
+      assert {:ok, view} = Route.call(there, request(there, "open", %{"task_id" => id}))
+      assert view["allowed_actions"] == actions
+      {agent, "compact" in actions}
+    end
   end
 
   defp sent(there, vendor) do

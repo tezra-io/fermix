@@ -111,7 +111,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
   end
 
   # Fermix's own turn on the terminal session `job` is of.
-  defp next_turn(c, job) do
+  defp next_turn(c, job, action \\ "continue") do
     assert {:ok, %{thread_id: thread, revision: rev}} = catalog(c, {:open, c.source, job.task_id})
     assert {:ok, %{revision: folder}} = catalog(c, {:folder, c.source, "orchard"})
 
@@ -120,9 +120,9 @@ defmodule FermixCore.Coding.RecapStoreTest do
       home: @home,
       owner: "owner",
       source: :code,
-      action: "continue",
-      request_id: "next",
-      digest: "next",
+      action: action,
+      request_id: action,
+      digest: action,
       holder: thread,
       generation: "lease",
       limit: 1,
@@ -134,7 +134,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
       profile: c.source.generation,
       agent: "codex",
       task_id: job.task_id,
-      turn_id: "next",
+      turn_id: action,
       vendor_config: %{}
     }
 
@@ -213,6 +213,23 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert {:ok, _change} = MachineStore.operation(settle, server: c.store)
     assert %{outcome: "failed", at: ended} = List.last(told(c))
     assert ended >= began
+  end
+
+  # It did no work, so what the session was asked last still says all there is.
+  test "a turn that only shortened its session owes no recap, and the home hears of none", c do
+    job = asked_long_ago(c)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    before = told(c)
+    later = 1_000_000_000
+    settle = &MachineStore.operation({:turn, {:settle, &1, &2, :release}}, server: c.store)
+
+    assert {:ok, _change} = c |> next_turn(job, "compact") |> settle.("completed")
+    assert told(c) == before
+    assert jobs(c, later) == []
+
+    assert {:ok, _change} = c |> next_turn(job) |> settle.("completed")
+    assert length(told(c)) > length(before)
+    assert [%{outcome: "completed"}] = jobs(c, later)
   end
 
   test "an answer that comes once the next turn runs says nothing of how that one stands", c do

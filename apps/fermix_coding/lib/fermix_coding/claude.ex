@@ -112,6 +112,7 @@ defmodule FermixCoding.Claude do
       steers: %{},
       openers: [],
       pictured: false,
+      compact: nil,
       tools: nil,
       calls: %{}
     }
@@ -142,6 +143,17 @@ defmodule FermixCoding.Claude do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
       next = %{next_turn(s) | pictured: images != []}
       sent(next, message(next.turn, images ++ [%{"type" => "text", "text" => text}]))
+    end
+  end
+
+  # Claude Code shortens its session at a command of its own, sent as the owner's
+  # message, with what the summary is to keep behind it. The turn is `:asked` until
+  # it has what it was asked for (`compressed/2`).
+  def control(%{stage: stage, prompt: nil} = s, %{"type" => "compact"} = cmd)
+      when stage in [:bound, :idle] do
+    with {:ok, command} <- compact(cmd["text"]) do
+      next = %{next_turn(s) | pictured: false, compact: :asked}
+      sent(next, message(next.turn, [%{"type" => "text", "text" => command}]))
     end
   end
 
@@ -213,6 +225,10 @@ defmodule FermixCoding.Claude do
       "origin" => %{"kind" => "human"}
     }
   end
+
+  defp compact(nil), do: {:ok, "/compact"}
+  defp compact(words) when is_binary(words), do: {:ok, String.trim("/compact " <> words)}
+  defp compact(_words), do: {:error, :invalid_control}
 
   # A picture arrives as its media type and its bytes in Base64, read by the
   # worker from the stored copy the engine named (`FermixCoding.Stream`).
@@ -391,17 +407,26 @@ defmodule FermixCoding.Claude do
   def native(%{stage: :opening}, %{"type" => "control_response"}),
     do: Driver.refused(:unexpected_turn, "control response other than initialize's success")
 
+  # Claude Code can be at work on a compaction, and done with it, before it says that
+  # a turn began. So the first it says of one begins the turn, which its init, if it
+  # comes behind, begins again with the model it names.
+  def native(%{stage: :sent, compact: :asked} = s, %{"type" => type, "subtype" => word} = m)
+      when type == "result" or word in ~w(status compact_boundary) do
+    begun = %{s | stage: :running}
+    with {:ok, next, actions} <- native(begun, m), do: {:ok, next, [opens(begun) | actions]}
+  end
+
   def native(
-        %{stage: :sent} = s,
+        %{stage: stage} = s,
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
-      when id == s.id and in_place(s, dir) do
+      when (stage == :sent or (stage == :running and not is_nil(s.compact))) and id == s.id and
+             in_place(s, dir) do
     case unfit(s, m) do
       nil ->
-        event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
         begun = %{s | stage: :running, placed: true, reported: m["model"]}
         {next, told} = SessionTools.listed(begun, m)
-        {:ok, next, [{:event, event} | told]}
+        {:ok, next, [opens(begun) | told]}
 
       {code, detail} ->
         Driver.refused(code, detail)
@@ -630,11 +655,27 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"type" => "system", "subtype" => "compact_boundary"} = m) do
     shown = items(Items.row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
-    {:ok, s, Enum.map(shown, &live/1)}
+    {:ok, compressed(s, shown), Enum.map(shown, &live/1)}
   end
 
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
+
+  # How a turn begins, for the engine. History opens one at the message that started
+  # it, and none at the command of a compaction: that turn is given no name.
+  defp opens(%{compact: nil} = s),
+    do: {:event, %{"type" => "started", "native_turn" => s.turn, "model" => s.reported}}
+
+  defp opens(s), do: {:event, %{"type" => "started", "model" => s.reported}}
+
+  # Whether a turn that was to shorten the session has what it was asked for, which is the
+  # compaction alone. One that a turn of Claude's own shows before the command reached it
+  # is another.
+  defp compressed(%{compact: :asked, stage: :running} = s, shown) do
+    if Enum.any?(shown, &(&1.kind == "compaction")), do: %{s | compact: :done}, else: s
+  end
+
+  defp compressed(s, _shown), do: s
 
   # What Claude Code says of steer `id`: it holds it until the step it is on
   # ends, the agent has it, or it never will. One it puts back when it is
@@ -729,7 +770,7 @@ defmodule FermixCoding.Claude do
         settle(s, m)
 
       s.stopped or m["stop_reason"] in ["interrupted", "cancelled"] ->
-        finish(s, "interrupted", m["usage"])
+        finish(s, "interrupted", used(m))
 
       true ->
         failed(s, code || :native_error, words)
@@ -744,13 +785,22 @@ defmodule FermixCoding.Claude do
   # turn of its own, and counts it as queued only once it read its input.
   defp settle(%{own_turn: :running} = s, m), do: own_ended(s, m)
 
+  # The session was not shortened: what the owner asked for did not happen, though the
+  # result calls itself a success, and it has Claude Code's own words for why.
+  defp settle(%{compact: :asked, stopped: true} = s, m), do: finish(s, "interrupted", used(m))
+
+  defp settle(%{compact: :asked} = s, m) do
+    {code, words} = s.failure || {:not_compacted, m["result"]}
+    failed(s, code, words)
+  end
+
   defp settle(s, m) do
     waiting = awaited?(s, m)
 
     cond do
-      waiting and not s.stopped and s.held < @follow_ups -> hold(s, m["usage"])
-      waiting or not quiet?(s) -> finish(s, "completed", m["usage"])
-      true -> refuse(%{s | calls: %{}, usage: added(s.usage, m["usage"])}, 1)
+      waiting and not s.stopped and s.held < @follow_ups -> hold(s, used(m))
+      waiting or not quiet?(s) -> finish(s, "completed", used(m))
+      true -> refuse(%{s | calls: %{}, usage: added(s.usage, used(m))}, 1)
     end
   end
 
@@ -792,11 +842,11 @@ defmodule FermixCoding.Claude do
         )
 
       s.stopped ->
-        finish(s, "interrupted", m["usage"])
+        finish(s, "interrupted", used(m))
 
       true ->
         ended = %{s | own_turn: :ended, failure: nil, calls: %{}}
-        prompt_in(%{ended | usage: added(s.usage, m["usage"])})
+        prompt_in(%{ended | usage: added(s.usage, used(m))})
     end
   end
 
@@ -833,6 +883,7 @@ defmodule FermixCoding.Claude do
         usage: nil,
         failure: nil,
         unopened: false,
+        compact: nil,
         steers: %{},
         openers: []
     }
@@ -876,7 +927,11 @@ defmodule FermixCoding.Claude do
 
   defp unnamed?(s), do: match?({_key, "rename"}, s.naming)
 
-  # Each result counts its own turn's tokens.
+  # Each result counts its own turn's tokens, and that of a command Claude Code runs itself
+  # counts none, whatever the command used: that is not said as nothing.
+  defp used(%{"local_command" => name}) when is_binary(name), do: nil
+  defp used(m), do: m["usage"]
+
   defp added(nil, usage), do: usage
   defp added(usage, nil), do: usage
 

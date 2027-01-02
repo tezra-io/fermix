@@ -355,6 +355,31 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, _} = machine(ctx, {:turn, {:settle, r, outcome, :release}})
   end
 
+  # Claude Code's history has no turn for a session that it shortened.
+  test "a turn that history has no name for says its model, and leaves the place history was read to",
+       ctx do
+    r = native_turn(ctx, ctx.claim, "native-turn", "first-model")
+    settled(ctx, r, "completed")
+    place = "SELECT cursor FROM coding_threads"
+    assert [[at]] = stored(ctx, place)
+    assert is_binary(at)
+    assert {:ok, %{revision: rev}} = machine(ctx, {:catalog, {:open, ctx.claim, r.task_id}})
+
+    claim = Map.merge(ctx.claim, %{action: "compact", turn_id: "shorter", expected_rev: rev})
+    claim = Map.merge(claim, %{request_id: "shorter", digest: "shorter"})
+    r = native_turn(ctx, claim, nil, "resolved-model")
+    assert [[^at]] = stored(ctx, place)
+
+    turns = "SELECT intent,native_turn,observed_model FROM coding_turns ORDER BY seq"
+    assert [_start, ["compact", nil, "resolved-model"]] = stored(ctx, turns)
+    settled(ctx, r, "completed")
+    assert {:ok, %{model: "resolved-model"}} = machine(ctx, {:catalog, {:open, claim, r.task_id}})
+
+    # It can name no model either, as where it says nothing of one.
+    unnamed = {:transition, r, {:observed, nil, nil}}
+    assert {:error, :wrong_turn} = machine(ctx, {:turn, unnamed})
+  end
+
   test "turn history reads newest first, and a turn that ends later is on its first page", ctx do
     details = fn before, limit ->
       page = {:details, %{task_id: "task", revision: 1}, before, limit}

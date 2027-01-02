@@ -92,14 +92,20 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     sql =
       "UPDATE coding_turns SET native_turn=?,cursor_end=?,observed_model=COALESCE(?,observed_model),last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
-    thread =
-      "UPDATE coding_threads SET model=COALESCE(?,model),observed_at=unixepoch() WHERE thread_id=? AND task_id=?"
-
     with :ok <- Segments.part(conn, r.turn_id, turn),
          :ok <- one(conn, sql, [turn, cursor, model, r.turn_id], :wrong_turn),
          :ok <- Segments.advance(conn, r.thread_id, cursor),
-         :ok <- one(conn, thread, [model, r.thread_id, r.task_id], :binding_mismatch),
-         :ok <- named_row(conn, r, model),
+         :ok <- running_on(conn, r, model),
+         do: {:ok, :observed}
+  end
+
+  # A turn that the session's history has no name for.
+  def transition(conn, r, {:observed, nil, model}) when optional_text(model) do
+    sql =
+      "UPDATE coding_turns SET observed_model=COALESCE(?,observed_model),last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+
+    with :ok <- one(conn, sql, [model, r.turn_id], :wrong_turn),
+         :ok <- running_on(conn, r, model),
          do: {:ok, :observed}
   end
 
@@ -238,6 +244,15 @@ defmodule FermixCore.Coding.Store.Lifecycle do
       {:ok, 0} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # The session is at work, on `model` where its CLI named one.
+  defp running_on(conn, r, model) do
+    sql =
+      "UPDATE coding_threads SET model=COALESCE(?,model),observed_at=unixepoch() WHERE thread_id=? AND task_id=?"
+
+    with :ok <- one(conn, sql, [model, r.thread_id, r.task_id], :binding_mismatch),
+         do: named_row(conn, r, model)
   end
 
   # A list names the model a turn runs from the moment its CLI says so.

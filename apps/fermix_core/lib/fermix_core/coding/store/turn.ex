@@ -24,7 +24,7 @@ defmodule FermixCore.Coding.Store.Turn do
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
-      when action in ~w(start build continue fork) and is_binary(root) do
+      when action in ~w(start build continue fork compact) and is_binary(root) do
     fields = ~w(home owner actor request_id generation holder digest task_id turn_id
                 folder_id cwd profile agent)a
 
@@ -262,12 +262,16 @@ defmodule FermixCore.Coding.Store.Turn do
          :ok <- bind_task(conn, c),
          :ok <- add_turn(conn, c),
          :ok <- Messages.claimed(conn, c),
-         :ok <- Recaps.began(conn, c.task_id),
+         :ok <- recap_waits(conn, c),
          :ok <- ConfigReview.watch(conn, :code, c.turn_id, c.vendor_config),
          {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
       {:ok, {:new, accepted}}
     end
   end
+
+  # A turn that only shortened its session says nothing a recap could tell of.
+  defp recap_waits(_conn, %{action: "compact"}), do: :ok
+  defp recap_waits(conn, c), do: Recaps.began(conn, c.task_id)
 
   defp check_task(_conn, %{action: action, expected_rev: 0})
        when action in ["start", "build", "fork"],
@@ -385,10 +389,19 @@ defmodule FermixCore.Coding.Store.Turn do
          :ok <- Lifecycle.hold(conn, r, ending),
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result),
-         :ok <- Recaps.ended(conn, r.task_id, change.at, result),
+         :ok <- recap_owed(conn, r, change.at, result),
          {:ok, messages} <- Messages.settled(conn, r, result),
          {:ok, event} <- Journal.outcome(conn, change, r) do
       {:ok, delivered(event, messages)}
+    end
+  end
+
+  defp recap_owed(conn, r, at, result) do
+    case DB.query_all(conn, "SELECT intent FROM coding_turns WHERE turn_id=?", [r.turn_id]) do
+      {:ok, [["compact"]]} -> :ok
+      {:ok, [_other]} -> Recaps.ended(conn, r.task_id, at, result)
+      {:ok, []} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
     end
   end
 

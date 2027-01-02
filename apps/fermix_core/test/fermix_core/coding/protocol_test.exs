@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.ProtocolTest do
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Rename
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers.Capabilities.Coding
@@ -591,6 +592,100 @@ defmodule FermixCore.Coding.ProtocolTest do
              Jason.decode!(Jason.encode!(said))
   end
 
+  test "an app's word that it can have a session compressed is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_compact.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code, hello | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"compact_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "compact_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "compact_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "compact_v"], 2)) == [])
+
+    # Each harness's entry and each row say what the engine's own modules do.
+    assert %{"targets" => [%{"agents" => agents}]} = hello
+
+    for %{"vendor" => name} = agent <- agents, name != "paper" do
+      assert agent["compact"] == %{"words" => Harnesses.compact(name).words}
+    end
+
+    refute is_map_key(List.last(agents), "compact")
+    assert [_list, %{"result" => %{"rows" => rows}} | turns] = exchange
+    offered = for row <- rows, "compact" in row["allowed_actions"], do: row["agent"]
+    assert offered == ~w(claude codex)
+
+    asked = for %{"type" => "coding_turn"} = turn <- turns, do: turn
+    assert [_words, _again, _keep, _plain, _paper] = asked
+    for turn <- asked, do: assert(:ok = Protocol.validate(turn))
+    refused = for %{"type" => "coding_error"} = error <- turns, do: Map.delete(error, "coding_v")
+
+    assert refused == [
+             json(Protocol.error("keep", :unknown_field)),
+             json(Protocol.error("paper", :unsupported_operation))
+           ]
+
+    shown = for %{"result" => %{"items" => items}} <- turns, do: Enum.map(items, & &1["kind"])
+    assert shown == [["compaction"], ["compaction"]]
+
+    # One that did not shorten the session failed, with the harness's own words for why.
+    assert [[unmade, made]] = for(%{"result" => %{"turns" => kept}} <- turns, do: kept)
+    assert %{"intent" => "compact", "status" => "failed", "failure" => why} = unmade
+    assert unmade["failure_message"] == Protocol.failure_message(why)
+    assert is_binary(unmade["vendor_message"])
+    said = ~w(intent status failure vendor_message)
+    assert Enum.map(said, &made[&1]) == ["compact", "completed", nil, nil]
+  end
+
+  # What it says is its own: it runs with what the session runs with.
+  test "a turn that compresses its session takes words on what to keep, and no file" do
+    turn = %{
+      "coding_v" => Protocol.version(),
+      "type" => "coding_turn",
+      "intent" => "compact",
+      "executor_id" => "studio_02",
+      "binding_revision" => 1,
+      "action_window" => "w1",
+      "request_id" => "r1",
+      "task_id" => "task_01",
+      "expected_rev" => 3
+    }
+
+    longest = String.duplicate("é", 2_000)
+    assert :ok = Protocol.validate(turn)
+    assert :ok = Protocol.validate(Map.put(turn, "policy_revision", "p1"))
+    assert :ok = Protocol.validate(Map.put(turn, "permission_id", "p1"))
+    assert :ok = Protocol.validate(Map.put(turn, "text", longest))
+    assert {:error, :invalid_field} = Protocol.validate(Map.put(turn, "text", longest <> "e"))
+
+    for field <- ~w(task_id expected_rev),
+        do: assert({:error, _} = Protocol.validate(Map.delete(turn, field)))
+
+    for {field, value} <- [
+          {"model_id", "m1"},
+          {"effort_id", "e1"},
+          {"ultracode", true},
+          {"fast", true},
+          {"attach_ids", ["a1"]},
+          {"agent", "claude"},
+          {"folder_id", "f1"}
+        ],
+        do: assert({:error, :unknown_field} = Protocol.validate(Map.put(turn, field, value)))
+
+    # The bound is of this turn's words alone.
+    message = %{turn | "intent" => "continue"}
+    assert :ok = Protocol.validate(Map.put(message, "text", longest <> "e"))
+  end
+
+  defp json(value), do: value |> Jason.encode!() |> Jason.decode!()
+
   test "local and linked errors agree and never include a raw path or a vendor diagnostic" do
     local = Protocol.error("req", {:workspace_locked, "/home/someone/private"})
     linked = Protocol.error("req", {:linked, "workspace_locked"})
@@ -651,8 +746,8 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
-  test "every turn can name the Ultracode switch and fast mode, on or off" do
-    [start, build, continue, fork] =
+  test "every turn that says what it runs with can name Ultracode and fast mode, on or off" do
+    [start, build, continue, fork, compact] =
       :fermix_core
       |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
       |> File.read!()
@@ -669,6 +764,7 @@ defmodule FermixCore.Coding.ProtocolTest do
         assert {:error, :invalid_field} = Protocol.validate(Map.put(start, switch, bad))
       end
 
+      assert {:error, :unknown_field} = Protocol.validate(Map.put(compact, switch, true))
       refute Protocol.digest(Map.put(start, switch, true)) == Protocol.digest(start)
     end
   end
