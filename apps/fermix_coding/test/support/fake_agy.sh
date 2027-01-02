@@ -13,6 +13,16 @@ session=
 file=
 real=
 
+# Whether the text $1 has $2 in it. A cut (`${1#*"$2"}`) would say so too, but a shell tries
+# each place for it, which in a list of 260 sessions takes most of a second.
+names() {
+  case $1 in
+    *"$2"*) return 0 ;;
+  esac
+
+  return 1
+}
+
 while IFS="$tab" read -r step rest <&3; do
   case $step in
     hear)
@@ -54,11 +64,11 @@ while IFS="$tab" read -r step rest <&3; do
         *@SESSION@*) rest=${rest%%@SESSION@*}$session${rest#*@SESSION@} ;;
       esac
 
-      until [ "${rest#*@FILE@}" = "$rest" ]; do
+      while names "$rest" @FILE@; do
         rest=${rest%%@FILE@*}$file${rest#*@FILE@}
       done
 
-      until [ "${rest#*@REAL@}" = "$rest" ]; do
+      while names "$rest" @REAL@; do
         rest=${rest%%@REAL@*}$real${rest#*@REAL@}
       done
 

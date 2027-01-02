@@ -4,7 +4,8 @@ defmodule FermixCore.Coding.CodexReaderTest do
   stand-in notes each start in `starts` and each read it gets in `reads`,
   answers a read with its thread and the start that answered it, and does what
   a thread named after a fault asks for. A read of `held` is answered once the
-  test lets it go.
+  test lets it go. It pads a large answer with `printf`: `tr`, which takes a
+  byte at a time, needed 17 s for three of them on GitHub's Intel Macs.
   """
   use ExUnit.Case, async: true
 
@@ -38,13 +39,11 @@ defmodule FermixCore.Coding.CodexReaderTest do
         until [ -e "$HOME/let-go" ]; do sleep 0.02; done
         printf '{"id":%s,"result":{"thread":"held","start":%s}}\n' "$id" "$start" ;;
       *'"threadId":"large-'*)
-        printf '{"id":%s,"result":{"thread":"%s","text":"' "$id" "$thread"
-        head -c 6000000 /dev/zero | tr '\0' a
-        echo '"}}' ;;
+        printf '{"id":%s,"result":{"thread":"%s","text":"%6000000s"}}\n' "$id" "$thread" '' ;;
       *'"threadId":"refused"'*) printf '{"id":%s,"error":{"code":-32600,"message":"no"}}\n' "$id" ;;
       *'"threadId":"asks"'*) printf '{"id":%s,"method":"item/tool/call","params":{}}\n' "$id" ;;
       *'"threadId":"garbled"'*) echo 'not a message' ;;
-      *'"threadId":"long"'*) head -c 17000000 /dev/zero | tr '\0' a ;;
+      *'"threadId":"long"'*) printf '%17000000s' '' ;;
       *'"threadId":"ends"'*) exit 3 ;;
       *) printf '{"id":%s,"result":{"thread":"%s","start":%s}}\n' "$id" "$thread" "$start" ;;
     esac
