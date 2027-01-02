@@ -40,6 +40,11 @@
 (*   write no row, and one that fails leaves only its words out            *)
 (* - advisory notices, those of a run that goes through Code among them,   *)
 (*   and telemetry                                                         *)
+(* - what the harness of a run that goes through Code asks its chat: each  *)
+(*   question is a send of its own, by that run's process (delivery.ex     *)
+(*   question/3), which writes no row and is not tried by the worker, and  *)
+(*   the owner's answer only passes through the Manager, which hands it on *)
+(*   and waits for nothing (manager.ex answer/3)                           *)
 (* - admission in the machine ledger, including the interval before the    *)
 (*   home accepts a run. Pending routes cannot dispatch. The status here   *)
 (*   is the home delivery projection. A machine commit alone enables no    *)
@@ -94,14 +99,14 @@
 (* up to its next call into another process, one Memory.Repo call for      *)
 (* the home projection, or one effect at a platform.                       *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 2c6917905956
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 529d93ca670e
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ 1108a6a61950
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ 56c7cf1d1e01
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ c291caeb98ec
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 648eb506e9a2
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 8c88222a868e
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 3b1f5999de86
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ fe922cb550c3
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/cutover.ex#for_run,published @ 6ff15aa3ab3a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_sql.ex#run_route,published_run @ a18af8f9c25e

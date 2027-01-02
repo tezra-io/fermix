@@ -115,6 +115,11 @@ send (`manager.ex:756-762`).
   write no row, and one that fails leaves only its words out of the message;
 - advisory notices, those of a run that goes through Code among them, and
   telemetry;
+- what the harness of a run that goes through Code asks its chat. Each question
+  is a send of its own, by that run's process (`Delivery.question/3`), which
+  writes no row and is not tried by the worker. The owner's answer only passes
+  through the Manager, which hands it on and waits for nothing
+  (`Manager.answer/3`);
 - this machine's coding store (`Harness.MachineStore`, `device/coding.db`), the
   first child of `Harness.Supervisor`'s `:rest_for_one` list, and the sign-in
   marks the Manager keeps in it (`Harness.SignIn`, M98 D10). After the

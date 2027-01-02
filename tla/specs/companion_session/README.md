@@ -672,6 +672,11 @@ of an entity its rules are about. All still hold:
   settlement is still skipped.
 - The grant resume a confirmed approval re-ingests as a new turn (`sandbox.ex`
   `resume_request`).
+- What the harness of a coding run asks the chat the run is from. Its message is
+  a row, written and announced as a job's is, with no card, so no step here shows
+  it, drops it or announces its end. Its token is a kind of its own, which keeps
+  how it ended once it was taken (`Confirmations.finish`), and its answer is a
+  command that answers later.
 - Companion protocol 4's proposals (M60). `proposal` and `proposal_resolved`
   reach only the owner's version 4 connections (`write_in_version`), announced
   through `Channels.Companion.broadcast` (`Companion.Proposals`) with no seq,

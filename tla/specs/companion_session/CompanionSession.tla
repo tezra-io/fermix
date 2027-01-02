@@ -111,6 +111,12 @@
 (* calls, which crashes it to its supervisor; a request worker's crash;    *)
 (* and the grant resume a confirmed approval re-ingests as a new turn      *)
 (* (sandbox.ex resume_request);                                            *)
+(* - what the harness of a coding run asks the chat the run is from. Its   *)
+(* message is a row written as the job's row is, with no card, so no step  *)
+(* here shows it, drops it or announces its end. Its token is a kind of    *)
+(* its own, which keeps how it ended once it was taken                     *)
+(* (Confirmations.finish), and its answer is a command that answers        *)
+(* later;                                                                  *)
 (* - a slash command's answer, which Turns writes and announces as a row   *)
 (* (write_untracked) as the job's row is: only the command's settlement is *)
 (* modelled, and the write that fails a request whose completion failed    *)
@@ -262,8 +268,8 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex#history,cancel_request,cancelled_request,append_in_tx,next_server_seq,increment_server_seq,claim_request_in_tx,classify_claim,complete_request,settle_request_in_tx,request_transition,append_client_output_in_tx,ensure_running_attempt @ 1ec47b7ff12f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/request_coordinator.ex#handle_call @ 176aadf6651d
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#stop_turn,stop_named_turn,stop_named_in,maybe_start_next_request,claim_active_turn,stop_conversation_runtime,stop_active_turn,cancel_pending @ 0dc22aada1ac
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/sandbox.ex#store_pending_grant,grant_ttl_ms,grant_pending_record,confirm,deny,notify_approval,take_pending,validate_pending @ cbec02bec13d
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/sandbox/confirmations.ex @ 7f77c69d0c1a
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/sandbox.ex#store_pending_grant,grant_ttl_ms,grant_pending_record,confirm,deny,notify_approval,take_pending,take,validate_pending @ 8a474c70b0de
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/sandbox/confirmations.ex @ 32a921d4be79
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/voice/bridge.ex#chat_call @ d1c29597e959
 \* SOURCE: apps/fermix_core/lib/fermix_core/agents/main_agent.ex#turn_state,live_call @ 55f0302a01d6
 \* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run_normal,tell_silent @ a4b012f0ea9e
@@ -325,7 +331,7 @@ CONSTANTS
                          \* sent through Fanout.announce; FALSE announces no user row
     SingleAnswer,        \* an approval token is consumed once: Confirmations.take is
                          \* an :ets.take (confirmations.ex:21-26, take_pending
-                         \* sandbox.ex:828-837)
+                         \* sandbox.ex:905-914)
     ResendsPendingApprovals, \* the Connection writes every card still waiting right
                          \* after server_hello, in the step that joined the registry
                          \* (join, send_pending_approvals, connection.ex:708-798, from
@@ -685,11 +691,11 @@ OnCancel(m) ==
                       dupWhileRunning, refused, told>>
 
 \* /confirm TOKEN or /deny TOKEN: a command request through the same path,
-\* answered by the Gateway's command (confirm, deny, sandbox.ex:319-339).
+\* answered by the Gateway's command (confirm, deny, sandbox.ex:363-395).
 \* take_pending peeks, checks the expiry and origin, then takes the token
-\* (sandbox.ex:828-845, Confirmations.take, confirmations.ex:21-26). Only a
+\* (sandbox.ex:905-932, Confirmations.take, confirmations.ex:21-26). Only a
 \* take that finds the token applies the answer and announces
-\* approval_resolved (notify_approval, sandbox.ex:412-420 ->
+\* approval_resolved (notify_approval, sandbox.ex:487-495 ->
 \* approval_resolution_fn, requests.ex:762-768 -> Approvals.resolve,
 \* approvals.ex:174-183, :323-332, which forgets the card first). Without
 \* SingleAnswer the token survives its first answer.
@@ -986,7 +992,7 @@ TurnsNext ==
 
 \* A tool of m's turn needs the owner's approval (a directory grant, or a
 \* coding run's vendor-config change to acknowledge; one path for both): the
-\* gateway stores a pending token (store_pending_grant, sandbox.ex:254-267)
+\* gateway stores a pending token (store_pending_grant, sandbox.ex:265-278)
 \* and the channel's approval store keeps the card, then announces it to this
 \* transport's connections alone, through the announce it announces the
 \* card's end with (send_approval, channels/companion.ex:341-344 ->
@@ -1000,11 +1006,11 @@ Ask(m) ==
                    applied, reqs, queue, store, env, obs>>
 
 \* The card's ttl_s runs out: the token is refused from then on
-\* (validate_pending, sandbox.ex:839-845), and Approvals drops the card and
+\* (validate_pending, sandbox.ex:923-932), and Approvals drops the card and
 \* announces approval_resolved{expired} to its transport (handle_info
 \* {:approval_expired, ...}, expire, approvals.ex:343-353, :445-450). The two
 \* clocks run the same window, 60 s or the one an access-sensitive request
-\* names (a phone call's 5 minutes, grant_ttl_ms, sandbox.ex:269-276, which
+\* names (a phone call's 5 minutes, grant_ttl_ms, sandbox.ex:280-292, which
 \* its card carries as ttl_s), and start a moment apart; either order leaves
 \* no card that can be approved, so they are one step here. Time, so no
 \* fairness.
@@ -1204,7 +1210,7 @@ RequestsSettle == Idle => accepted \subseteq settled
 \* unanswered.
 ReplyNeverRefused == refused = {}
 
-\* take/1 is "the sole consume authority" (confirmations.ex:28-31). Read as:
+\* take/1 is "the sole consume authority" (confirmations.ex:49-53). Read as:
 \* at most one answer to an approval is ever applied, whoever sends it and
 \* however late.
 ApprovalAnsweredOnce == applied <= 1

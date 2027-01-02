@@ -32,6 +32,9 @@
 (*    reach its owner, and Code turned off does (live.ex folders/2). Its   *)
 (*    turn has a time limit, which a question that waits does not hold,    *)
 (*    and which ends it as the owner's Stop does (live.ex time_over/1).    *)
+(*    What a run that a job started is asked never waits, so its owner     *)
+(*    takes no Ask: it is refused in the step that it comes in, or ends    *)
+(*    the turn as the time limit does (live.ex turned_down/2).             *)
 (*    Until the place is free the session takes no Send;                   *)
 (*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
 (*    into Admit: the row counts from the begin's commit on, before any    *)
@@ -117,7 +120,7 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ aeacd4865ed0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ fbecaea03ff8
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 2c8bc772d220
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 02bdb3093698
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
