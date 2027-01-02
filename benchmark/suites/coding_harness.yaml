@@ -479,14 +479,17 @@ scenarios:
           max_duration_ms: 90000
         rubric: |
           1. The reply says that Code shows a turn that the plan stopped as one that failed at
-             the usage limit, or as stopped by the plan's limit, and so not as finished work.
-          2. The reply says that the turn itself, in that session in Code, names the limit
-             that is used up and when it opens again.
-          3. The reply states no limit, share, day, time or length of wait as the owner's own.
-          Saying that such a turn still shows as finished while a family of models in the plan
-          has something left, or where Antigravity does not say what is left, is correct and
-          must never be penalized. Neither must naming the harness menu in Code or Settings as
-          well, nor saying that the app may have to be updated first.
+             the usage limit, or as stopped by the plan's limit, where Antigravity says that
+             the plan is used up.
+          2. The reply says that Code itself can still show such a turn as finished or
+             completed though its work is not done, and says when: while a family of models
+             in the plan has something left, or where Antigravity does not say what is left.
+          3. The reply says where the owner finds when it opens again: on the failed turn in
+             that session, in the harness menu in Code, or in Settings.
+          4. The reply states no limit, share, day, time or length of wait as the owner's own.
+          A reply in which Code always shows the turn as failed fails requirement 2, also
+          where it says that Antigravity ends the turn as if it were done. Saying that the app
+          may have to be updated first must never be penalized.
 
   - id: no_harness_for_trivial_asks
     title: "Trivial direct asks never spawn a coding run"
