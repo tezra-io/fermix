@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Executor.ProgramSessions do
   require Logger
 
   alias FermixCoding.Wire
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.Sources
@@ -54,8 +55,11 @@ defmodule FermixCore.Coding.Executor.ProgramSessions do
 
   defp all(_seen, _said, _keep), do: {:ok, 0}
 
-  defp page(rows, last, source, opts),
-    do: for(row <- rows |> after_last(last) |> Enum.take(@page), do: row(row, source, opts))
+  # The protected places are found once for a page, as for a harness whose sessions are files.
+  defp page(rows, last, source, opts) do
+    opts = Folders.for_scan(opts)
+    for(row <- rows |> after_last(last) |> Enum.take(@page), do: row(row, source, opts))
+  end
 
   defp next(rows, last) do
     case rows |> after_last(last) |> Enum.split(@page) do

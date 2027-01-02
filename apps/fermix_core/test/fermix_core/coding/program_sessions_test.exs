@@ -18,6 +18,7 @@ defmodule FermixCore.Coding.ProgramSessionsTest do
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.ChalkHarness
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
@@ -74,6 +75,14 @@ defmodule FermixCore.Coding.ProgramSessionsTest do
       assert {:ok, %{changed: 10, cursor: nil, coverage: :complete}} = look(ctx, lists(rows))
       # From the first again, and none of them is new.
       assert {:ok, %{changed: 0, cursor: "s-250"}} = look(ctx, lists(rows))
+    end
+
+    # Found for each session, a list of hundreds took a look longer than a test may take on a
+    # busy computer. A look at another harness's sessions finds them once for a page too.
+    test "finds the protected places once for a page of sessions, not for each one", ctx do
+      rows = for n <- 1..60, do: row("s-#{n}", ctx.dir)
+
+      assert 2 == policies(fn -> assert {:ok, %{changed: 60}} = look(ctx, lists(rows)) end)
     end
 
     test "leaves out what it cannot read, says so, and has one with no title or time", ctx do
@@ -280,6 +289,33 @@ defmodule FermixCore.Coding.ProgramSessionsTest do
   defp look(ctx, steps, more \\ []) do
     {opts, _argv, _launch} = asked(steps, [worker: ctx.worker] ++ more)
     Sources.scan(ctx.source, ctx.store, opts)
+  end
+
+  # How often this process had the protected places found while `fun` ran. The trace is one of
+  # its own (`:trace`), which no other test's is mixed with.
+  defp policies(fun) do
+    test = self()
+    counter = spawn_link(fn -> counting(test, 0) end)
+    session = :trace.session_create(:program_sessions_test, counter, [])
+
+    try do
+      1 = :trace.function(session, {PathPolicy, :resolve_all, 1}, true, [])
+      1 = :trace.process(session, test, true, [:call])
+      fun.()
+    after
+      :trace.session_destroy(session)
+    end
+
+    send(counter, {:count, test})
+    assert_receive {:counted, count}
+    count
+  end
+
+  defp counting(test, count) do
+    receive do
+      {:trace, ^test, :call, {PathPolicy, :resolve_all, [_paths]}} -> counting(test, count + 1)
+      {:count, ^test} -> send(test, {:counted, count})
+    end
   end
 
   defp kept(found \\ []) do
