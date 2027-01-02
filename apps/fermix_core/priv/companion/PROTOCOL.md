@@ -3094,7 +3094,7 @@ Set it with a `coding_turn` of `start` or `continue` that has
 null for no limit. The session has `goal` in its `allowed_actions` exactly while it takes that
 Send. All else of the Send is as it is without one, and the goal's turns run with the model, the
 effort, the switches, the permissions and the folders that it names. A goal takes the place of the
-one before it. The Send is refused, and nothing starts:
+one before it, and begins with numbers of its own. The Send is refused, and nothing starts:
 
 | `code` | When |
 |---|---|
@@ -3138,8 +3138,13 @@ then. In a live view it moves `seq` even when `items` is empty, at most once a s
 can be that much behind. Read `coding_open` again once the turn is over. No row of a list has any
 of it.
 
+As a turn that sets a goal begins, the view can have the one before it, and then null, until the
+harness has the new one. The turn's `user` item with `goal: true` is there by then, so show that as
+the goal and not as a message, and keep the goal that was sent in view.
+
 `coding_open` also says what can be done with the goal now, in `allowed_actions` after the
-session's own. No other reply does. Offer each exactly where it is there:
+session's own. No other reply does. They follow the goal, so read it again as a live view's goal
+comes, goes or has another `state`. Offer each exactly where it is there:
 
 - `pause_goal`, for an active one, and `clear_goal`, for any. Ask with `coding_goal`, the
   `task_id`, the row's revision as `expected_rev`, and `action`: `pause` or `clear`. Both are
