@@ -23,6 +23,19 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
+  test "a view names what can be stopped by itself, and nothing while the turn is being stopped" do
+    s =
+      Map.merge(row(initial(), "reply", %{"text" => "first"}), %{stopping: false, stoppable: []})
+
+    refute is_map_key(Activity.snapshot(s, :phone, 0), :stoppable)
+    s = Activity.moved(%{s | stoppable: ["b1", "b2"]})
+
+    for client <- [:phone, :desktop] do
+      assert %{seq: 2, items: [], stoppable: ["b1", "b2"]} = Activity.snapshot(s, client, 1)
+      refute is_map_key(Activity.snapshot(%{s | stopping: true}, client, 1), :stoppable)
+    end
+  end
+
   test "hidden events never consume a phone cursor or replace the public item" do
     s = row(initial(), "reply", %{"text" => "first", "item_id" => "r1"})
     assert %{seq: 1, items: [_]} = Activity.snapshot(s, :phone, 0)

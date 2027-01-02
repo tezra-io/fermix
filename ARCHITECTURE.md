@@ -1703,7 +1703,11 @@ Fermix's, which `Store.Segments` keeps as the two parts of one. A choice can tak
 owner's words on why (`reason`, `Executor.Decision`), and what becomes of them is the driver's
 to say: Claude Code is told them in its own sentence for a refusal, which its history is read
 back by (`FermixCoding.Claude.Items`), and Codex as the next message of the owner's. The live
-view then shows them as theirs (`Driver.said/1`). Where a program says
+view then shows them as theirs (`Driver.said/1`). A harness whose program can stop
+one task alone says which steps left something running (`Driver.stoppable/1`,
+`FermixCoding.Claude.Tasks`). The view names those steps, and the stop of one goes to the
+driver as a steer does: its caller waits for what the program says came of it
+(`Executor.Live`). Where a program says
 what can be chosen only as it opens a session, as Antigravity's does, its driver passes that
 on with each turn, the store keeps the newest for the account it was offered to
 (`Store.ProgramOffers`), and the harness answers with it (`Executor.ProgramOffers`), so no

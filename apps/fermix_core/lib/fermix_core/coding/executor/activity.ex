@@ -231,7 +231,8 @@ defmodule FermixCore.Coding.Executor.Activity do
     pending = open |> Enum.sort_by(& &1.asked) |> Enum.map(& &1.view) |> headers()
     first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
     queued = queued(s)
-    held = Enum.sum_by([pending, first, queued], &byte_size(Jason.encode!(&1)))
+    stoppable = stoppable(s)
+    held = Enum.sum_by([pending, first, queued, stoppable], &byte_size(Jason.encode!(&1)))
     visible = visible(rows, @room - held)
 
     view = %{
@@ -242,8 +243,16 @@ defmodule FermixCore.Coding.Executor.Activity do
       resync: after_seq > stream.seq or after_seq < stream.floor or length(visible) < length(rows)
     }
 
-    if queued == [], do: view, else: Map.put(view, :queued, queued)
+    view |> beside(:queued, queued) |> beside(:stoppable, stoppable)
   end
+
+  defp beside(view, _key, []), do: view
+  defp beside(view, key, shown), do: Map.put(view, key, shown)
+
+  # The steps that left something running which can be stopped by itself. A turn
+  # that is being stopped takes all of it along.
+  defp stoppable(%{stopping: false, stoppable: steps}), do: steps
+  defp stoppable(_s), do: []
 
   # The owner's messages their CLI holds until its agent has done its step, the
   # oldest first. One whose sender still waits is not held yet (`Live`).

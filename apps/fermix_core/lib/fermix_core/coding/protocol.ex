@@ -477,6 +477,8 @@ defmodule FermixCore.Coding.Protocol do
     "stopping" => "This session is closing on this device. Open it again.",
     "steering_unavailable" =>
       "This turn cannot take a message while it runs. Wait for it to finish.",
+    "step_not_stopped" =>
+      "This step was not stopped. It may have ended by itself. Check the session for what runs.",
     "expired_decision" =>
       "This request expired before the answer arrived. Check the session for what happened.",
     "invalid_resolution" =>

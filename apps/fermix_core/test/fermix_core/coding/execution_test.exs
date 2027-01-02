@@ -315,6 +315,8 @@ defmodule FermixCore.Coding.ExecutionTest do
       started: false,
       steer: true,
       steers: [],
+      stoppable: [],
+      stops: %{},
       calls: %{},
       replies: Replies.new(),
       unread: [],

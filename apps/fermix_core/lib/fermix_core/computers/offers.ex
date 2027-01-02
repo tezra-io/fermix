@@ -39,7 +39,7 @@ defmodule FermixCore.Computers.Offers do
     * `agents`, when present (the `coding` offer: the harnesses its detail has
       no room for, `Coding.Executor.Link`), 1 to #{32} of `{vendor, state}`,
       each `^[a-z][a-z0-9_]{0,31}$` and each `vendor` named once;
-    * `usage_v`, `fast_v`, `compact_v`, `commands_v` and `reason_v`, each when
+    * `usage_v`, `fast_v`, `compact_v`, `commands_v`, `reason_v` and `stop_step_v`, each when
       present (the `coding` offer: a request may have this word of its app's,
       `Coding.AppWords`), the version of that word, 1 or more.
 
@@ -92,7 +92,8 @@ defmodule FermixCore.Computers.Offers do
           optional(:fast_v) => pos_integer(),
           optional(:compact_v) => pos_integer(),
           optional(:commands_v) => pos_integer(),
-          optional(:reason_v) => pos_integer()
+          optional(:reason_v) => pos_integer(),
+          optional(:stop_step_v) => pos_integer()
         }
 
   @typedoc "A harness of an offer's `agents`, and what a look at it found."

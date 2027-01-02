@@ -114,6 +114,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_spec_read" => {:executor, []},
     "coding_status" => {:executor, [:home]},
     "coding_steer" => {:executor, []},
+    "coding_stop_step" => {:executor, []},
     "coding_turn" => {:executor, [:select]},
     "coding_ungrant" => {:executor, [:refresh]},
     "coding_update" => {:executor, [:index, :select]}

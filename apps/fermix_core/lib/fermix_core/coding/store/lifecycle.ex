@@ -167,7 +167,8 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     end
   end
 
-  def transition(conn, r, {op, rev}) when op in [:steer, :rule_preview] and is_integer(rev) do
+  def transition(conn, r, {op, rev})
+      when op in [:steer, :stop_step, :rule_preview] and is_integer(rev) do
     with :ok <- current(conn, r, rev), do: {:ok, :current}
   end
 

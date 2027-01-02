@@ -5,6 +5,7 @@ defmodule FermixCoding.Claude do
   alias FermixCoding.Claude.Approvals
   alias FermixCoding.Claude.Items
   alias FermixCoding.Claude.SessionTools
+  alias FermixCoding.Claude.Tasks
   alias FermixCoding.Driver
   alias FermixCoding.Wire
 
@@ -98,6 +99,7 @@ defmodule FermixCoding.Claude do
       stopped: false,
       helpers: %{},
       tasks: %{},
+      stops: %{},
       agents: %{},
       helper_calls: %{},
       held: 0,
@@ -177,13 +179,22 @@ defmodule FermixCoding.Claude do
     {:ok, put_in(s.steers[id], held), [{:write, steer}]}
   end
 
-  # The end of its turn already answered a steer that raced it, and a session
-  # at rest that says anything is unloaded.
-  def control(%{stage: stage} = s, %{"type" => "steer"}) when stage in [:idle, :done],
-    do: {:ok, s, []}
+  # The end of its turn already answered a steer that raced it, or the stop of
+  # one step, and a session at rest that says anything is unloaded.
+  def control(%{stage: stage} = s, %{"type" => type})
+      when stage in [:idle, :done] and type in ~w(steer stop_step),
+      do: {:ok, s, []}
 
   def control(s, %{"type" => "steer", "ref" => ref}) when is_binary(ref),
     do: Driver.rejected(s, "steer", ref)
+
+  # A turn asked to stop takes what it left running with it.
+  def control(%{stopped: true} = s, %{"type" => "stop_step", "ref" => ref}) when is_binary(ref),
+    do: Driver.rejected(s, "stop_step", ref)
+
+  def control(s, %{"type" => "stop_step", "ref" => ref, "item_id" => step})
+      when is_binary(ref) and is_binary(step),
+      do: Tasks.stop(s, ref, step)
 
   # A control that ends the turn first says which steers the agent has, as
   # nothing the CLI says after it may be heard.
@@ -377,6 +388,11 @@ defmodule FermixCoding.Claude do
       when s.stage != :idle and offered?(s, tool, server, source),
       do: SessionTools.allow(s, request)
 
+  # Whether it stops the one task it was asked to, or in its own words why not.
+  def native(s, %{"type" => "control_response", "response" => %{"request_id" => key} = answer})
+      when is_map_key(s.stops, key),
+      do: Tasks.answered(s, key, answer)
+
   # Any answer counts: a CLI that does not know the setting says so, and has no
   # message to hold back.
   def native(%{closing: {key, left}} = s, %{
@@ -553,13 +569,13 @@ defmodule FermixCoding.Claude do
         } = m
       )
       when is_binary(task) and map_size(s.helpers) < 64,
-      do: {:ok, %{tracked(s, task) | helpers: Map.put(s.helpers, task, m["tool_use_id"])}, []}
+      do: Tasks.started(%{s | helpers: Map.put(s.helpers, task, m["tool_use_id"])}, m)
 
   # Any other task, a background shell for instance, keeps the session busy
   # until Claude Code reports its end.
-  def native(s, %{"type" => "system", "subtype" => "task_started", "task_id" => task})
+  def native(s, %{"type" => "system", "subtype" => "task_started", "task_id" => task} = m)
       when is_binary(task),
-      do: {:ok, tracked(s, task), []}
+      do: Tasks.started(s, m)
 
   # A helper's progress says how many calls it has made: the live view lays
   # it over the helper's item.
@@ -572,15 +588,15 @@ defmodule FermixCoding.Claude do
   end
 
   def native(s, %{"type" => "system", "subtype" => "task_notification", "task_id" => task} = m) do
-    ended = %{s | helpers: Map.delete(s.helpers, task), tasks: Map.delete(s.tasks, task)}
+    {:ok, ended, told} = Tasks.ended(%{s | helpers: Map.delete(s.helpers, task)}, task)
     use = m["tool_use_id"]
 
     if is_binary(use) and is_map_key(s.agents, use) do
       calls = get_in(m, ["usage", "tool_uses"])
       items = Items.helper_ended(use, m["status"], calls, DateTime.utc_now())
-      {:ok, %{ended | agents: Map.delete(s.agents, use)}, Enum.map(items, &live/1)}
+      {:ok, %{ended | agents: Map.delete(s.agents, use)}, Enum.map(items, &live/1) ++ told}
     else
-      {:ok, ended, []}
+      {:ok, ended, told}
     end
   end
 
@@ -870,12 +886,8 @@ defmodule FermixCoding.Claude do
 
   defp rest(s) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
-    {:ok, %{s | stage: :idle, closing: nil}, counts(s.usage) ++ [done]}
+    {:ok, %{s | stage: :idle, closing: nil, stops: %{}}, counts(s.usage) ++ [done]}
   end
-
-  # A task past the bound is never seen to end, so the session never rests.
-  defp tracked(s, task) when map_size(s.tasks) < 64, do: put_in(s.tasks[task], true)
-  defp tracked(s, _task), do: put_in(s.tasks[:untracked], true)
 
   defp fresh(s),
     do: %{
@@ -884,6 +896,7 @@ defmodule FermixCoding.Claude do
         stopped: false,
         helpers: %{},
         tasks: %{},
+        stops: %{},
         agents: %{},
         helper_calls: %{},
         held: 0,

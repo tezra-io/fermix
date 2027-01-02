@@ -332,6 +332,10 @@ defmodule FermixCore.Coding.Executor.Live do
       # What was sent into the turn and its agent has yet to read, oldest first:
       # the owner's words, and one message of another session's at most.
       steers: [],
+      # The steps that left something running which can be stopped by itself, and
+      # the callers whose stop of one the CLI has yet to answer, by its `ref`.
+      stoppable: [],
+      stops: %{},
       stopping: false,
       # When the processes of a CLI that was asked to end its turn are ended.
       stop_timer: nil,
@@ -657,6 +661,22 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # One step's task is stopped by itself, a card that waits or not. Its caller is
+  # answered once the CLI says what came of it, or the turn is over.
+  def handle_call({:control, _, _, %{"type" => "coding_stop_step"} = req}, from, s) do
+    ref = Protocol.id()
+    stop = %{type: "stop_step", ref: ref, item_id: req["item_id"]}
+
+    with true <- req["item_id"] in s.stoppable,
+         {:ok, :current} <- transition(s, {:stop_step, req["expected_rev"]}),
+         :ok <- input(s, stop) do
+      {:noreply, %{s | stops: Map.put(s.stops, ref, from)}}
+    else
+      false -> {:reply, {:error, :step_not_stopped}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
   defp steer(s, from, req) do
     with {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
          {:ok, s} <- steered(s, %{text: req["text"], from: from, message: nil}) do
@@ -826,6 +846,14 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # The CLI stops the step's task, and says itself when that has ended.
+  defp event(s, %{"type" => "accepted", "control" => "stop_step"} = ev) do
+    case Wire.accepted(ev) do
+      {:ok, _control, ref} -> stop_answered(s, ref, {:ok, %{accepted: true}})
+      :error -> {:error, :unexpected_event}
+    end
+  end
+
   # The agent has a steer: only now are they the owner's words, or a session's,
   # in the view.
   defp event(s, %{"type" => "accepted"} = ev) do
@@ -855,6 +883,11 @@ defmodule FermixCore.Coding.Executor.Live do
 
       {:ok, "title", reason, _ref} ->
         {:ok, title_refused(s, reason)}
+
+      {:ok, "stop_step", reason, ref} ->
+        words = Wire.rejection_words(ev) || reason
+        Logger.warning("Coding turn #{s.r.turn_id}: #{s.c.agent} did not stop a step (#{words})")
+        stop_answered(s, ref, {:error, :step_not_stopped})
 
       {:ok, control, reason, ref} ->
         Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
@@ -890,6 +923,13 @@ defmodule FermixCore.Coding.Executor.Live do
        do: {:end_turn, %{s | reported: true}, status, if(status == "interrupted", do: s.reason)}
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
+
+  # Which steps left something running that can be stopped by itself.
+  defp event(s, %{"type" => "stoppable", "item_ids" => steps}) when is_list(steps) do
+    if Enum.all?(steps, &is_binary/1),
+      do: item(%{s | stoppable: steps}, %{}, fn s, _none -> Activity.moved(s) end),
+      else: {:error, :unexpected_event}
+  end
 
   # The agent calls one of the tools Fermix gave it (`SessionTools`), also in a
   # turn of its own before the owner's message. It is answered from a task, so
@@ -1119,6 +1159,17 @@ defmodule FermixCore.Coding.Executor.Live do
 
       :error ->
         {:error, :unexpected_event}
+    end
+  end
+
+  defp stop_answered(s, ref, answer) do
+    case Map.pop(s.stops, ref) do
+      {nil, _stops} ->
+        {:error, :unexpected_event}
+
+      {from, stops} ->
+        GenServer.reply(from, answer)
+        {:ok, %{s | stops: stops}}
     end
   end
 
@@ -1513,7 +1564,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp record(s, outcome, reason, release) do
-    s = left_unread(s)
+    s = s |> left_unread() |> left_unanswered()
     {s, current} = if release != :fence, do: final_config(s), else: {s, nil}
 
     record =
@@ -1553,6 +1604,12 @@ defmodule FermixCore.Coding.Executor.Live do
         {:ok, s} = unread(s, steer)
         s
     end
+  end
+
+  # What a step left running ends with the turn, so none of these stops was made.
+  defp left_unanswered(s) do
+    for {_ref, from} <- s.stops, do: GenServer.reply(from, {:error, :step_not_stopped})
+    %{s | stops: %{}, stoppable: []}
   end
 
   # A turn that found its CLI signed out ends the answer kept for its

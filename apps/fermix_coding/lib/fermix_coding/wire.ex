@@ -42,15 +42,21 @@ defmodule FermixCoding.Wire do
   # A control the provider no longer takes, and the word for why. The turn
   # runs on: an answer to a request already resolved or withdrawn, a steer
   # or an interrupt while no native turn runs that would take it, the name a
-  # new session sent its CLI, which the CLI refused, or the title it asked
-  # its CLI for, which the CLI did not make.
+  # new session sent its CLI, which the CLI refused, the title it asked its
+  # CLI for, which the CLI did not make, or the stop of one step's task, which
+  # the CLI did not stop.
   @rejections %{
     "answer" => "already_resolved",
     "steer" => "not_steerable",
     "interrupt" => "not_running",
     "rename" => "rename_refused",
-    "title" => "title_refused"
+    "title" => "title_refused",
+    "stop_step" => "not_stopped"
   }
+
+  # Several of these can be on their way at once, so what is said of one names
+  # it by the `ref` the engine gave it.
+  @named ~w(steer stop_step)
 
   # How the worker opens a CLI: an interactive Code session, a one-shot
   # run, or one of the two setup reads, a version probe and an account check.
@@ -242,31 +248,41 @@ defmodule FermixCoding.Wire do
 
   @doc """
   The event saying the provider no longer takes `control`; the turn runs on.
-  Several steers can be on their way at once, so what is said of one names it
-  by the `ref` the engine gave it (`rejection/2`).
+  What is said of a steer, or of the stop of one step, names which one it is
+  (`rejection/3`).
   """
   @spec rejection(String.t()) :: map()
-  def rejection(control) when is_map_key(@rejections, control) and control != "steer",
+  def rejection(control) when is_map_key(@rejections, control) and control not in @named,
     do: %{"type" => "rejected", "control" => control, "reason" => @rejections[control]}
 
-  @doc "The event saying the provider no longer takes steer `ref`; the turn runs on."
-  @spec rejection(String.t(), String.t()) :: map()
-  def rejection("steer", ref) when is_binary(ref) do
+  @doc """
+  The event saying the provider does not take the control `ref` of its kind, with
+  the provider's own `words` for it when it gave any; the turn runs on.
+  """
+  @spec rejection(String.t(), String.t(), term()) :: map()
+  def rejection(control, ref, words \\ nil) when control in @named and is_binary(ref) do
     %{
       "type" => "rejected",
-      "control" => "steer",
-      "reason" => @rejections["steer"],
+      "control" => control,
+      "reason" => @rejections[control],
       "ref" => ref
     }
+    |> put_line("vendor_message", vendor_message(words))
   end
 
+  @doc "The provider's words on a rejection, as the engine reads them, or nil."
+  @spec rejection_words(map()) :: String.t() | nil
+  def rejection_words(%{"type" => "rejected"} = event),
+    do: vendor_message(event["vendor_message"])
+
   @doc """
-  The event saying the provider took steer `ref`. Only a steer waits for it:
-  until then its words are not the agent's to read.
+  The event saying the provider took the control `ref` of its kind. A steer
+  waits for it, as until then its words are not the agent's to read, and so does
+  the stop of one step, which only the provider can say it made.
   """
   @spec acceptance(String.t(), String.t()) :: map()
-  def acceptance("steer", ref) when is_binary(ref),
-    do: %{"type" => "accepted", "control" => "steer", "ref" => ref}
+  def acceptance(control, ref) when control in @named and is_binary(ref),
+    do: %{"type" => "accepted", "control" => control, "ref" => ref}
 
   @doc """
   The event saying the provider holds steer `ref` and the agent has not read
@@ -288,16 +304,17 @@ defmodule FermixCoding.Wire do
 
   @doc "The control of an acceptance and which one it is, as the engine reads it."
   @spec accepted(map()) :: {:ok, String.t(), String.t()} | :error
-  def accepted(%{"type" => "accepted", "control" => "steer", "ref" => ref}) when is_binary(ref),
-    do: {:ok, "steer", ref}
+  def accepted(%{"type" => "accepted", "control" => control, "ref" => ref})
+      when control in @named and is_binary(ref),
+      do: {:ok, control, ref}
 
   def accepted(_event), do: :error
 
-  @doc "The control and reason of a rejection, as the engine reads it, and which steer it is of."
+  @doc "The control and reason of a rejection, as the engine reads it, and which one it is of."
   @spec rejected(map()) :: {:ok, String.t(), String.t(), String.t() | nil} | :error
   def rejected(%{"type" => "rejected", "control" => control, "reason" => reason} = event)
       when is_map_key(@rejections, control) do
-    named? = if control == "steer", do: is_binary(event["ref"]), else: is_nil(event["ref"])
+    named? = if control in @named, do: is_binary(event["ref"]), else: is_nil(event["ref"])
 
     if @rejections[control] == reason and named?,
       do: {:ok, control, reason, event["ref"]},

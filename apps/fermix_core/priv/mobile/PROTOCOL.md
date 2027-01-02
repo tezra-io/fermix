@@ -1969,6 +1969,7 @@ computer's record; a phone sends none of it.
 | `compact_v?` | that a request may say its app can ask for a session to be compressed (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `commands_v?` | that a request may say its app offers a harness's commands and skills (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `reason_v?` | that a request may say its app can send the owner's words on why with a no (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `stop_step_v?` | that a request may say its app can stop what one step left running (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2681,6 +2682,9 @@ harnesses to such an app. Of a computer without it the home says nothing of them
 And so does the word of an app that can send the owner's words on why with a no,
 `reason_v: 1`. Where a request has none, no choice of a card in its answer has `reason`.
 
+And so does the word of an app that can stop what one step left running, `stop_step_v: 1`.
+Where a request has none, its answer has no `stoppable`.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2731,6 +2735,9 @@ and repeats it in the same way (companion `PROTOCOL.md`, *Commands and skills*).
 
 A phone that can send the owner's words on why with a no includes `reason_v = 1` with these,
 and repeats it in the same way (companion `PROTOCOL.md`, *A plan, and a no that says why*).
+
+A phone that can stop what one step left running includes `stop_step_v = 1` with these, and
+repeats it in the same way (companion `PROTOCOL.md`, *Stop what one step left running*).
 
 ### Code alerts
 

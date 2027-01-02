@@ -41,7 +41,7 @@ defmodule FermixCore.Coding.Executor do
   # compiles.
   @config_requests Protocol.subset!(~w(coding_configuration coding_acknowledge))
   @spec_requests Protocol.subset!(~w(coding_spec_files coding_spec_read coding_approve_spec))
-  @controls Protocol.subset!(~w(coding_steer coding_rule_preview coding_answer))
+  @controls Protocol.subset!(~w(coding_steer coding_stop_step coding_rule_preview coding_answer))
 
   # What a session's reply says of its row.
   @opened [
@@ -548,8 +548,10 @@ defmodule FermixCore.Coding.Executor do
         do: Live.view(scope, id, after_seq),
         else: tailed(scope, task, after_seq)
 
-    with {:ok, %{pending: cards} = view} <- shown,
-         do: {:ok, %{view | pending: Enum.map(cards, &answerable(&1, scope))}}
+    with {:ok, %{pending: cards} = view} <- shown do
+      view = %{view | pending: Enum.map(cards, &answerable(&1, scope))}
+      {:ok, if(AppWords.draws?(scope, :stop_step), do: view, else: Map.delete(view, :stoppable))}
+    end
   end
 
   # An app that cannot send the owner's reason with a no is told of no choice that takes it.

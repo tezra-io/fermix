@@ -29,6 +29,20 @@ defmodule FermixCoding.DriverTest do
     assert Wire.rejected(stop) == {:ok, "interrupt", "not_running", nil}
   end
 
+  test "the stop of one step is taken or refused under its own name, a refusal in words" do
+    assert {:ok, %{}, [{:event, taken}]} = Driver.accepted(%{}, "stop_step", "p1")
+    assert Wire.accepted(taken) == {:ok, "stop_step", "p1"}
+    assert Wire.accepted(Map.delete(taken, "ref")) == :error
+    assert Wire.queued_control(%{taken | "type" => "queued"}) == :error
+
+    for {words, line} <- [{"No task\n shed", "No task shed"}, {nil, nil}, {%{"a" => 1}, nil}] do
+      assert {:ok, %{}, [{:event, refused}]} = Driver.rejected(%{}, "stop_step", "p1", words)
+      assert Wire.rejected(refused) == {:ok, "stop_step", "not_stopped", "p1"}
+      assert Wire.rejection_words(refused) == line
+      assert Wire.rejected(Map.delete(refused, "ref")) == :error
+    end
+  end
+
   # The bound is of the note as JSON.
   test "a harness's note on its plan goes to the engine as it is, and one too long to nobody" do
     note = %{"shelf" => %{"used" => 0.4, "rows" => [nil, "a word"]}}

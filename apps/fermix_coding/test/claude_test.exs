@@ -1540,6 +1540,13 @@ defmodule FermixCoding.ClaudeTest do
     )
   end
 
+  # Which steps can be stopped by themselves the engine hears with these
+  # (`FermixCoding.ClaudeStopStepTest`).
+  defp task(s, frame) do
+    with {:ok, s, told} <- Claude.native(s, frame),
+         do: {:ok, s, Enum.reject(told, &match?({:event, %{"type" => "stoppable"}}, &1))}
+  end
+
   defp reported(id, task),
     do: %{
       "type" => "system",
@@ -1575,7 +1582,7 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a turn held for a follow-up Claude never starts ends at its bound, completed" do
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, held, [{:after, ms, expiry}]} = Claude.native(s, answered(id, 30))
     assert ms >= 60_000
 
@@ -1588,9 +1595,9 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a turn that started a helper ends once Claude has answered the helper's report" do
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
-    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = task(s, reported(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
 
     assert {:ok, %{stage: :idle},
@@ -1610,15 +1617,15 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :idle}, [_, {:event, _}]} = over(s, answered(id, 4))
 
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
-    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, reported(id, "h1"))
 
     assert {:ok, %{stage: :idle}, [_, {:event, _}]} = over(s, answered(id, 30))
   end
 
   test "a helper can ask, and be answered, while the turn waits on it" do
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
 
     call = %{
@@ -1660,7 +1667,7 @@ defmodule FermixCoding.ClaudeTest do
   test "a plan the owner lets go on leaves plan mode, so Claude's follow-up stays in the turn" do
     for {kind, outcome, told} <- [{"allow_once", :ok, 1}, {"deny", :error, 0}] do
       {s, id} = running("plan")
-      assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+      assert {:ok, s, []} = task(s, helper(id, "h1"))
 
       call = %{
         "subtype" => "can_use_tool",
@@ -1683,7 +1690,7 @@ defmodule FermixCoding.ClaudeTest do
       assert {:ok, s, [{:write, _} | events]} = Claude.control(asking, answer)
       assert Enum.count(events, &match?({:event, %{"type" => "permitted"}}, &1)) == told
       assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
-      assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+      assert {:ok, s, []} = task(s, reported(id, "h1"))
       assert elem(Claude.native(s, follow_up(id)), 0) == outcome
     end
   end
@@ -1746,14 +1753,14 @@ defmodule FermixCoding.ClaudeTest do
           %{"task_type" => "local_bash"}
         ] do
       {s, id} = running()
-      assert {:ok, s, []} = Claude.native(s, helper(id, "h1", extra))
+      assert {:ok, s, []} = task(s, helper(id, "h1", extra))
       assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
     end
   end
 
   test "a stop, a failure or the follow-up bound ends the turn though a helper still runs" do
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, stopping, [{:write, _}]} = Claude.control(s, %{"type" => "interrupt"})
 
     assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "completed"}}]} =
@@ -2051,9 +2058,9 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a steer read while Claude answers a helper's report opens no turn" do
     {s, id} = telling()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
-    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = task(s, reported(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
     assert {:ok, s, [{:write, %{"uuid" => uuid}}]} = Claude.control(s, @steer)
     assert {:ok, s, [{:event, %{"kind" => "reply"}}]} = Claude.native(s, claude_text(id))
@@ -2063,7 +2070,7 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a steer sent while the turn waits on a helper is read at once" do
     {s, id} = telling()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, held, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
     assert {:ok, s, [{:write, %{"uuid" => uuid}}]} = Claude.control(held, @steer)
 
@@ -2341,7 +2348,7 @@ defmodule FermixCoding.ClaudeTest do
   test "another session's message that Claude answers in a further turn names that turn" do
     for order <- [:message_first, :init_first] do
       {s, id} = running()
-      assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+      assert {:ok, s, []} = task(s, helper(id, "h1"))
       assert {:ok, held, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
       uuid = Driver.uuid()
       opened = {:event, %{"type" => "started", "native_turn" => uuid, "model" => "actual"}}
@@ -2755,7 +2762,7 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a title still being made keeps loaded no session that would not rest without it" do
     {s, id, _key} = titling("Check the totals")
-    assert {:ok, s, []} = Claude.native(s, helper(id, "b1", %{"task_type" => "local_bash"}))
+    assert {:ok, s, []} = task(s, helper(id, "b1", %{"task_type" => "local_bash"}))
     assert {:ok, %{stage: :done}, [_, {:event, result}]} = Claude.native(s, answered(id, 30))
     refute Map.has_key?(result, "idle")
     # Its title is Claude Code's own to give, so no name went unanswered.
@@ -2765,7 +2772,7 @@ defmodule FermixCoding.ClaudeTest do
   test "a background task, a stop or a queued report leaves the session unloaded" do
     for extra <- [%{"task_type" => "local_bash"}, %{"spawn_depth" => 2}] do
       {s, id} = running()
-      assert {:ok, s, []} = Claude.native(s, helper(id, "b1", extra))
+      assert {:ok, s, []} = task(s, helper(id, "b1", extra))
       assert {:ok, %{stage: :done}, [_, {:event, result}]} = Claude.native(s, answered(id, 30))
       refute Map.has_key?(result, "idle")
     end
@@ -2787,9 +2794,9 @@ defmodule FermixCoding.ClaudeTest do
 
     # A helper's report, answered in the same Fermix turn.
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = task(s, helper(id, "h1"))
     assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
-    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = task(s, reported(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, moved(id))
     assert {:ok, %{stage: :idle} = idle, _} = over(s, answered(id, 4))
 
@@ -3028,7 +3035,7 @@ defmodule FermixCoding.ClaudeTest do
                "agentId" => "a0"
              })
 
-    assert {:ok, s, []} = Claude.native(s, helper(id, "h1", %{"tool_use_id" => "a1"}))
+    assert {:ok, s, []} = task(s, helper(id, "h1", %{"tool_use_id" => "a1"}))
     progress = %{"usage" => %{"tool_uses" => 3}}
     frame = Map.merge(helper(id, "h1", %{"tool_use_id" => "a1"}), progress)
     frame = %{frame | "subtype" => "task_progress"}
@@ -3046,7 +3053,7 @@ defmodule FermixCoding.ClaudeTest do
     report =
       Map.merge(reported(id, "h1"), %{"tool_use_id" => "a1", "usage" => %{"tool_uses" => 4}})
 
-    assert {:ok, _, [{:event, ended}]} = Claude.native(s, report)
+    assert {:ok, _, [{:event, ended}]} = task(s, report)
 
     assert %{"kind" => "subagent", "item_id" => "a1", "status" => "completed", "calls" => 4} =
              ended
@@ -3087,10 +3094,10 @@ defmodule FermixCoding.ClaudeTest do
     report = Map.merge(reported(id, "h3"), %{"tool_use_id" => "a3", "status" => "killed"})
 
     assert {:ok, s, [{:event, %{"status" => "stopped", "item_id" => "a3"}}]} =
-             Claude.native(s, report)
+             task(s, report)
 
     other = Map.merge(reported(id, "h4"), %{"tool_use_id" => "nobody"})
-    assert {:ok, _, []} = Claude.native(s, other)
+    assert {:ok, _, []} = task(s, other)
   end
 
   test "a helper's own calls and words stay off the main agent's stream" do

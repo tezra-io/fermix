@@ -498,6 +498,150 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert String.ends_with?(message, "the user said:\nUse oak")
   end
 
+  @water %{
+    "type" => "tool_use",
+    "id" => "b1",
+    "name" => "Bash",
+    "input" => %{"command" => "make water", "run_in_background" => true}
+  }
+
+  # A command Claude Code left running in the background, by its step, and what a turn that
+  # waits at a card says behind it: whoever hears of the card can see both.
+  defp left_running do
+    started = %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "shell-1",
+      "tool_use_id" => "b1",
+      "task_type" => "local_bash",
+      "description" => "Water the north row"
+    }
+
+    used = %{"type" => "assistant", "message" => %{"content" => [@water]}}
+    [{:frame, claude(used)}, {:frame, claude(started)}, {:frame, asked("req-1", "b2")}]
+  end
+
+  defp asked(id, use) do
+    call = %{"subtype" => "can_use_tool", "tool_name" => "Bash", "tool_use_id" => use}
+    call = Map.put(call, "input", %{"command" => "make prune"})
+    %{"type" => "control_request", "request_id" => id, "request" => call}
+  end
+
+  defp stops_steps(ctx),
+    do: %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :draws_stop_step, true)}}
+
+  defp viewed(ctx, id) do
+    live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, view} = Service.call(ctx.s, live)
+    view
+  end
+
+  defp stop_step(ctx, receipt, step, rev \\ nil) do
+    id = receipt["task_id"]
+
+    Service.call(
+      ctx.s,
+      request(ctx.s, "stop_step", %{
+        "task_id" => id,
+        "turn_id" => receipt["turn_id"],
+        "item_id" => step,
+        "expected_rev" => rev || detail(ctx, id)["revision"]
+      })
+    )
+  end
+
+  test "a command left in the background is stopped by itself, and the turn goes on", ctx do
+    ended = %{
+      "type" => "system",
+      "subtype" => "task_notification",
+      "task_id" => "shell-1",
+      "tool_use_id" => "b1",
+      "status" => "stopped"
+    }
+
+    after_it = [{:frame, claude(ended)}, {:frame, asked("req-2", "b3")}, {:read, "rest"}]
+    steps = [:handshake, :started] ++ left_running() ++ [{:asked, "stops", :accepted} | after_it]
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    for view <- [viewed(ctx, id), detail(ctx, id)], do: refute(is_map_key(view, "stoppable"))
+
+    ctx = stops_steps(ctx)
+    opened = detail(ctx, id)
+
+    for {view, shape} <- [
+          {viewed(ctx, id), "coding_live_result"},
+          {opened, "coding_open_result"}
+        ] do
+      assert view["stoppable"] == ["b1"]
+      assert WireSchema.errors(view, WireSchema.ref(shape), @schema) == []
+    end
+
+    # Only a step that left something running, at the revision the owner saw.
+    assert {:error, :step_not_stopped} = stop_step(ctx, receipt, "b2")
+    assert {:error, {:stale_revision, _}} = stop_step(ctx, receipt, "b1", 99)
+    assert {:ok, %{"accepted" => true}} = stop_step(ctx, receipt, "b1")
+
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert %{"pending" => [_, _], "seq" => seq} = now = viewed(ctx, id)
+    refute is_map_key(now, "stoppable")
+    assert seq > opened["seq"]
+    stop(ctx, receipt)
+    assert [%{"request" => asked}] = lines(ctx, "stops")
+    assert asked == %{"subtype" => "stop_task", "task_id" => "shell-1"}
+  end
+
+  test "a command that Claude Code did not stop is told as that, and its words to the log", ctx do
+    words = "No running task shell-1"
+
+    steps =
+      [:handshake, :started] ++ left_running() ++ [{:asked, "stops", words}, {:read, "rest"}]
+
+    ctx = stops_steps(ctx)
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :step_not_stopped} = stop_step(ctx, receipt, "b1")
+      end)
+
+    assert log =~ "#{receipt["turn_id"]}: claude did not stop a step (#{words})"
+    assert %{"stoppable" => ["b1"]} = viewed(ctx, id)
+    stop(ctx, receipt)
+  end
+
+  # Its driver takes no such request, which would end the turn there.
+  test "a Codex turn has no step to stop by itself, and goes on when it is asked", ctx do
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    ctx = stops_steps(ctx)
+    receipt = start(ctx, "codex", [:handshake, :started, {:frame, ask}, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:error, :step_not_stopped} = stop_step(ctx, receipt, "b1")
+    assert %{"pending" => [_card]} = viewed(ctx, id)
+    stop(ctx, receipt)
+  end
+
+  test "a turn that ends before Claude Code answers a stop says that nothing was stopped", ctx do
+    gone = %{"type" => "control_cancel_request", "request_id" => "req-1"}
+    last = [{:read, "stops"}, {:frame, gone}, {:frame, claude_result()}, {:read, "rest"}]
+    steps = [:handshake, :started] ++ left_running() ++ last
+    ctx = stops_steps(ctx)
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:error, :step_not_stopped} = stop_step(ctx, receipt, "b1")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    refute is_map_key(viewed(ctx, id), "stoppable")
+  end
+
   test "the owner's reason to keep planning is their next message to Codex, in the same turn",
        ctx do
     ctx = gives_reasons(ctx)

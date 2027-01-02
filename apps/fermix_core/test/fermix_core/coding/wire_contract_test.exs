@@ -103,7 +103,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r93" => "coding_history_result",
     "r94" => "coding_live_result",
     "r95" => "coding_options_result",
-    "r96" => "coding_commands_result"
+    "r96" => "coding_commands_result",
+    "r97" => "coding_stop_step_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -190,7 +191,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 97
+    assert length(replies) == 98
 
     for frame <- replies do
       case frame do
@@ -2489,21 +2490,28 @@ defmodule FermixCore.Coding.WireRepliesTest do
   end
 
   # A turn whose CLI takes a message while it runs, then waits.
-  defp steerable(task, _request, _opts) do
+  defp steerable(task, _request, _opts), do: taking("steer", task)
+
+  # One whose step left something running, which its CLI stops, then waits.
+  defp stoppable(task, _request, _opts), do: taking("stop_step", task)
+
+  defp taking(control, task) do
     script = ~S"""
     set -eu
     IFS= read -r open
     echo '{"type":"bound","native_id":"session-B"}'
     IFS= read -r prompt
     echo '{"type":"started","native_turn":"turn-B"}'
+    echo '{"type":"stoppable","item_ids":["a1"]}'
     echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Counting"}'
-    IFS= read -r steer
-    ref=${steer#*'"ref":"'}
-    echo '{"type":"accepted","control":"steer","ref":"'"${ref%%'"'*}"'"}'
+    IFS= read -r asked
+    ref=${asked#*'"ref":"'}
+    echo '{"type":"accepted","control":"CONTROL","ref":"'"${ref%%'"'*}"'"}'
     IFS= read -r stop
     echo '{"type":"result","outcome":"interrupted"}'
     """
 
+    script = String.replace(script, "CONTROL", control)
     launch = %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}}
     {:ok, Map.merge(launch, %{interrupt: true, steer: true, launch: CodingDriver.stays_up()})}
   end
@@ -2521,6 +2529,21 @@ defmodule FermixCore.Coding.WireRepliesTest do
     more = %{"task_id" => id, "turn_id" => turn, "text" => "Count the pears too"}
     steer = Map.put(more, "expected_rev", sent["revision"])
     exact(twice(s, "steer", steer), "coding_steer_result", "r31")
+  end
+
+  test "the stop of what one step left running holds to its schema and golden", ctx do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &stoppable/3)}
+    {:ok, _} = Registry.register(s.opts[:registry], {:index, s.home, s.owner}, s.client)
+    {folder, _, _} = granted(s)
+
+    assert %{"task_id" => id, "turn_id" => turn} =
+             sent = send!(s, request(s, "turn", turn(folder)))
+
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    assert_receive {:coding_progress, _, ^id, _}, 15_000
+    stop = %{"task_id" => id, "turn_id" => turn, "item_id" => "a1"}
+    stop = Map.put(stop, "expected_rev", sent["revision"])
+    exact(twice(s, "stop_step", stop), "coding_stop_step_result", "r97")
   end
 
   # The device sign-in Codex runs, spoken by a program of this test's own:

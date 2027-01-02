@@ -1970,8 +1970,9 @@ separately from the chat and list vocabularies. On the normal desktop
 `caps.coding.notices_v = 1`, `caps.coding.agents_v = 1` (*The harnesses an
 app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
 (*Agent choices and login*), `caps.coding.compact_v = 1` (*Compress a
-session*), `caps.coding.commands_v = 1` (*Commands and skills*), and
-`caps.coding.reason_v = 1` (*A plan, and a no that says why*). A
+session*), `caps.coding.commands_v = 1` (*Commands and skills*),
+`caps.coding.reason_v = 1` (*A plan, and a no that says why*), and
+`caps.coding.stop_step_v = 1` (*Stop what one step left running*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2602,6 +2603,10 @@ stands by itself. See `fixtures/coding_commands.jsonl`.
 no that says why*). It too is offered, echoed and repeated in the same way, and stands by
 itself. See `fixtures/coding_plan.jsonl`.
 
+`stop_step_v = 1` says that this app can stop what one step left running (*Stop what one step
+left running*). It too is offered, echoed and repeated in the same way, and stands by itself.
+See `fixtures/coding_stop_step.jsonl`.
+
 ### List changes
 
 Each coverage row reports `observation` as `starting`, `live`,
@@ -2726,8 +2731,8 @@ words again, under a new ID: they cannot run twice. `not_found` promises
 nothing of the kind: the request was no Send, it went to another computer or
 came from another pairing of the app, its session was forgotten since, or the
 computer runs an older engine. Ask only for a request whose repeat retrieves
-a recorded receipt, such as a `coding_turn`, `coding_steer`, `coding_answer`
-or `coding_cancel`: the home keeps no record of any other, and the word means
+a recorded receipt, such as a `coding_turn`, `coding_steer`, `coding_answer`,
+`coding_stop_step` or `coding_cancel`: the home keeps no record of any other, and the word means
 nothing for one of those.
 Losing the link or dismissing the composer does not stop work.
 
@@ -2907,6 +2912,32 @@ in its own terminal show so too. A `reason` with any other choice is refused `in
 on, and one too long or blank is refused `invalid_field`.
 
 See `fixtures/coding_plan.jsonl`.
+
+### Stop what one step left running
+
+Claude Code can leave a command running in the background and have a helper work beside the
+agent, and the turn goes on meanwhile. An app that said `stop_step_v = 1` can stop one of them
+and nothing else.
+
+`stoppable`, in the `coding_live` and `coding_open` replies, holds the `item_id` of each step
+that left something running which can be stopped by itself, all of them each time. Say there
+that it still runs, and offer to stop it, also where the item is `final`: a command that runs
+in the background has given its step's answer already. Take the list from each reply as it
+is. Without one the field is absent, which it always is for an app that did not say the word,
+while the turn is being stopped, and for a harness that cannot stop one task, as today each
+but Claude Code. What a helper started is not in it. A change of it moves `seq` even when
+`items` is empty.
+
+Ask with `coding_stop_step`: the `task_id`, the `turn_id`, the step's `item_id` and the row's
+revision as `expected_rev`. A card that waits does not keep it from being asked. The reply
+waits for the harness's program. `accepted` means that the program stops it: the step leaves
+`stoppable` once the program says that it has ended, and a helper's item then reads `stopped`.
+`step_not_stopped` means that nothing was stopped and the turn is as it was: the step is not in
+`stoppable`, the program refused, or the turn ended first. What the program said of it is kept
+in that computer's log. A program that says nothing for 15 seconds leaves it
+`outcome_unknown`: the next view says what still runs.
+
+See `fixtures/coding_stop_step.jsonl`.
 
 ### Compress a session
 

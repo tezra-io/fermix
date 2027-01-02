@@ -111,6 +111,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as yours. So do the words you refuse a step of Claude Code's with in its own
   terminal. The field for the words shows once the apps are updated; this is the
   engine's half. In a terminal's card nothing changes.
+- **Stop one background command of Claude Code's.** A command Claude Code left
+  running in the background, or a helper that works beside it, can be stopped
+  from its own step in Code while the turn goes on. **Stop** still ends the whole
+  turn. This is the engine's half; the apps show it once they are updated.
 
 ### Changed
 

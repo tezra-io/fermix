@@ -288,6 +288,7 @@
         "stale_spec",
         "start_failed",
         "steering_unavailable",
+        "step_not_stopped",
         "stop_backlog",
         "stop_unconfirmed",
         "stopping",
@@ -2922,6 +2923,9 @@
         "queued": {
           "$ref": "#/$defs/coding_queued"
         },
+        "stoppable": {
+          "$ref": "#/$defs/coding_stoppable"
+        },
         "seq": {
           "type": "integer"
         },
@@ -3312,6 +3316,9 @@
         },
         "queued": {
           "$ref": "#/$defs/coding_queued"
+        },
+        "stoppable": {
+          "$ref": "#/$defs/coding_stoppable"
         },
         "title": {
           "type": "string"
@@ -6078,6 +6085,17 @@
         }
       }
     },
+    "coding_stoppable": {
+      "description": "The steps, by their item_id, that left a command or a helper running which can be stopped by itself. Only for an app that said stop_step_v = 1.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "x-max-bytes": 128
+      }
+    },
     "coding_notice": {
       "type": "object",
       "additionalProperties": false,
@@ -6798,6 +6816,18 @@
           "const": true
         },
         "queued": {
+          "const": true
+        }
+      }
+    },
+    "coding_stop_step_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted"
+      ],
+      "properties": {
+        "accepted": {
           "const": true
         }
       }
@@ -8151,6 +8181,54 @@
         "task_id",
         "turn_id",
         "text"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_stop_step"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "item_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "task_id",
+        "turn_id",
+        "item_id"
       ]
     },
     {

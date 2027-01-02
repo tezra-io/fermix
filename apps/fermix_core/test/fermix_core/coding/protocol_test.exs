@@ -738,6 +738,55 @@ defmodule FermixCore.Coding.ProtocolTest do
            ]
   end
 
+  test "what one step left running is named to an app that says it can stop it, and is stopped" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_stop_step.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"stop_step_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "stop_step_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "stop_step_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "stop_step_v"], 2)) == [])
+
+    views = for %{"result" => %{"items" => _} = view} <- exchange, do: view
+    assert [%{"items" => [command, helper]}, %{"items" => []}, %{"items" => [ended]}] = views
+
+    # The command's step is over and it runs on, until it is stopped; so is the helper then.
+    assert Enum.map(views, & &1["stoppable"]) == [
+             [command["item_id"], helper["item_id"]],
+             [helper["item_id"]],
+             nil
+           ]
+
+    assert %{"kind" => "command", "phase" => "final"} = command
+    assert %{"kind" => "subagent", "phase" => "started"} = helper
+    assert %{"phase" => "final", "status" => "stopped"} = ended
+    assert ended["item_id"] == helper["item_id"]
+
+    asked = for %{"type" => "coding_stop_step"} = stop <- exchange, do: stop
+    for stop <- asked, do: assert(:ok = Protocol.validate(stop))
+    assert Enum.map(asked, & &1["item_id"]) == ~w(item_41 item_42 item_42)
+
+    assert json(Protocol.error("again", :step_not_stopped)) ==
+             Map.delete(List.last(exchange), "coding_v")
+
+    [stop | _] = asked
+
+    for field <- ~w(item_id turn_id task_id expected_rev action_window),
+        do: assert({:error, :missing_field} = Protocol.validate(Map.delete(stop, field)))
+
+    for odd <- ["", 7, nil, "a b"],
+        do: assert(Protocol.validate(%{stop | "item_id" => odd}) == {:error, :invalid_field})
+  end
+
   # What it says is its own: it runs with what the session runs with.
   test "a turn that compresses its session takes words on what to keep, and no file" do
     turn = %{

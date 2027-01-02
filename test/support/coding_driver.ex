@@ -136,7 +136,9 @@ defmodule FermixTestSupport.CodingDriver do
   with `answer`: `:accepted` (what `:started` does), `:refused` or never.
   `{:named, answer}` gives that answer later, after `:unanswered`.
   `{:lifecycle, state}` says of the message Claude Code read last where it
-  stands.
+  stands. `{:asked, file, answer}` reads a request of the driver's into a file
+  of the checkout and answers it as Claude Code does: `:accepted`, or its words
+  for why not.
   """
   @type step ::
           {:frame, map()}
@@ -151,6 +153,7 @@ defmodule FermixTestSupport.CodingDriver do
           | {:started, :accepted | :refused | :unanswered}
           | {:named, :accepted | :refused}
           | {:lifecycle, String.t()}
+          | {:asked, String.t(), :accepted | String.t()}
 
   @doc """
   Lets the script that waits to read a line of the named pipe at `path` go
@@ -285,6 +288,19 @@ defmodule FermixTestSupport.CodingDriver do
     """
     id=$(printf '%s' "$line" | sed -E 's/.*"uuid":"([^"]+)".*/\\1/')
     printf #{shell(Jason.encode!(frame) <> "\\n")} "$id"
+    """
+  end
+
+  defp step("claude", {:asked, name, answer}, cwd) when is_binary(name) do
+    said =
+      if answer == :accepted, do: %{subtype: "success"}, else: %{subtype: "error", error: answer}
+
+    frame = %{type: "control_response", response: Map.put(said, :request_id, "%s")}
+
+    """
+    #{step("claude", {:read, name}, cwd)}
+    asked=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\\1/')
+    printf #{shell(Jason.encode!(frame) <> "\\n")} "$asked"
     """
   end
 

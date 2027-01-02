@@ -137,15 +137,20 @@ defmodule FermixCoding.Driver do
   def rejected(state, control) when is_map(state) and is_binary(control),
     do: {:ok, state, [{:event, Wire.rejection(control)}]}
 
-  @doc "The same of one steer among several, by the `ref` the engine gave it."
-  @spec rejected(map(), String.t(), String.t()) :: reply()
-  def rejected(state, "steer", ref) when is_map(state) and is_binary(ref),
-    do: {:ok, state, [{:event, Wire.rejection("steer", ref)}]}
+  @doc """
+  The same of one control among several of its kind, by the `ref` the engine gave it, with the
+  provider's own `words` for it when it gave any (`Wire.rejection/3`).
+  """
+  @spec rejected(map(), String.t(), String.t(), term()) :: reply()
+  def rejected(state, control, ref, words \\ nil)
+      when is_map(state) and is_binary(control) and is_binary(ref),
+      do: {:ok, state, [{:event, Wire.rejection(control, ref, words)}]}
 
-  @doc "A steer the provider took, which the engine waits on (`Wire.acceptance/2`)."
+  @doc "A control the provider took, which the engine waits on (`Wire.acceptance/2`)."
   @spec accepted(map(), String.t(), String.t()) :: reply()
-  def accepted(state, "steer", ref) when is_map(state) and is_binary(ref),
-    do: {:ok, state, [{:event, Wire.acceptance("steer", ref)}]}
+  def accepted(state, control, ref)
+      when is_map(state) and is_binary(control) and is_binary(ref),
+      do: {:ok, state, [{:event, Wire.acceptance(control, ref)}]}
 
   @doc "A steer the provider holds and has yet to read (`Wire.queued/2`)."
   @spec queued(map(), String.t(), String.t()) :: reply()
@@ -190,6 +195,14 @@ defmodule FermixCoding.Driver do
   """
   @spec said(String.t()) :: action()
   def said(text) when is_binary(text), do: {:event, %{"type" => "said", "text" => text}}
+
+  @doc """
+  The steps, by their items' IDs, that left something running which can be stopped by itself
+  while the turn goes on: all of them, each time one joins them or ends.
+  """
+  @spec stoppable([String.t()]) :: action()
+  def stoppable(steps) when is_list(steps),
+    do: {:event, %{"type" => "stoppable", "item_ids" => steps}}
 
   @doc """
   A gap: an item like any other, kept by its kind and ID. The line it stands
