@@ -1,14 +1,17 @@
 defmodule FermixCore.Coding.WatcherTest do
-  use ExUnit.Case, async: true
+  # async: false: one service of the computer's tells every program of its changes, and a Mac's
+  # told some minutes late, and some never, while every other module here writes files too.
+  use ExUnit.Case, async: false
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
 
-  # How long the system may take to tell the listener of a change. That time is
-  # the system's own and no test here is about it: a Mac tells a change within a
-  # second as a rule, and a busy one has taken fourteen. It is less than the
-  # minute a test has, so a change that is never told fails as this wait.
-  @told_ms 45_000
+  # How long the listener may say nothing of a change before that is made once more, and how
+  # often. Whether and when the system tells it is the system's own, and no test here is about
+  # that: a Mac does within a second as a rule, and a busy one never told one in twenty. It is
+  # less in all than the minute a test has.
+  @silent_ms 10_000
+  @times 5
 
   setup do
     root = SafeRm.make_tmp_dir!("code-observer")
@@ -101,15 +104,22 @@ defmodule FermixCore.Coding.WatcherTest do
       assert {:ok, ^file} = told(port, ctx.source, {:ok, file}, write)
 
       # The move names the folder alone, none of the sessions in it.
-      File.rename!(Path.dirname(repo), Path.join(ctx.source.dir, "garden"))
-      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
+      move = fn -> moved!(Path.dirname(repo), Path.join(ctx.source.dir, "garden")) end
+      move.()
+      assert :overflow = told(port, ctx.source, :overflow, move)
       :ok = Watcher.close([port])
     end
 
     test "a store that is removed asks for a full scan", ctx do
       port = started(ctx.source)
       SafeRm.rm_rf!(ctx.source.dir)
-      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
+
+      again = fn ->
+        File.mkdir!(ctx.source.dir)
+        SafeRm.rm_rf!(ctx.source.dir)
+      end
+
+      assert :overflow = told(port, ctx.source, :overflow, again)
       :ok = Watcher.close([port])
     end
 
@@ -117,15 +127,16 @@ defmodule FermixCore.Coding.WatcherTest do
       port = started(ctx.source)
       away = ctx.root <> "-away"
       on_exit(fn -> SafeRm.rm_rf!(away) end)
-      File.rename!(ctx.root, away)
-      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
+      moved!(ctx.root, away)
+      assert :overflow = told(port, ctx.source, :overflow, fn -> moved!(ctx.root, away) end)
       :ok = Watcher.close([port])
     end
 
     test "a session file whose path is no single line asks for a full scan", ctx do
       port = started(ctx.source)
-      File.write!(Path.join(ctx.source.dir, "two\nlines.jsonl"), "{}\n")
-      assert :overflow = told(port, ctx.source, :overflow, fn -> :ok end)
+      write = fn -> File.write!(Path.join(ctx.source.dir, "two\nlines.jsonl"), "{}\n") end
+      write.()
+      assert :overflow = told(port, ctx.source, :overflow, write)
       :ok = Watcher.close([port])
     end
   end
@@ -186,22 +197,30 @@ defmodule FermixCore.Coding.WatcherTest do
     port
   end
 
-  # What the listener says until it says the wanted thing. A busy computer may
-  # drop the change and ask for a full scan instead: `again` makes it once more.
-  defp told(port, source, wanted, again, lines \\ 50)
-  defp told(_port, _source, _wanted, _again, 0), do: :never_told
+  # What the listener says until it says the wanted thing. A busy computer may drop the change,
+  # and say nothing or ask for a full scan instead: `again` makes it once more.
+  defp told(port, source, wanted, again, times \\ @times, lines \\ 50)
 
-  defp told(port, source, wanted, again, lines) do
-    assert_receive {^port, {:data, {:eol, line}}}, @told_ms
+  defp told(_port, _source, _wanted, _again, times, lines) when times == 0 or lines == 0,
+    do: :never_told
 
-    case Watcher.hint(source, line) do
-      ^wanted ->
-        wanted
-
-      other ->
-        if other == :overflow, do: again.()
-        told(port, source, wanted, again, lines - 1)
+  defp told(port, source, wanted, again, times, lines) do
+    receive do
+      {^port, {:data, {:eol, line}}} ->
+        hint = Watcher.hint(source, line)
+        if hint == :overflow and wanted != :overflow, do: again.()
+        if hint == wanted, do: wanted, else: told(port, source, wanted, again, times, lines - 1)
+    after
+      @silent_ms ->
+        again.()
+        told(port, source, wanted, again, times - 1, lines)
     end
+  end
+
+  # To the other of its two places.
+  defp moved!(one, other) do
+    {from, to} = if File.exists?(one), do: {one, other}, else: {other, one}
+    File.rename!(from, to)
   end
 
   defp real(dir) do
