@@ -196,29 +196,32 @@ defmodule FermixCore.Coding.Store.Lifecycle do
 
   # The owner's Stop. It stays on the turn, whatever comes of it, so that no
   # message of another session starts this one (`Messages`).
-  def transition(conn, r, {:stopping, rev}) do
-    stopped = "UPDATE coding_turns SET stopped=1 WHERE turn_id=?"
+  def transition(conn, r, {:stopping, rev}),
+    do: with(:ok <- current(conn, r, rev), do: stopping(conn, r))
 
-    with :ok <- current(conn, r, rev),
-         :ok <-
-           phase(
-             conn,
-             r,
-             ["reserved", "dispatching", "running", "needs_input"],
-             "stopping",
-             "stopping"
-           ),
+  # The time of a run's turn is over, which stops it as its owner would. Nobody
+  # saw a revision to name.
+  def transition(conn, r, :time_over), do: stopping(conn, r)
+  def transition(_conn, _, _), do: {:error, :invalid_transition}
+
+  defp stopping(conn, r) do
+    stopped = "UPDATE coding_turns SET stopped=1 WHERE turn_id=?"
+    from = ["reserved", "dispatching", "running", "needs_input"]
+
+    with :ok <- phase(conn, r, from, "stopping", "stopping"),
          :ok <- DB.execute(conn, stopped, [r.turn_id]),
          :ok <- same_row(conn, r),
          :ok <- expire_requests(conn, r),
          do: {:ok, :stopping}
   end
 
-  def transition(_conn, _, _), do: {:error, :invalid_transition}
-
-  # Stop ends all decision handles immediately. Its own outcome is still
-  # unknown until the provider and its process group have both settled.
-  defp expire_requests(conn, r) do
+  @doc """
+  Withdraw every question the turn still asks. Stop ends all decision handles
+  at once. Its own outcome is still unknown until the provider and its process
+  group have both settled.
+  """
+  @spec expire_requests(term(), map()) :: :ok | {:error, term()}
+  def expire_requests(conn, r) when is_map(r) do
     sql = """
     UPDATE coding_questions SET state='expired'
       WHERE turn_id=? AND state IN ('pending','answering') RETURNING decision_id

@@ -85,6 +85,10 @@ defmodule FermixCore.Harness.Run do
     }
   end
 
+  @doc "The most bytes kept of what a harness said last, also of a run that is a turn in Code."
+  @spec result_text_max() :: pos_integer()
+  def result_text_max, do: @result_text_max
+
   @doc """
   Requests cancellation. `:owner` terminalizes `cancelled` (owner intent),
   `:interrupted` terminalizes `interrupted` (system caused).

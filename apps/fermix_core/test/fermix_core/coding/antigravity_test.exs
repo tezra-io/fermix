@@ -796,7 +796,7 @@ defmodule FermixCore.Coding.AntigravityTest do
       access!(ctx, "ungrant")
       sets = FakeAgy.sets(@session, "mode", "auto")
       plays(ctx, opens("session/new", @session, sets) ++ ends("step-1"))
-      work = %{agent: "antigravity", folder: ctx.dir, text: "Water it"}
+      work = %{agent: "antigravity", folder: ctx.dir, text: "Water it", limit_ms: 1_800_000}
       assert {:ok, %{task_id: id, turn_id: turn}} = Runs.start(admitted!(ctx), work, ctx.s.opts)
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
 

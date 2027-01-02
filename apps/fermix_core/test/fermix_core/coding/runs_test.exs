@@ -35,6 +35,8 @@ defmodule FermixCore.Coding.RunsTest do
   # A turn starts its own process and reads its folder: a busy machine takes
   # seconds for each.
   @turn_ms 20_000
+  # How long a run may take, which none here does.
+  @limit_ms 30 * 60_000
 
   # What a run may ask of Code.
   @asked ~w(coding_cancel coding_status coding_turn)
@@ -187,7 +189,7 @@ defmodule FermixCore.Coding.RunsTest do
       run = started(ctx, "hr_pear")
       off = Keyword.put(ctx.s.opts, :enabled?, fn -> false end)
       assert Runs.start(run, work(ctx), off) == {:error, :disabled}
-      asked = %{task_id: "t", text: "Go on"}
+      asked = going_on("t", "Go on")
       assert Runs.go_on(run, asked, off) == {:error, :disabled}
       assert Runs.status(run, off) == {:error, :never_started}
       assert tasks(ctx) == []
@@ -286,7 +288,7 @@ defmodule FermixCore.Coding.RunsTest do
 
       for run <- [unknown, over] do
         assert Runs.start(run, work(ctx), none.opts) == {:error, :not_authorized}
-        asked = %{task_id: id, text: "Go on"}
+        asked = going_on(id, "Go on")
         assert Runs.go_on(run, asked, none.opts) == {:error, :not_authorized}
       end
 
@@ -300,11 +302,38 @@ defmodule FermixCore.Coding.RunsTest do
     end
   end
 
+  # Its time is the run's, and nobody else can name it.
+  describe "a run without a time limit" do
+    test "starts nothing and goes on nowhere, and looks at nothing", ctx do
+      id = worked!(ctx, "hr_lime")
+      run = started(ctx, "hr_pear")
+      none = untouched(ctx)
+      listed = rows(ctx, "coding_project_roots")
+      folder = fresh_folder!(ctx)
+
+      # The last is a millisecond over the longest.
+      for ms <- [:none, nil, 0, -1, "30", 4_294_967_296] do
+        limit = if ms == :none, do: %{}, else: %{limit_ms: ms}
+        work = ctx |> work(%{folder: folder}) |> Map.delete(:limit_ms) |> Map.merge(limit)
+        more = id |> going_on("Go on") |> Map.delete(:limit_ms) |> Map.merge(limit)
+        assert {limit, Runs.start(run, work, none.opts)} == {limit, {:error, :invalid_field}}
+        assert {limit, Runs.go_on(run, more, none.opts)} == {limit, {:error, :invalid_field}}
+      end
+
+      assert nothing?(none)
+      assert rows(ctx, "coding_project_roots") == listed
+      assert [_one] = tasks(ctx)
+      # No request of an app's can name one.
+      send = Map.put(started_by_app(ctx, "Fold a boat"), "limit_ms", @limit_ms)
+      assert Service.call(ctx.s, request(ctx.s, "turn", send)) == {:error, :unknown_field}
+    end
+  end
+
   describe "a run that goes on" do
     test "does so in the session its lineage left, which stays a run's", ctx do
       id = worked!(ctx, "hr_pear")
       run = started(ctx, "hr_plum")
-      assert {:ok, answer} = Runs.go_on(run, %{task_id: id, text: "Now unfold it"}, ctx.s.opts)
+      assert {:ok, answer} = Runs.go_on(run, going_on(id, "Now unfold it"), ctx.s.opts)
       assert %{task_id: ^id, thread_id: thread} = answer
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
       assert commands(ctx) == [["fold", "--", "Fold a crane"], again("Now unfold it")]
@@ -315,7 +344,7 @@ defmodule FermixCore.Coding.RunsTest do
       assert [%{"model" => "folder-2"}] = rows(ctx, "coding_threads")
       assert [nil, nil] = for(t <- rows(ctx, "coding_turns"), do: t["requested_model"])
       # The same once more is the same turn, though the session has moved on.
-      assert Runs.go_on(run, %{task_id: id, text: "Now unfold it"}, ctx.s.opts) == {:ok, answer}
+      assert Runs.go_on(run, going_on(id, "Now unfold it"), ctx.s.opts) == {:ok, answer}
     end
 
     # Each is named by its exact ID. The owner's own is open in a terminal, which would be
@@ -331,7 +360,7 @@ defmodule FermixCore.Coding.RunsTest do
       none = untouched(ctx)
 
       for id <- [owners, other, taken, failed, "nobody"] do
-        refused = Runs.go_on(run, %{task_id: id, text: "Go on"}, none.opts)
+        refused = Runs.go_on(run, going_on(id, "Go on"), none.opts)
         assert {id, refused} == {id, {:error, :resume_not_owned}}
       end
 
@@ -343,7 +372,7 @@ defmodule FermixCore.Coding.RunsTest do
       id = worked!(ctx, "hr_pear")
       held!(ctx, "s-1")
       run = started(ctx, "hr_plum")
-      refused = Runs.go_on(run, %{task_id: id, text: "Go on"}, ctx.s.opts)
+      refused = Runs.go_on(run, going_on(id, "Go on"), ctx.s.opts)
       assert {:error, {:held_elsewhere, "This session is open in a terminal." <> _}} = refused
       assert %{status: "starting", turn_id: nil} = read(ctx, run)
     end
@@ -394,13 +423,13 @@ defmodule FermixCore.Coding.RunsTest do
 
       # A soft pencil would smudge, so the best that is left is the front.
       run = started(ctx, "hr_plum", %{vendor: "pencil"})
-      soft = %{task_id: id, text: "Shade it", model: "8B"}
+      soft = Map.put(going_on(id, "Shade it"), :model, "8B")
       assert {:ok, _} = Runs.go_on(run, soft, ctx.s.opts)
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
 
       # And not what the session last ran with.
       run = started(ctx, "hr_fig", %{vendor: "pencil"})
-      assert {:ok, _} = Runs.go_on(run, %{task_id: id, text: "Ink it"}, ctx.s.opts)
+      assert {:ok, _} = Runs.go_on(run, going_on(id, "Ink it"), ctx.s.opts)
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
 
       with = for %{"with" => with} <- said(ctx, "opened"), do: with
@@ -547,7 +576,7 @@ defmodule FermixCore.Coding.RunsTest do
       run = started(ctx, "hr_plum", %{vendor: "pencil"})
       closed = fn "pencil", _opts -> {:ok, %{held: %{}, processes: []}} end
       opts = Keyword.put(ctx.s.opts, :holds, closed)
-      assert {:ok, %{task_id: ^id}} = Runs.go_on(run, %{task_id: id, text: "Ink it"}, opts)
+      assert {:ok, %{task_id: ^id}} = Runs.go_on(run, going_on(id, "Ink it"), opts)
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
     end
 
@@ -901,7 +930,7 @@ defmodule FermixCore.Coding.RunsTest do
       assert opened(ctx, named(ctx, id), every) == []
       row = row!(ctx, id)
       assert {row["restriction"], row["allowed_actions"]} == {"access_required", ~w(grant forget)}
-      refused = Runs.go_on(started(ctx, "hr_plum"), %{task_id: id, text: "Go on"}, ctx.s.opts)
+      refused = Runs.go_on(started(ctx, "hr_plum"), going_on(id, "Go on"), ctx.s.opts)
       assert refused == {:error, :resume_not_owned}
     end
 
@@ -929,7 +958,7 @@ defmodule FermixCore.Coding.RunsTest do
         assert said == {"access_required", ~w(grant forget)}
 
         run = started(ctx, "hr_after_" <> sheet)
-        refused = Runs.go_on(run, %{task_id: id, text: "Go on"}, ctx.s.opts)
+        refused = Runs.go_on(run, going_on(id, "Go on"), ctx.s.opts)
         assert refused == {:error, :resume_not_owned}
       end
     end
@@ -968,7 +997,8 @@ defmodule FermixCore.Coding.RunsTest do
       run = started(ctx, "hr_pear", %{vendor: "pencil"})
       assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx, %{agent: "pencil"}), ctx.s.opts)
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
-      ended = %{status: "completed", outcome: nil, native_id: "d-1", report: %{}}
+      report = %{"reply" => "A drawn crane.", "native_id" => "d-1"}
+      ended = %{status: "completed", outcome: nil, native_id: "d-1", report: report}
       assert ctx |> read(run) |> Map.take(Map.keys(ended)) == ended
       assert places(ctx) == []
       assert rows(ctx, "coding_writes") == []
@@ -1008,7 +1038,7 @@ defmodule FermixCore.Coding.RunsTest do
       ctx = program(ctx, sheet("s-1") <> "\nIFS= read -r passed < gate")
       run = started(ctx, "hr_plum")
       assert Runs.stop(run, ctx.s.opts) == {:error, :wrong_turn}
-      assert {:ok, turn} = Runs.go_on(run, %{task_id: id, text: "Smaller"}, ctx.s.opts)
+      assert {:ok, turn} = Runs.go_on(run, going_on(id, "Smaller"), ctx.s.opts)
       assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
 
       other = started(ctx, "hr_fig", %{lock_roots: [ctx.home <> "/elsewhere"]})
@@ -1098,6 +1128,7 @@ defmodule FermixCore.Coding.RunsTest do
       #{print(%{did: "sit", desk: desk})}
       #{hear("heard")}
       #{more}
+      #{print(%{did: "say", text: "A drawn crane."})}
       #{print(%{did: "done", stays: true})}
       #{hear("heard")}
       """)
@@ -1208,7 +1239,12 @@ defmodule FermixCore.Coding.RunsTest do
     )
   end
 
-  defp folded, do: print(%{type: "folded"})
+  # It says what came of it, as it has to for its run to have done what it was asked.
+  defp folded do
+    said = %{type: "agentMessage", id: "i-1", text: "A folded crane."}
+    Enum.map_join([said, %{type: "folded"}], "\n", &print/1)
+  end
+
   defp folded(id), do: Enum.join([command(), sheet(id), folded()], "\n")
 
   defp said(ctx, file) do
@@ -1247,8 +1283,12 @@ defmodule FermixCore.Coding.RunsTest do
     run
   end
 
-  defp work(ctx, more \\ %{}),
-    do: Map.merge(%{agent: "paper", folder: ctx.dir, text: "Fold a crane"}, more)
+  defp work(ctx, more \\ %{}) do
+    work = %{agent: "paper", folder: ctx.dir, text: "Fold a crane", limit_ms: @limit_ms}
+    Map.merge(work, more)
+  end
+
+  defp going_on(id, text), do: %{task_id: id, text: text, limit_ms: @limit_ms}
 
   # A run that started a session, to the end of its turn.
   defp worked!(ctx, id, attrs \\ %{}, how \\ :completed) do
@@ -1261,7 +1301,7 @@ defmodule FermixCore.Coding.RunsTest do
   defp works_twice!(ctx) do
     id = worked!(ctx, "hr_pear")
     run = started(ctx, "hr_plum")
-    go_on = %{task_id: id, text: "Now unfold it"}
+    go_on = going_on(id, "Now unfold it")
     assert {:ok, %{task_id: ^id} = answer} = Runs.go_on(run, go_on, ctx.s.opts)
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
     assert Runs.go_on(run, go_on, ctx.s.opts) == {:ok, answer}
@@ -1330,6 +1370,13 @@ defmodule FermixCore.Coding.RunsTest do
     File.mkdir_p!(path)
     assert {:ok, [dir]} = Workspace.physical_roots([path])
     %{ctx | dir: dir, folder: nil}
+  end
+
+  # A folder in the checkout that Code does not list.
+  defp fresh_folder!(ctx) do
+    folder = Path.join(ctx.dir, "press")
+    File.mkdir_p!(folder)
+    folder
   end
 
   # The folder's row in Code, nil where it lists none.

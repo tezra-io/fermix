@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Store.Journal do
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.StoreSql, as: DB
 
   # The most changes of one page, and the most bytes of their recaps but for a
@@ -42,8 +43,22 @@ defmodule FermixCore.Coding.Store.Journal do
     end
   end
 
+  @doc """
+  Record `change`, how a turn ended, and a missing sign-in where that is what
+  ended it (`receipt`). Nothing is recorded of a turn that is a run's work: how
+  that ended is told where the run is from. This is asked as a turn ends, as
+  one that got lost is settled, and as its outcome is learned later.
+  """
   @spec outcome(term(), map(), map()) :: {:ok, map()} | {:error, term()}
-  def outcome(conn, change, receipt) when is_map(change) and is_map(receipt) do
+  def outcome(conn, %{turn_id: turn} = change, receipt) when is_map(receipt) do
+    case OneShot.of_turn(conn, turn) do
+      {:ok, nil} -> tell(conn, change, receipt)
+      {:ok, _run} -> {:ok, change}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp tell(conn, change, receipt) do
     with {:ok, event} <- append(conn, change),
          :ok <- login(conn, change, receipt),
          do: {:ok, event}

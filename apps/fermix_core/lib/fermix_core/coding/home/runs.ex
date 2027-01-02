@@ -12,9 +12,10 @@ defmodule FermixCore.Coding.Home.Runs do
   works on it says: it admitted the run (`Store.OneShot`), and puts on the scope whether that
   is at work still (`authorized?`, `Executor.OneShot`).
 
-  The home names the computer and hands over the work, and the computer finds what that names:
-  the folder, the session, the model. How a run ended is the store's to say (`{:read, id}`),
-  and a sentence for the reason of a refusal is `Protocol.refusal/1`'s.
+  The home names the computer and hands over the work, with how long it may take (`limit_ms`).
+  The computer finds what that names, the folder, the session and the model, and stops a turn
+  whose time is over. How a run ended is the store's to say (`{:read, id}`), and a sentence for
+  the reason of a refusal is `Protocol.refusal/1`'s.
 
   A linked computer has no such way in.
   """

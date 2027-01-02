@@ -14,6 +14,9 @@ defmodule FermixCore.Coding.Store.Recaps do
   it, and sessions from before are left alone. Another count says that it did so
   since, so what is here of them goes. Nothing here moves a session's own row.
 
+  A session that is a run's is owed none until its owner writes in it
+  (`OneShot.its_session/0`): the chat or the job it is from is told how it went.
+
   An ask is counted as it is handed out (`{:claim, ...}`), so one the engine
   never heard back from is a try like any other. The second is the last until
   the session's next turn, however it ended. While one is out the session is
@@ -30,6 +33,7 @@ defmodule FermixCore.Coding.Store.Recaps do
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Recap
   alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.StoreSql, as: DB
 
   # Short of the five minutes for which a provider may hold a session: an ask
@@ -66,15 +70,6 @@ defmodule FermixCore.Coding.Store.Recaps do
           last: String.t() | nil
         }
 
-  # A session the home is told of: its folder approved, its project keeping
-  # recaps.
-  @asked """
-    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
-    JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
-      AND r.approved=1
-    JOIN coding_recap_projects p ON p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id
-  """
-
   # Only one whose agent has a session of its own can be asked, and whose harness can ask
   # a copy of it.
   @asked_at """
@@ -83,6 +78,19 @@ defmodule FermixCore.Coding.Store.Recaps do
   """
 
   @one "FROM coding_recaps WHERE task_id=?"
+
+  # A session the home is told of: its folder approved, its project keeping
+  # recaps, and none that is a run's.
+  defp sessions do
+    """
+      FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+        AND NOT #{OneShot.its_session()}
+      JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
+        AND r.approved=1
+      JOIN coding_recap_projects p ON p.home=t.home AND p.owner=t.owner
+        AND p.project_id=t.project_id
+    """
+  end
 
   @doc "How long an ask may take, in seconds, before its session can be handed out again."
   @spec asking_s() :: pos_integer()
@@ -105,7 +113,7 @@ defmodule FermixCore.Coding.Store.Recaps do
       when is_binary(id) and is_integer(at) and (is_binary(outcome) or is_nil(outcome)) do
     sql = """
     INSERT INTO coding_recaps(task_id,turn_at,outcome,due)
-      SELECT t.task_id,?2,?3,#{@asked_at} #{@asked} WHERE t.task_id=?1 AND ?2>=p.since
+      SELECT t.task_id,?2,?3,#{@asked_at} #{sessions()} WHERE t.task_id=?1 AND ?2>=p.since
     ON CONFLICT(task_id) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at),
       outcome=excluded.outcome,due=excluded.due+MAX(turn_at-excluded.turn_at,0),attempts=0
     """
@@ -133,7 +141,7 @@ defmodule FermixCore.Coding.Store.Recaps do
   @spec began(term(), String.t()) :: :ok | {:error, term()}
   def began(conn, id) when is_binary(id) do
     sql = """
-    INSERT INTO coding_recaps(task_id,turn_at) SELECT t.task_id,MAX(v.started_at) #{@asked}
+    INSERT INTO coding_recaps(task_id,turn_at) SELECT t.task_id,MAX(v.started_at) #{sessions()}
       JOIN coding_turns v ON v.task_id=t.task_id AND v.ended_at IS NULL
       WHERE t.task_id=? AND v.started_at>=p.since GROUP BY t.task_id
     ON CONFLICT(task_id) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at),outcome=NULL,due=NULL
@@ -162,7 +170,7 @@ defmodule FermixCore.Coding.Store.Recaps do
   @spec moved(term(), String.t()) :: :ok | {:error, term()}
   def moved(conn, id) when is_binary(id) do
     sql = """
-    DELETE FROM coding_recaps WHERE task_id=?1 AND NOT EXISTS (SELECT 1 #{@asked} WHERE t.task_id=?1)
+    DELETE FROM coding_recaps WHERE task_id=?1 AND NOT EXISTS (SELECT 1 #{sessions()} WHERE t.task_id=?1)
     """
 
     with {:ok, true} <- kept?(conn, id),
@@ -291,7 +299,7 @@ defmodule FermixCore.Coding.Store.Recaps do
       COALESCE((SELECT v.observed_model FROM coding_turns v WHERE v.task_id=t.task_id
         AND v.thread_id=h.thread_id ORDER BY v.seq DESC LIMIT 1),h.model),
       h.holder,c.turn_at,c.outcome,c.attempts+1,?1-c.turn_at,c.last
-    #{@asked} JOIN coding_recaps c ON c.task_id=t.task_id
+    #{sessions()} JOIN coding_recaps c ON c.task_id=t.task_id
     WHERE c.due<=?1 AND COALESCE(c.not_before,0)<=?1
       AND h.vendor NOT IN (SELECT value FROM json_each(?3))
       AND c.task_id NOT IN (SELECT value FROM json_each(?4))

@@ -39,6 +39,8 @@ defmodule FermixCore.Coding.GoalTest do
           |> File.read!()
           |> Jason.decode!()
   @objective "Label every crate on the quince shelf"
+  # How long a run may take, which none here does.
+  @limit_ms 30 * 60_000
   @continues ~w(open history options turn fork compact goal update forget)
 
   # One worker for the file, as an engine has one.
@@ -608,7 +610,7 @@ defmodule FermixCore.Coding.GoalTest do
   # would not end.
   test "a chat's or a job's run goes on in a turn of its own, and the goal waits", ctx do
     ends!(ctx, 1)
-    work = %{agent: "codex", folder: ctx.work.root, text: "Count the crates"}
+    work = %{agent: "codex", folder: ctx.work.root, text: "Count the crates", limit_ms: @limit_ms}
     assert {:ok, %{task_id: id}} = Runs.start(admitted!(ctx, "hr_quince"), work, ctx.s.opts)
     # It says so as its session opened, and as its turn began.
     for _said <- 0..1, do: begun!(id)
@@ -616,7 +618,7 @@ defmodule FermixCore.Coding.GoalTest do
     assert new["config"]["features.goals"] == false
     over!(ctx.s, id)
     kept!(ctx, "active")
-    more = %{task_id: id, text: "Is the shelf done?"}
+    more = %{task_id: id, text: "Is the shelf done?", limit_ms: @limit_ms}
     assert {:ok, %{task_id: ^id}} = Runs.go_on(admitted!(ctx, "hr_medlar"), more, ctx.s.opts)
     begun!(id)
     assert {"thread/resume", opened} = List.keyfind(asked(ctx, "at-rest"), "thread/resume", 0)
@@ -631,12 +633,12 @@ defmodule FermixCore.Coding.GoalTest do
     {:ok, %{revision: rev}} = catalog(ctx, {:folder, ctx.s, ctx.work.folder_id})
     assert {:ok, {:revoked, _}} = catalog(ctx, {:ungrant, ctx.s, ctx.work.folder_id, rev})
     ends!(ctx, 1)
-    work = %{agent: "codex", folder: ctx.work.root, text: "Count the crates"}
+    work = %{agent: "codex", folder: ctx.work.root, text: "Count the crates", limit_ms: @limit_ms}
     assert {:ok, %{task_id: id}} = Runs.start(admitted!(ctx, "hr_quince"), work, ctx.s.opts)
     for _said <- 0..1, do: begun!(id)
     over!(ctx.s, id)
     kept!(ctx, "active")
-    more = %{task_id: id, text: "Is the shelf done?"}
+    more = %{task_id: id, text: "Is the shelf done?", limit_ms: @limit_ms}
     assert {:ok, %{task_id: ^id}} = Runs.go_on(admitted!(ctx, "hr_medlar"), more, ctx.s.opts)
     begun!(id)
     assert %{"allowed_actions" => ~w(open cancel grant forget)} = at_work = open(ctx.s, id)

@@ -385,9 +385,13 @@ defmodule FermixCore.Coding.Executor.Live do
       interrupt:
         program.launch.runs == :on and
           (program[:interrupt] == true or is_binary(program[:driver])),
+      # When the time of a run's turn is over (`OneShot.clock/1`), nil for any other.
+      clock: OneShot.clock(scope),
       outcome: nil,
       reason: nil,
       said: nil,
+      # What the agent said last, which a run's turn reports.
+      reply: nil,
       # What goes to the driver beside the message (`Commands.chosen/4`).
       beside: Map.get(program, :beside, %{}),
       # Whether the CLI is given the tools to reach the owner's other sessions.
@@ -535,13 +539,16 @@ defmodule FermixCore.Coding.Executor.Live do
   defp begun(s), do: s
 
   # Of what reaches a turn still starting, only a revocation, the engine's
-  # stop or the handshake's bound concerns it. A stop is applied once the
-  # launch answers, as the owner's is.
+  # stop, the handshake's bound or the end of a run's time concerns it. A stop
+  # is applied once the launch answers, as the owner's is.
   defp launching(%{outcome: nil} = s, :revoked),
     do: {:noreply, %{s | outcome: "interrupted", reason: "access_revoked"}}
 
   defp launching(%{outcome: nil, stopping: false} = s, :engine_stopping),
     do: {:noreply, stopping(s, "engine_stopped")}
+
+  defp launching(%{outcome: nil, stopping: false, clock: clock} = s, {:timeout, clock, _over}),
+    do: time_over(s)
 
   defp launching(%{outcome: nil, stopping: false, handshake: token} = s, {:handshake, token}),
     do: {:noreply, %{s | outcome: without_result(s), reason: "handshake_timeout"}}
@@ -906,6 +913,10 @@ defmodule FermixCore.Coding.Executor.Live do
   def handle_info(:engine_stopping, %{plan_check: {:asking, _}} = s),
     do: s |> plan_dropped() |> over()
 
+  # A turn that is over by then, or being stopped, is what it was.
+  def handle_info({:timeout, clock, _over}, %{clock: clock, outcome: nil, stopping: false} = s),
+    do: time_over(s)
+
   def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
       when is_nil(s.outcome) and not s.stopping,
       do: halt(s, without_result(s), "handshake_timeout")
@@ -1063,6 +1074,10 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(%{stopping: true} = s, %{"type" => "result", "outcome" => status})
        when status in ~w(completed interrupted failed),
        do: {:end_turn, %{s | reported: true}, status, if(status == "interrupted", do: s.reason)}
+
+  # A run's program that was done as it was asked to stop may give its answer first.
+  defp event(%{stopping: true, scope: scope} = s, %{"type" => "item"} = ev) when is_run(scope),
+    do: {:ok, answered(s, ev)}
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
 
@@ -1487,7 +1502,7 @@ defmodule FermixCore.Coding.Executor.Live do
   def terminate(_, _), do: :ok
 
   defp answered(s, %{"kind" => "reply", "phase" => "final", "text" => text}),
-    do: %{s | replies: Replies.said(s.replies, s.turn_ref, text)}
+    do: %{s | replies: Replies.said(s.replies, s.turn_ref, text), reply: text}
 
   defp answered(s, _), do: s
 
@@ -1669,6 +1684,19 @@ defmodule FermixCore.Coding.Executor.Live do
   # the engine stops stays the owner's.
   defp stopping(s, reason), do: %{s | stopping: true, reason: reason, cards: %{}}
 
+  # A run's turn is stopped for its time as its owner would stop it. Nobody is there to try
+  # again, so a store that can't keep that it is being stopped does not hold it up.
+  defp time_over(s) do
+    :ok = OneShot.expired(s.scope, s.c.trace)
+
+    with {:error, reason} <- transition(s, :time_over) do
+      Logger.warning("Coding turn #{s.r.turn_id} is not shown as stopping: #{inspect(reason)}")
+    end
+
+    :ok = Activity.publish(s.scope, s.r, :stopping)
+    {:noreply, stopping(s, "timeout"), {:continue, :stop}}
+  end
+
   # The owner gave up no goal as the engine stops, so its program keeps it as it is.
   defp interrupt(%{reason: "engine_stopped"}), do: %{type: "interrupt", goal: "kept"}
   defp interrupt(_s), do: %{type: "interrupt"}
@@ -1848,7 +1876,7 @@ defmodule FermixCore.Coding.Executor.Live do
         after_config: current
       })
 
-    record = Map.merge(record, run_end(s, outcome, reason))
+    record = Map.merge(record, run_end(s, outcome, reason, record.vendor_message))
 
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, change} ->
@@ -1868,11 +1896,22 @@ defmodule FermixCore.Coding.Executor.Live do
     s
   end
 
-  # The home's own run ends with its turn.
-  defp run_end(%{scope: scope, c: c}, outcome, reason) when is_run(scope),
-    do: %{run_end: OneShot.ended(scope, c, outcome, reason)}
+  # The home's own run ends with its turn, and with what that knows.
+  defp run_end(%{scope: scope} = s, outcome, reason, words) when is_run(scope) do
+    known = %{
+      reason: reason,
+      reply: s.reply,
+      words: words,
+      native_id: s.binding["native_id"],
+      model: s.seen || s.binding["model"],
+      usage: s.usage,
+      plan: s.plan_check
+    }
 
-  defp run_end(_s, _outcome, _reason), do: %{}
+    %{run_end: OneShot.ended(scope, s.c, outcome, known)}
+  end
+
+  defp run_end(_s, _outcome, _reason, _words), do: %{}
 
   # What the agent had not read as its turn ended it never reads. The owner
   # hears so of each steer, in the order they were sent; a message is the

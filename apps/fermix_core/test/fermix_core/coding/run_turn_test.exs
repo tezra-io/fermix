@@ -9,8 +9,10 @@ defmodule FermixCore.Coding.RunTurnTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Run
   alias FermixCore.Harness.Workspace
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -733,8 +735,7 @@ defmodule FermixCore.Coding.RunTurnTest do
       ending =
         ending(%{outcome: "no_result", changes: changes(spelled), report: %{"text" => "Done."}})
 
-      assert {:ok, event} = settle(ctx, r, ending)
-      assert %{kind: "result", outcome: "completed", turn_id: "turn-hr_pear"} = event
+      assert {:ok, _} = settle(ctx, r, ending)
 
       assert %{"status" => "completed", "outcome" => "no_result", "transferred" => 0} =
                run_row(ctx, "hr_pear")
@@ -750,6 +751,26 @@ defmodule FermixCore.Coding.RunTurnTest do
       accept = {:config_review, {:resolve_run, "hr_pear", :accepted}}
       assert {:ok, 1} = machine(ctx, accept)
       assert [%{"state" => "accepted"}] = checks(ctx)
+    end
+
+    # A turn that ends where it was asked something, and signed out, would be told of both.
+    test "and Code tells the home no outcome of it, and its owner's next as ever",
+         %{r: r} = ctx do
+      assert {:ok, %{kind: "request"}} = asked(ctx, r, "ask-1")
+      assert told(ctx) == [{"request", "turn-hr_pear", "ask-1"}]
+      signed_out = Map.put(r, :failure, "signed_out")
+      assert {:ok, _} = settle(ctx, signed_out, ending(%{status: "failed"}), "failed")
+      assert [withdrawn] = told(ctx) -- [{"request", "turn-hr_pear", "ask-1"}]
+      assert withdrawn == {"resolved", "turn-hr_pear", "ask-1"}
+      assert row(ctx, "coding_questions")["state"] == "expired"
+
+      assert {:ok, _} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 411})
+      before = told(ctx)
+      assert {:ok, {:new, sent}} = write(ctx, "fig", r)
+      own = {:turn, {:settle, Map.put(sent, :failure, "signed_out"), "failed", :release}}
+      assert {:ok, %{kind: "result", outcome: "failed"}} = machine(ctx, own)
+      told = for {kind, _, _} = one <- told(ctx) -- before, kind != "recap", do: one
+      assert told == [{"result", "turn-fig", "result"}, {"login", "turn-fig", "login.codex"}]
     end
 
     test "and a run that changed nothing leaves no check", %{r: r} = ctx do
@@ -802,6 +823,54 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:ok, _} = settle(ctx, r, ending(%{report: fits}))
     end
 
+    # JSON writes some bytes as six, so a text can be within its own size and far over what the
+    # store takes. No turn has all of these at once.
+    test "and the largest report there can be is one it takes", %{r: r} = ctx do
+      wide = &String.duplicate(<<1>>, &1)
+      reply = wide.(6_892) <> ~S("") <> String.duplicate("a", Run.result_text_max() - 6_894)
+      place = %{model: %{label: wide.(200), names: []}, minutes: 1, used: 100}
+      limit = Map.merge(place, %{opens_at: 99_999_999_999, mark: :used_up})
+      counts = for key <- ~w(input output cached reasoning total), do: {key, 10 ** 60}
+
+      known = %{
+        reply: reply,
+        words: wide.(511) <> "abcd",
+        native_id: wide.(256) <> String.duplicate("a", 62),
+        model: wide.(266) <> "ab",
+        usage: Map.new([{"scope", "thread"} | counts])
+      }
+
+      used_up = Map.merge(known, %{reason: "quota", plan: {:used_up, List.duplicate(limit, 32)}})
+      unread = Map.put(known, :plan, :no_answer)
+      late = Map.put(known, :reason, "timeout")
+
+      turns = [{"completed", unread}, {"failed", used_up}, {"interrupted", late}]
+      [one | more] = for {how, known} <- turns, do: ends(ctx, how, known).report
+      report = Enum.reduce(more, one, &Map.merge/2)
+      assert Map.take(report, ~w(reply words native_id model usage)a) == known
+      assert [_, _ | _] = report.limits
+      assert %{plan_unread: true, limit_minutes: 30} = report
+      assert byte_size(Jason.encode!(report)) in 120_000..131_072
+      assert {:ok, _} = settle(ctx, r, ending(%{report: report}))
+
+      # And nothing longer is kept whole.
+      longer = Map.new(known, fn {part, value} -> {part, longer(value)} end)
+      %{report: cut} = ends(ctx, "failed", longer)
+
+      for part <- ~w(words native_id model)a,
+          do: assert(byte_size(cut[part]) < byte_size(longer[part]))
+
+      refute is_map_key(cut, :usage)
+      assert %{report: %{reply: reply}} = ends(ctx, "completed", longer)
+      assert byte_size(reply) < 20_000
+    end
+
+    test "and a cut reply ends with a whole letter", ctx do
+      reply = String.duplicate("\u{20AC}", 30_000)
+      assert %{report: %{reply: cut}} = ends(ctx, "completed", %{reply: reply})
+      assert cut == String.duplicate("\u{20AC}", div(Run.result_text_max(), 3))
+    end
+
     test "and only a run's turn takes a run's end", ctx do
       r = begun(ctx, code(ctx, "fig", :cellar))
       before = rows(ctx)
@@ -847,6 +916,38 @@ defmodule FermixCore.Coding.RunTurnTest do
     end
   end
 
+  # The turn of `hr_pear` asks its owner something.
+  defp asked(ctx, r, id) do
+    question = {:question, id, "digest", "worker"}
+    machine(ctx, {:turn, {:transition, r, question}})
+  end
+
+  # What waits for the home, as it is to hear it.
+  defp told(ctx) do
+    for c <- query(ctx, "coding_changes ORDER BY seq"),
+        do: {c["kind"], c["turn_id"], c["subject"]}
+  end
+
+  # What the turn of `hr_pear` is recorded with, which its live owner asks as it ends.
+  defp ends(ctx, how, known) do
+    run = %{id: "hr_pear", lineage: "chat:main-1", limit_ms: 30 * 60_000}
+
+    none = %{
+      reason: nil,
+      reply: nil,
+      words: nil,
+      native_id: nil,
+      model: nil,
+      usage: nil,
+      plan: nil
+    }
+
+    Executor.OneShot.ended(%{store: ctx.store, run: run}, %{}, how, Map.merge(none, known))
+  end
+
+  defp longer(text) when is_binary(text), do: <<1>> <> text
+  defp longer(counts) when is_map(counts), do: Map.put(counts, "input", 10 ** 400)
+
   test "the end of a run without a turn reads as it is", ctx do
     started(ctx, "hr_pear")
     assert {:ok, _} = one_shot(ctx, {:finish, "hr_pear", "failed", "exit_status"})
@@ -881,6 +982,30 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:ok, {"interrupted", _}} = machine(ctx, {:turn, {:abandon, r}})
       assert places(ctx) == []
       assert_lost(ctx)
+    end
+
+    test "withdraws what it asked, and tells no outcome", ctx do
+      r = begun(ctx, turn(ctx, started(ctx, "hr_pear")))
+      assert {:ok, :dispatching} = dispatch(ctx, r, 411)
+      assert {:ok, :running} = bind(ctx, r, "native-pear")
+      assert {:ok, _} = asked(ctx, r, "ask-1")
+      assert {:ok, 1} = machine(ctx, {:turn, :recover})
+      assert for({kind, _, _} <- told(ctx), do: kind) == ["request", "resolved"]
+    end
+
+    # The harness's own record says how it ended, which the computer reads later.
+    test "has its outcome learned later, which is told of its owner's turn alone", ctx do
+      r = ran(ctx, "hr_pear", "turn-1", "unknown")
+      assert learned(ctx, "1:10:1", "completed") == {:ok, 1}
+      assert row(ctx, "coding_turns")["status"] == "completed"
+      assert run_row(ctx, "hr_pear")["status"] == "interrupted"
+      assert told(ctx) == []
+
+      assert {:ok, {:new, sent}} = write(ctx, "fig", r)
+      own(ctx, sent, "turn-2", "unknown")
+      assert learned(ctx, "1:20:2", "completed") == {:ok, 1}
+      told = for {kind, turn, _} <- told(ctx), kind != "recap", do: {kind, turn}
+      assert told == [{"result", "turn-fig"}, {"result", "turn-fig"}]
     end
 
     test "holds back no other when it can't settle", ctx do
@@ -931,6 +1056,7 @@ defmodule FermixCore.Coding.RunTurnTest do
     assert Map.take(run_row(ctx, "hr_pear"), Map.keys(lost)) == lost
     assert %{"hr_pear" => "settled", "turn.hr_pear" => "settled"} = receipts(ctx)
     assert query(ctx, "coding_recaps") == []
+    assert told(ctx) == []
     assert [%{"source" => "one_shot", "state" => "watching"}] = checks(ctx)
 
     finish = {:finish, "hr_pear", "interrupted", nil, changes(ctx.orchard)}
@@ -1123,6 +1249,26 @@ defmodule FermixCore.Coding.RunTurnTest do
     end
   end
 
+  # A look at the files finds a session worked in later than it knew, which owes a recap.
+  describe "the recap of a run's session" do
+    test "is owed once its owner wrote in it, and by nothing before", ctx do
+      r = worked(ctx, "hr_pear")
+      next = started(ctx, "hr_plum", :orchard, %{resume: "native-hr_pear"})
+      r = begun(ctx, follow(ctx, next, r))
+      assert {:ok, _} = settle(ctx, r, ending())
+      assert {:ok, _} = look(ctx, %{stamp: "1:10:1", updated_at: 4_000_000_000})
+      assert query(ctx, "coding_recaps") == []
+      assert told(ctx) == []
+
+      assert {:ok, {:new, sent}} = write(ctx, "fig", r)
+      own(ctx, sent, nil, "completed")
+      assert %{"outcome" => "completed", "due" => due} = row(ctx, "coding_recaps")
+      assert is_integer(due)
+      assert {:ok, _} = look(ctx, %{stamp: "1:20:2", updated_at: 4_000_000_100})
+      assert row(ctx, "coding_recaps")["turn_at"] == 4_000_000_100
+    end
+  end
+
   describe "what was done in a run's session outside Code" do
     # Its run's turn has a name there and ended, and this is another.
     test "makes it its owner's", ctx do
@@ -1197,6 +1343,25 @@ defmodule FermixCore.Coding.RunTurnTest do
     assert {:ok, _} = settle(ctx, r, ending(%{status: status}), result)
     assert {:ok, _} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 411})
     r
+  end
+
+  # The owner's own turn `r` in the session of `hr_pear`, to its end `result`.
+  defp own(ctx, r, turn, result) do
+    assert {:ok, :dispatching} = dispatch(ctx, r, 412)
+    assert {:ok, :running} = bind(ctx, r, "native-hr_pear")
+    observed = {:turn, {:transition, r, {:observed, turn, "model"}}}
+    assert {:ok, :observed} = machine(ctx, observed)
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, result, :release}})
+    assert {:ok, _} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 412})
+  end
+
+  # The computer finds the session's file as `stamp` has it, and in it that the turn nobody saw
+  # the end of ended with `outcome`.
+  defp learned(ctx, stamp, outcome) do
+    assert {:ok, _} = look(ctx, %{stamp: stamp})
+    outcomes = &machine(ctx, {:catalog, {:outcomes, &1}})
+    assert {:ok, [seen]} = outcomes.({:pending, ctx.source})
+    outcomes.({:observed, ctx.source, seen, outcome})
   end
 
   # The owner takes the approval of the orchard back.

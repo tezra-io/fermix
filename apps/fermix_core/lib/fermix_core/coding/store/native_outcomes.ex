@@ -113,19 +113,19 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
          {:ok, at} <- ended(conn, turn),
          {:ok, rev} <- advance(conn, r.task_id, "revision=revision+1,updated_at=unixepoch()"),
          :ok <- Recaps.learned(conn, r.task_id, outcome),
-         {:ok, _} <-
-           Journal.append(conn, %{
-             kind: "result",
-             home: r.home,
-             owner: r.owner,
-             task_id: r.task_id,
-             turn_id: turn,
-             revision: rev,
-             subject: "result",
-             outcome: outcome,
-             agent: r.agent,
-             at: at
-           }),
+         change = %{
+           kind: "result",
+           home: r.home,
+           owner: r.owner,
+           task_id: r.task_id,
+           turn_id: turn,
+           revision: rev,
+           subject: "result",
+           outcome: outcome,
+           agent: r.agent,
+           at: at
+         },
+         {:ok, _} <- Journal.outcome(conn, change, %{}),
          do: {:ok, 1}
   end
 

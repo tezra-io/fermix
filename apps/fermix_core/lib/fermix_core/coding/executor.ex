@@ -107,12 +107,13 @@ defmodule FermixCore.Coding.Executor do
   @envelope_bytes 16_384
 
   @typedoc """
-  The work of the home's own run: its words, and the model and the thinking level it names, if
-  any. A start has the harness and the path of the folder beside them, and a run that goes on
-  has the session's task.
+  The work of the home's own run: its words, how long its turn may take, in milliseconds, and
+  the model and the thinking level it names, if any. A start has the harness and the path of the
+  folder beside them, and a run that goes on has the session's task.
   """
   @type work :: %{
           required(:text) => String.t(),
+          required(:limit_ms) => pos_integer(),
           optional(:agent) => String.t(),
           optional(:folder) => Path.t(),
           optional(:task_id) => String.t(),

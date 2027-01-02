@@ -4,7 +4,8 @@ defmodule FermixCore.Coding.Executor.OneShot do
   a turn of a session on this computer. What the run asks (`Coding.Executor.run/2`) becomes
   requests of the contract here, since only this computer knows what they have to name: the ID
   of a folder, a harness's models, and the run's own row. An app was given all three in a
-  listing. Here is said too whether the run is at work still, and how it ends with its turn.
+  listing. Here is said too whether the run is at work still, how long its turn may take
+  (`clock/1`), and how it ends with that (`ended/4`).
 
   The records, and whose session is whose, are `Coding.Store.OneShot`.
   """
@@ -18,21 +19,60 @@ defmodule FermixCore.Coding.Executor.OneShot do
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.OneShot, as: Records
+  alias FermixCore.Coding.Usage
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Run
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Text
+  alias FermixCore.Timeouts
 
   # How often a stop is asked for while the revision of its session moves on.
   @stops 5
   # What ends a turn because somebody wanted that.
   @wanted ~w(owner_stop access_revoked)
+  # The most bytes each part of a report takes as JSON. Together they are under what the store
+  # takes of one (`Store.OneShot`), so no turn fails to be recorded for what it reports.
+  @reply_json 100_000
+  @words_json 3_072
+  @name_json 1_600
+  @usage_json 512
+  @limits_json 16_384
+  # The longest time limit, in milliseconds: 49 days, which any timer takes (`clock/1`).
+  @longest_ms 4_294_967_295
+
+  @typedoc """
+  What a run's turn knows as it ends: why it did, its harness's last reply, that one's words for
+  a failure and its own ID of the session, the model the turn was seen to run on, the tokens it
+  used, and what the plan said where it was asked (`Live`).
+  """
+  @type known :: %{
+          reason: String.t() | nil,
+          reply: String.t() | nil,
+          words: String.t() | nil,
+          native_id: String.t() | nil,
+          model: String.t() | nil,
+          usage: map() | nil,
+          plan: {:used_up, [Usage.limit()]} | :not_used_up | :no_answer | nil
+        }
 
   @doc """
   Do what the run of scope `s` asks. It is authorized for as long as it is at work, so one that
-  was cancelled while its start was prepared starts nothing.
+  was cancelled while its start was prepared starts nothing. Nothing is prepared for work that
+  comes without the time it may take, or with more than any run has.
   """
   @spec ask(map(), Executor.asked()) :: {:ok, map()} | {:error, term()}
-  def ask(s, asked) when is_run(s),
-    do: asked(Map.put(s, :authorized?, fn -> at_work(s) == :ok end), asked)
+  def ask(s, asked) when is_run(s) do
+    with {:ok, s} <- limited(s, asked),
+         do: asked(Map.put(s, :authorized?, fn -> at_work(s) == :ok end), asked)
+  end
+
+  # No request of the contract says how long a turn may take, so the scope does.
+  defp limited(s, {op, %{limit_ms: ms}})
+       when op in [:start, :go_on] and is_integer(ms) and ms in 1..@longest_ms,
+       do: {:ok, %{s | run: Map.put(s.run, :limit_ms, ms)}}
+
+  defp limited(_s, {op, _work}) when op in [:start, :go_on], do: {:error, :invalid_field}
+  defp limited(s, _stop_or_status), do: {:ok, s}
 
   defp asked(s, {:start, %{agent: agent, folder: folder} = work}) when is_binary(folder) do
     with {:ok, %{folder_id: id} = found} <- Folders.folder(folder, s, s.opts),
@@ -157,25 +197,112 @@ defmodule FermixCore.Coding.Executor.OneShot do
     do: MachineStore.operation({:one_shot, s.executor_id, {:read, s.run.id}}, server: s.store)
 
   @doc """
-  How the run of scope `s` ends, whose turn of claim `c` ended with `outcome` for `reason`, for
-  the store that ends both at once (`Store.OneShot.end_run/3`): in the words a run ends with,
-  the turn's own failure beside them, and with what changed of the startup files the run
-  watches since it was admitted, which waits for the owner as after any run. It has no report
-  yet.
+  The clock of a turn of scope `s`, which the turn's process starts as it has the turn, and which
+  tells it `{:timeout, clock, :time_over}`. A run's turn has the time its run has, whatever it
+  waits for meanwhile. Any other has no limit, and no clock.
   """
-  @spec ended(map(), map(), String.t(), String.t() | nil) :: map()
-  def ended(s, c, outcome, reason) when is_run(s) and is_map(c) and is_binary(outcome) do
+  @spec clock(map()) :: reference() | nil
+  def clock(s) when is_run(s), do: :erlang.start_timer(s.run.limit_ms, self(), :time_over)
+  def clock(s) when is_map(s), do: nil
+
+  @doc "The time of the run of scope `s` is over, in the trace of its turn, as any run's is."
+  @spec expired(map(), map()) :: :ok
+  def expired(s, %{id: id}) when is_run(s) and is_binary(id) do
+    at = %{session_id: "harness_" <> id}
+    {:error, _over} = Timeouts.expired(:harness_wall_clock, s.run.limit_ms, at)
+    :ok
+  end
+
+  @doc """
+  How the run of scope `s` ends, whose turn of claim `c` ended with `outcome`, for the store that
+  ends both at once (`Store.OneShot.end_run/3`): in the words a run ends with, the turn's own
+  failure beside them, with what changed of the startup files the run watches since it was
+  admitted, which waits for the owner as after any run, and with what it reports.
+
+  The report is for the chat or the job the run is from. What it says came from outside, so it is
+  kept and handed on, and no code reads a sentence of it.
+  """
+  @spec ended(map(), map(), String.t(), known()) :: map()
+  def ended(s, c, outcome, %{reason: _} = known)
+      when is_run(s) and is_map(c) and is_binary(outcome) do
+    {outcome, reason, reply} = answered(outcome, known)
+    status = status(outcome, reason)
+    told = %{reply: reply, limit_minutes: minutes(s, outcome, reason)}
+
     %{
-      status: status(outcome, reason),
+      status: status,
       outcome: Protocol.failure(reason),
       changes: changes(s, c),
-      report: %{}
+      report: report(status, told, known)
     }
   end
 
+  # A run was asked for an answer. Its program may say that it is done and have given none. What
+  # it said in a turn that failed, or that was stopped, is none either.
+  defp answered("completed", known) do
+    case last_reply(known.reply) do
+      nil -> {"failed", "incomplete_result", nil}
+      reply -> {"completed", known.reason, reply}
+    end
+  end
+
+  defp answered(outcome, known), do: {outcome, known.reason, nil}
+
+  # Cut where the result text of any run is.
+  defp last_reply(nil), do: nil
+
+  defp last_reply(text) do
+    text = Text.truncate_utf8(text, Run.result_text_max())
+    if String.trim(text) != "", do: within(text, @reply_json)
+  end
+
   defp status(outcome, _reason) when outcome in ~w(completed failed), do: outcome
+  defp status("interrupted", "timeout"), do: "failed"
   defp status("interrupted", reason) when reason in @wanted, do: "cancelled"
   defp status(outcome, _reason) when outcome in ~w(interrupted unknown), do: "interrupted"
+
+  defp minutes(s, "interrupted", "timeout"), do: div(s.run.limit_ms, 60_000)
+  defp minutes(_s, _outcome, _reason), do: nil
+
+  # Nobody knows what a turn that got lost has done.
+  defp report("interrupted", _told, _known), do: %{}
+
+  # The steps refused with nobody there to ask are to come here too.
+  defp report(_status, told, known) do
+    %{
+      words: within(known.words, @words_json),
+      native_id: within(known.native_id, @name_json),
+      model: within(known.model, @name_json),
+      usage: if(json_bytes(known.usage) <= @usage_json, do: known.usage)
+    }
+    |> Map.merge(told)
+    |> Map.merge(plan(known.plan))
+    |> Map.reject(fn {_part, value} -> is_nil(value) end)
+  end
+
+  defp plan({:used_up, limits}), do: %{limits: limits |> Usage.lines() |> fitting()}
+  defp plan(:no_answer), do: %{plan_unread: true}
+  defp plan(said) when said in [nil, :not_used_up], do: %{}
+
+  # As many of them as there is room for.
+  defp fitting(lines) do
+    {lines, _left} =
+      Enum.flat_map_reduce(lines, @limits_json, fn line, left ->
+        left = left - json_bytes(line) - 2
+        if left >= 0, do: {[line], left}, else: {:halt, left}
+      end)
+
+    lines
+  end
+
+  # JSON writes a byte of a text as six at most.
+  defp within(nil, _bytes), do: nil
+
+  defp within(text, bytes) do
+    if json_bytes(text) <= bytes, do: text, else: Text.truncate_utf8(text, div(bytes - 2, 6))
+  end
+
+  defp json_bytes(value), do: value |> Jason.encode!() |> byte_size()
 
   # What the owner took in the folder meanwhile is no change of the run's. Where the store
   # cannot say, all that differs is one, and asks them once more, as at the end of any run.

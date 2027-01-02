@@ -446,10 +446,16 @@ defmodule FermixCore.Coding.Store.Turn do
     end
   end
 
-  # A run's turn ends the run, and the run's check of the startup files is the one it has.
+  # A run's turn ends the run, and the run's check of the startup files is the one it has. An
+  # outcome that is told withdraws what the turn still asks. None is told of this one
+  # (`Journal.outcome/3`), so each question is withdrawn by itself.
   defp end_work(_conn, nil, %{run_end: %{}}), do: {:error, :invalid_run_end}
   defp end_work(conn, nil, r), do: ConfigReview.finish(conn, r)
-  defp end_work(conn, run, r), do: OneShot.end_run(conn, run, r[:run_end])
+
+  defp end_work(conn, run, r) do
+    with :ok <- Lifecycle.expire_requests(conn, r),
+         do: OneShot.end_run(conn, run, r[:run_end])
+  end
 
   # A run's place is for its work alone, so it is never kept for a next turn.
   defp kept(run, :idle) when is_binary(run), do: :release

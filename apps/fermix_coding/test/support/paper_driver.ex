@@ -40,12 +40,16 @@ defmodule FermixTestSupport.PaperDriver do
     do: Driver.failed(s, Map.fetch!(@limits, word), why)
 
   def native(%{stage: :folding} = s, record),
-    do: {:ok, s, Enum.map(items(record, :desktop, %{}), &Driver.projected/1)}
+    do: {:ok, s, Enum.map(items(record, :desktop, %{}), &live/1)}
 
   def native(s, %{"type" => type}),
     do: Driver.refused(:unexpected_turn, "#{Driver.named(type)} while #{s.stage}")
 
   defp event(type, fields), do: {:event, Map.put(fields, "type", type)}
+
+  # Paper says each message whole, once.
+  defp live(%{kind: "reply"} = item), do: Driver.projected(Map.put(item, :phase, "final"))
+  defp live(item), do: Driver.projected(item)
 
   # A program that runs once is stopped by its end. One that was asked to stop here instead
   # would seem to have ended well, and a test sees that.
