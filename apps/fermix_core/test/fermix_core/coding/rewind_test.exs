@@ -556,7 +556,7 @@ defmodule FermixCore.Coding.RewindTest do
     {native, open} = {File.read!(Path.join(ctx.host, "session")), loaded(ctx, id)}
     work = ctx.work.cwd
     changed!(ctx, [Path.join(work, "rows/north.txt"), "/elsewhere/keys/shelf.txt"])
-    was = {kept(ctx, native), call(s, "open", %{"task_id" => id})}
+    was = {kept(ctx, native), shown(s, id)}
 
     assert look(s, id, "Stack them") == %{
              "conversation" => "itself",
@@ -577,9 +577,14 @@ defmodule FermixCore.Coding.RewindTest do
     assert argv |> Enum.drop_while(&(&1 != "--permission-mode")) |> Enum.at(1) == "manual"
     settings = argv |> Enum.drop_while(&(&1 != "--settings")) |> Enum.at(1) |> Jason.decode!()
     assert settings == %{"crossSessionInbound" => "refuse", "disableAllHooks" => true}
-    assert {kept(ctx, native), call(s, "open", %{"task_id" => id})} == was
+    assert {kept(ctx, native), shown(s, id)} == was
     assert {loaded(ctx, id), starts(ctx)} == {open, 1}
   end
+
+  # The session as an app opens it, but for what its tail has read by then: the first open
+  # starts that, and it reads in its own time.
+  defp shown(s, id),
+    do: s |> call("open", %{"task_id" => id}) |> Map.drop(["items", "seq"])
 
   defp look(s, id, text),
     do: call(s, "rewind", %{"task_id" => id, "item_id" => item(s, id, text)})
