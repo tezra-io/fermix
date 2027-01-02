@@ -22,6 +22,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
   alias FermixCore.Acp.Identity
   alias FermixCore.Acp.IdentityStore
   alias FermixCore.Agents.TurnRunner
+  alias FermixTestSupport.LongLine
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WatchedProcess
@@ -192,7 +193,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
     test "refuses an oversize hello", ctx do
       client = connect(ctx)
 
-      :ok = :gen_tcp.send(client, String.duplicate("a", 262_145))
+      LongLine.send!(client, 262_145)
 
       assert %{"fermix_bridge_ack" => %{"status" => "error", "message" => message}} =
                recv_frame(client)
@@ -1213,7 +1214,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
       client = handshake(connect(ctx))
 
       # One byte over the cap, no newline — see the hello case above.
-      :ok = :gen_tcp.send(client, String.duplicate("a", Wire.max_line_bytes() + 1))
+      LongLine.send!(client, Wire.max_line_bytes() + 1)
 
       assert closed?(client, 5_000)
     end

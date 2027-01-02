@@ -8,6 +8,8 @@ defmodule FermixChannels.BrowserHost.ConnectionTest do
   alias FermixChannels.BrowserHost.Endpoint
   alias FermixCore.Browser.HostAvailability
   alias FermixCore.BrowserHost.Link
+  alias FermixCore.BrowserHost.Protocol
+  alias FermixTestSupport.LongLine
   alias FermixTestSupport.ParentProcess
 
   setup do
@@ -405,7 +407,7 @@ defmodule FermixChannels.BrowserHost.ConnectionTest do
 
   test "protocol violations are answered once and close the connection", ctx do
     oversized = hello(ctx.socket_path)
-    :ok = :gen_tcp.send(oversized, String.duplicate("x", 4_194_305))
+    LongLine.send!(oversized, Protocol.max_line_bytes() + 1)
     assert %{"type" => "error", "reason" => "line_too_large"} = recv(oversized)
     assert closed?(oversized)
 
