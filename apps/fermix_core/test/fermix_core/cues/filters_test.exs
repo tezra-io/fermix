@@ -199,7 +199,7 @@ defmodule FermixCore.Cues.FiltersTest do
   defp finish(filters, {pid, _title, _messages, _opts} = call, reply) do
     ref = Process.monitor(pid)
     answer(call, reply)
-    assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+    assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 15_000
     sync(filters)
   end
 

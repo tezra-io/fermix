@@ -78,11 +78,15 @@ defmodule FermixTestSupport.CodexTerminals do
     end
   end
 
-  @doc "A Codex home with no server. Its name is short: the path of a socket has 103 bytes."
+  @doc """
+  A Codex home with no server. The path of a socket has 103 bytes, and the one Codex names in
+  its home takes 42 of them, so the home's own name stays at a few letters however many a run
+  has made.
+  """
   @spec home!() :: String.t()
   def home! do
-    name = "cs-#{System.unique_integer([:positive, :monotonic])}"
-    home = Path.join(System.tmp_dir!(), name)
+    name = [:positive, :monotonic] |> System.unique_integer() |> Integer.to_string(36)
+    home = Path.join(System.tmp_dir!(), "c" <> String.downcase(name))
     SafeRm.mark!(home)
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     home
