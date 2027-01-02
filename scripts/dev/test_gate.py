@@ -53,18 +53,21 @@ class GateCase(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "base")
         self.commands = []
+        self.scratch = []
         patches = [
             mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(base / "cache")}),
             mock.patch.object(gate, "toolchain", lambda: "Elixir 1.19 OTP 28"),
             mock.patch.object(tempfile, "tempdir", str(base)),
+            mock.patch.object(gate, "SCRATCH_ROOT", base),
         ]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
     def run_gate(self, force=False, fail=None, during=None, tla_output="", flaky=None):
-        def execute(command, _root, log, _env):
+        def execute(command, _root, log, env):
             text = " ".join(command)
+            self.scratch.append((env["TMPDIR"], os.listdir(env["TMPDIR"])))
             self.commands.append(text)
             if during is not None and "mix_test_retry" in text:
                 during()
@@ -138,6 +141,16 @@ class StepsTest(GateCase):
 
         self.assertEqual(code, 0)
         self.assertFalse(Path(made[-1]).exists())
+
+    def test_every_step_has_one_empty_temporary_folder_which_goes_with_the_gate(self):
+        for fail in (None, "mix credo"):
+            self.scratch.clear()
+            self.run_gate(force=True, fail=fail)
+
+            [(folder, held)] = {(folder, tuple(held)) for folder, held in self.scratch}
+            self.assertEqual(held, ())
+            self.assertEqual(Path(folder).parent, gate.SCRATCH_ROOT)
+            self.assertFalse(Path(folder).exists())
 
     def test_names_each_test_that_passed_only_on_its_rerun_and_keeps_its_failure(self):
         flaky = [{"module": "A.BTest", "name": "x", "path": "apps/a/test/b_test.exs", "line": 7}]
@@ -281,12 +294,13 @@ class SpecsStepTest(GateCase):
 class EnvironmentTest(unittest.TestCase):
     def test_mix_steps_run_in_the_test_env_and_no_step_inherits_a_home(self):
         with mock.patch.dict(os.environ, {"FERMIX_HOME": "/somewhere", "MIX_ENV": "dev"}):
-            mix = gate.step_env(mix=True)
-            other = gate.step_env(mix=False)
+            mix = gate.step_env(mix=True, scratch="/fxg-1")
+            other = gate.step_env(mix=False, scratch="/fxg-1")
 
         self.assertEqual(mix["MIX_ENV"], "test")
         self.assertNotIn("FERMIX_HOME", mix)
         self.assertNotIn("FERMIX_HOME", other)
+        self.assertEqual((mix["TMPDIR"], other["TMPDIR"]), ("/fxg-1/", "/fxg-1/"))
         self.assertEqual(other["MIX_ENV"], "dev")
 
     def test_a_command_reads_no_stdin_and_writes_its_output_to_the_log(self):

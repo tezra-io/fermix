@@ -45,6 +45,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_TEST_DIRS = ("scripts/release", "scripts/ci", "scripts/dev")
 SPECS_COMMAND = ("make", "-C", "tla", "check")
 LOG_TAIL_LINES = 40
+# Where the steps' own temporary folder is made. Its path is short, since a socket's has to fit
+# in 103 bytes below it.
+SCRATCH_ROOT = Path("/tmp").resolve()
 EXIT_FAILED = 1
 EXIT_TREE_MOVED = 3
 
@@ -97,9 +100,16 @@ def suite_command(logs: Path) -> Command:
     )  # fmt: skip
 
 
-def step_env(mix: bool) -> dict[str, str]:
-    """Test config makes its own home, so an exported FERMIX_HOME must not reach a step."""
+def step_env(mix: bool, scratch: str) -> dict[str, str]:
+    """Test config makes its own home, so an exported FERMIX_HOME must not reach a step.
+
+    `scratch` is the one temporary folder of every step, empty at first as a CI runner's is. A
+    Mac keeps what its programs leave in the account's own folder for days, and a path decision
+    lists each folder above the path: with 167,000 entries there, one test file took 226 seconds
+    that takes 26 in an empty one.
+    """
     env = {key: value for key, value in os.environ.items() if key != "FERMIX_HOME"}
+    env["TMPDIR"] = f"{scratch}/"
     if mix:
         env["MIX_ENV"] = "test"
     return env
@@ -160,11 +170,12 @@ def log_tail(log: Path) -> str:
     return "\n".join(log.read_text(errors="replace").splitlines()[-LOG_TAIL_LINES:])
 
 
-def run_step(step: Step, root: Path, logs: Path, execute: Execute) -> bool:
+def run_step(step: Step, root: Path, logs: Path, scratch: str, execute: Execute) -> bool:
     log = logs / f"{step.name}.log"
     log.touch()
     started = time.monotonic()
-    code = next((c for c in (execute(cmd, root, log, step_env(step.mix)) for cmd in step.commands) if c != 0), 0)
+    env = step_env(step.mix, scratch)
+    code = next((c for c in (execute(cmd, root, log, env) for cmd in step.commands) if c != 0), 0)
     status = "ok  " if code == 0 else "FAIL"
     print(f"  {status} {step.name:<10} {time.monotonic() - started:7.1f}s", flush=True)
     if code != 0:
@@ -181,8 +192,8 @@ def report_flaky(logs: Path) -> None:
         print(f"  {test['module']} {test['name']} ({test['path']}:{test['line']})")
 
 
-def run_tree_steps(root: Path, logs: Path, key: str, execute: Execute) -> int:
-    if not all(run_step(step, root, logs, execute) for step in tree_steps(root, logs)):
+def run_tree_steps(root: Path, logs: Path, scratch: str, key: str, execute: Execute) -> int:
+    if not all(run_step(step, root, logs, scratch, execute) for step in tree_steps(root, logs)):
         return EXIT_FAILED
     report_flaky(logs)
     if tree_key(root) != key:
@@ -192,8 +203,8 @@ def run_tree_steps(root: Path, logs: Path, key: str, execute: Execute) -> int:
     return 0
 
 
-def run_specs(root: Path, logs: Path, execute: Execute) -> int:
-    if run_step(Step("specs", (SPECS_COMMAND,)), root, logs, execute):
+def run_specs(root: Path, logs: Path, scratch: str, execute: Execute) -> int:
+    if run_step(Step("specs", (SPECS_COMMAND,)), root, logs, scratch, execute):
         return 0
     if "STALE" in (logs / "specs.log").read_text(errors="replace"):
         print(
@@ -204,15 +215,21 @@ def run_specs(root: Path, logs: Path, execute: Execute) -> int:
 
 
 def run_gate(root: Path, force: bool, execute: Execute = run_command) -> int:
+    # A process that a test left may still write there as it goes: what stays is the system's to clear.
+    with tempfile.TemporaryDirectory(prefix="fxg-", dir=SCRATCH_ROOT, ignore_cleanup_errors=True) as scratch:
+        return run_steps(root, force, scratch, execute)
+
+
+def run_steps(root: Path, force: bool, scratch: str, execute: Execute) -> int:
     key = tree_key(root)
     logs = Path(tempfile.mkdtemp(prefix="fermix-gate-"))
     if not force and has_receipt(key):
         print("  ok   this tree already passed every step but the specs", flush=True)
     else:
-        code = run_tree_steps(root, logs, key, execute)
+        code = run_tree_steps(root, logs, scratch, key, execute)
         if code != 0:
             return code
-    code = run_specs(root, logs, execute)
+    code = run_specs(root, logs, scratch, execute)
     if code != 0:
         return code
     if (logs / "flaky.json").exists():
