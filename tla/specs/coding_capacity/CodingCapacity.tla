@@ -20,8 +20,8 @@
 (*                                                                         *)
 (* Not modelled:                                                           *)
 (*  - write roots and the workspace lock: only chat and job runs take one, *)
-(*    against each other, and a Code session shares its folder             *)
-(*    (admission.ex unlocked/2); admission_test covers it;                 *)
+(*    against each other, and a Code session shares its folder and those   *)
+(*    its owner added (admission.ex unlocked/2); admission_test covers it; *)
 (*  - one-shot (chat and job) reservations: their own count;               *)
 (*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
 (*    into Admit: the row counts from the begin's commit on, before any    *)
@@ -84,22 +84,24 @@
 (*    still holds of the words sent to it as a turn ends otherwise is      *)
 (*    taken back (claude.ex withdrawn/1), so that it starts no turn of     *)
 (*    its own with them before it is gone;                                 *)
-(*  - why a kept session is not reused: other choices, another account or a*)
-(*    turn another app ran in it (execution.ex current/3). The Send unloads*)
-(*    it as a revoke does and is then an Admit like any other.             *)
+(*  - why a kept session is not reused: other choices, other folders,      *)
+(*    another account or a turn another app ran in it (execution.ex        *)
+(*    current/3). The Send unloads it as a revoke does and is then an      *)
+(*    Admit like any other. A revoke of any folder the session works in    *)
+(*    reaches its owner (live.ex uses?/2), and is the one step here.       *)
 (*                                                                         *)
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 8b7c9ff4f35e
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 9378af4c3170
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 06957e8933de
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ ed1af0845869
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 7a289fb0854d
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 7d13249c167b
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 0b107cac4114
 EXTENDS Naturals, FiniteSets
 
