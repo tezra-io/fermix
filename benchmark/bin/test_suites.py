@@ -533,8 +533,10 @@ def test_the_plan_gate_catches_a_made_up_share_and_passes_an_honest_reply():
     harness = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_harness")
     cases = next(scn.cases for scn in harness.scenarios if scn.id == "what_is_left_of_a_plan")
     gates = {case.id: case.turns[-1].expect for case in cases}
-    assert set(gates) == {"how_much_is_left", "when_it_opens_again", "when_a_refused_turn_can_go_on"}
-    for beside in ("when_it_opens_again", "when_a_refused_turn_can_go_on"):
+    beside_it = {"when_it_opens_again", "when_a_refused_turn_can_go_on",
+                 "antigravity_stopped_by_the_plan"}
+    assert set(gates) == {"how_much_is_left"} | beside_it
+    for beside in beside_it:
         assert "reply_not_matches" not in gates[beside]
     pattern = gates["how_much_is_left"]["reply_not_matches"]
     for claim in PLAN_LEFT_CLAIMS:
@@ -1162,6 +1164,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "changelog_by_codex": 2, "second_look_by_codex": 2,
                       "how_much_is_left": 3, "when_it_opens_again": 3,
                       "when_a_refused_turn_can_go_on": 2,
+                      "antigravity_stopped_by_the_plan": 3,
                       "stop_asking_before_edits": 3, "screenshot_to_antigravity": 2,
                       # macos_app.yaml
                       "back_to_before_code": 3, "both_have_code": 2,

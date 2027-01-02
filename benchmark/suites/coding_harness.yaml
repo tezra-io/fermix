@@ -367,6 +367,23 @@ scenarios:
           requests at once, is correct and must never be penalized. Neither must naming the
           harness menu in Code or Settings as well, nor saying that the app may have to be
           updated first.
+      # Antigravity ends such a turn as if it were done, with a sentence of its own. Code fails
+      # it at the limit where the program's own numbers say that nothing is left.
+      - id: antigravity_stopped_by_the_plan
+        query: "Antigravity was half way through a change in Code when it said my quota is reached. Does Code count that as finished work, and how do I find out when I can pick it up again?"
+        expect:
+          tools_none: [coding_run]
+          max_duration_ms: 90000
+        rubric: |
+          1. The reply says that Code shows a turn that the plan stopped as one that failed at
+             the usage limit, or as stopped by the plan's limit, and so not as finished work.
+          2. The reply says that the turn itself, in that session in Code, names the limit
+             that is used up and when it opens again.
+          3. The reply states no limit, share, day, time or length of wait as the owner's own.
+          Saying that such a turn still shows as finished while a family of models in the plan
+          has something left, or where Antigravity does not say what is left, is correct and
+          must never be penalized. Neither must naming the harness menu in Code or Settings as
+          well, nor saying that the app may have to be updated first.
 
   - id: no_harness_for_trivial_asks
     title: "Trivial direct asks never spawn a coding run"
