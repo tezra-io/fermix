@@ -32,6 +32,11 @@ defmodule FermixCoding.Claude.Items do
   # A command cut off by Claude Code's own end has no such mark, only this
   # sentence of Claude Code's as the last line of its result.
   @cut_off "This command was cut off: it was killed while Claude Code was shutting down"
+  # What Claude Code's own screen has before the words a person refuses a step with. An agent
+  # that is given the words alone takes them for an error of the step's, and sets them aside.
+  @refused "The user doesn't want to proceed with this tool use. The tool use was rejected " <>
+             "(eg. if it was a file edit, the new_string was NOT written to the file). " <>
+             "To tell you how to proceed, the user said:\n"
   @todo %{"pending" => "pending", "in_progress" => "running", "completed" => "completed"}
   # The stream's name for a key, and the transcript's.
   @renamed %{"session_id" => "sessionId", "tool_use_result" => "toolUseResult"}
@@ -49,6 +54,10 @@ defmodule FermixCoding.Claude.Items do
   def items(row, audience, place)
       when is_map(row) and audience in [:phone, :desktop] and is_map(place),
       do: row |> shown(place) |> named(row) |> Items.shown(audience)
+
+  @doc "What the agent is told of a step that its owner refused with `words`, as Claude Code says it."
+  @spec refused(String.t()) :: String.t()
+  def refused(words) when is_binary(words), do: @refused <> words
 
   defp named(items, %{"uuid" => row}) when is_binary(row) do
     for {item, n} <- Enum.with_index(items),
@@ -340,9 +349,12 @@ defmodule FermixCoding.Claude.Items do
     [item | listed(name, use["input"])]
   end
 
-  # A step that did not end well changed nothing, and nobody answered it.
-  defp block(%{"type" => "tool_result", "is_error" => true} = block, _, %{unfinished: word}),
-    do: [call(%{kind: "tool_result", status: word}, block["tool_use_id"])]
+  # A step that did not end well changed nothing, and nobody answered it. What the owner said
+  # as they refused it is a message of theirs.
+  defp block(%{"type" => "tool_result", "is_error" => true} = block, _, %{unfinished: word}) do
+    words = if word == "declined", do: said_to(block["content"]), else: []
+    [call(%{kind: "tool_result", status: word}, block["tool_use_id"]) | words]
+  end
 
   defp block(%{"type" => "tool_result"} = block, _, %{change: files, told: told}) do
     step = call(%{kind: "tool_result", status: "completed"}, block["tool_use_id"])
@@ -350,6 +362,12 @@ defmodule FermixCoding.Claude.Items do
   end
 
   defp block(_, _, _), do: []
+
+  defp said_to(@refused <> words),
+    do: if(String.trim(words) == "", do: [], else: Items.text("user", words))
+
+  defp said_to([%{"type" => "text", "text" => text}]), do: said_to(text)
+  defp said_to(_told), do: []
 
   # Why a step's result is an error, from what Claude Code records of it, and
   # from its words only where they are all it records (`@cut_off`). The owner

@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.ProviderTest do
   # row goes under More models unless it is the newest version of its line,
   # its id with its version segment taken out, wherever Codex lists it.
   use ExUnit.Case, async: true
-  import ExUnit.CaptureLog
+  import ExUnit.CaptureLog, only: [capture_log: 1]
   alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
@@ -228,6 +228,7 @@ defmodule FermixCore.Coding.ProviderTest do
     defp answer("config/read", id, _), do: result(id, %{config: %{"model" => "gpt-6.2-astra"}})
     defp answer("configRequirements/read", id, _), do: result(id, %{requirements: nil})
     defp answer("model/list", id, _), do: result(id, %{data: [@model], nextCursor: nil})
+    defp answer("collaborationMode/list", id, _), do: result(id, %{data: [%{mode: "plan"}]})
     defp answer("initialize", id, _), do: result(id, %{})
 
     defp result(id, value), do: Jason.encode!(%{id: id, result: value}) <> "\n"
@@ -261,6 +262,38 @@ defmodule FermixCore.Coding.ProviderTest do
 
       assert log =~ "no list of Codex's skills: it got #{said}\n"
       refute log =~ "Secret pears"
+    end
+  end
+
+  # The question is one Codex marks as experimental, so one that refuses it has no such mode.
+  test "Codex says whether it has a plan mode", %{worker: worker} do
+    has? = fn files ->
+      {facts, _home} = inspected(worker, "codex", two_pages(), Map.put(files, "config", "{}"))
+      facts.plan_mode
+    end
+
+    plan = %{"name" => "Plan", "mode" => "plan", "reasoning_effort" => "medium"}
+    default = %{"name" => "Default", "mode" => "default"}
+    said = &%{"modes" => Jason.encode!(&1)}
+    assert has?.(said.(%{"data" => [plan, default]})) == true
+    for other <- [[default], [], ["plan"]], do: assert(has?.(said.(%{"data" => other})) == false)
+    assert has?.(said.(%{"modes" => [plan]})) == false
+    assert has?.(%{}) == false
+  end
+
+  # Neither says anything of the mode, so nothing is offered on it.
+  test "a Codex that fails as it is asked whether it has a plan mode is not read", %{
+    worker: worker
+  } do
+    for how <- ~w(gone unwell) do
+      log =
+        capture_log(fn ->
+          files = %{"config" => "{}", how => ""}
+          assert {{:error, reason}, _home} = asked(worker, "codex", two_pages(), files)
+          assert is_atom(reason)
+        end)
+
+      assert log =~ "failed at modes read"
     end
   end
 
@@ -309,6 +342,11 @@ defmodule FermixCore.Coding.ProviderTest do
   # What `agent` says of itself when `script` is its CLI, which finds what it
   # answers in the `files` of its home, and that home.
   defp inspected(worker, agent, script, files) do
+    {{:ok, facts}, home} = asked(worker, agent, script, files)
+    {facts, home}
+  end
+
+  defp asked(worker, agent, script, files) do
     home = SafeRm.make_tmp_dir!("code-provider-#{agent}")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
 
@@ -331,8 +369,7 @@ defmodule FermixCore.Coding.ProviderTest do
     ]
 
     task = %{agent: agent, cli_version: "0.177.4", native_id: nil, cwd: home}
-    assert {:ok, facts} = Provider.inspect_agent(task, opts)
-    {facts, home}
+    {Provider.inspect_agent(task, opts), home}
   end
 
   defp settings do
@@ -382,6 +419,15 @@ defmodule FermixCore.Coding.ProviderTest do
           printf 'first\n' >> "$HOME/pages"
           printf '{"id":%s,"result":{"data":[%s,%s],"nextCursor":"page-2"}}\n' "$id" \
             "$(row gpt-6.3-astra true)" "$(row gpt-6.2-sol false)" ;;
+        *'"method":"collaborationMode/list"'*)
+          if [ -f "$HOME/gone" ]; then exit 1; fi
+          if [ -f "$HOME/modes" ]; then
+            printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$HOME/modes")"
+          elif [ -f "$HOME/unwell" ]; then
+            printf '{"id":%s,"error":{"code":-32603,"message":"Internal error"}}\n' "$id"
+          else
+            printf '{"id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+          fi ;;
       esac
     done
     """

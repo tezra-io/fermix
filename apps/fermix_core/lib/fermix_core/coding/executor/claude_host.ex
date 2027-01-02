@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCoding.Claude
   alias FermixCoding.Driver
   alias FermixCore.Coding.Executor.ClaudeFlags
+  alias FermixCore.Coding.Executor.ClaudePermissions
   alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.Native
@@ -570,7 +571,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         steer: true,
         resume_claim: true,
         session_id: id,
-        expected_model: expected
+        expected_model: expected,
+        # What the card of its plan offers to go on in (`FermixCoding.Claude.Approvals`).
+        modes_after_plan: ClaudePermissions.after_plan(host, selected.model)
       }
 
       {:ok, Native.spec(cli, attrs)}

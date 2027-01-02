@@ -13,9 +13,9 @@ defmodule FermixCore.Coding.Executor.CodexHost do
   alias FermixCore.Harness.Vendors
 
   @model_pages 5
-  # The local calls of `facts/3` after initialize: its two config reads and its skills. Every
+  # The local calls of `facts/3` after initialize: its two config reads, its modes and its skills. Every
   # model page may come from the network.
-  @local 3
+  @local 4
   # A version: one `-`-separated segment of a model's id that is digits and dots, such as
   # `6`, `6.2` or `5.6.1` (`overflow/1`).
   @version_segment ~r/\A[0-9]+(?:\.[0-9]+)*\z/
@@ -62,7 +62,8 @@ defmodule FermixCore.Coding.Executor.CodexHost do
 
   @doc """
   What Codex says of itself in the folder of `task`: its models, its settings there, what an
-  administrator allows and the skills a message there can be given.
+  administrator allows, whether a turn can be run in its plan mode (`plan_mode`) and the skills
+  a message there can be given.
   """
   @spec facts(Path.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def facts(exe, %{cwd: cwd} = task, opts)
@@ -91,7 +92,8 @@ defmodule FermixCore.Coding.Executor.CodexHost do
          {:ok, %{"requirements" => requirements}, conn}
          when is_nil(requirements) or is_map(requirements) <-
            step("requirements read", CodexRPC.call(conn, 3, "configRequirements/read", %{})),
-         {:ok, models, conn} <- models(conn, nil, @model_pages, []) do
+         {:ok, models, conn} <- models(conn, nil, @model_pages, []),
+         {:ok, plans?, conn} <- step("modes read", plan_mode(conn)) do
       values =
         Map.take(
           config,
@@ -110,6 +112,7 @@ defmodule FermixCore.Coding.Executor.CodexHost do
          default_model: config["model"],
          config: values,
          requirements: policy,
+         plan_mode: plans?,
          fast: config["service_tier"] in @fast_settings
        }
        |> Map.merge(skills(conn, task.cwd))}
@@ -118,6 +121,18 @@ defmodule FermixCore.Coding.Executor.CodexHost do
       _ -> {:error, {"settings answer", :unreadable_answer}}
     end
   end
+
+  # Codex marks its modes as experimental, and one from before them does not know the
+  # question, which is an answer: it has none.
+  defp plan_mode(conn) do
+    with {:ok, answer, next} <- CodexRPC.ask(conn, 4, "collaborationMode/list", %{}),
+         do: {:ok, plans?(answer), next}
+  end
+
+  defp plans?(%{"data" => modes}) when is_list(modes),
+    do: Enum.any?(modes, &match?(%{"mode" => "plan"}, &1))
+
+  defp plans?(_refused_or_another), do: false
 
   # A failed exchange names its step for the log (`Provider`).
   defp step(name, {:error, reason}), do: {:error, {name, reason}}
@@ -180,7 +195,7 @@ defmodule FermixCore.Coding.Executor.CodexHost do
   # whatever comes of it the menus stand: one that refuses the question, as a Codex from before
   # it does, or fails at it has no list to keep, and runs turns as ever.
   defp skills(conn, cwd) do
-    case CodexRPC.call(conn, 4, "skills/list", %{cwds: [cwd]}) do
+    case CodexRPC.call(conn, 5, "skills/list", %{cwds: [cwd]}) do
       {:ok, %{"data" => [%{"skills" => rows}]}, _conn} when is_list(rows) ->
         %{commands: Commands.kept("codex", on(rows))}
 

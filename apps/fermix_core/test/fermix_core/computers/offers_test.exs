@@ -155,6 +155,7 @@ defmodule FermixCore.Computers.OffersTest do
       assert %{id: "coding", state: :on, usage_v: 1, fast_v: 1, compact_v: 1, commands_v: 1} =
                offer
 
+      assert %{reason_v: 1} = offer
       refute is_map_key(offer, :agents)
       assert {:ok, payload, _rev} = Offers.encode([offer])
       assert {:ok, [^offer]} = Offers.decode(payload)

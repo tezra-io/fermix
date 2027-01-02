@@ -1970,7 +1970,8 @@ separately from the chat and list vocabularies. On the normal desktop
 `caps.coding.notices_v = 1`, `caps.coding.agents_v = 1` (*The harnesses an
 app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
 (*Agent choices and login*), `caps.coding.compact_v = 1` (*Compress a
-session*), and `caps.coding.commands_v = 1` (*Commands and skills*). A
+session*), `caps.coding.commands_v = 1` (*Commands and skills*), and
+`caps.coding.reason_v = 1` (*A plan, and a no that says why*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2278,8 +2279,8 @@ item, a reply still streaming, or the `user` item of the message that
 started the turn or of an accepted steer, has no `item_id`, and neither has
 a `gap` in place of one of these.
 Beside the row's fields, all but `restricted`, `pinned`, `archived` and
-`automated`, the `coding_open` reply carries `mode`, the agent's permission
-mode or sandbox; `effective`, the permissions the agent confirmed when Fermix last launched
+`automated`, the `coding_open` reply carries `mode`, Claude Code's permission
+mode or Codex's sandbox, whichever mode that is in; `effective`, the permissions the agent confirmed when Fermix last launched
 it (the values `coding_options` reports as `effective`); `observed_policy`,
 where another app ran the newest turn (below); `observed_model`,
 `started_at`, `last_activity` and `ended_at` of the latest turn, in Unix
@@ -2298,7 +2299,7 @@ where the owner made the profile, or where it can write to more places than its
 short name tells, a folder added to the session among them. The `network` field
 is left out where the file says more of it than on or off. It holds words to
 show as they are: `label` in short, such as `Workspace write · Auto-review`,
-and `fields`, each with its `id` (`sandbox`, `approval`, `reviewer` or
+and `fields`, each with its `id` (`mode`, `sandbox`, `approval`, `reviewer` or
 `network` for Codex, `mode` for Claude Code), its `label` and its `value`. They
 are the words of `coding_options` for the same thing, and the agent's own word
 where that has none, so an app keeps no table of them. It is there only while
@@ -2597,6 +2598,10 @@ See `fixtures/coding_compact.jsonl`.
 writes (*Commands and skills*). It too is offered, echoed and repeated in the same way, and
 stands by itself. See `fixtures/coding_commands.jsonl`.
 
+`reason_v = 1` says that this app can send the owner's words on why with a no (*A plan, and a
+no that says why*). It too is offered, echoed and repeated in the same way, and stands by
+itself. See `fixtures/coding_plan.jsonl`.
+
 ### List changes
 
 Each coverage row reports `observation` as `starting`, `live`,
@@ -2800,10 +2805,7 @@ exact turn, task revision, decision, digest, and selected choice. A taken
 answer replies `accepted: true` (`coding_answer_result`). Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
 choice from history. A stale or already answered question requires a new
-view. A plan Claude asks to start is a `plan` card titled "Review the
-plan" whose `detail` is the plan's own markdown, which an app may render
-as markdown, offering only Approve plan (`allow_once`), Deny and Deny and
-stop. See `fixtures/coding_plan.jsonl`.
+view.
 
 An MCP server can ask the owner something while its tool runs, in Codex and in Claude
 Code. Its card is titled `MCP server <name> needs input`. A form is a `question` card with
@@ -2868,6 +2870,43 @@ A request with no usable answer ends visibly as unsupported.
 `coding_read` marks its results as seen (*Code inbox and delivery receipts*).
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
+
+### A plan, and a no that says why
+
+A plan an agent asks to start is a `plan` card titled "Review the plan" whose `detail` is the
+plan's own markdown, which an app may render as markdown.
+
+Claude Code asks as it leaves its Plan mode, in the middle of its turn. Approve plan
+(`allow_once`) lets it go on in its default mode, and it can be let go on in another one of
+the session's menu that asks the owner less: Approve, and accept edits, and where the model
+has Auto, Approve, in auto mode (both `allow_session`). The session keeps the mode it went on
+in, and its row says so. Keep planning (`deny`) has it plan on in the same turn, and Deny and
+stop (`cancel`) ends the turn.
+
+Codex in its Plan mode ends a turn with a plan and asks nothing itself. Fermix then asks
+with the same card, so that turn waits for an answer in place of ending. Approve plan
+(`allow_once`) has Codex carry the plan out in the same turn, and the session is in Default
+from then on. Keep planning (`deny`) ends the turn, which is complete, and the session stays
+in Plan. Stop ends it as it ends any turn that waits. What Codex is sent to carry a plan out
+is a `user` item with `from`, titled `Plan approved` (*Messages between sessions*): no owner
+typed it.
+
+A plan too long for a card, past about 31,000 bytes, can be refused alone, as any action that
+is (`action_too_large`, above). Its own step still shows it. The way on for the owner is then
+the session's mode: a refusal, and the next message sent in another one than Plan.
+
+A choice with `reason: true` takes the owner's words on why, which today only the Keep
+planning of these cards does. An app that said `reason_v = 1` can offer a field for them, and
+sends them as the `reason` of its `coding_answer`, of at most 4,000 bytes and never blank;
+one that did not say the word gets no such key and answers as before. The words stay
+optional. Claude Code is told them in its own sentence for a refusal, so its agent takes them
+for the owner's, and plans on in the same turn. Codex gets them as the owner's next message:
+the turn goes on with them in Plan in place of ending. With both they show as a `user` item of
+the owner's, live and in history, where the words that a step of Claude Code's was refused with
+in its own terminal show so too. A `reason` with any other choice is refused `invalid_choice` and the card waits
+on, and one too long or blank is refused `invalid_field`.
+
+See `fixtures/coding_plan.jsonl`.
 
 ### Compress a session
 
@@ -2997,7 +3036,7 @@ whichever is answered first counts.
 
 Each is the card that a turn Fermix runs has for the same request, so an app draws
 it as it draws those. Only Deny and stop (`cancel`) is never there, since
-there is no turn of Fermix's to stop. Of Claude Code its `kind` is one of `command`,
+there is no turn of Fermix's to stop, and no choice takes a `reason`. Of Claude Code its `kind` is one of `command`,
 `edit`, `tool`, `question` and `plan`, and of Codex one of `command`, `edit`,
 `permission`, `tool`, `elicitation` and `question`: a plan never comes from Codex. A
 question has its `fields` and the choice Answer (`submit`). Claude Code's has Deny
@@ -3283,7 +3322,10 @@ agent, folder and grant revision and, on resume, task and revision. Show a singl
 entry supplies `id`, `label`, `applicability`, `editable`, `reason`,
 `choices`, `reported` (host), `requested` and `effective` (verified
 session). Unknown values are null. Show the Bash sandbox and network
-state as reports only. Each choice names the `permission_ids` of complete
+state as reports only. Codex's first field is its `mode`, Default or Plan, where its
+program has one: every combination of the others comes in both, and in Plan Codex is told to
+change nothing, whatever the access. A Codex without the mode has no such field. A session
+or a default chosen before it had one goes on in Default. Each choice names the `permission_ids` of complete
 compatible combinations. Intersect them with the selected model's
 `permission_ids`. Send one offered combination, never field text or flags.
 At Send the host checks the choice against the options as they are then, and
@@ -3878,8 +3920,9 @@ them. Such a message is a `user` item with
 `from`, who sent it, and only the sender's words as `text`: draw it as that
 session's, never as the owner's. `from` holds the sender's `title` and `agent`,
 its `project` where it is in one, and `kind`: `message`; `answer`, the answer to
-one this session sent; `notice`, Fermix's own word that no answer comes, or
-that a message was not read; or `report`, what a helper of this session's own
+one this session sent; `notice`, Fermix's own word that no answer comes, that a
+message was not read, or that the owner approved a plan, whose title is then
+`Plan approved`; or `report`, what a helper of this session's own
 handed back at its end. Draw another as `message`. A report's `title` is the
 task its helper was given, the `summary` of its `subagent` item on one line, or
 the helper's type where the agent keeps no task; what a helper says before its

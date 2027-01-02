@@ -538,6 +538,122 @@ defmodule FermixCore.Coding.OptionsTest do
     end
   end
 
+  test "a Codex with a plan mode offers every set in Default and in Plan", ctx do
+    s = adjusted(ctx.scope, %{plan_mode: true})
+    assert {:ok, view} = Options.describe(s, ctx.req)
+    assert [mode | rest] = view.permission_fields
+    assert %{id: "mode", label: "Mode", editable: true, reason: nil, reported: nil} = mode
+    assert Enum.map(rest, & &1.id) == ~w(sandbox approval reviewer network)
+
+    # The owner's own settings name no mode, and come first as before.
+    assert [%{values: none} | sets] = view.permissions
+    assert none == %{}
+    {default, plan} = Enum.split_with(sets, &(&1.values["mode"] == "default"))
+    assert Enum.all?(plan, &(&1.values["mode"] == "plan"))
+    assert sets == default ++ plan
+    without = fn rows -> Enum.map(rows, &Map.delete(&1.values, "mode")) end
+    assert without.(default) == without.(plan)
+    assert Enum.map(plan, & &1.label) == Enum.map(default, &("Plan · " <> &1.label))
+    assert "Workspace write · You" in Enum.map(default, & &1.label)
+
+    # One that has none is offered as it was.
+    for facts <- [%{plan_mode: false}, %{}] do
+      assert {:ok, before} = Options.describe(adjusted(ctx.scope, facts), ctx.req)
+      assert Enum.map(before.permission_fields, & &1.id) == Enum.map(rest, & &1.id)
+      assert Enum.map(before.permissions, & &1.values) == [%{} | without.(default)]
+    end
+  end
+
+  test "Codex is told whether to name a mode, and the mode that was chosen", ctx do
+    s = adjusted(ctx.scope, %{plan_mode: true})
+    assert {:ok, view} = Options.describe(s, ctx.req)
+
+    sent = fn view, s, choice ->
+      send = %{"policy_revision" => view.policy_revision, "permission_id" => choice.id}
+      assert {:ok, spec, _host, _login} = Options.prepare(ctx.task, send, s)
+      {spec.plan_mode, spec.permissions["mode"]}
+    end
+
+    picked = fn view, label -> Enum.find(view.permissions, &(&1.label == label)) end
+    assert sent.(view, s, picked.(view, "Plan · Read-only · You")) == {true, "plan"}
+    assert sent.(view, s, picked.(view, "Read-only · You")) == {true, "default"}
+    assert sent.(view, s, hd(view.permissions)) == {true, nil}
+
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    assert sent.(view, ctx.scope, picked.(view, "Read-only · You")) == {false, nil}
+  end
+
+  # A Codex that is updated to one with modes changes none of its owner's choices.
+  test "a set kept from before Codex had a plan mode goes on in Default", ctx do
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    choice = Enum.find(view.permissions, &(&1.label == "Workspace write · You"))
+    revision = %{"policy_revision" => view.policy_revision, "expected_rev" => 0}
+    save = ctx.req |> Map.merge(revision) |> Map.put("permission_id", choice.id)
+    assert {:ok, _} = Options.save(ctx.scope, save)
+
+    s = adjusted(ctx.scope, %{plan_mode: true})
+    assert {:ok, %{source: "preference"} = view} = Options.describe(s, ctx.req)
+    assert %{label: "Workspace write · You", values: values} = selected_choice(view)
+    assert values["mode"] == "default" and view.selected == values
+
+    # And so does a session that ran on it.
+    s = terminal(s)
+    {req, t, _file} = terminal_ran(ctx, s, "codex", {"read-only", "on-request"})
+    ran_with(s, t.task_id, choice.values)
+    assert {:ok, %{source: "session"} = view} = Options.describe(s, req)
+    assert selected_choice(view).values == values
+
+    # What is offered no more is the owner's to choose, as it was.
+    policy = %{"allowedSandboxModes" => ["read-only"]}
+    narrow = adjusted(s, %{plan_mode: true, requirements: policy})
+    assert {:ok, view} = Options.describe(narrow, req)
+    assert selected_choice(view) == nil and view.selected["sandbox"] == "workspace-write"
+  end
+
+  # An older Codex put back does in every turn what Default is, and cannot plan.
+  test "a set kept from a Codex with a plan mode goes on in one without it, but for Plan", ctx do
+    with_modes = terminal(adjusted(ctx.scope, %{plan_mode: true}))
+    without = terminal(ctx.scope)
+    assert {:ok, view} = Options.describe(with_modes, ctx.req)
+    chosen = fn label -> Enum.find(view.permissions, &(&1.label == label)).values end
+
+    label = fn t, req ->
+      assert {:ok, view} = Options.describe(without, req)
+      choice = selected_choice(view)
+      {choice && choice.label, is_map(t) and is_map_key(view.selected || %{}, "mode")}
+    end
+
+    {req, t, _file} = terminal_ran(ctx, with_modes, "codex", {"read-only", "on-request"})
+    ran_with(with_modes, t.task_id, chosen.("Workspace write · You"))
+    assert label.(t, req) == {"Workspace write · You", false}
+    ran_with(with_modes, t.task_id, chosen.("Plan · Workspace write · You"))
+    assert label.(t, req) == {nil, true}
+
+    # So is one that a terminal ran.
+    for {mode, found} <- [{"default", "Workspace write · You"}, {"plan", nil}] do
+      ran = {"workspace-write", "on-request", mode}
+      {req, t, _file} = terminal_ran(ctx, with_modes, "codex", ran)
+      assert {^found, false} = label.(t, req)
+    end
+  end
+
+  test "a Codex session goes on in the mode its terminal ran it in", ctx do
+    s = terminal(adjusted(ctx.scope, %{plan_mode: true}))
+
+    starts_on = fn s, mode ->
+      {req, _t, _file} = terminal_ran(ctx, s, "codex", {"workspace-write", "on-request", mode})
+      assert {:ok, view} = Options.describe(s, req)
+      if choice = selected_choice(view), do: choice.label
+    end
+
+    assert starts_on.(s, "plan") == "Plan · Workspace write · You"
+    assert starts_on.(s, "default") == "Workspace write · You"
+    # One that said no mode ran in the only one there was.
+    assert starts_on.(s, %{}) == "Workspace write · You"
+    # One Fermix does not know is none it offers.
+    assert starts_on.(s, "of a later Codex") == nil
+  end
+
   test "once Fermix ran a session, what the owner chose there stands", ctx do
     s = terminal(ctx.scope)
     {req, t, _file} = terminal_ran(ctx, s, "claude", "auto")
@@ -613,8 +729,14 @@ defmodule FermixCore.Coding.OptionsTest do
   defp session_rows("codex", id, cwd, {access, approval}),
     do: session_rows("codex", id, cwd, {access, approval, %{}})
 
-  defp session_rows("codex", _id, cwd, {access, approval, more}) do
-    began = %{type: "task_started", turn_id: "t1"}
+  defp session_rows("codex", id, cwd, {access, approval, more}) when is_map(more),
+    do: codex_rows(id, cwd, {access, approval, more}, %{})
+
+  defp session_rows("codex", id, cwd, {access, approval, mode}),
+    do: codex_rows(id, cwd, {access, approval, %{}}, %{collaboration_mode_kind: mode})
+
+  defp codex_rows(_id, cwd, {access, approval, more}, start) do
+    began = Map.merge(%{type: "task_started", turn_id: "t1"}, start)
     context = %{turn_id: "t1", cwd: cwd, approval_policy: approval, approvals_reviewer: "user"}
     context = Map.put(context, :sandbox_policy, Map.put(more, :type, access))
 
@@ -958,6 +1080,7 @@ defmodule FermixCore.Coding.OptionsTest do
         *'"method":"configRequirements/read"'*) body='{"requirements":null}' ;;
         *'"method":"skills/list"'*) body='{"data":[{"cwd":"/","errors":[],"skills":[]}]}' ;;
         *'"method":"model/list"'*) body='{"data":[{"model":"alpha","displayName":"Model A","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}' ;;
+        *'"method":"collaborationMode/list"'*) body='{"data":[]}' ;;
       esac
       case "$line" in *account/read*|*config/read*) echo "$asked" >> "$HOME/starts" ;; esac
       printf '{"id":%s,"result":%s}\n' "$id" "$body"

@@ -250,6 +250,38 @@ defmodule FermixCore.Coding.JournalTest do
              machine(ctx, {:catalog, {:open, claim, claim.task_id}})
   end
 
+  # The answer to a card can change what a turn runs with, as the yes to a plan does.
+  test "a session keeps the permissions its owner's answer left it with", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    assert {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, r.generation, "w", 123})
+    change = fn op -> machine(ctx, {:turn, {:transition, r, op}}) end
+    plan = %{"mode" => "plan", "sandbox" => "workspace-write", "approval" => "on-request"}
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, plan})
+    opened = fn -> elem(machine(ctx, {:catalog, {:open, ctx.claim, "task"}}), 1) end
+    assert %{effective: ^plan, mode: "workspace-write", revision: rev} = opened.()
+
+    s = %{home: ctx.claim.home, owner: "owner"}
+    assert {:ok, %{change_cursor: cursor}} = machine(ctx, {:catalog, {:list, s, %{}}})
+    now = %{plan | "mode" => "default", "sandbox" => "read-only"}
+    assert {:ok, :permitted} = change.({:permitted, now})
+    # An app is told that the session changed, and what its owner sends next is not out of date.
+    assert %{effective: ^now, mode: "read-only", revision: ^rev} = opened.()
+    sql = "SELECT effective_policy FROM coding_turns WHERE turn_id='turn'"
+    assert [[said]] = stored(ctx, sql)
+    assert Jason.decode!(said) == now
+    changes = machine(ctx, {:catalog, {:changes, s, cursor, 50}})
+    assert {:ok, %{rows: [%{task_id: "task"}]}} = changes
+
+    for bad <- [%{"mode" => self()}, %{"sandbox" => ["read-only"]}, %{"sandbox" => %{}}],
+        do: assert({:error, _} = change.({:permitted, bad}))
+
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "w", 123})
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+    # A turn that ended is changed no more.
+    assert {:error, _} = change.({:permitted, plan})
+    assert %{effective: ^now} = opened.()
+  end
+
   # A list shows the last turn's model until then, so it is told.
   test "a list learns the model a turn runs as soon as its CLI names it", ctx do
     s = %{home: ctx.claim.home, owner: "owner"}

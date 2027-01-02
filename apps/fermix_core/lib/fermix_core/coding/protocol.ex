@@ -18,6 +18,7 @@ defmodule FermixCore.Coding.Protocol do
   @item_bytes 700_000
   # The longest word of the owner's on what a compressed session's summary is to keep.
   @compact_bytes 4_000
+  @reason_bytes 4_000
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema
@@ -891,11 +892,14 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 1..8192 and
         Regex.match?(~r/\A[A-Za-z0-9._~%!$&'()*+,;=:@\/?-]+\z/, value)
 
-  defp valid?({"text", value}) do
-    is_binary(value) and byte_size(value) in 1..49_152 and String.valid?(value) and
-      not String.contains?(value, <<0>>) and String.trim(value) != ""
-  end
+  defp valid?({"text", value}), do: words?(value, 49_152)
+  defp valid?({"reason", value}), do: words?(value, @reason_bytes)
 
   defp valid?({_key, value}),
     do: is_binary(value) and byte_size(value) <= 128 and Regex.match?(@id, value)
+
+  defp words?(value, most) do
+    is_binary(value) and byte_size(value) in 1..most and String.valid?(value) and
+      not String.contains?(value, <<0>>) and String.trim(value) != ""
+  end
 end

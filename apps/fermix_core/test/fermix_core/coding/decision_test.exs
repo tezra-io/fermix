@@ -248,6 +248,34 @@ defmodule FermixCore.Coding.DecisionTest do
              Decision.issue(plan, @r, "worker")
   end
 
+  test "an answer says why only where its choice takes the owner's words on it" do
+    yes = %{"id" => "vendor-yes", "kind" => "allow_once", "label" => "Approve plan"}
+    no = %{"id" => "vendor-no", "kind" => "deny", "label" => "Keep planning", "reason" => true}
+    plan = Map.merge(@question, %{"kind" => "plan", "fields" => [], "choices" => [yes, no]})
+    assert {:ok, card} = Decision.issue(plan, @r, "worker")
+    assert [approve, %{reason: true} = keep] = card.view.choices
+    refute is_map_key(approve, :reason)
+
+    answer = fn choice, more ->
+      Decision.answer(card, Map.merge(%{"digest" => card.digest, "choice_id" => choice.id}, more))
+    end
+
+    assert {:ok, %{choice: "vendor-no", reason: "Use oak"}} =
+             answer.(keep, %{"reason" => "Use oak"})
+
+    for choice <- [approve, keep] do
+      assert {:ok, plain} = answer.(choice, %{})
+      refute is_map_key(plain, :reason)
+    end
+
+    assert answer.(approve, %{"reason" => "Use oak"}) == {:error, :invalid_choice}
+
+    for odd <- [false, 1, "yes"] do
+      assert {:error, :unsupported_decision} =
+               Decision.issue(%{plan | "choices" => [%{no | "reason" => odd}]}, @r, "worker")
+    end
+  end
+
   test "a card names the step it gates by the item ID the agent gave, or null" do
     assert {:ok, %{view: %{item_id: nil}}} = Decision.issue(@question, @r, "worker")
 

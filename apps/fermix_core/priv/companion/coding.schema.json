@@ -5893,6 +5893,10 @@
               },
               "requires_confirmation": {
                 "type": "boolean"
+              },
+              "reason": {
+                "const": true,
+                "description": "An answer with this choice can say why, as its `reason`. Only for an app that said reason_v (PROTOCOL.md)."
               }
             }
           }
@@ -7510,6 +7514,13 @@
       "pattern": "^(?![\\s\\S]*\\x00)[\\s\\S]*\\S[\\s\\S]*$",
       "x-max-bytes": 49152
     },
+    "reason": {
+      "description": "Why the owner chose what they did, in their own words. Only with a choice whose `reason` is true.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![\\s\\S]*\\x00)[\\s\\S]*\\S[\\s\\S]*$",
+      "x-max-bytes": 4000
+    },
     "agent": {
       "description": "A harness by its name. The list is open: which harnesses there are is what a computer's targets say, never this schema.",
       "type": "string",
@@ -8553,6 +8564,9 @@
         },
         "answers": {
           "$ref": "#/$defs/answers"
+        },
+        "reason": {
+          "$ref": "#/$defs/reason"
         },
         "confirmation_id": {
           "$ref": "#/$defs/id"

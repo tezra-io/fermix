@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.LimitsReached
+  alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.Replies
   alias FermixCore.Coding.Executor.SessionDoor
@@ -937,6 +938,24 @@ defmodule FermixCore.Coding.Executor.Live do
     else
       {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
     end
+  end
+
+  # The owner's answer to a card changed what the turn runs with. The session keeps
+  # that: its next message starts from it, and only such a one is sent to this process
+  # once it rests (`loaded_with/1`).
+  defp event(%{bound: true} = s, %{"type" => "permitted", "effective" => now})
+       when is_map(now) do
+    with {:ok, :permitted} <- transition(s, {:permitted, now}) do
+      c = Map.put(s.c, :permissions, Permissions.chosen(s.c.agent, now))
+      {:ok, %{s | c: c, binding: Map.put(s.binding, "effective", now)}}
+    end
+  end
+
+  # What the owner said on a card went to the agent as their next message, and counts as
+  # any message of theirs does.
+  defp event(%{bound: true} = s, %{"type" => "said", "text" => text}) when is_binary(text) do
+    {:ok, next} = item(s, said(text, nil))
+    {:ok, taken(next, %{message: nil, from: nil})}
   end
 
   # Each item the turn shows names its turn as history names it, so an app

@@ -26,7 +26,7 @@ defmodule FermixCore.Coding.SessionNoteTest do
 
   defp claude(opts) do
     task = %{agent: "claude", native_id: nil, cwd: "/work"}
-    host = %{binary: "/bin/sh", models: []}
+    host = %{binary: "/bin/sh", models: [], auto: false, default_model: nil, config: %{}}
     selected = %{model: nil, effort: nil, permissions: %{}}
     assert {:ok, plan} = ClaudeHost.plan(task, host, selected, opts ++ @home)
     at = Enum.find_index(plan.argv, &(&1 == "--append-system-prompt"))

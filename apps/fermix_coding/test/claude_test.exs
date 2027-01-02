@@ -215,7 +215,8 @@ defmodule FermixCoding.ClaudeTest do
         assert Enum.map(card["choices"], & &1["kind"]) == kinds
         go_on = Enum.reject(own["choices"], &(&1["kind"] == "cancel"))
         said = &Enum.map(&1, fn choice -> Map.delete(choice, "id") end)
-        assert said.(card["choices"]) == said.(go_on)
+        # A plan has more to choose from in a turn of Fermix's.
+        if card["kind"] != "plan", do: assert(said.(card["choices"]) == said.(go_on))
         assert Enum.sort(Map.keys(replies)) == Enum.sort(for c <- card["choices"], do: c["id"])
       end
     end
@@ -1657,7 +1658,7 @@ defmodule FermixCoding.ClaudeTest do
   end
 
   test "a plan the owner lets go on leaves plan mode, so Claude's follow-up stays in the turn" do
-    for {kind, outcome} <- [{"allow_once", :ok}, {"deny", :error}] do
+    for {kind, outcome, told} <- [{"allow_once", :ok, 1}, {"deny", :error, 0}] do
       {s, id} = running("plan")
       assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
 
@@ -1679,7 +1680,8 @@ defmodule FermixCoding.ClaudeTest do
         "answers" => %{}
       }
 
-      assert {:ok, s, [{:write, _}, _resolved]} = Claude.control(asking, answer)
+      assert {:ok, s, [{:write, _} | events]} = Claude.control(asking, answer)
+      assert Enum.count(events, &match?({:event, %{"type" => "permitted"}}, &1)) == told
       assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
       assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
       assert elem(Claude.native(s, follow_up(id)), 0) == outcome
@@ -1708,7 +1710,11 @@ defmodule FermixCoding.ClaudeTest do
       assert card["item_id"] == "use-plan"
 
       assert Enum.map(card["choices"], &{&1["kind"], &1["label"]}) ==
-               [{"allow_once", "Approve plan"}, {"deny", "Deny"}, {"cancel", "Deny and stop"}]
+               [
+                 {"allow_once", "Approve plan"},
+                 {"deny", "Keep planning"},
+                 {"cancel", "Deny and stop"}
+               ]
     end
   end
 

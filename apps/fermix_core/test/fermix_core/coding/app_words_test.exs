@@ -20,6 +20,7 @@ defmodule FermixCore.Coding.AppWordsTest do
     refute AppWords.draws?(%{opts: AppWords.options(%{"fast_v" => 1})}, :usage)
     assert AppWords.draws?(%{opts: AppWords.options(%{"compact_v" => 1})}, :compact)
     assert AppWords.draws?(%{opts: AppWords.options(%{"commands_v" => 1})}, :commands)
+    assert AppWords.draws?(%{opts: AppWords.options(%{"reason_v" => 1})}, :reason)
     refute AppWords.draws?(%{opts: []}, :fast)
   end
 

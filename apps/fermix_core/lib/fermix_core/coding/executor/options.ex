@@ -43,8 +43,8 @@ defmodule FermixCore.Coding.Executor.Options do
   # 30 s unless the home names one). One that may ask the CLI covers a whole
   # Send with nothing kept and each wait at its limit: the account check
   # (45 s), its version asked beside it, and the settings probe with its model
-  # list on one page and its skills (75 s), both twice when a kept session must
-  # unload in between (30 s), then the store.
+  # list on one page, its modes and its skills (85 s), both twice when a kept
+  # session must unload in between (30 s), then the store.
   @deadline_ms 330_000
 
   @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
@@ -579,10 +579,13 @@ defmodule FermixCore.Coding.Executor.Options do
     do: selected(%{t | native_id: native}, host, pref)
 
   defp selected(%{native_id: native} = t, host, _) when is_binary(native),
-    do: {"session", picked(t) || Permissions.offered(t.agent, host, t[:inherited])}
+    do:
+      {"session",
+       Permissions.kept(t.agent, host, picked(t)) ||
+         Permissions.offered(t.agent, host, t[:inherited])}
 
   defp selected(_, _, pref) when map_size(pref) == 0, do: {"host", %{}}
-  defp selected(_, _, pref), do: {"preference", pref}
+  defp selected(t, host, pref), do: {"preference", Permissions.kept(t.agent, host, pref)}
 
   # Of what a session runs with, the part its owner picks, or nil for none.
   defp picked(t), do: Permissions.chosen(t.agent, t[:effective])

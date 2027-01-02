@@ -177,6 +177,21 @@ defmodule FermixCoding.Driver do
   def commands_changed, do: {:event, %{"type" => "commands_changed"}}
 
   @doc """
+  The turn goes on with other permissions than it was launched with, as the owner chose on a
+  card: all that now holds, as `bound` has it. The session keeps them.
+  """
+  @spec permitted(map()) :: action()
+  def permitted(effective) when is_map(effective),
+    do: {:event, %{"type" => "permitted", "effective" => effective}}
+
+  @doc """
+  What the owner said on a card, where the harness takes it as their next message. The live
+  view shows it as that.
+  """
+  @spec said(String.t()) :: action()
+  def said(text) when is_binary(text), do: {:event, %{"type" => "said", "text" => text}}
+
+  @doc """
   A gap: an item like any other, kept by its kind and ID. The line it stands
   for was never read, so its ID is its own: history names the same place by
   where it lies in the transcript, which the stream cannot know.
@@ -262,7 +277,9 @@ defmodule FermixCoding.Driver do
   A card for a live request, and the handle its answer is read by. `info`
   names the item of the step the request gates (`item_id`), the ID the
   step's item carries in the live view and history, or nil when it names
-  none.
+  none. Each of its `choices` is its kind, its label and what its answer stands
+  for. A rule to save has what the owner is shown of it behind these, and a
+  choice that takes the owner's words on why has `:reason` there.
   """
   @spec question(String.t(), map(), map(), list()) :: {map(), map()}
   def question(kind, %{item_id: item} = info, actions, fields)
@@ -317,6 +334,11 @@ defmodule FermixCoding.Driver do
   defp choice({"save_rule", label, action, rule}, map) do
     {entry, replies} = choice({"save_rule", label, action}, map)
     {Map.merge(entry, %{"rule" => rule, "update" => action}), replies}
+  end
+
+  defp choice({key, label, action, :reason}, map) do
+    {entry, replies} = choice({key, label, action}, map)
+    {Map.put(entry, "reason", true), replies}
   end
 
   defp choice({key, label, action}, map) do

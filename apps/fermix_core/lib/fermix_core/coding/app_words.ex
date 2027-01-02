@@ -16,7 +16,8 @@ defmodule FermixCore.Coding.AppWords do
     {:usage_v, :draws_usage, :usage},
     {:fast_v, :draws_fast, :fast},
     {:compact_v, :draws_compact, :compact},
-    {:commands_v, :draws_commands, :commands}
+    {:commands_v, :draws_commands, :commands},
+    {:reason_v, :draws_reason, :reason}
   ]
 
   @type scope :: %{required(:opts) => keyword(), optional(atom()) => term()}

@@ -139,7 +139,7 @@ defmodule FermixCore.Coding.RepairTest do
     requests = File.stream!(Path.join(ctx.source.dir, "requests")) |> Enum.map(&Jason.decode!/1)
 
     assert Enum.map(requests, & &1["method"]) ==
-             ~w(config/read configRequirements/read model/list skills/list)
+             ~w(config/read configRequirements/read model/list collaborationMode/list skills/list)
 
     refute Jason.encode!(requests) =~ @id
   end

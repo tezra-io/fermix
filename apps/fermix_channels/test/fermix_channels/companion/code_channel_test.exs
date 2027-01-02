@@ -637,7 +637,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {"it can have a session compressed", %{compact_v: 1}, %{"compact_v" => 1}},
         {"that as no number", %{compact_v: true}, %{}},
         {"it offers commands and skills", %{commands_v: 1}, %{"commands_v" => 1}},
-        {"that in a later version", %{commands_v: 2}, %{}}
+        {"that in a later version", %{commands_v: 2}, %{}},
+        {"it can say why with a no", %{reason_v: 1}, %{"reason_v" => 1}}
       ] do
     test "an app that says #{said} is told what was taken of it", ctx do
       caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
@@ -651,12 +652,13 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {%{fast_v: 1}, [:fast]},
         {%{compact_v: 1}, [:compact]},
         {%{commands_v: 1}, [:commands]},
+        {%{reason_v: 1}, [:reason]},
         {%{usage_v: 1, fast_v: 1, compact_v: 1}, [:usage, :fast, :compact]},
         {%{fast_v: 2, compact_v: 2}, []}
       ] do
     test "a Code stream of an app that says #{inspect(said)} draws #{inspect(things)}", ctx do
       %{scope: scope} = continued(ctx, unquote(Macro.escape(said)))
-      every = [:usage, :fast, :compact, :commands]
+      every = [:usage, :fast, :compact, :commands, :reason]
       assert Enum.filter(every, &AppWords.draws?(scope, &1)) == unquote(things)
     end
   end

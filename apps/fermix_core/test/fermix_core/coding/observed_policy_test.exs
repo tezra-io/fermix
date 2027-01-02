@@ -75,6 +75,33 @@ defmodule FermixCore.Coding.ObservedPolicyTest do
               }}
   end
 
+  # Codex says it at the start of every turn, and in what the turn runs with only where its
+  # owner had named one.
+  test "Codex's mode is the one its newest turn started in", ctx do
+    started_in = fn {"event_msg", began}, mode ->
+      {"event_msg", Map.put(began, "collaboration_mode_kind", mode)}
+    end
+
+    ran = fn mode ->
+      {"turn_context", held} = context("t2", @writes, "on-request")
+      modes = %{"collaboration_mode" => %{"mode" => "default"}}
+
+      rollout(ctx.rollout, [
+        started_in.(started("t1"), "default"),
+        context("t1", @writes, "on-request"),
+        started_in.(started("t2"), mode),
+        {"turn_context", Map.merge(held, modes)}
+      ])
+
+      {:ok, said} = codex(ctx)
+      {said["mode"], Permissions.observed("codex", said).label}
+    end
+
+    assert ran.("plan") == {"plan", "Plan · Workspace write · You"}
+    assert ran.("default") == {"default", "Workspace write · You"}
+    assert ran.(nil) == {nil, "Workspace write · You"}
+  end
+
   test "a policy of the owner's own making is custom, and what is not said is nil", ctx do
     granular = %{"granular" => %{"sandbox_approval" => false, "rules" => false}}
     rollout(ctx.rollout, [started("t1"), context("t1", %{"type" => "read-only"}, granular, nil)])

@@ -1,10 +1,15 @@
 defmodule FermixCoding.Claude.Approvals do
   @moduledoc "Claude Code permission requests and questions on the installed CLI's live control channel."
+  alias FermixCoding.Claude.Items
   alias FermixCoding.Driver
   alias FermixCoding.McpRequest
 
-  @deny [{"deny", "Deny", :deny}, {"cancel", "Deny and stop", :stop}]
+  @stop {"cancel", "Deny and stop", :stop}
+  @deny [{"deny", "Deny", :deny}, @stop]
   @declined "The owner declined."
+  @approve {"allow_once", "Approve plan", :allow}
+  # The modes that a yes to a plan can go on in, beside the one Claude Code goes back to.
+  @go_on [{"acceptEdits", "Approve, and accept edits"}, {"auto", "Approve, in auto mode"}]
   @command_keys ~w(command description run_in_background timeout dangerouslyDisableSandbox)
   @spec receive_request(map(), map()) :: Driver.reply()
   def receive_request(s, %{
@@ -20,7 +25,8 @@ defmodule FermixCoding.Claude.Approvals do
       when is_binary(id) and is_binary(tool) and
              is_binary(use_id) and is_map(input) and map_size(s.pending) < 8 do
     with false <- Enum.any?(s.pending, fn {_, h} -> h.id == id or h.use_id == use_id end),
-         {:ok, kind, info, fields} <- describe(tool, input, call, %{dir: s.dir, home: s.home}) do
+         place = %{dir: s.dir, home: s.home, after_plan: s.after_plan},
+         {:ok, kind, info, fields} <- describe(tool, input, call, place) do
       handle = %{id: id, use_id: use_id, input: input, tool: tool}
       info = Map.put(info, :item_id, gated(s, use_id))
       {card, pending} = Driver.question(kind, info, handle, fields)
@@ -63,9 +69,10 @@ defmodule FermixCoding.Claude.Approvals do
   @doc """
   The card of what a session that Fermix does not run asks in the owner's own
   terminal: a turn's own card for the same request, but for the choice that stops the
-  turn, since there is none of Fermix's. `suggested` is the request's
-  `permission_suggestions`, whatever it has there. One that could not be shown whole
-  has no card. `item_id` is nil, since the request names no call.
+  turn, since there is none of Fermix's, and that a plan has only a yes and a no.
+  `suggested` is the request's `permission_suggestions`, whatever it has there. One
+  that could not be shown whole has no card. `item_id` is nil, since the request
+  names no call.
 
   With the card comes what each of its choices stands for, by the choice's ID, for
   `terminal_decision/4`.
@@ -167,7 +174,7 @@ defmodule FermixCoding.Claude.Approvals do
   defp describe("ExitPlanMode", %{"plan" => plan} = input, call, place)
        when is_binary(plan) do
     if only?(input, ~w(plan planFilePath)) and String.trim(plan) != "" do
-      choices = [{"allow_once", "Approve plan", :allow} | @deny]
+      choices = plan_choices(place)
       {:ok, "plan", %{title: "Review the plan", detail: plan, choices: choices}, []}
     else
       permission("ExitPlanMode", input, call, place)
@@ -175,6 +182,17 @@ defmodule FermixCoding.Claude.Approvals do
   end
 
   defp describe(tool, input, call, place), do: permission(tool, input, call, place)
+
+  # A turn of Fermix's can go on in another mode than Claude Code's default one, of those
+  # its launch names (`after_plan`), and a no can say why.
+  defp plan_choices(%{after_plan: modes}) do
+    others = for {mode, label} <- @go_on, mode in modes, do: {"allow_session", label, set(mode)}
+    [@approve | others] ++ [{"deny", "Keep planning", :deny, :reason}, @stop]
+  end
+
+  defp plan_choices(_terminal), do: [@approve | @deny]
+
+  defp set(mode), do: %{"type" => "setMode", "mode" => mode, "destination" => "session"}
 
   defp permission(tool, input, call, place) do
     updates = rules(tool, call["permission_suggestions"])
@@ -486,57 +504,75 @@ defmodule FermixCoding.Claude.Approvals do
   The owner's answer to a live request, which settles it as it goes: Claude
   Code confirms no answer, and the step one allows can run for long. A
   request Claude withdrew or that is already answered no longer takes one;
-  an answer the card never offered ends the turn.
+  an answer the card never offered ends the turn. A `reason` comes only with
+  a choice that takes one.
   """
   @spec answer(map(), map()) :: Driver.reply()
-  def answer(s, %{"ref" => ref, "choice" => choice, "answers" => answers}) when is_map(answers) do
+  def answer(s, %{"ref" => ref, "choice" => choice, "answers" => answers} = msg)
+      when is_map(answers) do
     case s.pending[ref] do
       nil -> Driver.rejected(s, "answer")
-      h -> respond(s, ref, h, Map.fetch(h.replies, choice), answers)
+      h -> respond(s, ref, h, Map.fetch(h.replies, choice), msg)
     end
   end
 
   def answer(_, _), do: {:error, :invalid_choice}
 
-  defp respond(s, ref, %{tool: nil} = h, {:ok, value}, answers) do
-    case McpRequest.answer(value, answers) do
+  defp respond(s, ref, %{tool: nil} = h, {:ok, value}, msg) do
+    case McpRequest.answer(value, msg["answers"]) do
       {:ok, result} -> answered(s, ref, h, result)
       :error -> {:error, :invalid_choice}
     end
   end
 
-  defp respond(s, ref, h, {:ok, value}, answers) do
-    case reply(h.input, value, answers) do
+  defp respond(s, ref, h, {:ok, value}, msg) do
+    case reply(h.input, value, msg["answers"]) do
       {:ok, fields} ->
-        next = %{
-          s
-          | stopped: s.stopped or value == :stop,
-            mode: mode_after(s.mode, h.tool, value)
-        }
-
-        answered(next, ref, h, Map.put(fields, "toolUseID", h.use_id))
+        {next, told} = in_mode(s, mode_after(s.mode, h.tool, value))
+        next = %{next | stopped: s.stopped or value == :stop}
+        fields = fields |> worded(msg["reason"]) |> Map.put("toolUseID", h.use_id)
+        answered(next, ref, h, fields, told, said(msg["reason"]))
 
       :invalid ->
         {:error, :invalid_choice}
     end
   end
 
-  defp respond(_s, _ref, _h, :error, _answers), do: {:error, :invalid_choice}
+  defp respond(_s, _ref, _h, :error, _msg), do: {:error, :invalid_choice}
 
-  defp answered(s, ref, h, result) do
+  defp answered(s, ref, h, result, told \\ [], said \\ []) do
     packet = %{
       "type" => "control_response",
       "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
     }
 
     {settled, resolved} = settle(s, ref)
-    {:ok, settled, [{:write, packet} | resolved]}
+    {:ok, settled, [{:write, packet} | told ++ resolved ++ said]}
   end
 
   # Claude Code leaves plan mode for its default once its plan is allowed,
-  # and its next turn in this one reports that mode.
+  # or for the mode it is told with that, and its next turn in this one
+  # reports that mode.
+  defp mode_after(_mode, "ExitPlanMode", %{"type" => "setMode", "mode" => mode}), do: mode
   defp mode_after("plan", "ExitPlanMode", :allow), do: "manual"
   defp mode_after(mode, _tool, _value), do: mode
+
+  defp in_mode(%{mode: mode} = s, mode), do: {s, []}
+
+  defp in_mode(s, mode) do
+    effective = Map.put(s.effective, "mode", mode)
+    {%{s | mode: mode, effective: effective}, [Driver.permitted(effective)]}
+  end
+
+  # Why the owner says no is what Claude Code tells the agent of it, in the words that its own
+  # screen tells it with.
+  defp worded(fields, nil), do: fields
+
+  defp worded(%{"behavior" => "deny"} = fields, reason),
+    do: %{fields | "message" => Items.refused(reason)}
+
+  defp said(nil), do: []
+  defp said(reason), do: [Driver.said(reason)]
 
   defp reply(input, :submit, answers) when map_size(answers) > 0,
     do: {:ok, allow(Map.put(input, "answers", answers))}

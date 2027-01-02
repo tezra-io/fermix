@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Challenge
   alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
@@ -252,7 +253,9 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_decision", "task_id" => task, "decision_id" => id}) do
-    with {:ok, _} <- task(scope, task), do: TerminalCards.question(scope, task, id)
+    with {:ok, _} <- task(scope, task),
+         {:ok, card} <- TerminalCards.question(scope, task, id),
+         do: {:ok, answerable(card, scope)}
   end
 
   # `tail` says whether this app's tail runs, paused or not, so an app whose
@@ -540,10 +543,18 @@ defmodule FermixCore.Coding.Executor do
   # A Fermix turn's own view while one runs, otherwise the app's tail, with what
   # the owner's terminal waits for.
   defp live(scope, %{task_id: id} = task, after_seq) do
-    if Live.active?(scope, id),
-      do: Live.view(scope, id, after_seq),
-      else: tailed(scope, task, after_seq)
+    shown =
+      if Live.active?(scope, id),
+        do: Live.view(scope, id, after_seq),
+        else: tailed(scope, task, after_seq)
+
+    with {:ok, %{pending: cards} = view} <- shown,
+         do: {:ok, %{view | pending: Enum.map(cards, &answerable(&1, scope))}}
   end
+
+  # An app that cannot send the owner's reason with a no is told of no choice that takes it.
+  defp answerable(card, scope),
+    do: if(AppWords.draws?(scope, :reason), do: card, else: Decision.unreasoned(card))
 
   defp tailed(scope, %{task_id: id} = task, after_seq) do
     with {:ok, view} <- Tail.view(scope, id, after_seq),

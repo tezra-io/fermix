@@ -10,6 +10,7 @@ defmodule FermixCoding.Codex.Items do
   alias FermixCoding.Codex
   alias FermixCoding.Codex.Calls
   alias FermixCoding.Codex.Messages
+  alias FermixCoding.Codex.Plan
   alias FermixCoding.Items
   alias FermixCoding.Text
 
@@ -36,9 +37,12 @@ defmodule FermixCoding.Codex.Items do
   defp shown(%{"type" => "agentMessage", "text" => text}, _), do: Items.text("reply", text)
 
   defp shown(%{"type" => "userMessage", "content" => blocks}, place) when is_list(blocks) do
-    case Messages.answers(blocks) do
-      {:ok, asked} -> [Answers.message(asked)]
-      :error -> Items.owner(blocks, place[:copies], fn _other -> [] end)
+    with :error <- Messages.answers(blocks),
+         :error <- Plan.approved(blocks) do
+      Items.owner(blocks, place[:copies], fn _other -> [] end)
+    else
+      {:ok, asked} when is_list(asked) -> [Answers.message(asked)]
+      {:ok, approved} -> [Items.received(approved)]
     end
   end
 

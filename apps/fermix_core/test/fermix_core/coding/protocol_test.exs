@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.ProtocolTest do
   use ExUnit.Case, async: true
 
   alias FermixCoding.Claude.Approvals
+  alias FermixCoding.Codex.Plan
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Rename
@@ -382,13 +383,33 @@ defmodule FermixCore.Coding.ProtocolTest do
     refute fresh["result"]["change_cursor"] == changes["cursor"]
   end
 
-  test "a plan to approve reads as the plan Claude sent, with approve and deny only" do
+  # The plan cards of the fixture in turn: Claude Code's, then Codex's.
+  defp plan_cards do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_plan.jsonl")
-    [fetch, reply] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
-    assert :ok = Protocol.validate(fetch)
-    shown = reply["result"]
-    assert reply["request_id"] == fetch["request_id"]
-    assert Map.take(shown, ~w(decision_id task_id)) == Map.take(fetch, ~w(decision_id task_id))
+
+    frames = path |> File.stream!() |> Enum.map(&Jason.decode!/1) |> Enum.chunk_every(2)
+
+    for [%{"type" => "coding_decision"} = fetch, reply] <- frames do
+      assert :ok = Protocol.validate(fetch)
+      shown = reply["result"]
+      assert reply["request_id"] == fetch["request_id"]
+      assert Map.take(shown, ~w(decision_id task_id)) == Map.take(fetch, ~w(decision_id task_id))
+      shown
+    end
+  end
+
+  # What an app is shown of `card`, which a driver sent, under the fixture's own IDs.
+  defp plan_shown(card, shown) do
+    run = %{thread_id: "thread", turn_id: shown["turn_id"], task_id: shown["task_id"]}
+    assert {:ok, %{view: view}} = Decision.issue(card, run, "worker")
+    ids = Enum.map(shown["choices"], & &1["id"])
+    choices = Enum.zip_with(view.choices, ids, &%{&1 | id: &2})
+    made = %{view | decision_id: shown["decision_id"], digest: shown["digest"], choices: choices}
+    Jason.decode!(Jason.encode!(made))
+  end
+
+  test "a plan to approve reads as the plan Claude sent, with what a yes can go on in" do
+    [shown, _codex] = plan_cards()
 
     call = %{
       "subtype" => "can_use_tool",
@@ -400,14 +421,40 @@ defmodule FermixCore.Coding.ProtocolTest do
     native = %{"request_id" => "req", "request" => call}
 
     session = %{pending: %{}, dir: "/orchard", home: nil, helper_calls: %{}, agents: %{}}
+    session = Map.put(session, :after_plan, ~w(acceptEdits auto))
     assert {:ok, _, [{:event, card}]} = Approvals.receive_request(session, native)
+    assert plan_shown(card, shown) == shown
+  end
 
-    run = %{thread_id: "thread", turn_id: shown["turn_id"], task_id: shown["task_id"]}
-    assert {:ok, %{view: view}} = Decision.issue(card, run, "worker")
-    ids = Enum.map(shown["choices"], & &1["id"])
-    choices = Enum.zip_with(view.choices, ids, &%{&1 | id: &2})
-    made = %{view | decision_id: shown["decision_id"], digest: shown["digest"], choices: choices}
-    assert Jason.decode!(Jason.encode!(made)) == shown
+  test "a no to a plan can say why, in words of at most 4,000 bytes" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_plan.jsonl")
+    frames = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    assert [answer] = Enum.filter(frames, &(&1["type"] == "coding_answer"))
+    assert :ok = Protocol.validate(answer)
+    [claude, _codex] = plan_cards()
+    assert [%{"id" => id}] = Enum.filter(claude["choices"], & &1["reason"])
+    assert answer["choice_id"] == id and answer["decision_id"] == claude["decision_id"]
+    assert %{"result" => %{"accepted" => true}} = List.last(frames)
+
+    why = &Protocol.validate(%{answer | "reason" => &1})
+    assert why.(String.duplicate("é", 2_000)) == :ok
+
+    for odd <- [String.duplicate("a", 4_001), "", " \n", <<255>>, "a" <> <<0>>, 7, nil],
+        do: assert(why.(odd) == {:error, :invalid_field})
+  end
+
+  test "a plan that a Codex turn ended with reads as one of Claude's, to approve or keep on" do
+    [claude, shown] = plan_cards()
+
+    session = %{
+      pending: %{},
+      plan: %{id: shown["item_id"], text: shown["detail"]},
+      stage: :running
+    }
+
+    assert {:ok, %{stage: :planned}, [{:event, card}]} = Plan.ask(session)
+    assert plan_shown(card, shown) == shown
+    assert Map.take(shown, ~w(kind title)) == Map.take(claude, ~w(kind title))
   end
 
   test "a queued Stop has a stable receipt and a separate terminal result" do

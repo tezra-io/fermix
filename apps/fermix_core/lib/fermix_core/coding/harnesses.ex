@@ -141,14 +141,14 @@ defmodule FermixCore.Coding.Harnesses do
 
   @doc """
   What a session's row says of `set`, permissions in the words of the harness of that name:
-  the value of the part it shows first (`c:FermixCore.Coding.Harness.permission_fields/0`),
+  the value of the part that is for the row (`c:FermixCore.Coding.Harness.permission_fields/0`),
   nil where it has none. Any other name raises.
   """
   @spec mode(term(), Harness.permissions() | nil) :: String.t() | nil
   def mode(name, set) when is_map(set) or is_nil(set) do
     if can?(name, :permission_fields) do
-      [%{id: first} | _] = fetch!(name).permission_fields()
-      set[first]
+      [first | _] = fields = fetch!(name).permission_fields()
+      set[Enum.find(fields, first, & &1[:row]).id]
     end
   end
 

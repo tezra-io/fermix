@@ -345,6 +345,10 @@
             "commands_v": {
               "const": 1,
               "description": "The app offers a harness's own commands and skills as the owner writes (PROTOCOL.md, Commands and skills). Without it no harness has commands and no coding_commands_changed comes. Echoed by a server that takes it; repeated as client_hello.commands_v on the Code stream."
+            },
+            "reason_v": {
+              "const": 1,
+              "description": "The app can send the owner's words on why with a choice that takes them (PROTOCOL.md, A plan, and a no that says why). Without it no choice of a card has reason. Echoed by a server that takes it; repeated as client_hello.reason_v on the Code stream."
             }
           }
         }
@@ -363,6 +367,7 @@
         "fast_v": { "const": 1 },
         "compact_v": { "const": 1 },
         "commands_v": { "const": 1 },
+        "reason_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

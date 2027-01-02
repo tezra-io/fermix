@@ -91,6 +91,8 @@ defmodule FermixCoding.Claude do
       open: nil,
       turn: Driver.uuid(),
       mode: get_in(spec, ["permissions", "mode"]),
+      effective: nil,
+      after_plan: spec["modes_after_plan"] || [],
       model: spec["expected_model"],
       pending: %{},
       stopped: false,
@@ -742,7 +744,7 @@ defmodule FermixCoding.Claude do
       true ->
         policy = %{"mode" => mode, "bash_sandbox" => info["sandbox_enabled"]}
         event = %{"type" => "bound", "native_id" => s.id, "effective" => policy}
-        {:ok, %{s | stage: :bound, mode: mode}, [{:event, event}]}
+        {:ok, %{s | stage: :bound, mode: mode, effective: policy}, [{:event, event}]}
     end
   end
 

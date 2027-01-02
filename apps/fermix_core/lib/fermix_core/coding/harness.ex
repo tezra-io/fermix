@@ -387,13 +387,18 @@ defmodule FermixCore.Coding.Harness do
   One part of a set of permissions: its `label`, what people call its values (`words`), and
   who sets it (`set_by`). A `:choice` does, or the program's own `:settings`, which are only
   shown. With `:policy` a choice does too, and where it has one value left, an administrator's
-  policy took the others.
+  policy took the others. `row` is true on the one that a session's row says, where that is not
+  the first. `without`, of a part that only some versions of the program have, is the value
+  that says what the others do in every turn. Such a part is not shown where neither the
+  settings nor a choice say anything of it.
   """
   @type permission_field :: %{
-          id: String.t(),
-          label: String.t(),
-          words: %{String.t() => String.t()},
-          set_by: :choice | :policy | :settings
+          required(:id) => String.t(),
+          required(:label) => String.t(),
+          required(:words) => %{String.t() => String.t()},
+          required(:set_by) => :choice | :policy | :settings,
+          optional(:row) => true,
+          optional(:without) => String.t()
         }
 
   @typedoc """
@@ -625,8 +630,8 @@ defmodule FermixCore.Coding.Harness do
               {:ok, facts()} | {:error, {step :: String.t(), reason :: term()} | term()}
 
   @doc """
-  Of which parts is a set of its permissions made, in the order they are shown? The first is
-  what a session's row says of it.
+  Of which parts is a set of its permissions made, in the order they are shown? What a
+  session's row says of it is the first, or the one marked `row`.
   """
   @callback permission_fields() :: [permission_field(), ...]
 

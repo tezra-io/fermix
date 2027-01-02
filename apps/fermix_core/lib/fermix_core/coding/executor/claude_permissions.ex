@@ -46,6 +46,16 @@ defmodule FermixCore.Coding.Executor.ClaudePermissions do
       else: true
   end
 
+  # That ask the owner less than the one Claude Code goes back to by itself.
+  @after_plan ~w(acceptEdits auto)
+
+  @doc "The modes of the menu that a plan can be approved into, in a turn on `model`."
+  @spec after_plan(Harness.facts(), String.t() | nil) :: [String.t()]
+  def after_plan(facts, model) do
+    offered = for %{sets: %{"mode" => mode}} <- choices(facts).choices, do: mode
+    for mode <- @after_plan, mode in offered, permits?(facts, %{"mode" => mode}, model), do: mode
+  end
+
   defp auto?(facts, model) do
     row = Enum.find(facts.models, &(&1.model == model or &1[:resolved] == model))
     if row, do: Map.get(row, :auto, facts.auto), else: false

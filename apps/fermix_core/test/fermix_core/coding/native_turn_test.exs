@@ -225,12 +225,12 @@ defmodule FermixCore.Coding.NativeTurnTest do
   end
 
   # Answers the one live card with the choice of `kind`.
-  defp answer(ctx, receipt, kind) do
+  defp answer(ctx, receipt, kind, more \\ %{}) do
     assert %{"pending" => [card]} = view = detail(ctx, receipt["task_id"])
-    answer(ctx, receipt, kind, card, view["revision"])
+    answer(ctx, receipt, kind, card, view["revision"], more)
   end
 
-  defp answer(ctx, receipt, kind, card, rev) do
+  defp answer(ctx, receipt, kind, card, rev, more \\ %{}) do
     choice = Enum.find(card["choices"], &(&1["kind"] == kind))
 
     answer =
@@ -243,7 +243,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
         "digest" => card["digest"]
       })
 
-    Service.call(ctx.s, answer)
+    Service.call(ctx.s, Map.merge(answer, more))
   end
 
   defp lines(ctx, name) do
@@ -412,6 +412,131 @@ defmodule FermixCore.Coding.NativeTurnTest do
     sent = for name <- ~w(first last), line <- lines(ctx, name), do: line["response"]
     assert ["req-1", "req-2"] == Enum.map(sent, & &1["request_id"])
     assert ["allow", "deny"] == Enum.map(sent, & &1["response"]["behavior"])
+  end
+
+  # Claude Code asks to start the plan it made, in a turn whose launch names a mode that a
+  # yes can go on in. The app that answers it can send a reason.
+  defp plan_asked(ctx) do
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "ExitPlanMode",
+      "tool_use_id" => "p1",
+      "input" => %{"plan" => "Prune the north row first."}
+    }
+
+    ask = {:frame, %{"type" => "control_request", "request_id" => "req-1", "request" => call}}
+    steps = [:handshake, :started, ask, {:read, "answers"}, {:read, "rest"}]
+    extra = %{modes_after_plan: ["acceptEdits"]}
+    receipt = start(ctx, "claude", steps, "Plan the pruning", extra)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    receipt
+  end
+
+  # What Claude Code was told of the one thing it asked, once the turn is over.
+  defp told_of_plan(ctx) do
+    assert [%{"response" => %{"request_id" => "req-1", "response" => told}}] =
+             lines(ctx, "answers")
+
+    told
+  end
+
+  defp gives_reasons(ctx),
+    do: %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :draws_reason, true)}}
+
+  test "a plan approved into another mode goes on in it, and the session keeps that mode", ctx do
+    receipt = plan_asked(ctx)
+    id = receipt["task_id"]
+    assert %{"mode" => "manual"} = detail(ctx, id)
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_session")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    assert %{"mode" => "acceptEdits", "pending" => []} = detail(ctx, id)
+    {pid, _} = owner(ctx, id)
+    assert %{"mode" => "acceptEdits"} = :sys.get_state(pid).c.permissions
+    stop(ctx, receipt)
+    set = %{"type" => "setMode", "mode" => "acceptEdits", "destination" => "session"}
+    assert %{"behavior" => "allow", "updatedPermissions" => [^set]} = told_of_plan(ctx)
+  end
+
+  test "the owner's reason to keep planning reaches Claude, from an app that can send one", ctx do
+    receipt = plan_asked(ctx)
+    id = receipt["task_id"]
+
+    shown = fn ctx ->
+      assert %{"pending" => [%{"decision_id" => card}]} = opened = detail(ctx, id)
+
+      ask = fn type, more ->
+        Service.call(ctx.s, request(ctx.s, type, Map.put(more, "task_id", id)))
+      end
+
+      assert {:ok, live} = ask.("live", %{"after_seq" => 0})
+      assert {:ok, whole} = ask.("decision", %{"decision_id" => card})
+
+      for c <- opened["pending"] ++ live["pending"] ++ [whole],
+          do: Enum.map(c["choices"], & &1["reason"])
+    end
+
+    for none <- shown.(ctx), do: assert(none == [nil, nil, nil, nil])
+    ctx = gives_reasons(ctx)
+    for one <- shown.(ctx), do: assert(one == [nil, nil, true, nil])
+
+    # Only the choice that says so takes one, and the card waits on.
+    why = %{"reason" => "Use oak"}
+    assert answer(ctx, receipt, "allow_once", why) == {:error, :invalid_choice}
+    assert answer(ctx, receipt, "cancel", why) == {:error, :invalid_choice}
+    key = {:index, ctx.s.home, ctx.s.owner}
+    {:ok, _} = Registry.register(ctx.s.opts[:registry], key, ctx.s.client)
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "deny", why)
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    assert %{"activity" => "running", "mode" => "manual"} = detail(ctx, id)
+
+    # The words come live behind the card's end, as the second thing the owner said.
+    assert_receive {:coding_progress, _, ^id, 2}, 15_000
+    assert ["Plan the pruning", "Use oak"] = for(said <- live_items(ctx, id), do: said["text"])
+    stop(ctx, receipt)
+    assert %{"behavior" => "deny", "message" => message} = told_of_plan(ctx)
+    assert String.ends_with?(message, "the user said:\nUse oak")
+  end
+
+  test "the owner's reason to keep planning is their next message to Codex, in the same turn",
+       ctx do
+    ctx = gives_reasons(ctx)
+    item = &codex("item/completed", %{"turnId" => &1, "item" => &2})
+    words = [%{"type" => "text", "text" => "Use oak"}]
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-B", "command" => "make"}
+    }
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, item.("turn-A", %{"id" => "p", "type" => "plan", "text" => "Prune it."})},
+      {:frame, done("turn-A")},
+      {:read, "next"},
+      {:frame, %{"id" => 5, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:frame, item.("turn-B", %{"id" => "m", "type" => "userMessage", "content" => words})},
+      {:frame, ask},
+      {:read, "rest"}
+    ]
+
+    extra = %{plan_mode: true, permissions: %{"mode" => "plan"}}
+    receipt = start(ctx, "codex", steps, "Plan the pruning", extra)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "deny", %{"reason" => "Use oak"})
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    # Their words, once, in the turn of Codex's that they started.
+    turn = Segments.reference(id, "turn-B")
+    assert [%{"text" => "Plan the pruning"}, said] = live_items(ctx, id)
+    assert %{"text" => "Use oak", "turn_ref" => ^turn} = said
+    refute is_map_key(said, "from")
+    stop(ctx, receipt)
+    assert [%{"method" => "turn/start", "params" => sent}] = lines(ctx, "next")
+    assert %{"collaborationMode" => %{"mode" => "plan"}} = sent
   end
 
   defp make_asked(n) do

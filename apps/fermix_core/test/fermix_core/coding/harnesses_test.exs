@@ -167,8 +167,9 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert can.(:usage_note) == ~w(codex claude)
     end
 
-    test "is said in a session's row by the part of its permissions it shows first" do
-      codex = %{"sandbox" => "read-only", "approval" => "on-request"}
+    # Codex's mode comes first in its menu, and the row goes on saying its access.
+    test "is said in a session's row by the part of its permissions that is for it" do
+      codex = %{"mode" => "plan", "sandbox" => "read-only", "approval" => "on-request"}
       assert Harnesses.mode("codex", codex) == "read-only"
       assert Harnesses.mode("claude", %{"mode" => "plan"}) == "plan"
       assert Harnesses.mode("antigravity", %{"mode" => "accept-edits"}) == "accept-edits"
@@ -237,8 +238,11 @@ defmodule FermixCore.Coding.HarnessesTest do
     defp planned(name, more, opts \\ []) do
       session = Map.merge(%{agent: name, native_id: nil, cwd: "/work"}, more)
       chosen = %{model: nil, effort: nil, permissions: %{}}
-      Provider.plan(session, %{binary: "/bin/sh", models: []}, chosen, opts ++ @home)
+      Provider.plan(session, host([]), chosen, opts ++ @home)
     end
+
+    defp host(models),
+      do: %{binary: "/bin/sh", models: models, default_model: nil, config: %{}, auto: false}
 
     # Those Fermix ships are spoken with and end with a result, or have failed.
     test "says what holds for it, whichever session its turn is in" do
@@ -267,7 +271,7 @@ defmodule FermixCore.Coding.HarnessesTest do
     test "has what was chosen and the session's folder, whichever harness it is" do
       chosen = %{model: "m-1", effort: "low", permissions: %{"side" => "both"}, mode_id: "both"}
       row = %{model: "m-1", resolved: nil, label: "M 1", efforts: ["low"]}
-      host = %{binary: "/bin/sh", models: [Map.merge(row, %{default: true, overflow: false})]}
+      host = host([Map.merge(row, %{default: true, overflow: false})])
 
       for harness <- Harnesses.all(), name = harness.name() do
         session = %{agent: name, native_id: nil, cwd: "/work"}
@@ -281,7 +285,7 @@ defmodule FermixCore.Coding.HarnessesTest do
     # ran on is no choice of its owner's, and setting it could end each of its turns.
     test "names no model where its program offers none to choose" do
       chosen = %{model: "m-1", effort: "low", permissions: %{}}
-      host = %{binary: "/bin/sh", models: []}
+      host = host([])
 
       for name <- ~w(antigravity chalk), more <- [%{native_id: "n-1"}, %{fork_of: "n-0"}] do
         session = Map.merge(%{agent: name, native_id: nil, cwd: "/work"}, more)

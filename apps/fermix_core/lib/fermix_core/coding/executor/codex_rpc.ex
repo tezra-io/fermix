@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   @client %{name: "fermix", title: "Fermix", version: "1"}
   @methods ~w(account/read account/login/start account/login/cancel thread/list thread/name/set
               thread/fork turn/start model/list config/read configRequirements/read
-              account/rateLimits/read skills/list)
+              account/rateLimits/read collaborationMode/list skills/list)
   # How long each reply Codex gives from this computer may take,
   # initialize's included.
   @reply_ms 10_000
@@ -106,6 +106,18 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
          do: response(conn, id, reply_ms(conn, method))
   end
 
+  @doc """
+  `call/4` for a question that a Codex from before it does not know: that it says so is an
+  answer, `:refused`, and the session goes on. Any other error is one.
+  """
+  @spec ask(conn(), integer(), String.t(), map()) ::
+          {:ok, term() | :refused, conn()} | {:error, term()}
+  def ask(conn, id, method, params)
+      when is_integer(id) and method in @methods and is_map(params) do
+    with :ok <- send_line(conn, %{method: method, id: id, params: params}),
+         do: response(conn, id, reply_ms(conn, method), &unknown/1)
+  end
+
   defp reply_ms(conn, method) when method in @network, do: conn.network_ms
   defp reply_ms(conn, _method), do: conn.reply_ms
 
@@ -113,12 +125,18 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
     with {:ok, line} <- Jason.encode(msg), do: Probe.write(conn, line <> "\n")
   end
 
-  defp response(conn, id, wait) do
+  # Codex calls a method it does not know an invalid request.
+  defp unknown(%{"code" => code}) when code in [-32_600, -32_601], do: {:done, :refused}
+  defp unknown(error), do: rejected(error)
+
+  defp rejected(_error), do: {:error, :rpc_rejected}
+
+  defp response(conn, id, wait, refused \\ &rejected/1) do
     next(
       conn,
       fn
         %{"id" => ^id, "result" => result} -> {:done, result}
-        %{"id" => ^id, "error" => _} -> {:error, :rpc_rejected}
+        %{"id" => ^id, "error" => error} -> refused.(error)
         %{"id" => _, "method" => _} -> {:error, :unexpected_request}
         _ -> :skip
       end,

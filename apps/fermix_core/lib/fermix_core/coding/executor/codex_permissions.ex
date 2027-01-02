@@ -8,6 +8,8 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
   alias FermixCore.Coding.Harness
 
   @words %{
+    "default" => "Default",
+    "plan" => "Plan",
     "read-only" => "Read-only",
     "workspace-write" => "Workspace write",
     "on-request" => "On request",
@@ -27,11 +29,12 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
   # A record of Codex's names its type before what it holds.
   @type_bytes 256
 
-  @doc "The parts of a set, in the order they are shown."
+  @doc "The parts of a set, in the order they are shown. A session's row says its access."
   @spec fields() :: [Harness.permission_field()]
   def fields do
     [
-      %{id: "sandbox", label: "Access", words: @words, set_by: :policy},
+      %{id: "mode", label: "Mode", words: @words, set_by: :choice, without: "default"},
+      %{id: "sandbox", label: "Access", words: @words, set_by: :policy, row: true},
       %{id: "approval", label: "Approvals", words: @words, set_by: :choice},
       %{id: "reviewer", label: "Reviewer", words: @words, set_by: :choice},
       %{id: "network", label: "Network access", words: @words, set_by: :settings}
@@ -41,7 +44,8 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
   @doc """
   What the settings say, and the sets an administrator's requirements leave. A set says
   nothing of the network, which Codex takes from its owner's settings, so one that writes
-  in the workspace may bring it.
+  in the workspace may bring it. Each is there in both modes of a Codex that has them: in Plan
+  it is told to change nothing, and its access stays what it is.
   """
   @spec choices(Harness.facts()) :: Harness.permission_choices()
   def choices(%{config: config} = facts) do
@@ -49,13 +53,14 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
     policy = Map.get(facts, :requirements, %{})
 
     allowed =
-      for sandbox <- ~w(read-only workspace-write),
+      for mode <- modes(facts),
+          sandbox <- ~w(read-only workspace-write),
           reviewer <- reviewers(config, policy),
           is_nil(policy["allowedPermissionProfiles"]),
           allowed?(policy["allowedSandboxModes"], sandbox),
           allowed?(policy["allowedApprovalPolicies"], "on-request") do
         sets = %{"sandbox" => sandbox, "reviewer" => reviewer, "approval" => "on-request"}
-        %{sets: sets, brings: brings(sandbox, config)}
+        %{sets: Map.merge(sets, mode), brings: brings(sandbox, config)}
       end
 
     choices =
@@ -63,6 +68,9 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
 
     %{own: own, choices: choices}
   end
+
+  defp modes(%{plan_mode: true}), do: [%{"mode" => "default"}, %{"mode" => "plan"}]
+  defp modes(_none), do: [%{}]
 
   defp brings("workspace-write", config),
     do: if(network(config) == true, do: %{"network" => true}, else: %{})
@@ -117,8 +125,11 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
     end
   end
 
-  @doc "What people call a set: its access, and who is asked, or that nobody is."
+  @doc "What people call a set: Plan first where it is, its access, and who is asked, or that nobody is."
   @spec label(Harness.permissions()) :: String.t()
+  def label(%{"mode" => "plan"} = set),
+    do: shown("plan") <> " · " <> label(%{set | "mode" => nil})
+
   def label(%{"sandbox" => access} = set), do: shown(access) <> asks(set)
 
   # Who is asked is named only where the approval is known to ask someone.
@@ -157,12 +168,18 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
          met
        ) do
     case {began, met} do
-      {%{"turn_id" => turn}, {turn, values}} -> {:halt, values}
+      {%{"turn_id" => turn}, {turn, values}} -> {:halt, in_mode(values, began)}
       _another_turn -> {:halt, nil}
     end
   end
 
   defp newest(_other, met), do: {:cont, met}
+
+  # The start of a turn says its mode, from a Codex that has modes.
+  defp in_mode(%{} = values, %{"collaboration_mode_kind" => mode}),
+    do: Map.put(values, "mode", word(mode))
+
+  defp in_mode(values, _began), do: values
 
   defp values(%{"sandbox_policy" => %{"type" => kind} = sandbox} = said)
        when is_binary(kind) and kind != "" do

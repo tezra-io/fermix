@@ -21,6 +21,7 @@ defmodule FermixCore.Coding.Executor.Permissions do
 
     fields =
       for field <- fields(t.agent),
+          here?(field, own, permissions),
           do: field(field, permissions, own, selected, t[:effective])
 
     %{
@@ -34,6 +35,43 @@ defmodule FermixCore.Coding.Executor.Permissions do
     }
   end
 
+  # A part that only some versions have is none of this program's where neither its settings nor
+  # any choice here know of it. Any other is there with no choice, which its owner then has to
+  # make (`Options`).
+  defp here?(%{id: id, without: _usual}, own, permissions),
+    do: is_map_key(own, id) or Enum.any?(permissions, &is_map_key(&1.values, id))
+
+  defp here?(_field, _own, _permissions), do: true
+
+  @doc """
+  The set `set`, which was kept from an earlier choice, as the choices here have it. One that
+  was made before they had some part says nothing of that part, and is the first of them that
+  has all it says. One made when they had a part they now lack is found without it, where it was
+  set to what such a program does in every turn. Where none has, it is as it was kept, and its
+  owner has to choose.
+  """
+  @spec kept(String.t(), map(), Harness.permissions() | nil) :: Harness.permissions() | nil
+  def kept(agent, host, nil) when is_binary(agent) and is_map(host), do: nil
+
+  def kept(agent, host, set) when is_binary(agent) and is_map(host) and is_map(set) do
+    choices = choices(agent, host).choices
+    here = here(agent, choices, set)
+    found = Enum.find(choices, &has?(&1.sets, here))
+    if found, do: found.sets, else: set
+  end
+
+  # `set` in the parts that the choices here have, as far as the rest says nothing else.
+  defp here(agent, choices, set) do
+    gone =
+      for %{id: id, without: usual} <- fields(agent),
+          set[id] == usual and not Enum.any?(choices, &is_map_key(&1.sets, id)),
+          do: id
+
+    Map.drop(set, gone)
+  end
+
+  defp has?(sets, set), do: sets != %{} and Map.take(sets, Map.keys(set)) == set
+
   @doc """
   The choice here that is what another app runs a session with
   (`ObservedPolicy`), nil where none is or it is not known. One that would bring
@@ -44,9 +82,10 @@ defmodule FermixCore.Coding.Executor.Permissions do
   def offered(agent, host, nil) when is_binary(agent) and is_map(host), do: nil
 
   def offered(agent, host, ran) when is_binary(agent) and is_map(host) and is_map(ran) do
-    same = fn part -> part == Map.take(ran, Map.keys(part)) end
     choices = choices(agent, host).choices
-    found = Enum.find(choices, &(&1.sets != %{} and same.(&1.sets) and same.(&1.brings)))
+    set = chosen(agent, here(agent, choices, ran))
+    known? = &(&1 == Map.take(ran, Map.keys(&1)))
+    found = set && Enum.find(choices, &(has?(&1.sets, set) and known?.(&1.brings)))
     found && found.sets
   end
 

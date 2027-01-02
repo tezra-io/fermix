@@ -1692,7 +1692,18 @@ takes more words is a fact of its launch, so it is kept with the turn, and Steer
 offered by it. The menus are a harness's too (`c:Harness.facts/3` and the callbacks for
 its permissions): `Executor.Options` draws them, seals them with a revision a Send must
 name, and hands what was chosen back to the harness's plan, and one without them has
-empty menus and the same path. One can have models and no permissions. Where a program says
+empty menus and the same path. One can have models and no permissions. A part of the
+permissions can be one that only some versions of a program have, as Codex's Plan mode is:
+then no set names it, the menu leaves it out, and a set kept from before it is the first that
+has the rest (`Executor.Permissions.kept/3`). A card's answer can change what a turn runs
+with, as the yes to a plan does: its driver says so (`Driver.permitted/1`), and the session
+keeps it. Codex ends its turn with a plan and asks nothing, so its driver asks
+(`FermixCoding.Codex.Plan`), and the yes starts Codex's next turn inside the same turn of
+Fermix's, which `Store.Segments` keeps as the two parts of one. A choice can take the
+owner's words on why (`reason`, `Executor.Decision`), and what becomes of them is the driver's
+to say: Claude Code is told them in its own sentence for a refusal, which its history is read
+back by (`FermixCoding.Claude.Items`), and Codex as the next message of the owner's. The live
+view then shows them as theirs (`Driver.said/1`). Where a program says
 what can be chosen only as it opens a session, as Antigravity's does, its driver passes that
 on with each turn, the store keeps the newest for the account it was offered to
 (`Store.ProgramOffers`), and the harness answers with it (`Executor.ProgramOffers`), so no

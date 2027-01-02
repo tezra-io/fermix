@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
-  @host %{binary: "/bin/sh", models: []}
+  @host %{binary: "/bin/sh", models: [], auto: false, default_model: nil, config: %{}}
   @models Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
   @selected %{model: "chosen", effort: nil, permissions: %{"mode" => "manual"}}
 
@@ -490,6 +490,27 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     assert settings(%{fast: nil}) == [open]
     both = Map.merge(open, %{"ultracode" => false, "fastMode" => true})
     assert settings(%{fast: true, ultracode: false}) == [both]
+  end
+
+  # A turn goes on in one of them once its plan is approved (`FermixCoding.Claude.Approvals`).
+  test "a launch names the modes of the menu that a plan can be approved into" do
+    auto = %{model: "swift", resolved: "swift", auto: true}
+    plain = %{model: "slow", resolved: "slow", auto: false}
+    opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+    task = %{native_id: nil, cwd: "/work"}
+
+    for {auto?, model, modes} <- [
+          {true, "swift", ~w(acceptEdits auto)},
+          {true, "slow", ~w(acceptEdits)},
+          {false, "slow", ~w(acceptEdits)},
+          # The menu leaves it out, whatever the model could do.
+          {false, "swift", ~w(acceptEdits)}
+        ] do
+      host = Map.merge(@host, %{auto: auto?, models: [auto, plain]})
+      chosen = %{@selected | model: model}
+      assert {:ok, plan} = ClaudeHost.plan(task, host, chosen, opts)
+      assert plan.modes_after_plan == modes
+    end
   end
 
   defp settings(positions) do

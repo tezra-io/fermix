@@ -85,6 +85,25 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     end
   end
 
+  # What the turn goes on with since its owner answered a card that changes it.
+  def transition(conn, r, {:permitted, policy}) when is_map(policy) do
+    session = "UPDATE coding_threads SET effective=?,mode=? WHERE thread_id=? AND task_id=?"
+    turn = "UPDATE coding_turns SET effective_policy=? WHERE turn_id=? AND ended_at IS NULL"
+
+    with true <- values?(policy),
+         {:ok, effective} <- metadata(policy),
+         {:ok, [[agent]]} <- DB.query_all(conn, @thread_agent, [r.thread_id]),
+         mode when optional_text(mode) <- Harnesses.mode(agent, policy),
+         :ok <- one(conn, turn, [effective, r.turn_id], :wrong_turn),
+         :ok <- one(conn, session, [effective, mode, r.thread_id, r.task_id], :binding_mismatch),
+         :ok <- same_row(conn, r) do
+      {:ok, :permitted}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_transition}
+    end
+  end
+
   def transition(conn, r, {:observed, turn, model})
       when is_binary(turn) and byte_size(turn) in 1..256 and optional_text(model) do
     cursor = Segments.reference(r.task_id, turn)

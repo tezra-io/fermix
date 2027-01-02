@@ -4,6 +4,7 @@ defmodule FermixCoding.Codex do
   alias FermixCoding.Codex.Approvals
   alias FermixCoding.Codex.Door
   alias FermixCoding.Codex.Items
+  alias FermixCoding.Codex.Plan
   alias FermixCoding.Driver
   alias FermixCoding.Wire
 
@@ -122,7 +123,15 @@ defmodule FermixCoding.Codex do
   @impl true
   def oversized(s), do: {:ok, s, [Driver.gap()]}
 
+  # A turn of Codex's that ended with a plan is complete. Only the question what to do with
+  # the plan goes with the program.
   @impl true
+  def exited(%{stage: :planned} = s) do
+    {next, closed} = Plan.withdrawn(s)
+    result = %{"type" => "result", "outcome" => "completed"}
+    {:ok, %{next | stage: :done}, closed ++ [{:event, result}]}
+  end
+
   def exited(s), do: {:ok, s, []}
 
   @impl true
@@ -130,7 +139,14 @@ defmodule FermixCoding.Codex do
     %{
       cwd: dir,
       home: home(spec),
-      policy: spec["permissions"] || %{},
+      # What Codex itself holds a thread to. The mode goes with each turn.
+      policy: Map.delete(spec["permissions"] || %{}, "mode"),
+      mode: Plan.mode(spec),
+      effective: nil,
+      own: %{},
+      plan: nil,
+      carries_out: false,
+      reason: nil,
       model: spec["model"],
       ran: nil,
       effort: spec["effort"],
@@ -149,6 +165,7 @@ defmodule FermixCoding.Codex do
       starting: 3,
       counter: 4,
       compact: nil,
+      stopping: false,
       controls: %{},
       steers: [],
       door: nil,
@@ -185,17 +202,7 @@ defmodule FermixCoding.Codex do
       when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])),
          {:ok, skill} <- skill(cmd["skill"]) do
-      args = %{
-        "threadId" => s.thread,
-        "input" => images ++ input(text) ++ skill,
-        "model" => s.model,
-        "effort" => s.effort,
-        "serviceTier" => s.tier,
-        "additionalContext" => context(s.note)
-      }
-
-      next = next_turn(s)
-      named(next, [rpc(next.starting, "turn/start", args)])
+      start(%{s | carries_out: false}, images ++ input(text) ++ skill)
     end
   end
 
@@ -229,12 +236,38 @@ defmodule FermixCoding.Codex do
   def control(%{stage: :running} = s, %{"type" => "interrupt"}) when map_size(s.controls) < 16 do
     {asked, unasked} = Enum.split(s.steers, 1)
     params = %{"threadId" => s.thread, "turnId" => s.turn}
-    {:ok, next, stop} = sent(%{s | steers: asked}, "interrupt", "turn/interrupt", params)
+    asked = %{s | steers: asked, stopping: true}
+    {:ok, next, stop} = sent(asked, "interrupt", "turn/interrupt", params)
     refused = for {ref, _text} <- unasked, do: {:event, Wire.rejection("steer", ref)}
     {:ok, next, stop ++ refused}
   end
 
-  def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
+  # The owner's answer to the plan that a turn of Codex's ended with. A yes starts the next
+  # one, in the same turn of Fermix's.
+  def control(%{stage: :planned} = s, %{"type" => "answer"} = cmd) do
+    case Plan.answer(s, cmd) do
+      {:go_on, next, text, said} ->
+        {:ok, sent, writes} = start(next, input(text))
+        {:ok, sent, said ++ writes}
+
+      {:over, next, said} ->
+        {:ok, ended, result} = over(next, "completed")
+        {:ok, ended, said ++ result}
+
+      :other ->
+        Approvals.answer(s, cmd)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # What a helper asked can still wait as the turn that carries a plan out is sent.
+  def control(%{stage: stage} = s, %{"type" => "answer"} = cmd) when stage in [:sent, :running],
+    do: Approvals.answer(s, cmd)
+
+  # Codex has ended its own turn by then, so there is nothing of it to stop.
+  def control(%{stage: :planned} = s, %{"type" => "interrupt"}), do: over(s, "interrupted")
 
   # An interrupt takes only a running native turn, as a steer does: one not
   # yet started, already ended, or with too many unanswered controls refuses it.
@@ -244,12 +277,27 @@ defmodule FermixCoding.Codex do
   def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
   def control(_, _), do: {:error, :invalid_control}
 
-  # The first turn starts with the request ID the opening leaves free; a
-  # retained thread's next turn takes the next free ID.
+  defp start(s, input) do
+    args = %{
+      "threadId" => s.thread,
+      "input" => input,
+      "model" => s.model,
+      "effort" => s.effort,
+      "serviceTier" => s.tier,
+      "additionalContext" => context(s.note),
+      "collaborationMode" => Plan.named(s)
+    }
+
+    next = next_turn(s)
+    named(next, [rpc(next.starting, "turn/start", args)])
+  end
+
+  # The first turn starts with the request ID the opening leaves free; any
+  # other of the thread's takes the next free ID.
   defp next_turn(%{stage: stage} = s) do
-    {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}
+    {id, counter} = if stage == :bound, do: {3, s.counter}, else: {s.counter, s.counter + 1}
     next = %{s | stage: :sent, starting: id, counter: counter}
-    %{next | compact: nil, patches: %{}, commands: %{}}
+    %{next | compact: nil, plan: nil, stopping: false}
   end
 
   # Codex answers each control by its ID; an error answers only that control.
@@ -371,6 +419,8 @@ defmodule FermixCoding.Codex do
       when is_binary(id) and byte_size(id) > 0 do
     with :ok <- opened(s, id, thread, result),
          {:ok, policy} <- verify(s, result) do
+      policy = if s.mode, do: Map.put(policy, "mode", s.mode), else: policy
+
       bound = %{
         "type" => "bound",
         "native_id" => id,
@@ -379,8 +429,9 @@ defmodule FermixCoding.Codex do
         "effective" => policy
       }
 
+      own = Map.take(result, ~w(model reasoningEffort))
       open = %{s | stage: :bound, thread: id, ran: result["model"], door: Door.opened(s.door)}
-      {:ok, open, [{:event, bound}]}
+      {:ok, %{open | own: own, effective: policy}, [{:event, bound}]}
     else
       {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
       {:error, {_code, _detail}} = refused -> refused
@@ -582,8 +633,8 @@ defmodule FermixCoding.Codex do
   defp verify(_, _), do: {:error, :permission_mismatch}
 
   defp started(%{stage: :sent} = s, id) do
-    {:ok, %{s | stage: :running, turn: id},
-     [{:event, %{"type" => "started", "native_turn" => id, "model" => s.ran}}]}
+    {next, told} = Plan.told(%{s | stage: :running, turn: id})
+    {:ok, next, [{:event, %{"type" => "started", "native_turn" => id, "model" => s.ran}} | told]}
   end
 
   defp started(%{turn: id} = s, id), do: {:ok, s, []}
@@ -608,13 +659,11 @@ defmodule FermixCoding.Codex do
          "turn" => %{"id" => id, "status" => outcome} = turn
        })
        when is_map_key(@status, outcome) and is_binary(id) do
-    result = %{"type" => "result", "outcome" => @status[outcome]}
-
     cond do
       outcome == "failed" -> failure(s, turn["error"])
       outcome == "completed" and s.compact == :asked -> Driver.failed(s, :not_compacted)
-      outcome == "completed" and quiet?(s) -> rest(s, result)
-      true -> {:ok, %{s | stage: :done}, [{:event, unnamed(s, result)}]}
+      outcome == "completed" and Plan.asks?(s) -> Plan.ask(s)
+      true -> over(s, @status[outcome])
     end
   end
 
@@ -649,8 +698,8 @@ defmodule FermixCoding.Codex do
 
   defp notification(s, method, %{"item" => item})
        when method in ["item/started", "item/completed"] and is_map(item) do
-    state = s |> patches(item, method) |> commands(item, method)
-    shown = project(item, method, s.cwd)
+    state = s |> patches(item, method) |> commands(item, method) |> Plan.written(item, method)
+    shown = if Plan.typed?(s, item), do: [], else: project(item, method, s.cwd)
     {:ok, compressed(state, shown), shown}
   end
 
@@ -796,8 +845,16 @@ defmodule FermixCoding.Codex do
   defp quiet?(s),
     do: s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{}
 
+  defp over(s, outcome) do
+    result = %{"type" => "result", "outcome" => outcome}
+
+    if outcome == "completed" and quiet?(s),
+      do: rest(s, result),
+      else: {:ok, %{s | stage: :done}, [{:event, unnamed(s, result)}]}
+  end
+
   defp rest(s, result),
-    do: {:ok, %{s | stage: :idle}, [{:event, Map.put(result, "idle", true)}]}
+    do: {:ok, %{s | stage: :idle, patches: %{}}, [{:event, Map.put(result, "idle", true)}]}
 
   # A turn that ends before Codex answered the thread's name says so, for
   # the engine's log: the thread is not kept loaded for it.

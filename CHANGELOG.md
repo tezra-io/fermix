@@ -95,6 +95,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **What a command of Claude Code's own prints shows in Code.** `/context` and the
   like ended a turn with nothing on screen. Their answer now shows as a reply, as
   they run and in the session's history.
+- **Codex's Plan mode in Code.** The permissions of a Codex session now have a
+  **Mode**, Default or Plan, beside the access and approvals you choose. In Plan
+  Codex changes nothing and ends its turn with a plan, which comes to you as a
+  card, as a plan of Claude Code's does. **Approve plan** has Codex carry it out
+  at once, and the session is in Default from then on. **Keep planning** leaves it
+  in Plan for your next message. A Codex without the mode has no such choice, and
+  the sessions and defaults you have stay in Default.
+- **More to choose from as you review a plan in Code.** A plan of Claude Code's
+  can now be approved into the mode you want it carried out in: **Approve plan**
+  asks you for each step as before, **Approve, and accept edits** no longer asks
+  for changes of files, and **Approve, in auto mode** is there where the model
+  has it. In place of **Deny** there is **Keep planning**, and you can say why:
+  Claude Code and Codex then plan on with your words, which show in the session
+  as yours. So do the words you refuse a step of Claude Code's with in its own
+  terminal. The field for the words shows once the apps are updated; this is the
+  engine's half. In a terminal's card nothing changes.
 
 ### Changed
 
@@ -245,6 +261,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that does first.** It used to say an older version always runs on your home. One
   from before Code may refuse to start there, or start without your coding runs
   and drop the newer settings at its next save.
+- **A session of Claude Code's whose plan you approved no longer reads Plan.**
+  Claude Code leaves that mode as it carries the plan out, and Code did not say
+  so: the session still read **Plan**, and your next message could start there
+  again. It now keeps the mode Claude Code went on in.
 
 ## [0.23.0] - 2026-12-30
 

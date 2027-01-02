@@ -35,14 +35,7 @@ defmodule FermixCore.Coding.Executor.Decision do
 
       options = Enum.map(choices, fn c -> {Protocol.id(), c} end)
 
-      menu =
-        for {key, c} <- options,
-            do: %{
-              id: key,
-              label: c["label"],
-              kind: c["kind"],
-              requires_confirmation: c["kind"] == "save_rule"
-            }
+      menu = for {key, c} <- options, do: offered(key, c)
 
       view = %{
         decision_id: id,
@@ -75,6 +68,19 @@ defmodule FermixCore.Coding.Executor.Decision do
   end
 
   def issue(_, _, _), do: {:error, :unsupported_decision}
+
+  # `reason` is said of a choice that takes the owner's words on it alone.
+  defp offered(key, %{"label" => label, "kind" => kind} = choice) do
+    shown = %{id: key, label: label, kind: kind, requires_confirmation: kind == "save_rule"}
+    if choice["reason"], do: Map.put(shown, :reason, true), else: shown
+  end
+
+  @doc "A card for an app that can send no reason: none of its choices says that it takes one."
+  @spec unreasoned(map()) :: map()
+  def unreasoned(%{choices: choices} = view),
+    do: %{view | choices: Enum.map(choices, &Map.delete(&1, :reason))}
+
+  def unreasoned(header) when is_map(header), do: header
 
   defp display(%{"blocked_reason" => "action_too_large"}, card), do: decline_only(card)
 
@@ -113,7 +119,7 @@ defmodule FermixCore.Coding.Executor.Decision do
   defp choice?(%{"id" => id, "label" => text, "kind" => kind} = choice)
        when is_binary(id) and is_binary(text) and
               byte_size(text) in 1..1024 and kind in @choices,
-       do: valid_rule?(kind, choice["rule"])
+       do: valid_rule?(kind, choice["rule"]) and choice["reason"] in [nil, true]
 
   defp choice?(_), do: false
 
@@ -203,8 +209,9 @@ defmodule FermixCore.Coding.Executor.Decision do
     with true <- req["digest"] == card.digest,
          {:ok, c} <- Map.fetch(choices, req["choice_id"]),
          :ok <- confirmed(c["kind"], card, req, actor),
+         {:ok, why} <- reason(c, req),
          {:ok, answers} <- values(c["kind"], card.fields, Map.get(req, "answers", [])) do
-      {:ok, %{type: "answer", ref: card.ref, choice: c["id"], answers: answers}}
+      {:ok, Map.merge(%{type: "answer", ref: card.ref, choice: c["id"], answers: answers}, why)}
     else
       false -> {:error, :changed_action}
       :error -> {:error, :invalid_choice}
@@ -223,6 +230,10 @@ defmodule FermixCore.Coding.Executor.Decision do
 
   defp confirmed(_, _, %{"confirmation_id" => _}, _), do: {:error, :invalid_choice}
   defp confirmed(_, _, _, _), do: :ok
+
+  defp reason(%{"reason" => true}, %{"reason" => words}), do: {:ok, %{reason: words}}
+  defp reason(_choice, %{"reason" => _words}), do: {:error, :invalid_choice}
+  defp reason(_choice, _req), do: {:ok, %{}}
 
   defp confirmation(card, req, actor) do
     input =

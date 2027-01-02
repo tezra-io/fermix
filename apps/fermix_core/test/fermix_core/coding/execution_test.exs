@@ -20,6 +20,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry, as: CodingTelemetry
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.Ledger
@@ -1811,7 +1812,9 @@ defmodule FermixCore.Coding.ExecutionTest do
   # A Codex CLI on the real path: the account check, the settings probe and
   # a turn, each over its own app-server, which stays up after its turn as
   # Codex's does until Fermix unloads it. Each start is counted in
-  # `app-servers`.
+  # `app-servers`. In Plan it writes one. The turn that carries it out runs
+  # for as long as its home holds `hold`, and the process with an unanswered
+  # plan for as long as it holds `stays`, where that was there.
   defp codex_cli do
     ~S"""
     #!/bin/sh
@@ -1821,6 +1824,17 @@ defmodule FermixCore.Coding.ExecutionTest do
     printf 'started\n' >> "$HOME/app-servers"
     completed() {
       printf '{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$1"
+    }
+    item() {
+      printf '{"method":"item/completed","params":{"threadId":"codex-thread","turnId":"turn-%s","item":%s}}\n' "$1" "$2"
+    }
+    until_gone() {
+      n=0
+      while [ -f "$HOME/$1" ]; do
+        n=$((n + 1))
+        [ "$n" -le 1200 ] || exit 1
+        sleep 0.05
+      done
     }
     while IFS= read -r line; do
       id=$(printf '%s\n' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*$/\1/p')
@@ -1838,6 +1852,8 @@ defmodule FermixCore.Coding.ExecutionTest do
           printf '{"id":%s,"result":{"data":[{"model":"gpt","displayName":"GPT","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}}\n' "$id" ;;
         *'"method":"skills/list"'*)
           printf '{"id":%s,"result":{"data":[{"cwd":"/","errors":[],"skills":[{"name":"orchard","description":"Count the crates","enabled":true,"path":"%s/SKILL.md","scope":"user"}]}]}}\n' "$id" "$HOME" ;;
+        *'"method":"collaborationMode/list"'*)
+          printf '{"id":%s,"result":{"data":[{"name":"Plan","mode":"plan"},{"name":"Default","mode":"default"}]}}\n' "$id" ;;
         *'"method":"thread/list"'*)
           printf '{"id":%s,"result":{"data":[{"id":"codex-thread","cwd":"%s","modelProvider":"openai"}]}}\n' "$id" "$(cat "$HOME/thread-cwd")" ;;
         *'"method":"thread/read"'*)
@@ -1849,7 +1865,8 @@ defmodule FermixCore.Coding.ExecutionTest do
         *'"method":"thread/name/set"'*)
           printf '%s\n' "$line" >> "$HOME/names"
           printf '{"id":%s,"result":{}}\n' "$id"
-          if [ -n "${held:-}" ]; then completed "$held"; held=; fi ;;
+          if [ -n "${held:-}" ]; then completed "$held"; held=; fi
+          if [ -n "${planned:-}" ] && [ -f "$HOME/stays" ]; then until_gone stays; exit 0; fi ;;
         *'"method":"thread/compact/start"'*)
           printf '%s\n' "$line" >> "$PWD/sent"
           printf '{"id":%s,"result":{}}\n' "$id"
@@ -1861,6 +1878,15 @@ defmodule FermixCore.Coding.ExecutionTest do
         *'"method":"turn/start"'*)
           printf '%s\n' "$line" >> "$PWD/sent"
           printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
+          case "$line" in
+            *'"mode":"plan"'*)
+              planned=1
+              item "$id" '{"id":"plan-1","type":"plan","text":"Prune the north row first."}' ;;
+            *'"text":"Implement the plan."'*)
+              item "$id" '{"id":"words-2","type":"userMessage","content":[{"type":"text","text":"Implement the plan."}]}'
+              item "$id" '{"id":"said-2","type":"agentMessage","text":"The north row is pruned."}'
+              until_gone hold ;;
+          esac
           # A new thread's first turn outlasts the answer to its name, as a model's turn does.
           if [ -n "${fresh:-}" ]; then held=$id; fresh=; else completed "$id"; fi
           case "$line" in *'"text":"New: '*) echo '{"method":"skills/changed","params":{}}' ;; esac ;;
@@ -2082,6 +2108,143 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert loaded_owner(ctx, s, id) == pid
     refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
   end
+
+  # A Codex session started in Plan, whose first turn wrote a plan and waits for its answer.
+  defp codex_planned(ctx) do
+    s = codex_client(ctx)
+    {start, grant} = draft(s)
+    send!(s, grant)
+    view = send!(s, request(s, "options", Map.take(start, ~w(agent folder_id))))
+    choice = permission(view, "Plan · Read-only · You")
+    choice = Map.put(choice, "policy_revision", view["policy_revision"])
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    {s, id, start["folder_id"]}
+  end
+
+  defp answer_plan(s, id, label) do
+    assert %{"pending" => [card], "revision" => rev} = detail(s, id)
+    assert %{"kind" => "plan", "title" => "Review the plan", "item_id" => "plan-1"} = card
+    assert card["detail"] == "Prune the north row first."
+    choice = Enum.find(card["choices"], &(&1["label"] == label))
+
+    attrs = %{
+      "task_id" => id,
+      "turn_id" => card["turn_id"] || detail(s, id)["active_turn_id"],
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
+      "choice_id" => choice["id"]
+    }
+
+    assert %{"accepted" => true} = send!(s, request(s, "answer", attrs))
+  end
+
+  # A Send with the choices the session's menu has selected.
+  defp codex_follow(s, id, folder) do
+    fields = %{"task_id" => id, "agent" => "codex", "folder_id" => folder}
+    view = send!(s, request(s, "options", fields))
+
+    follow = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "text" => "Next step",
+      "policy_revision" => view["policy_revision"]
+    }
+
+    assert %{"task_id" => ^id} = send!(s, request(s, "turn", follow))
+  end
+
+  # The mode and the words of each message that Codex was sent.
+  defp codex_sent(ctx) do
+    for %{"method" => "turn/start", "params" => sent} <- read_requests(ctx.project, "sent") do
+      assert %{"model" => "gpt", "developer_instructions" => nil} =
+               sent["collaborationMode"]["settings"]
+
+      {sent["collaborationMode"]["mode"], List.last(sent["input"])["text"]}
+    end
+  end
+
+  test "the yes to a Codex plan carries it out in the same turn, and the session is in Default",
+       ctx do
+    hold = Path.join(ctx.opts[:home], "hold")
+    File.write!(hold, "")
+    index = {:index, ctx.phone.home, ctx.phone.owner}
+    {:ok, _} = Registry.register(ctx.opts[:registry], index, :desktop)
+    {s, id, folder} = codex_planned(ctx)
+    answer_plan(s, id, "Approve plan")
+    progressed(id, 4)
+    asked = "one confidential instruction"
+    assert codex_sent(ctx) == [{"plan", asked}, {"default", "Implement the plan."}]
+
+    # Nobody typed the words Codex was sent, and they are not shown as the owner's.
+    live = send!(s, request(s, "live", %{"task_id" => id, "after_seq" => 0}))["items"]
+    assert [%{"kind" => "user", "text" => ^asked} = words, plan, approved, done] = live
+    assert words["from"] == nil and plan["item_id"] == "plan-1"
+    assert %{"text" => "Implement the plan.", "from" => from} = approved
+    assert %{"title" => "Plan approved", "kind" => "notice"} = from
+    assert done["text"] == "The north row is pruned."
+    SafeRm.rm!(hold)
+    # Told to each of the two kinds of app this test listens as.
+    for _ <- 1..2, do: assert_receive({:coding_activity, _, ^id, :completed}, 15_000)
+
+    # Two turns of Codex's, and one of Fermix's. Each of the two is known as it.
+    natives = for %{"id" => n} <- read_requests(ctx.project, "sent"), do: "turn-#{n}"
+    [_first, last] = refs = Enum.map(natives, &Segments.reference(id, &1))
+    assert [%{"status" => "completed", "turn_ref" => ^last}] = turns(s, id)
+    asked_for = for ref <- refs, do: %{turn_ref: ref, model: nil}
+    known = {:catalog, {:turns, %{task_id: id, agent: "codex"}, asked_for}}
+    assert {:ok, [planned, carried]} = MachineStore.operation(known, server: ctx.store)
+    assert planned.status == "completed" and carried.status == "completed"
+    assert %{"mode" => "read-only"} = detail(s, id)
+
+    # What comes next is in Default, in the process that carried the plan out.
+    pid = loaded_owner(ctx, s, id)
+    codex_follow(s, id, folder)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert {"default", "Next step"} = List.last(codex_sent(ctx))
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  test "a Codex plan that is kept on ends its turn, and the session stays in Plan", ctx do
+    {s, id, folder} = codex_planned(ctx)
+    answer_plan(s, id, "Keep planning")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"status" => "completed"}] = turns(s, id)
+    assert [{"plan", _}] = codex_sent(ctx)
+
+    pid = loaded_owner(ctx, s, id)
+    codex_follow(s, id, folder)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert [{"plan", _}, {"plan", "Next step"}] = codex_sent(ctx)
+    assert [{^pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+
+    # Stopped while its plan waits: Codex has ended its turn, and is told nothing.
+    %{"active_turn_id" => turn, "revision" => rev} = detail(s, id)
+    stop = %{"task_id" => id, "turn_id" => turn, "expected_rev" => rev}
+    assert %{} = send!(s, request(s, "cancel", stop))
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    assert %{"pending" => []} = detail(s, id)
+    assert ["stopped", "completed"] = Enum.map(turns(s, id), & &1["status"])
+    assert length(codex_sent(ctx)) == 2
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  # Its turn is complete, and only the question of the plan goes with it.
+  test "a Codex that ends while its plan waits leaves a complete turn", ctx do
+    stays = Path.join(ctx.opts[:home], "stays")
+    File.write!(stays, "")
+    {s, id, _folder} = codex_planned(ctx)
+    assert %{"pending" => [_plan]} = detail(s, id)
+    SafeRm.rm!(stays)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"pending" => []} = detail(s, id)
+    assert [%{"status" => "completed", "failure" => nil}] = turns(s, id)
+  end
+
+  defp turns(s, id), do: send!(s, request(s, "details", %{"task_id" => id}))["turns"]
 
   # The folder's Git state is shown, never acted on: a read that lands after
   # the app opened the session changes its row and keeps its revision, so

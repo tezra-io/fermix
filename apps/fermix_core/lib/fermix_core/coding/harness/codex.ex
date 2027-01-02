@@ -145,7 +145,9 @@ defmodule FermixCore.Coding.Harness.Codex do
         launch: %{runs: :on, message: :sent, no_result: :failed, stop_ms: 2_000},
         steer: true,
         note: CodexHost.note(opts),
-        model_provider: session[:model_provider]
+        model_provider: session[:model_provider],
+        # Whether its driver names a mode with each turn (`FermixCoding.Codex.Plan`).
+        plan_mode: host[:plan_mode] == true
       }
 
       {:ok, Native.spec(cli, attrs)}
