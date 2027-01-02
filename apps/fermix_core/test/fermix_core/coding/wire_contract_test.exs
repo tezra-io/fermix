@@ -1096,6 +1096,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.SafeRm
@@ -1640,7 +1641,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # Claude Code names a file outside the session's folder by its whole path, and Code by its
   # name alone.
   test "a look at what going back would take holds to its schema and golden", ctx do
-    changed = [Path.join(ctx.project, "rows/north.txt"), "/elsewhere/keys/labels.txt"]
+    # It names one by where its folder is, and a runner can reach its temporary folder by a link.
+    folder = PathPolicy.canonical_path(ctx.project)
+    changed = [Path.join(folder, "rows/north.txt"), "/elsewhere/keys/labels.txt"]
     said = %{canRewind: true, filesChanged: changed, insertions: 12, deletions: 31}
     s = asked_of_files(ctx, said)
     id = spoken(ctx, s, ["Count the crates", "Stack them", "Label them"])
