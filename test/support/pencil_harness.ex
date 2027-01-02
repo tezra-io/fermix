@@ -151,6 +151,12 @@ defmodule FermixTestSupport.PencilHarness do
   @impl true
   def permits?(_facts, set, model), do: set["side"] != "both" or model != "8B"
 
+  @impl true
+  def unattended(%{config: %{"side" => nil}} = facts, model),
+    do: for(side <- ~w(both front), set = %{"side" => side}, permits?(facts, set, model), do: set)
+
+  def unattended(_its_settings_name_one, _model), do: [%{}]
+
   # `pencil ask` answers on a sheet it throws away.
   @impl true
   def aside(_session, opts) do

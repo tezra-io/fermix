@@ -195,6 +195,9 @@ defmodule FermixCore.Coding.Harness.Claude do
   def permits?(facts, set, model), do: ClaudePermissions.permits?(facts, set, model)
 
   @impl true
+  def unattended(facts, model), do: ClaudePermissions.unattended(facts, model)
+
+  @impl true
   def ran_with(source, session), do: ClaudePermissions.ran_with(source, session)
 
   @impl true

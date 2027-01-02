@@ -26,6 +26,13 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
   # The approvals that put a request to a reviewer.
   @asking ~w(on-request untrusted on-failure custom)
 
+  # With nobody there, it may write in its folder, and its own reviewer answers what it asks.
+  @unattended %{
+    "sandbox" => "workspace-write",
+    "approval" => "on-request",
+    "reviewer" => "auto_review"
+  }
+
   # A record of Codex's names its type before what it holds.
   @type_bytes 256
 
@@ -114,7 +121,7 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
   @spec permits?(Harness.facts(), Harness.permissions(), String.t() | nil) :: boolean()
   def permits?(%{config: config} = facts, set, model) when is_map(set) do
     cond do
-      (model || facts.default_model) in mandatory(Map.get(facts, :requirements, %{})) ->
+      reviewed?(facts, model) ->
         (set["reviewer"] || config["approvals_reviewer"]) == "auto_review"
 
       set["reviewer"] == "auto_review" ->
@@ -123,6 +130,31 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
       true ->
         true
     end
+  end
+
+  defp reviewed?(facts, model),
+    do: (model || facts.default_model) in mandatory(Map.get(facts, :requirements, %{}))
+
+  @doc """
+  The set for a turn on `model` with nobody there: of the first choice, the parts that the
+  settings do not name. There is none where an administrator's requirements do not leave what
+  the turn would then run with, its settings' own part of that too.
+  """
+  @spec unattended(Harness.facts(), String.t() | nil) :: [Harness.permissions()]
+  def unattended(%{config: config} = facts, model) do
+    own = own(config)
+    set = Map.reject(@unattended, fn {part, _word} -> own[part] end)
+    allowed = left?(set, config, Map.get(facts, :requirements, %{}))
+    review = not reviewed?(facts, model) or permits?(facts, set, model)
+    if allowed and review, do: [set], else: []
+  end
+
+  # The requirements list a policy of the owner's own making as it was written. A list of
+  # profiles is of what gives the access, so it leaves no set that names one.
+  defp left?(set, config, policy) do
+    (is_nil(policy["allowedPermissionProfiles"]) or not is_map_key(set, "sandbox")) and
+      allowed?(policy["allowedSandboxModes"], set["sandbox"] || config["sandbox_mode"]) and
+      allowed?(policy["allowedApprovalPolicies"], set["approval"] || config["approval_policy"])
   end
 
   @doc "What people call a set: Plan first where it is, its access, and who is asked, or that nobody is."

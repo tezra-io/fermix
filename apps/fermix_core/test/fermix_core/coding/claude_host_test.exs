@@ -429,6 +429,35 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     refute is_map_key(probe(worker, %{}, %{}, nil), :commands)
   end
 
+  # Claude Code reports a mode of its own where the settings name none, so only the settings
+  # tell one that the owner set. Nothing else of them is held, and the menu is the same.
+  test "the settings probe reads the mode the owner's settings name, and that they name none",
+       ctx do
+    settings = &%{"permissions" => Map.merge(%{"allow" => ["Read(//orchard/**)"]}, &1)}
+    probed = &probe(ctx.worker, %{}, settings.(&1))
+    none = probed.(%{})
+    assert %{"mode" => "manual", "set_mode" => nil} = none.config
+    assert probe(ctx.worker, %{}, %{}).config["set_mode"] == nil
+    assert probed.(%{"defaultMode" => nil}).config["set_mode"] == nil
+
+    for {word, mode} <- [
+          {"default", "manual"},
+          {"manual", "manual"},
+          {"plan", "plan"},
+          {"acceptEdits", "acceptEdits"},
+          {"auto", "auto"},
+          {"bypassPermissions", "bypassPermissions"}
+        ] do
+      facts = probed.(%{"defaultMode" => word})
+      assert %{"mode" => "manual", "set_mode" => ^mode} = facts.config
+      assert Claude.permission_choices(facts) == Claude.permission_choices(none)
+      assert Claude.unattended(facts, nil) == [%{}]
+      refute inspect(facts) =~ "orchard"
+    end
+
+    assert Claude.unattended(none, nil) == [%{"mode" => "acceptEdits"}]
+  end
+
   defp probe(worker, applied, effective, commands \\ nil) do
     home = SafeRm.make_tmp_dir!("code-claude-probe")
     on_exit(fn -> SafeRm.rm_rf!(home) end)

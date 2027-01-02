@@ -160,6 +160,11 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   @impl true
   def permits?(_facts, set, _model) when is_map(set), do: true
 
+  # Its program opens every session in the mode that asks, whatever its owner set, so the one it
+  # reports is no setting to keep. Where it does not have Auto, it refuses that in its own words.
+  @impl true
+  def unattended(_facts, _model), do: [%{"mode" => "auto"}]
+
   # It lets two processes write in one session, and what the session keeps of them is not what
   # either said. A terminal can have opened it since it was last looked at.
   @impl true

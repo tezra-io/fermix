@@ -432,6 +432,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
       config = %{
         "mode" => mode,
+        "set_mode" => set_mode(settings),
         "bash_sandbox" => init["sandbox_enabled"],
         "model" => applied["model"],
         "effort" => applied["effort"],
@@ -473,6 +474,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   end
 
   defp commands(_none), do: %{}
+
+  # The mode that the settings name, nil where they name none.
+  defp set_mode(%{"effective" => %{"permissions" => %{"defaultMode" => mode}}})
+       when is_binary(mode),
+       do: Claude.mode(mode) || mode
+
+  defp set_mode(_settings), do: nil
 
   # Ultracode, Claude Code's own switch for a session: whether it is in
   # effect, or nil where the CLI does not offer it, as an older one says

@@ -133,6 +133,10 @@ defmodule FermixTestSupport.PaperHarness do
     end
   end
 
+  # It asks nobody anything, and no part of what it may do can be chosen.
+  @impl true
+  def unattended(_facts, _model), do: [%{}]
+
   # It folds on a sheet of its own, whatever folder its session is of.
   @impl true
   def works_in_folder?, do: false

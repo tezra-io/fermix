@@ -61,6 +61,20 @@ defmodule FermixCore.Coding.Executor.ClaudePermissions do
     if row, do: Map.get(row, :auto, facts.auto), else: false
   end
 
+  @doc """
+  The sets for a turn on `model` with nobody there, the best first. A mode that the owner set is
+  left as it is. The one Claude Code reports does not tell: it reports one where none is set too.
+  """
+  @spec unattended(Harness.facts(), String.t() | nil) :: [Harness.permissions()]
+  def unattended(%{config: %{"set_mode" => mode}}, _model) when is_binary(mode), do: [%{}]
+
+  def unattended(facts, model) do
+    for mode <- ~w(auto acceptEdits),
+        set = %{"mode" => mode},
+        permits?(facts, set, model),
+        do: set
+  end
+
   @doc "What people call a set: its mode."
   @spec label(Harness.permissions()) :: String.t()
   def label(%{"mode" => mode}), do: Map.get(@words, mode, mode)

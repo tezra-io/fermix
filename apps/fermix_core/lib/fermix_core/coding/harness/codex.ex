@@ -177,6 +177,9 @@ defmodule FermixCore.Coding.Harness.Codex do
   def permits?(facts, set, model), do: CodexPermissions.permits?(facts, set, model)
 
   @impl true
+  def unattended(facts, model), do: CodexPermissions.unattended(facts, model)
+
+  @impl true
   def ran_with(source, session), do: CodexPermissions.ran_with(source, session)
 
   @impl true

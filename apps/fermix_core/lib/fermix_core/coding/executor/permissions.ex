@@ -182,4 +182,16 @@ defmodule FermixCore.Coding.Executor.Permissions do
   @spec eligible?(String.t(), map(), map(), String.t() | nil) :: boolean()
   def eligible?(agent, host, set, model) when is_binary(agent) and is_map(host) and is_map(set),
     do: asked(agent, true, & &1.permits?(host, set, model))
+
+  @doc """
+  The sets with which a turn of `agent` on `model`, nil for its own, can work where nobody is
+  there to answer, the best first (`c:FermixCore.Coding.Harness.unattended/2`). Nil is a harness
+  that cannot be started so.
+  """
+  @spec unattended(String.t(), map(), String.t() | nil) :: [Harness.permissions()] | nil
+  def unattended(agent, host, model)
+      when is_binary(agent) and is_map(host) and (is_binary(model) or is_nil(model)) do
+    if Harnesses.can?(agent, :unattended),
+      do: Harnesses.fetch!(agent).unattended(host, model)
+  end
 end

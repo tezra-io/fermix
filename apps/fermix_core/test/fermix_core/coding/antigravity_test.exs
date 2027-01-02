@@ -350,6 +350,19 @@ defmodule FermixCore.Coding.AntigravityTest do
       assert methods(turn) == ["initialize", "session/new", "session/prompt"]
     end
 
+    # The mode its program reports is the one it opens a session in, and no setting of the
+    # owner's. Before a first message nothing is kept of it at all.
+    test "is Auto with nobody there, whatever its program said it starts in" do
+      for options <- [[], FakeAgy.options(), FakeAgy.options(%{"mode" => "auto"})],
+          model <- [nil, "marble-2"] do
+        {:ok, facts} = Antigravity.facts("/not/there/agy", %{offered: Choices.offer(options)}, [])
+        assert Permissions.unattended("antigravity", facts, model) == [%{"mode" => "auto"}]
+      end
+
+      {:ok, nothing} = Antigravity.facts("/not/there/agy", %{offered: nil}, [])
+      assert Permissions.unattended("antigravity", nothing, nil) == [%{"mode" => "auto"}]
+    end
+
     # What a program that says this of itself can be let do.
     defp offered(options) do
       {:ok, facts} = Antigravity.facts("/not/there/agy", %{offered: Choices.offer(options)}, [])

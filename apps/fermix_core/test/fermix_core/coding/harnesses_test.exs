@@ -133,6 +133,10 @@ defmodule FermixCore.Coding.HarnessesTest do
       for question <- permissions,
           do: assert(can.(question) == ~w(codex claude antigravity pencil))
 
+      # Paper has no permissions to choose, and can work with nobody there all the same.
+      assert can.(:unattended) == ~w(codex claude antigravity paper pencil)
+      assert_raise ArgumentError, fn -> Harnesses.can?("cursor", :unattended) end
+
       assert can.(:aside) == ~w(codex claude pencil)
 
       assert can.(:ran_with) == ~w(codex claude)

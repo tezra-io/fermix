@@ -43,6 +43,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:permission_fields/0`, `c:permission_choices/1`, `c:permission_label/1` and
       `c:permits?/3`, with `c:facts/3`: a turn's permissions can be chosen too. `c:ran_with/2`
       tells what another app chose.
+    * `c:unattended/2`: it can work where nobody sits to answer it, as in a session that a chat or
+      a job starts. It needs none of the others.
     * `c:fork/4`: a new session can begin as a copy of another.
     * `c:resumable/2` and `c:claim/4`, each alone: what is checked before a message goes into a
       session it had already.
@@ -645,6 +647,16 @@ defmodule FermixCore.Coding.Harness do
   @callback permits?(facts(), permissions(), model :: String.t() | nil) :: boolean()
 
   @doc """
+  With nobody there to answer, which sets let a turn on `model` edit in its folder and run
+  ordinary commands, the best first? What the owner's settings say always holds, also where it
+  lets the turn do less: a set names only the parts they leave unsaid, and none where they say it
+  all. No set at all means that nothing here lets it work so, as where an administrator took
+  them. Nil is the model that runs where none is named. A harness without an answer cannot be
+  started by a chat or a job.
+  """
+  @callback unattended(facts(), model :: String.t() | nil) :: [permissions()]
+
+  @doc """
   With which permissions did another app run the newest turn of this session, as its record
   says? `source` is whose sessions they are, with `dir`, the folder they are in. Nil is a
   record that does not say, or says two things. It is never less than that turn could do.
@@ -803,6 +815,7 @@ defmodule FermixCore.Coding.Harness do
                       permission_choices: 1,
                       permission_label: 1,
                       permits?: 3,
+                      unattended: 2,
                       ran_with: 2,
                       rename: 4,
                       rename_opens?: 0,
