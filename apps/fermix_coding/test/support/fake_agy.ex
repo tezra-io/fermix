@@ -16,6 +16,9 @@ defmodule FermixTestSupport.FakeAgy do
   the owner's plan stopped (`refuses/2`), are of both days. What a test calls built from the
   protocol was in no recording: a form of any other fields, a plan and a picture read back. They
   prove nothing of the real program.
+
+  How it is told of the folders that a session works in beside its own (`folders/1`) was seen on
+  1 January too. Its answer says nothing of them.
   """
 
   @script Path.join(__DIR__, "fake_agy.sh")
@@ -92,6 +95,14 @@ defmodule FermixTestSupport.FakeAgy do
       do: heard |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1),
       else: []
   end
+
+  @doc """
+  The folders that a launch of the fake was told its session works in beside its own, in the
+  request that opens it. Nil where no request named a list.
+  """
+  @spec folders(map()) :: [String.t()] | nil
+  def folders(launch) when is_map(launch),
+    do: launch |> heard() |> Enum.find_value(& &1["params"]["additionalDirectories"])
 
   @doc "It hears `method` and answers it."
   @spec answers(String.t(), map()) :: [step()]

@@ -143,6 +143,12 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   def facts(_program, folder, _opts) when is_map(folder),
     do: {:ok, folder[:offered] |> ProgramOffers.facts() |> Map.put(:commands, [])}
 
+  # Its program keeps each folder that a session was given, and no request it takes makes it let
+  # go of one. Which folders a session has it says nowhere, so there are none to be read
+  # (`kept_folders`).
+  @impl true
+  def extra_folders, do: %{remove: false}
+
   # It runs the one that a message starts with. It says a name and a line of each, and not which
   # of them are skills.
   @impl true

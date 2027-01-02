@@ -16,9 +16,11 @@ defmodule FermixCore.Coding.AntigravityTest do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Permissions
+  alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness.Antigravity
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.MachineStore
@@ -498,6 +500,26 @@ defmodule FermixCore.Coding.AntigravityTest do
     defp stored(ctx) do
       path = :sys.get_state(ctx.store).path
       for file <- [path, path <> "-wal"], File.regular?(file), do: File.read!(file)
+    end
+  end
+
+  describe "the folders a session of it works in beside its own" do
+    # Its program takes none away again, and its list of sessions says of no session which it has.
+    test "stay with the session, and nothing tells the ones a terminal gave it" do
+      assert Antigravity.extra_folders() == %{remove: false}
+      refute Harnesses.can?("antigravity", :kept_folders)
+    end
+
+    test "are in the launch of each turn, for its driver", ctx do
+      host = %{binary: "/bin/sh", models: [], default_model: nil, config: %{}}
+
+      for session <- [%{}, %{native_id: @session}, %{fork_of: @session}],
+          folders <- [[], ["/shelves", "/labels"]] do
+        task = Map.merge(%{agent: "antigravity", native_id: nil, cwd: ctx.dir}, session)
+        chosen = %{model: nil, effort: nil, permissions: %{}, extra_folders: folders}
+        assert {:ok, plan} = Provider.plan(task, host, chosen, ctx.s.opts[:vendor_opts])
+        assert %{extra_folders: ^folders, driver: "antigravity"} = plan
+      end
     end
   end
 

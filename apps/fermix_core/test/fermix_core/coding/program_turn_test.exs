@@ -17,8 +17,9 @@ defmodule FermixCore.Coding.ProgramTurnTest do
   import ExUnit.CaptureLog
   import FermixTestSupport.CodingDriver, only: [request: 3]
   import FermixTestSupport.ProgramTurns
-  import FermixTestSupport.ThirdHarness, only: [options!: 2]
+  import FermixTestSupport.ThirdHarness, only: [chosen: 2, options!: 2]
 
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixTestSupport.FakeAgy
@@ -520,6 +521,100 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert %{"models" => models} = options!(ctx.s, row!(ctx, id))
     assert [false, true] == Enum.map(models, & &1["default"])
   end
+
+  # The program is started for each turn and says nothing of them, so it is told the whole list
+  # each time.
+  test "the folders a session works in beside its own are named as each turn opens it", ctx do
+    ctx = put_in(ctx.s.opts[:draws_folders], true)
+    [shelves, labels] = both = for name <- ~w(shelves labels), do: approved!(ctx, name)
+    turn = plays(ctx, opens("session/new", @session) ++ done("step-1"))
+    id = worked!(ctx, place(ctx), "start", [shelves])
+    assert {methods(turn), FakeAgy.folders(turn)} == {opened("session/new"), [shelves.cwd]}
+
+    for {list, told} <- [{nil, [shelves]}, {both, both}, {nil, both}] do
+      turn = plays(ctx, opens("session/resume", @session) ++ done("step-2"))
+      assert worked!(ctx, row!(ctx, id), "continue", list) == id
+      told = Enum.map(told, & &1.cwd)
+      assert {methods(turn), FakeAgy.folders(turn)} == {opened("session/resume"), told}
+    end
+
+    shown = for f <- both, do: %{"folder_id" => f.folder_id, "approved" => true}
+    assert shown == for(f <- view!(ctx, id)["extra_folders"], do: Map.delete(f, "folder_name"))
+
+    ends = [FakeAgy.reply(@copy, "step-3", "Copied."), FakeAgy.ends("end_turn")]
+    turn = plays(ctx, opens("session/fork", @copy) ++ ends)
+    copy = worked!(ctx, row!(ctx, id), "fork", nil)
+    told = [shelves.cwd, labels.cwd]
+    assert {methods(turn), FakeAgy.folders(turn)} == {opened("session/fork"), told}
+    assert view!(ctx, copy)["extra_folders"] == view!(ctx, id)["extra_folders"]
+  end
+
+  # The program keeps each with its session, whatever it is told later.
+  test "a folder that a session was given stays on its list, and a list without it starts nothing",
+       ctx do
+    [shelves, labels] = for name <- ~w(shelves labels), do: approved!(ctx, name)
+    plays(ctx, opens("session/new", @session) ++ done("step-1"))
+    id = worked!(ctx, place(ctx), "start", [shelves])
+
+    turn = plays(ctx, opens("session/resume", @session) ++ done("step-2"))
+    kept = {:error, {:extra_folder, :folder_kept, shelves.folder_id}}
+    for list <- [[], [labels]], do: assert(worked(ctx, row!(ctx, id), "continue", list) == kept)
+    assert FakeAgy.heard(turn) == []
+
+    worked!(ctx, row!(ctx, id), "continue", [labels, shelves])
+    assert FakeAgy.folders(turn) == [labels.cwd, shelves.cwd]
+  end
+
+  # It would open the session in fewer folders than its owner chose.
+  test "a program that says nothing of taking further folders is asked for no session in them",
+       ctx do
+    shelves = approved!(ctx, "shelves")
+    turn = plays(ctx, FakeAgy.answers("initialize", FakeAgy.greeting(["additionalDirectories"])))
+    assert {:ok, %{"task_id" => id}} = worked(ctx, place(ctx), "start", [shelves])
+    assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+    assert %{"failure" => "folders_unconfirmed"} = view!(ctx, id)
+    assert methods(turn) == ["initialize"]
+  end
+
+  # --- the folders beside its own -------------------------------------------------
+
+  # A folder of this computer that Code may work in.
+  defp approved!(ctx, name) do
+    path = Path.join(ctx.home, name)
+    File.mkdir_p!(path)
+    assert {:ok, folder} = Folders.folder(path, ctx.s, ctx.s.opts)
+    assert {:ok, [_]} = catalog(ctx, {:folders, ctx.s, [folder]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.s, folder.folder_id, 1})
+    folder
+  end
+
+  # Where a new session starts.
+  defp place(ctx), do: %{"agent" => ctx.agent, "folder_id" => ctx.c.folder}
+
+  # What a message is answered there, or on a row of the list, that has `folders` as its whole
+  # list. Nil says nothing of them.
+  defp worked(ctx, place, intent, folders) do
+    at = if intent == "start", do: ~w(agent folder_id), else: ["task_id"]
+    fields = %{"intent" => intent, "expected_rev" => place["revision"] || 0, "text" => "Label it"}
+    fields = Map.merge(fields, Map.take(place, at))
+
+    fields =
+      if folders,
+        do: Map.put(fields, "extra_folders", Enum.map(folders, & &1.folder_id)),
+        else: fields
+
+    turn = chosen(fields, options!(ctx.s, place))
+    Service.call(ctx.s, request(ctx.s, "turn", turn))
+  end
+
+  # The same of one whose turn goes well. The answer is its session's ID.
+  defp worked!(ctx, place, intent, folders) do
+    assert {:ok, %{"task_id" => id}} = worked(ctx, place, intent, folders)
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    id
+  end
+
+  defp opened(method), do: ["initialize", method, "session/prompt"]
 
   # --- what can be chosen ---------------------------------------------------------
 

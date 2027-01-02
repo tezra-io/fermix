@@ -157,13 +157,16 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       end
     end
 
-    # Its module says that its sessions can work in more folders than their own, where they can.
+    # Its module says that its sessions can work in more folders than their own, where they can,
+    # and whether one can be taken away again.
     test "is told whose sessions can work in more folders, where it said that it shows them",
          ctx do
-      how = Map.put(Map.new(~w(codex claude), &{&1, %{"remove" => true}}), "paper", nil)
+      known = [Harness.Codex, Harness.Claude, Harness.Antigravity, PaperHarness]
+      how = Map.new(~w(codex claude), &{&1, %{"remove" => true}})
+      how = Map.merge(how, %{"antigravity" => %{"remove" => false}, "paper" => nil})
 
       for {word, said} <- [{[draws_folders: true], how}, {[], Map.new(how, &{elem(&1, 0), nil})}] do
-        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        {s, hello} = opened(ctx, [every_harness: true, harnesses: known] ++ word)
         told = fn agents -> Map.new(agents, &{&1["vendor"], &1["folders"]}) end
         assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
         assert told.(agents) == said

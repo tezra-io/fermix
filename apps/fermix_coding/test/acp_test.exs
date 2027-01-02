@@ -9,7 +9,7 @@ defmodule FermixCoding.AcpTest do
 
   @session "11111111-aaaa-4aaa-8aaa-000000000001"
   @other "22222222-bbbb-4bbb-8bbb-000000000002"
-  @can ~w(close fork list load resume)
+  @can ~w(additionalDirectories close fork list load resume)
   @open %{"type" => "open", "native_id" => nil, "fork_of" => nil}
   @go %{"type" => "send", "text" => "Plan the herb bed", "images" => []}
   @replay %{"type" => "replay", "native_id" => @session, "cwd" => "/garden"}
@@ -274,6 +274,56 @@ defmodule FermixCoding.AcpTest do
       assert fork["params"]["sessionId"] == @session
       assert prompt["params"]["sessionId"] == @other
     end
+
+    test "is told the folders it works in beside its own, in a new session, one it has and a copy",
+         %{tmp_dir: dir} do
+      folders = ["/shelves", "/labels"]
+
+      for {more, method, session} <- [
+            {%{}, "session/new", @session},
+            {%{"native_id" => @session}, "session/resume", @session},
+            {%{"fork_of" => @session}, "session/fork", @other}
+          ] do
+        launch = FakeAgy.launch(dir, short(method, session), %{"extra_folders" => folders})
+        link = launch |> connect() |> tell(Map.merge(@open, more))
+        assert [%{"type" => "bound", "native_id" => ^session}] = until(link, "bound")
+        assert link |> tell(@go) |> until("result") |> List.last() |> done?()
+        assert ["initialize", ^method, "session/prompt"] = methods(launch)
+        assert FakeAgy.folders(launch) == folders
+      end
+    end
+
+    # Such a program would open the session in fewer folders than its owner chose, and its answer
+    # would not say so.
+    test "that works in other folders is run by no program that does not say it takes them", %{
+      tmp_dir: dir
+    } do
+      steps = short("session/new", @session, FakeAgy.greeting(["additionalDirectories"]))
+      launch = FakeAgy.launch(dir, steps, %{"extra_folders" => ["/shelves"]})
+      assert [failed] = launch |> connect() |> tell(@open) |> until("error")
+      assert %{"code" => "folders_unconfirmed", "detail" => detail} = failed
+      assert detail == "the program does not report additionalDirectories"
+      assert methods(launch) == ["initialize"]
+
+      # One that works in its own alone asks nothing of it.
+      for none <- [[], nil] do
+        launch = FakeAgy.launch(dir, steps, %{"extra_folders" => none})
+        link = launch |> connect() |> tell(@open)
+        assert [%{"type" => "bound"}] = until(link, "bound")
+        assert link |> tell(@go) |> until("result") |> List.last() |> done?()
+        assert FakeAgy.folders(launch) == nil
+      end
+    end
+
+    # A turn with one reply, in the session that `method` opens.
+    defp short(method, session, greeting \\ FakeAgy.greeting()) do
+      FakeAgy.answers("initialize", greeting) ++
+        FakeAgy.answers(method, FakeAgy.opened(session)) ++
+        [FakeAgy.hears("session/prompt"), FakeAgy.reply(session, "step-1", "Labelled.")] ++
+        [FakeAgy.ends("end_turn")]
+    end
+
+    defp methods(launch), do: Enum.map(FakeAgy.heard(launch), & &1["method"])
 
     # The program keeps no choice with a session, so each turn sets its own again.
     test "runs on the model, at the level and in the mode that were chosen, each set before its message",
@@ -793,7 +843,7 @@ defmodule FermixCoding.AcpTest do
         assert [{:event, %{"type" => "error", "code" => "incompatible"}}] = said
       end
 
-      without = FakeAgy.greeting(~w(resume load fork list close))
+      without = FakeAgy.greeting(@can)
       {state, [{:write, %{"method" => "session/new"}}]} = greeted(@open, %{}, without)
       {_state, [{:event, bound}]} = answered(state, 2, FakeAgy.opened(@session))
       assert bound["can"] == []
@@ -820,6 +870,24 @@ defmodule FermixCoding.AcpTest do
         {state, _said} = greeted(open, more)
         {_state, said} = answered(state, 2, FakeAgy.opened(session))
         assert [%{"type" => "error", "code" => "binding_mismatch"}] = events(said)
+      end
+    end
+
+    test "names the folders beside the session's own, whichever way it opens, and no empty list" do
+      for {open, more} <- [
+            {@open, %{}},
+            {%{@open | "native_id" => @session}, %{}},
+            {%{@open | "native_id" => @session}, %{"reopen" => "load"}},
+            {%{@open | "fork_of" => @session}, %{}}
+          ],
+          {told, named} <- [
+            {["/shelves", "/labels"], %{"additionalDirectories" => ["/shelves", "/labels"]}},
+            {[], %{}},
+            {nil, %{}}
+          ] do
+        {_state, said} = greeted(open, Map.put(more, "extra_folders", told))
+        assert [%{"params" => params}] = writes(said)
+        assert Map.drop(params, ~w(cwd mcpServers sessionId)) == named
       end
     end
 

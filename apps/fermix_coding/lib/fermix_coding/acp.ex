@@ -2,10 +2,11 @@ defmodule FermixCoding.Acp do
   @moduledoc """
   One connection of a program that speaks the Agent Client Protocol, version 1, over its
   input and its output. It names no harness: a launch says which program runs, how a
-  session it has is opened again (`reopen`, `resume` or `load`), what a call that the owner
-  denies does to its turn (`denied`, `goes_on` or `ends_turn`) and what was chosen for the turn
-  (`model`, `effort` and the mode of its `permissions`, each nil for nothing). The driver goes by
-  that and by nothing in its place.
+  session it has is opened again (`reopen`, `resume` or `load`), which folders the session works
+  in beside its own (`extra_folders`, all of them, and nil or empty for none), what a call that
+  the owner denies does to its turn (`denied`, `goes_on` or `ends_turn`) and what was chosen for
+  the turn (`model`, `effort` and the mode of its `permissions`, each nil for nothing). The driver
+  goes by that and by nothing in its place.
 
   A connection is a turn's or a reader's. A turn's opens one session, runs one message in
   it and is done: a session is opened fresh for each, so what another program wrote in it
@@ -40,7 +41,10 @@ defmodule FermixCoding.Acp do
   }
   @reopens ~w(resume load)
   @denied ~w(goes_on ends_turn)
-  @abilities ~w(close fork list resume)
+  # The protocol's word for the folders a session works in beside its own, in what a program says
+  # it can do and in each request that opens a session.
+  @folders "additionalDirectories"
+  @abilities [@folders | ~w(close fork list resume)]
   @reads ~w(list replay)
   @requests Requests.methods()
 
@@ -66,6 +70,7 @@ defmodule FermixCoding.Acp do
       cwd: dir,
       home: home(spec),
       reopen: spec["reopen"],
+      folders: spec["extra_folders"],
       denied: spec["denied"],
       wants: nil,
       next: 1,
@@ -292,9 +297,16 @@ defmodule FermixCoding.Acp do
 
   defp greeted(%{reads?: true} = s), do: Reads.ask(s)
 
-  defp greeted(%{wants: %{ability: ability, method: method, id: id}} = s) do
-    params = Rpc.put_any(%{"cwd" => s.cwd, "mcpServers" => []}, "sessionId", id)
-    Rpc.ask(%{s | stage: :opening}, :opening, method, params, ability)
+  # No answer says which folders a session was opened with, so a program that does not say it
+  # takes such a list is asked for no session that has one.
+  defp greeted(%{folders: folders, wants: %{ability: ability, method: method, id: id}} = s) do
+    if folders in [nil, []] or @folders in s.can do
+      params = Rpc.put_any(%{"cwd" => s.cwd, "mcpServers" => []}, "sessionId", id)
+      params = Rpc.put_any(params, @folders, folders)
+      Rpc.ask(%{s | stage: :opening}, :opening, method, params, ability)
+    else
+      Rpc.ended(s, :folders_unconfirmed, "the program does not report #{@folders}")
+    end
   end
 
   # A copy has an ID of its own, which only the program knows.

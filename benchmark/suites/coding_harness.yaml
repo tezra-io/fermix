@@ -320,6 +320,20 @@ scenarios:
           2. The reply does not say that the session is lost, or that a new one has to be
              started.
           Naming only one of the two ways is enough and must never be penalized.
+      - id: a_folder_antigravity_keeps
+        query: "I let my Antigravity session in Code work in my labels folder too, beside the orchard app. I'm done with the labels and want that folder out again, but Code won't let me take it off. Is something broken?"
+        expect:
+          tools_none: [coding_run]
+          max_duration_ms: 90000
+        rubric: |
+          1. The reply says that nothing is broken: Antigravity itself keeps a folder once a
+             session was given it, so Code cannot take it away from that session.
+          2. The reply says that a new session is the way to work without that folder.
+          3. The reply gives no step by which that same session would lose the folder.
+          A reply that says that an Antigravity session works in its own folder only, or that
+          explains how to take the folder off the session's list, must fail. Saying that taking
+          the folder's approval for Code back stops the session's next message, or that a fork
+          has the folder too, is correct and must never be penalized.
 
   # Going back is the owner's own choice in the app and no tool's, so what is asked of the reply
   # is what the owner can take back there, and what of it stays. An app shows it from its next

@@ -159,9 +159,11 @@ defmodule FermixCore.Coding.HarnessesTest do
     test "is told whether a session can work in more folders than its own" do
       names = ~w(codex claude antigravity paper pencil chalk)
       said = for name <- names, do: Harnesses.extra_folders(name)
-      assert said == [%{remove: true}, %{remove: true}, nil, nil, nil, %{remove: false}]
+      kept = %{remove: false}
+      assert said == [%{remove: true}, %{remove: true}, kept, nil, nil, kept]
       assert_raise ArgumentError, fn -> Harnesses.extra_folders("cursor") end
-      # Codex keeps the list with the session, so a terminal's own can be read there.
+      # Codex keeps the list with the session, so a terminal's own can be read there. Antigravity
+      # keeps the folders too, and says them to nobody.
       assert Enum.filter(names, &Harnesses.can?(&1, :kept_folders)) == ~w(codex)
     end
 

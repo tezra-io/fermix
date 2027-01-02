@@ -113,18 +113,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   shows as you wrote it, never the skill's own text. Antigravity says its list as a
   message opens a session, so a folder has none to offer until one has since Fermix
   started. The apps show it once they are updated; this is the engine's half.
-- **More folders for one session in Code.** A session of Codex or Claude Code
-  works in one folder. You can now let it work in others beside it, such as a
-  library that its project uses: you choose them with a message, and the session
+- **More folders for one session in Code.** A session of Codex, Claude Code or
+  Antigravity works in one folder. You can now let it work in others beside it, such
+  as a library that its project uses: you choose them with a message, and the session
   keeps them, on every device, until you change the list. Only a folder you
   allowed for Code on that computer can be added. Each is looked at again before
   every turn: where one is gone, or you withdrew its access, nothing starts and
   you are told which one it is, and a change to its startup files is asked about
   as in the session's own folder. A fork starts with the folders of the session it
-  was made from. Antigravity's sessions have their own folder only. After
-  going back to an earlier version a Claude Code session runs without them, and a
-  Codex session that has any is refused there while it may write. The apps show it
-  once they are updated; this is the engine's half.
+  was made from. Antigravity keeps a folder once a session was given it, so you
+  cannot take one away from it again: a new session works without it. After
+  going back to an earlier version a Claude Code session runs without them, an
+  Antigravity session still has them and no longer shows them, and a Codex session
+  that has any is refused there while it may write. The apps show it once they are
+  updated; this is the engine's half.
 - **What a command of Claude Code's own prints shows in Code.** `/context` and the
   like ended a turn with nothing on screen. Their answer now shows as a reply, as
   they run and in the session's history.

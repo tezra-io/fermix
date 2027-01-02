@@ -3239,7 +3239,8 @@ nothing tells which folders the session works in: a Codex session that ran only 
 tells them in its own record, and one whose last turn there could write everywhere, or nowhere,
 does not. The folders of the owner's own Codex settings are among those such a session tells.
 One that Code cannot work in by now is not among them: it is gone, Fermix may not read it or
-never opens it, or the owner took its access back.
+never opens it, or the owner took its access back. Antigravity does not say which folders a
+terminal gave a session, so none of those is in its list.
 
 Send `extra_folders` with a `coding_turn` of `start`, `build`, `continue` or `fork`, as a model
 is sent: a list of `folder_id`s, in any order, that is the whole list from this message on.
@@ -3251,8 +3252,8 @@ is sent: a list of `folder_id`s, in any order, that is the whole list from this 
   covered it.
 - The session's own folder, and any folder in it, adds nothing. It is left out, and no refusal
   says so.
-- Where `remove` is `false`, a list without a folder that the session has is refused
-  `folder_kept`.
+- Where `remove` is `false`, as for Antigravity, whose program keeps each folder that a session
+  was given, a list without a folder that the session has is refused `folder_kept`.
 
 The computer keeps the list with the session, the same for every device. It stands for every
 later turn: one that answers a card, compresses the session or is started by another session.
@@ -3266,7 +3267,7 @@ those of a project they trust in Codex.
 As a turn starts, each folder of the list is looked at as the session's own folder is. Where one
 cannot be used the Send is refused, and nothing starts: no turn runs in fewer folders than its
 list has. The `coding_error` then has the `folder_id` that it is about beside its `code`,
-so an app can offer to take that one out of the list.
+so an app can offer to take that one out of the list, where `remove` is `true`.
 
 | `code` | `message` | `folder_id` |
 |---|---|---|
