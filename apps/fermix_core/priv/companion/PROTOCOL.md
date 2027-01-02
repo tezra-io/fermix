@@ -3157,7 +3157,8 @@ harness does not do `request_failed`, and a session that another app has open `h
 a Send is.
 
 The goal stands in history as no message: the harness has none for it. Say from `goal` what the
-session works toward. The live view has it as the `user` item that the turn began with.
+session works toward. The live view has it as the `user` item that the turn began with, which then
+has `goal: true`, for every app: pair it with nothing in history (*Reading a session at work*).
 
 See `fixtures/coding_goal.jsonl`.
 
@@ -4258,7 +4259,8 @@ message, the live view's first item, pairs with history's first `user` item of
 that turn: once an item of an older turn is held, once history has no
 `next_cursor`, or when the oldest `user` item held of that turn is not yet
 paired and has the same `text`. Until then the oldest one held can be a later
-message to the same turn. While the turn runs draw the live one of each pair; a steer in one of the
+message to the same turn. One that has `goal: true` is a goal, which history has
+as no message (*A goal*): it pairs with none, and history's first is a steer. While the turn runs draw the live one of each pair; a steer in one of the
 two only is drawn too, since the agent may not have written a new one down
 and a long turn's view can have dropped an old one. Once the turn has ended
 draw only history's. Any other live item takes

@@ -1109,7 +1109,7 @@ defmodule FermixCore.Coding.Executor.Live do
          {:ok, text} <- told(s) do
       Activity.publish(s.scope, s.r, :running)
       s = if had?(s), do: s, else: read(s, s.c[:message_id])
-      asked = if text, do: said(text, s.c[:attached])
+      asked = if text, do: text |> said(s.c[:attached]) |> goal_words(s.beside)
       {:ok, %{s | bound: true, prompt: nil, asked: asked, binding: ev}}
     else
       {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
@@ -1481,6 +1481,10 @@ defmodule FermixCore.Coding.Executor.Live do
     item = text |> Items.message(Attachments.shown(attached)) |> named()
     if item["from"], do: Map.update!(item, "from", &named/1), else: item
   end
+
+  # But for a goal's words, which history has as no message of the owner's.
+  defp goal_words(item, %{goal: _}), do: Map.put(item, "goal", true)
+  defp goal_words(item, _beside), do: item
 
   defp named(fields), do: Map.new(fields, fn {key, value} -> {to_string(key), value} end)
 

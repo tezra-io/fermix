@@ -789,6 +789,21 @@ defmodule FermixCore.Coding.GoalTest do
     end
   end
 
+  # History has no goal's words, so an app pairs them with none of its messages.
+  test "the message a turn began with says that it is a goal, to every app", ctx do
+    first = fn s, id -> hd(live(s, id)["items"]) end
+    id = going!(ctx.s, ctx.work, goal())
+    for s <- [ctx.s, ctx.before], do: assert(%{"kind" => "user", "goal" => true} = first.(s, id))
+    ends!(ctx, 1, "complete")
+    over!(ctx.s, id)
+
+    assert ^id = going!(ctx.s, id, %{"text" => "Count the crates"})
+    assert %{"kind" => "user", "text" => "Count the crates"} = asked = first.(ctx.s, id)
+    refute is_map_key(asked, "goal")
+    ends!(ctx, 2)
+    over!(ctx.s, id)
+  end
+
   test "an app that says nothing of goals is told of none, in a session that has one", ctx do
     id = told!(ctx)
     kept!(ctx, "paused")

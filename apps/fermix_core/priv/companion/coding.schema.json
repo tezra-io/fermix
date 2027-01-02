@@ -1719,6 +1719,9 @@
                 "$ref": "#/$defs/coding_attachment"
               }
             },
+            "goal": {
+              "const": true
+            },
             "from": {
               "$ref": "#/$defs/coding_sender"
             },
