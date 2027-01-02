@@ -43,6 +43,9 @@
 (*   The manager pages pending claims for its own executor separately.    *)
 (*   A pending scan failure does not suppress the published-run scan.     *)
 (*   Rechecking fenced groups after reconciliation changes no delivery.   *)
+(* - a run whose work is a turn of a session in Code (one_shot.ex          *)
+(*   may_begin/2), which nothing starts yet: the machine ledger ends it    *)
+(*   with its turn, and refuses the Manager's terminal write until then    *)
 (* - the worker's backoff clock and max-age rule (a rescheduled row is     *)
 (*   simply due again at a later tick)                                     *)
 (* - the hand-off lease's length: the lease is a flag here, and its end    *)
@@ -81,7 +84,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 015004a85861
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 502d39143fcc
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 5cd426a94ab3
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ 1d4f50c078cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/cutover.ex#for_run,published @ 6ff15aa3ab3a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_sql.ex#run_route,published_run @ a18af8f9c25e

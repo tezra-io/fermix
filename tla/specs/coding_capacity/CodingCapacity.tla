@@ -22,7 +22,12 @@
 (*  - write roots and the workspace lock: only chat and job runs take one, *)
 (*    against each other, and a Code session shares its folder and those   *)
 (*    its owner added (admission.ex unlocked/2); admission_test covers it; *)
-(*  - one-shot (chat and job) reservations: their own count;               *)
+(*  - one-shot (chat and job) reservations: their own count. A run whose   *)
+(*    work is a turn in Code hands its place to that session's thread as   *)
+(*    the turn begins (admission.ex hand_over/3). The place changes its    *)
+(*    holder and stays a one-shot one: their count does not move, no Code  *)
+(*    row is counted or displaced for it, and it is never kept idle        *)
+(*    (turn.ex kept/2). Until it is free the session takes no Send;        *)
 (*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
 (*    into Admit: the row counts from the begin's commit on, before any    *)
 (*    process exists;                                                      *)
@@ -96,10 +101,10 @@
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ ae41d0bc7037
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 68520931a0a6
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 7d7fab7ab2bb
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064

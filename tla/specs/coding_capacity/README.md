@@ -108,7 +108,9 @@ exit, a worker's death and an orphan's end are never fair.
 **Not modelled:** write roots and the workspace lock (only chat and job runs
 take one, against each other; a Code session shares its folder with everyone;
 `admission_test` covers it); one-shot reservations (their own count, under the
-same rule that a fenced row counts, `admission_test`); the launch's own steps; a
+same rule that a fenced row counts, `admission_test`; the one of a run whose work
+is a turn in Code passes to that session's thread as the turn begins, which moves
+no count and displaces nobody, `run_turn_test`); the launch's own steps; a
 follow-up's begin racing its process's exit; process-group id reuse; the
 commands a CLI runs, each in a process group of its own that no row records (a
 CLI is asked to end, which ends them, and one still there is killed with every
