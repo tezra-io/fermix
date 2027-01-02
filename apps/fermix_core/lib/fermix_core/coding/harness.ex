@@ -808,8 +808,9 @@ defmodule FermixCore.Coding.Harness do
   @doc """
   How can the owner have a session work in more folders than its own? `remove` is whether one
   can be taken away again. Its driver is given the whole list with each turn, as `extra_folders`
-  of its plan: the folders' paths. The program works in those and in no other that it kept with
-  the session. One that answers another list than it was told has to end the turn.
+  of its plan: the folders' paths. The program works in those and, where one can be taken away,
+  in no other that it kept with the session. One that answers another list than it was told has
+  to end the turn.
   """
   @callback extra_folders() :: %{remove: boolean()}
 

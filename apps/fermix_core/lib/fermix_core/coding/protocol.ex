@@ -261,10 +261,11 @@ defmodule FermixCore.Coding.Protocol do
   @of_an_extra %{
     "access_required" =>
       "A folder for this session to work in is not allowed for Code. Allow it, or take it " <>
-        "out of the list.",
+        "out of the list. Where it cannot be taken out, start a new session.",
     "folder_unavailable" =>
       "A folder this session also works in is gone from that computer or is one Code " <>
-        "never opens. Take it out of the list to go on."
+        "never opens. Put it back, or take it out of the list. Where it cannot be taken " <>
+        "out, start a new session."
   }
 
   @messages %{
@@ -359,7 +360,7 @@ defmodule FermixCore.Coding.Protocol do
       "The session was not compressed. It is as it was, and you can go on with it.",
     "folders_unconfirmed" =>
       "The CLI did not open every folder this session works in, so nothing was sent. Update " <>
-        "it, or take the folders out of the session's list.",
+        "it, or go on without those folders.",
     "not_rewound" =>
       "The session did not go back to that message, so yours was not sent. The session is as it was.",
     "files_not_restored" =>
@@ -548,7 +549,8 @@ defmodule FermixCore.Coding.Protocol do
     "fast_unavailable" => "Fast mode is not available for this model. Review the choices.",
     "folders_unavailable" => "A session of this harness works in its own folder only.",
     "folder_kept" =>
-      "This harness cannot take a folder away from a session once it has it. Keep it on the list.",
+      "This harness cannot take a folder away from a session once it has it. Keep it on the " <>
+        "list, or start a new session without it.",
     "rewind_unavailable" =>
       "You cannot go back to this message. It did not start a turn, or the session cannot go on from before it.",
     "rewind_copy_only" =>

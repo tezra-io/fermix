@@ -576,6 +576,28 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert methods(turn) == ["initialize"]
   end
 
+  # The program keeps what a session was given, so only what it was given stays.
+  test "a folder that the program never took is no folder of the session's", ctx do
+    ctx = put_in(ctx.s.opts[:draws_folders], true)
+    shelves = approved!(ctx, "shelves")
+    plays(ctx, opens("session/new", @session) ++ done("step-1"))
+    id = worked!(ctx, place(ctx), "start", [])
+    plays(ctx, FakeAgy.answers("initialize", FakeAgy.greeting(["additionalDirectories"])))
+    assert {:ok, _} = worked(ctx, row!(ctx, id), "continue", [shelves])
+    assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+    assert %{"failure" => "folders_unconfirmed", "extra_folders" => []} = view!(ctx, id)
+
+    for list <- [nil, []] do
+      turn = plays(ctx, opens("session/resume", @session) ++ done("step-2"))
+      worked!(ctx, row!(ctx, id), "continue", list)
+      assert FakeAgy.folders(turn) in [nil, []]
+    end
+
+    plays(ctx, opens("session/resume", @session) ++ done("step-3"))
+    worked!(ctx, row!(ctx, id), "continue", [shelves])
+    assert [%{"folder_name" => "shelves"}] = view!(ctx, id)["extra_folders"]
+  end
+
   # --- the folders beside its own -------------------------------------------------
 
   # A folder of this computer that Code may work in.

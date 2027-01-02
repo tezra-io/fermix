@@ -349,7 +349,7 @@ defmodule FermixCore.Coding.ExtraFoldersTest do
 
     message =
       "A folder for this session to work in is not allowed for Code. Allow it, or take it " <>
-        "out of the list."
+        "out of the list. Where it cannot be taken out, start a new session."
 
     refusal = {"access_required", barn.folder_id, message}
     both = %{"extra_folders" => ids([shelves, barn])}
@@ -373,7 +373,8 @@ defmodule FermixCore.Coding.ExtraFoldersTest do
 
     gone =
       "A folder this session also works in is gone from that computer or is one Code " <>
-        "never opens. Take it out of the list to go on."
+        "never opens. Put it back, or take it out of the list. Where it cannot be taken out, " <>
+        "start a new session."
 
     # It is never started with a folder fewer, and it goes on once the owner takes it out.
     assert refused!(ctx, s, id, %{}) == {"folder_unavailable", labels.folder_id, gone}
@@ -665,7 +666,7 @@ defmodule FermixCore.Coding.ExtraFoldersTest do
       kept = {:error, {:extra_folder, :folder_kept, shelves.folder_id}}
       for list <- [[], [labels]], do: assert(take(ctx, chalk, list) == kept)
       assert %{code: "folder_kept", message: said} = Protocol.error("r1", elem(kept, 1))
-      assert said =~ "Keep it on the list."
+      assert said =~ "Keep it on the list, or start a new session without it."
     end
   end
 end

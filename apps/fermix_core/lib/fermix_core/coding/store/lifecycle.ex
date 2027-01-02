@@ -87,6 +87,20 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     end
   end
 
+  # The program opens the session with these folders beside its own, which it has from then on.
+  def transition(conn, r, {:opened_in, folders}) when is_list(folders) do
+    sql = "UPDATE coding_tasks SET extra_folders=? WHERE task_id=?"
+
+    with true <- Enum.all?(folders, &is_binary/1),
+         :ok <- one(conn, sql, [Jason.encode!(folders), r.task_id], :binding_mismatch),
+         :ok <- same_row(conn, r) do
+      {:ok, :opened_in}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_transition}
+    end
+  end
+
   # What the turn goes on with since its owner answered a card that changes it.
   def transition(conn, r, {:permitted, policy}) when is_map(policy) do
     session = "UPDATE coding_threads SET effective=?,mode=? WHERE thread_id=? AND task_id=?"

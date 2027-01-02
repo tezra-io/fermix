@@ -387,8 +387,8 @@ defmodule FermixCore.Coding.Store.Turn do
     DB.execute(conn, sql, [folders(c), c.task_id])
   end
 
-  # The session's further folders as this turn has them, which the next one starts with.
-  defp folders(c), do: c[:extra_folders] && Jason.encode!(c.extra_folders)
+  # The session's further folders, which its next turn starts with (`Executor.ExtraFolders.take/3`).
+  defp folders(c), do: c[:listed] && Jason.encode!(c.listed)
 
   defp add_thread(conn, c) do
     sql =

@@ -1107,6 +1107,7 @@ defmodule FermixCore.Coding.Executor.Live do
     with {:ok, s} <- authorized(s),
          :ok <- named(s, ev["model_names"]),
          :ok <- ProgramOffers.keep(s.scope, s.c.agent, s.c[:login], ev),
+         :ok <- opened_in(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
          {:ok, text} <- told(s) do
@@ -1431,6 +1432,13 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp named(_s, _none), do: :ok
+
+  # The program opened the session with the folders of this turn, which it may keep for good
+  # (`ExtraFolders.take/3`).
+  defp opened_in(%{c: %{listed: had, extra_folders: now}} = s) when had != now,
+    do: with({:ok, :opened_in} <- transition(s, {:opened_in, now}), do: :ok)
+
+  defp opened_in(_s), do: :ok
 
   defp bind_failure(_s, :vendor_config_changed), do: "access_changed"
 

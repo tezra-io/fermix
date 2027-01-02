@@ -3253,7 +3253,9 @@ is sent: a list of `folder_id`s, in any order, that is the whole list from this 
 - The session's own folder, and any folder in it, adds nothing. It is left out, and no refusal
   says so.
 - Where `remove` is `false`, as for Antigravity, whose program keeps each folder that a session
-  was given, a list without a folder that the session has is refused `folder_kept`.
+  was given, a list without a folder that the session has is refused `folder_kept`. It has one
+  there from when the program opened it with that folder: after a turn that failed before, the
+  list is as it was. A fork has its source's folders in the same way.
 
 The computer keeps the list with the session, the same for every device. It stands for every
 later turn: one that answers a card, compresses the session or is started by another session.
@@ -3272,9 +3274,9 @@ so an app can offer to take that one out of the list, where `remove` is `true`.
 | `code` | `message` | `folder_id` |
 |---|---|---|
 | `folders_unavailable` | A session of this harness works in its own folder only. |  |
-| `folder_kept` | This harness cannot take a folder away from a session once it has it. Keep it on the list. | yes |
-| `access_required` | A folder for this session to work in is not allowed for Code. Allow it, or take it out of the list. | yes |
-| `folder_unavailable` | A folder this session also works in is gone from that computer or is one Code never opens. Take it out of the list to go on. | yes |
+| `folder_kept` | This harness cannot take a folder away from a session once it has it. Keep it on the list, or start a new session without it. | yes |
+| `access_required` | A folder for this session to work in is not allowed for Code. Allow it, or take it out of the list. Where it cannot be taken out, start a new session. | yes |
+| `folder_unavailable` | A folder this session also works in is gone from that computer or is one Code never opens. Put it back, or take it out of the list. Where it cannot be taken out, start a new session. | yes |
 | `vendor_config_changed` | The project's startup settings changed. Review them before a session goes on there. | yes |
 
 Any other word for a folder, such as `folder_unreadable`, can come in the same way. A harness
@@ -3972,7 +3974,7 @@ one of an older engine names none, and a home of an older engine passes them on.
 | `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
 | `native_error` | The harness reported an error. Check its history on the execution computer. |  |
 | `not_compacted` | The session was not compressed. It is as it was, and you can go on with it. |  |
-| `folders_unconfirmed` | The CLI did not open every folder this session works in, so nothing was sent. Update it, or take the folders out of the session's list. |  |
+| `folders_unconfirmed` | The CLI did not open every folder this session works in, so nothing was sent. Update it, or go on without those folders. |  |
 | `not_rewound` | The session did not go back to that message, so yours was not sent. The session is as it was. |  |
 | `files_not_restored` | The files were not given back. The conversation is as it was, and you can go on with it. |  |
 | `files_partly_restored` | Some files were not given back, because each is a link now. The others were, and the conversation is as it was. |  |

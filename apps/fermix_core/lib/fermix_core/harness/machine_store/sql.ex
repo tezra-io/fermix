@@ -86,8 +86,9 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # from, a table an engine without it never reads: floor 0. 47 keeps whether a turn was sent
   # fast mode, a column with no default that an engine without it never reads: floor 0. 48
   # keeps the folders a session works in beside its own, a column with no default that an
-  # engine without it never reads, which runs a Claude Code session in its own folder alone and
-  # refuses a Codex one that has any: floor 0. 49 keeps the turn of a session that is a run's
+  # engine without it never reads, which runs a Claude Code session in its own folder alone,
+  # refuses a Codex one that has any, and shows none of those that Antigravity itself keeps with
+  # one: floor 0. 49 keeps the turn of a session that is a run's
   # work and what the run left for the home, columns with no default that an engine without them
   # never reads, and their index, which it keeps up and never names. Such an engine finds the
   # run's place under its session and settles the turn as any other, by its receipt, and it

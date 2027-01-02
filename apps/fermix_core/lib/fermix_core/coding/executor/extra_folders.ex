@@ -9,8 +9,13 @@ defmodule FermixCore.Coding.Executor.ExtraFolders do
 
   Every turn of such a harness has a list, which is what its program is told and what is looked
   at here. A session that Code has yet to run goes on with the folders its own record tells
-  (`c:FermixCore.Coding.Harness.kept_folders/2`), as far as Code can work in them by then, and
-  works in its own alone where nothing tells any.
+  (`c:FermixCore.Coding.Harness.kept_folders/2`), as far as Code can work in them by then. Where
+  nothing tells any, its list is empty, and only a harness that takes folders away then has it
+  work in its own alone.
+
+  A harness that takes no folder away keeps one from when its program opened the session with it.
+  One named with a turn whose program never did is the session's no more than before, or its
+  owner could never leave it out again.
 
   As a turn starts, each folder is looked at as the session's own is. One that is gone, or that
   access no longer covers, refuses the turn and says which one it is, so that no turn runs in
@@ -46,17 +51,21 @@ defmodule FermixCore.Coding.Executor.ExtraFolders do
   @doc """
   The session `task` with the folders its next turn has: the list that `req` names, else the one
   the session has (`extra_folders`, nil for a harness that takes none), and each folder of it
-  (`extras`) as it is now. Its `vendor_config` has their startup files too from here on, and its
-  `fingerprint` is of them all.
+  (`extras`) as it is now. `listed` is the list that the session has until the program opened it
+  (`Coding.Store.Lifecycle`). Its `vendor_config` has their startup files too from here on, and
+  its `fingerprint` is of them all.
   """
   @spec take(map(), map(), map()) :: {:ok, map()} | {:error, refusal() | term()}
   def take(s, %{agent: agent, vendor_config: own} = task, req) when is_map(s) and is_map(req) do
-    with {:ok, {ids, had}} <- list(s, task, req["extra_folders"], Harnesses.extra_folders(agent)),
+    how = Harnesses.extra_folders(agent)
+
+    with {:ok, {ids, had}} <- list(s, task, req["extra_folders"], how),
          {:ok, extras} <- each(ids || [], &confirmed(s, &1, had)),
          {:ok, files} <- each(extras, &startup_files/1) do
       # One can be the main checkout of the session's own worktree, which is then watched whole.
       files = Enum.reduce(files, own, &Map.merge(&2, &1))
-      taken = %{extra_folders: ids, extras: extras, vendor_config: files}
+      listed = if match?(%{remove: false}, how), do: had, else: ids
+      taken = %{extra_folders: ids, listed: listed, extras: extras, vendor_config: files}
       {:ok, task |> Map.merge(taken) |> Map.put(:fingerprint, Protocol.digest(files))}
     end
   end
