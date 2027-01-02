@@ -32,6 +32,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other keys opens no session. An iPhone's proof says nothing about the
   phone's boot state, and the request says so by showing none. An Android
   phone pairs exactly as before.
+- **Antigravity in Code.** Google's coding CLI is the third harness in Code,
+  beside Codex and Claude Code, on a computer where its program `agy` is
+  installed and signed in. A session Fermix starts takes messages with pictures
+  and files, asks before a command or a change with a card, and can be stopped,
+  forked and read like any other. Its permissions are its own modes:
+  **Default**, **Accept edits**, **Auto** and **Plan**. In **Plan** it writes
+  its plan, which shows as the plan itself, and your next message says what to
+  change in it or to go ahead. A question of its own is a card where you pick an
+  answer or type your own. A session begun in a terminal can be read and forked,
+  and takes no message. Chats and jobs cannot start it. The apps show it once
+  they are updated; this is the engine's half.
 - **How much of your plan is left, in Code.** Codex, Claude Code and Antigravity
   each know how much of your plan is used and when it opens again. Fermix now
   tells its apps, for each computer, so they can show it where you choose the
