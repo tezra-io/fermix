@@ -36,15 +36,17 @@
 (*    there is killed with every group it started (FermixNif.kill_tree/1:  *)
 (*    session.ex terminate/2, worker_manager.ex lost/2);                   *)
 (*  - setup CLIs (worker_manager.ex @setup_modes: the account check, the   *)
-(*    settings probe, history and listing reads, and the owner's rename of *)
-(*    a session at its CLI, rename.ex): each is one exchange bounded by    *)
-(*    its own limit that runs no turn and records no process group         *)
-(*    (record_group/3), so none holds a slot. Nor does the question what   *)
-(*    is left of the owner's plan that follows a turn refused at a limit:  *)
-(*    a task of its own asks it once the row is released (live.ex          *)
-(*    find_limits/3), and no step here waits for it. A Claude Code rename  *)
-(*    holds the task's owner while it runs, so no turn of that task starts *)
-(*    beside it, and a session kept loaded unloads first;                  *)
+(*    settings probe, history and listing reads, a look at the files that  *)
+(*    going back would give back (claude_host.ex rewind_files/4), and the  *)
+(*    owner's rename of a session at its CLI, rename.ex): each is one      *)
+(*    exchange bounded by its own limit that runs no turn and records no   *)
+(*    process group (record_group/3), so none holds a slot. Nor does the   *)
+(*    question what is left of the owner's plan that follows a turn        *)
+(*    refused at a limit: a task of its own asks it once the row is        *)
+(*    released (live.ex find_limits/3), and no step here waits for it. A   *)
+(*    Claude Code rename holds the task's owner while it runs, so no turn  *)
+(*    of that task starts beside it, and a session kept loaded unloads     *)
+(*    first;                                                               *)
 (*  - the same question asked before a turn is recorded (live.ex           *)
 (*    plan_asked/1, its state in plan_check and worker_gone): a harness    *)
 (*    can end a turn as done when the owner's plan stopped it, and only    *)
@@ -84,7 +86,8 @@
 (*    still holds of the words sent to it as a turn ends otherwise is      *)
 (*    taken back (claude.ex withdrawn/1), so that it starts no turn of     *)
 (*    its own with them before it is gone;                                 *)
-(*  - why a kept session is not reused: other choices, other folders,      *)
+(*  - why a kept session is not reused: other choices, other folders, an   *)
+(*    earlier place to go on from that its CLI is told only as it starts,  *)
 (*    another account or a turn another app ran in it (execution.ex        *)
 (*    current/3). The Send unloads it as a revoke does and is then an      *)
 (*    Admit like any other. A revoke of any folder the session works in    *)
@@ -94,15 +97,15 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 06957e8933de
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ ed1af0845869
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ ae41d0bc7037
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 68520931a0a6
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 7d13249c167b
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 0b107cac4114
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ d0419c803b81
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f17ee56a8445
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
