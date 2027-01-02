@@ -1128,14 +1128,13 @@ defmodule FermixCore.Coding.RunsTest do
       assert rows(ctx, "coding_writes") == []
       assert rows(ctx, "coding_config_reviews") == []
       assert Map.get(:sys.get_state(ctx.store), :loaded, %{}) == %{}
-      at = {ctx.s.home, ctx.s.executor_id, ctx.s.owner, id}
-      refute Enum.any?(Registry.lookup(ctx.s.opts[:active], at), &match?({_, {:idle, _}}, &1))
+      refute Enum.any?(at_rest(ctx, id), &match?({_, {:idle, _}}, &1))
 
       # As a session of the owner's is.
       ctx = pencils(ctx, nil, ":", "d-2")
       own = sent!(ctx, started_by_app(ctx, "Draw a boat", "pencil"))
       assert [%{"state" => "idle", "source" => "code"}] = places(ctx)
-      assert [{_, {:idle, _}}] = Registry.lookup(ctx.s.opts[:active], put_elem(at, 3, own))
+      assert [{_, {:idle, _}}] = at_rest(ctx, own)
     end
 
     test "failed, in the word its turn failed with", ctx do
@@ -1698,6 +1697,21 @@ defmodule FermixCore.Coding.RunsTest do
   end
 
   # A Send of the owner's, to the end of its turn.
+  # What session `id` has as its entry once its turn is over. A session says that its turn ended
+  # before it marks itself idle or ends, so its process is asked once more first: it answers
+  # after all it did at that end. One that is gone by then has done all it does.
+  defp at_rest(ctx, id) do
+    at = {ctx.s.home, ctx.s.executor_id, ctx.s.owner, id}
+    for {pid, _} <- Registry.lookup(ctx.s.opts[:active], at), do: asked_once_more(pid)
+    Registry.lookup(ctx.s.opts[:active], at)
+  end
+
+  defp asked_once_more(pid) do
+    :sys.get_state(pid, @turn_ms)
+  catch
+    :exit, _gone -> :gone
+  end
+
   defp sent!(ctx, fields) do
     assert {:ok, %{"task_id" => id}} = Service.call(ctx.s, request(ctx.s, "turn", fields))
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
