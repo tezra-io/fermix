@@ -292,6 +292,10 @@ class SpecsStepTest(GateCase):
 
 
 class EnvironmentTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "the folder is behind a link on a Mac alone")
+    def test_the_temporary_folder_is_behind_a_link_as_a_ci_runners_is(self):
+        self.assertNotEqual(gate.SCRATCH_ROOT, gate.SCRATCH_ROOT.resolve())
+
     def test_mix_steps_run_in_the_test_env_and_no_step_inherits_a_home(self):
         with mock.patch.dict(os.environ, {"FERMIX_HOME": "/somewhere", "MIX_ENV": "dev"}):
             mix = gate.step_env(mix=True, scratch="/fxg-1")

@@ -46,8 +46,9 @@ SCRIPT_TEST_DIRS = ("scripts/release", "scripts/ci", "scripts/dev")
 SPECS_COMMAND = ("make", "-C", "tla", "check")
 LOG_TAIL_LINES = 40
 # Where the steps' own temporary folder is made. Its path is short, since a socket's has to fit
-# in 103 bytes below it.
-SCRATCH_ROOT = Path("/tmp").resolve()
+# in 103 bytes below it. On a Mac it is behind a link, as a CI runner's own is: a test that
+# takes the one path for the other fails there.
+SCRATCH_ROOT = Path("/tmp")
 EXIT_FAILED = 1
 EXIT_TREE_MOVED = 3
 
