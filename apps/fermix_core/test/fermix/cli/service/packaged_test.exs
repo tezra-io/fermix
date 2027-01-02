@@ -552,9 +552,6 @@ defmodule Fermix.CLI.Service.PackagedTest do
 
   # ── fixtures ───────────────────────────────────────────────────────────────
 
-  # A service home is recorded in the binding and never created by any of these
-  # transactions, so it only has to be an absolute path that fits the OS socket
-  # address. A deep temporary directory does not.
   # A short home (its daemon.sock must fit a socket address) whose settings
   # record `role`, removed when the test ends.
   defp role_home(_context, role) do
@@ -566,8 +563,17 @@ defmodule Fermix.CLI.Service.PackagedTest do
     home
   end
 
+  # A service home is recorded in the binding, so it only has to be an absolute
+  # path that fits the OS socket address; a deep temporary directory does not.
+  # It is made in the run's own temp folder, which no other run shares, and
+  # removed when the test ends, since the port test writes its settings file
+  # into it. A fixed /tmp name counted from this VM's numbers met a folder an
+  # earlier run's port test had left, and the refusal test found its file.
   defp synthetic_home(name) do
-    "/tmp/fermix-test-#{System.unique_integer([:positive])}-#{name}"
+    home = Path.join(System.tmp_dir!(), "fx-sh-#{System.unique_integer([:positive])}-#{name}")
+    SafeRm.mark!(home)
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    home
   end
 
   # M38 §4.1. The lease is never committed — systemd owns the termination signal
