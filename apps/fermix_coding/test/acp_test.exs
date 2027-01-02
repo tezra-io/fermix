@@ -2021,6 +2021,46 @@ defmodule FermixCoding.AcpTest do
       assert [%{"record" => %{"id" => "message-0"}}, %{"count" => 1}] = events(said)
     end
 
+    # It says each of the owner's messages in one piece with no ID, also one that nothing
+    # answered, such as one that was stopped. A command's words come in a piece of their own.
+    test "takes the owner's text with no ID for whole, and a command's words for the command's" do
+      texts = fn pieces ->
+        {state, _ask, _late} = reading(@replay)
+        {state, said} = hear(state, for(text <- pieces, do: FakeAgy.asked(@session, text)))
+        {_state, last} = answered(state, 2, %{})
+        for %{"record" => %{"text" => text}} <- events(said ++ last), do: text
+      end
+
+      assert texts.(["Water the mint", "Is it done?"]) == ["Water the mint", "Is it done?"]
+      assert texts.(["/plan", " Water the mint"]) == ["/plan Water the mint"]
+      assert texts.(["/plan", " Water", "Is it done?"]) == ["/plan Water", "Is it done?"]
+      assert texts.(["/sow", "/plan", " Dig"]) == ["/sow", "/plan Dig"]
+      # Only what stands alone is a command, and only words after a space are its own.
+      assert texts.(["/plan beds", " and paths"]) == ["/plan beds", " and paths"]
+      assert texts.(["/plan", "Water"]) == ["/plan", "Water"]
+      assert texts.(["Water", " it"]) == ["Water", " it"]
+
+      # A picture is its message's, and so is text where the pieces say which message they are of.
+      picture = %{"type" => "image", "mimeType" => "image/png", "data" => "aW52ZW50ZWQ="}
+      picture = FakeAgy.update(@session, "user_message_chunk", %{"content" => picture})
+      named = %{"content" => %{"type" => "text", "text" => " it"}, "messageId" => "ask-1"}
+      first = %{named | "content" => %{"type" => "text", "text" => "Water"}}
+
+      pieces =
+        for piece <- [first, named], do: FakeAgy.update(@session, "user_message_chunk", piece)
+
+      {state, _ask, _late} = reading(@replay)
+      {state, said} = hear(state, pieces ++ [FakeAgy.asked(@session, "Dig"), picture])
+      {_state, last} = answered(state, 2, %{})
+      read = for %{"record" => record} <- events(said ++ last), do: record
+      records = Enum.map(read, &Map.take(&1, ~w(text pictures)))
+
+      assert records == [
+               %{"text" => "Water it", "pictures" => 0},
+               %{"text" => "Dig", "pictures" => 1}
+             ]
+    end
+
     test "has one record of a thought that goes on" do
       hm = %{"content" => %{"type" => "text", "text" => "Hm"}}
       unnamed = FakeAgy.update(@session, "agent_thought_chunk", hm)

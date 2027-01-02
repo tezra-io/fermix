@@ -13,11 +13,13 @@ defmodule FermixTestSupport.ChalkHarness do
   (`FermixCore.Coding.Executor.ProgramOffers`). So does who has its sessions open (`:chalk_holds`, a function), and what is
   done with a new name of one (`:chalk_rename`, a function that is given it). It can copy
   a session, and its program says whether it does. A message to one takes no file. A folder
-  that a session of it was given beside its own stays with it.
+  that a session of it was given beside its own stays with it. Its program shortens a session at
+  the command Antigravity's has for it, and says nothing of it either.
   """
 
   @behaviour FermixCore.Coding.Harness
 
+  alias FermixCoding.Acp.Items
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.ProgramSessions
@@ -117,8 +119,11 @@ defmodule FermixTestSupport.ChalkHarness do
   def extra_folders, do: %{remove: false}
 
   @impl true
+  def compact, do: %{words: false}
+
+  @impl true
   def page(session, from, limit, opts),
-    do: ReplayHistory.page(session, from, limit, args(opts, :replay), opts)
+    do: ReplayHistory.page(session, from, limit, args(opts, :replay), read(opts))
 
   # No file grows as a session of it does.
   @impl true
@@ -129,7 +134,9 @@ defmodule FermixTestSupport.ChalkHarness do
 
   @impl true
   def record(session, place, opts),
-    do: ReplayHistory.record(session, place, args(opts, :replay), opts)
+    do: ReplayHistory.record(session, place, args(opts, :replay), read(opts))
+
+  defp read(opts), do: Keyword.put(opts, :unanswered, &Items.unanswered/1)
 
   @impl true
   def evidence(_session, _turn, _opts), do: {:error, :unverified_turn}

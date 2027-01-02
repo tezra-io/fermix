@@ -152,7 +152,7 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     test "is told of how the owner can have a session shortened, and whether with words" do
       said = for name <- ~w(codex claude antigravity paper pencil), do: Harnesses.compact(name)
-      assert said == [%{words: false}, %{words: true}, nil, nil, nil]
+      assert said == [%{words: false}, %{words: true}, %{words: false}, nil, nil]
       assert_raise ArgumentError, fn -> Harnesses.compact("cursor") end
     end
 
@@ -275,10 +275,26 @@ defmodule FermixCore.Coding.HarnessesTest do
       refute Harnesses.offers?("paper", "fork", ["fork"])
       assert Harnesses.offers?("chalk", "update", [])
 
-      # Its driver has words for more than an app is offered.
+      # Its driver has words for more than an app is offered, and none for the rest of these.
       assert Harnesses.reported(["close", "list", "fork"]) == ["fork"]
-      assert Harnesses.reported(["compact", "list"]) == ["compact"]
+      assert Harnesses.reported(["compact", "list"]) == []
       assert Harnesses.reported(["list"]) == []
+    end
+
+    # A program that says which of its own words it can do has said nothing of these.
+    test "is the harness's alone to say where no program has a word for it" do
+      able = %{
+        "compact" => ~w(codex claude antigravity chalk),
+        "goal" => ~w(codex),
+        "restore_files" => ~w(claude)
+      }
+
+      for {action, names} <- able,
+          name <- ~w(codex claude antigravity chalk paper pencil),
+          can <- [nil, [], ["fork"]] do
+        offered = {action, name, can, Harnesses.offers?(name, action, can)}
+        assert offered == {action, name, can, name in names}
+      end
     end
   end
 

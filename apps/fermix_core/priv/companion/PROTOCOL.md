@@ -2999,6 +2999,15 @@ Claude Code's history has no turn of its own for it. So its live item carries no
 `turn_ref`, and `coding_history` gives the same item, by its `kind` and `item_id`, in the
 turn before it. Codex has a turn for it, and its item carries that.
 
+Antigravity's program says nothing while it shortens a session, so that turn shows no item
+while it runs. `coding_history` has its `compaction` item once the turn has ended, in a turn
+of its own, and an app gets it as it reads on at the turn's end (*Stream positions and usage*).
+The item stands wherever the program's own history has the command with no answer. That can be
+so too after a turn that was stopped, and after one that `failed` with `not_compacted` and no
+words of the program's: that history does not tell them apart. For Antigravity `completed` says
+that a model wrote in the turn and the program showed none of it, which is how it makes its
+summary, not how much that took out.
+
 See `fixtures/coding_compact.jsonl`.
 
 ### Go back to an earlier message
@@ -3216,8 +3225,10 @@ What a skill tells the agent is no message of the owner's: no item has it, live 
 What a command that Claude Code runs itself printed, such as `/context`, is a `reply` item with
 one `item_id` live and in history. No model wrote it, and its turn tells no `usage`.
 `/compact` is on Claude Code's list. A message that runs it shows its `compaction` item and ends
-as the turn of any message does, `completed` with nothing to shorten too. To have a session
-compressed with no message, see *Compress a session*.
+as the turn of any message does, `completed` with nothing to shorten too. It is on
+Antigravity's list as well: a message that runs it shows nothing of it while its turn runs, and
+history has a `compaction` item in its place where the program answered it with nothing. To have
+a session compressed with no message, see *Compress a session*.
 
 The first answer in a folder can take as long as the one to `coding_options`. Later ones come
 at once from what the computer kept. The program is asked again behind one where that is more
@@ -4198,7 +4209,9 @@ A command the owner typed in Claude Code is a `user` item as it was typed,
 `/name` with its arguments or `! ` with a shell command; what a shell command
 printed, and what Claude Code itself puts before the owner's words, are not
 shown. Nor is `/compact`, whoever asked for it: its `compaction` item stands for it
-(*Compress a session*). A command Claude answers opens a turn as any message does. One it does
+(*Compress a session*). In an Antigravity session that item stands for a `/compact` that got no
+answer, and one the program answered is the `user` item it was typed as.
+A command Claude answers opens a turn as any message does. One it does
 not answer, such as `/model`, is in no turn: it carries no `turn_ref`, and neither does the
 `reply` item with what Claude Code printed for it. A skill of either agent
 is in the message that named it, as the owner typed it, and the skill's own text is not shown.

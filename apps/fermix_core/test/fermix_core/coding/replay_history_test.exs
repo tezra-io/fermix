@@ -139,6 +139,26 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
     end
 
     # No record of this program's shows more than one, and Paper's driver has one that does.
+    # Its program keeps a message that nothing answered, such as one that was stopped, and says
+    # the next one right after it.
+    test "has a message that got no answer in a turn of its own, and a command with its words",
+         ctx do
+      says(ctx, [
+        FakeAgy.asked(@session, "Water the mint"),
+        FakeAgy.asked(@session, "/plan"),
+        FakeAgy.asked(@session, " Water the sage"),
+        FakeAgy.reply(@session, "said-1", "Wet.")
+      ])
+
+      assert {:ok, page} = page(ctx)
+
+      assert Enum.map(page.items, &{&1.kind, &1.text, &1.item_id, &1.turn_ref}) == [
+               {"user", "Water the mint", "message-0", ref("message-0")},
+               {"user", "/plan Water the sage", "message-1", ref("said-1")},
+               {"reply", "Wet.", "said-1", ref("said-1")}
+             ]
+    end
+
     test "goes on inside a record that shows more than one item", ctx do
       task = %{ctx.task | agent: "paper", native_id: "crane"}
       note = %{"type" => "reasoning", "id" => "c", "summary" => ["x", "y", "z"]}
@@ -215,6 +235,57 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
       plays(ctx, refuses(-32_603))
       assert ids(ctx, first) == []
       assert page(ctx) == {:error, :history_unavailable}
+    end
+  end
+
+  # Its program says nothing of a compaction, so its command stands for one (`FermixCoding.Acp.Items`).
+  describe "the command that shortens its session" do
+    test "is a compaction in a turn of its own, where the harness asks for that", ctx do
+      watered = [FakeAgy.asked(@session, "Water it"), FakeAgy.reply(@session, "said-1", "Wet.")]
+
+      counted = [
+        FakeAgy.asked(@session, "Count the cans"),
+        FakeAgy.reply(@session, "said-2", "4")
+      ]
+
+      says(ctx, watered ++ [FakeAgy.asked(@session, "/compact")] ++ counted)
+      assert {:ok, page} = page(ctx)
+
+      assert Enum.map(page.items, &{&1.kind, &1.item_id, &1.turn_ref}) == [
+               {"user", "message-0", ref("said-1")},
+               {"reply", "said-1", ref("said-1")},
+               {"compaction", "message-2", ref("message-2")},
+               {"user", "message-3", ref("said-2")},
+               {"reply", "said-2", ref("said-2")}
+             ]
+
+      refute inspect(page) =~ "/compact"
+
+      # To a harness that does not ask for it, the command is the message that it is.
+      session = Map.merge(ctx.task, reads(ctx))
+      args = ctx.opts[:chalk_args].(:replay)
+      assert {:ok, page, nil} = ReplayHistory.page(session, nil, 20, args, ctx.opts)
+      assert {[_, _, asked, _, _], _turns} = HistoryPage.shown(page)
+      assert %{kind: "user", text: "/compact", item_id: "message-2"} = asked
+    end
+
+    test "stays the owner's message where the program answered it", ctx do
+      says(ctx, [
+        FakeAgy.asked(@session, "/compact"),
+        FakeAgy.reply(@session, "said-1", "Closed.")
+      ])
+
+      assert {:ok, %{items: [asked, answer]}} = page(ctx)
+      assert %{kind: "user", text: "/compact"} = asked
+      assert %{kind: "reply", text: "Closed."} = answer
+    end
+
+    test "is not shown while its turn runs, and is once that ended", ctx do
+      says(ctx, turn(1) ++ [FakeAgy.asked(@session, "/compact")])
+      running = %{active_turn_id: "turn-2", native_turn: nil}
+      assert ids(ctx, running) == ["message-0", "call-1", "said-1"]
+      assert {:ok, %{items: items}} = page(ctx)
+      assert %{kind: "compaction", item_id: "message-4"} = List.last(items)
     end
   end
 

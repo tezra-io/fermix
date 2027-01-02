@@ -18,6 +18,10 @@ defmodule FermixCore.Coding.Executor.ReplayHistory do
   reads says how that is asked (`before_launch` of the options, a function of the session's
   checkout: `FermixCore.Coding.Executor.ConfigReview.before_launch/2`), and no copy is made
   where it refuses. What a copy there is holds is read without a start.
+
+  A record can stand for something else where it is alone in its turn: a program may say nothing
+  of what it did at a command of its own. What it then stands for is its harness's to say
+  (`unanswered` of the options, a function of the record). Without that it is what it is.
   """
   alias FermixCore.Coding.Executor.HistoryPage
   alias FermixCore.Coding.Executor.HistoryRecord
@@ -62,22 +66,27 @@ defmodule FermixCore.Coding.Executor.ReplayHistory do
   defp copy(%{root: root} = session, args, opts) when is_binary(root) do
     asked = key(session)
     before_launch = Keyword.fetch!(opts, :before_launch)
+    unanswered = Keyword.get(opts, :unanswered, & &1)
 
     fn ->
       with :ok <- before_launch.(root),
            {:ok, records} <- ProgramSessions.replay(asked, args, opts),
-           do: {:ok, entries(records)}
+           do: {:ok, entries(records, unanswered)}
     end
   end
 
   # The newest first. A turn runs from what the owner asked to what they asked next.
-  defp entries(records) do
+  defp entries(records, unanswered) do
     records
     |> Enum.chunk_while([], &turns/2, &turned/1)
+    |> Enum.map(&alone(&1, unanswered))
     |> Enum.flat_map(&named/1)
     |> Enum.reverse()
     |> waiting()
   end
+
+  defp alone([record], unanswered), do: [unanswered.(record)]
+  defp alone(turn, _unanswered), do: turn
 
   defp named(turn) do
     name = name(turn)

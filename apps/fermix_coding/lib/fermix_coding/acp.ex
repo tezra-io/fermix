@@ -91,6 +91,8 @@ defmodule FermixCoding.Acp do
       used: 0,
       message_began: nil,
       words_began: nil,
+      # Whether the program was asked to shorten the session, which no other turn is.
+      compact: false,
       unread: [],
       pending: %{},
       # Which read of the connection this is, and how many records it has said.
@@ -164,6 +166,15 @@ defmodule FermixCoding.Acp do
       params = %{"sessionId" => s.session, "prompt" => prompt}
       Rpc.ask(%{s | stage: :running, files: files}, :prompt, "session/prompt", params)
     end
+  end
+
+  # The program shortens its session at a command of its own, which is a message that says it
+  # alone and takes no words. Whether it did is known as the turn ends (`shortened?/2`).
+  def control(%{stage: :bound} = s, %{"type" => "compact"} = asked)
+      when not is_map_key(asked, "text") do
+    prompt = [%{"type" => "text", "text" => Items.compact()}]
+    params = %{"sessionId" => s.session, "prompt" => prompt}
+    Rpc.ask(%{s | stage: :running, compact: true}, :prompt, "session/prompt", params)
   end
 
   # A turn that is asked to stop still ends with its answer, and whoever asked cancels
@@ -262,11 +273,14 @@ defmodule FermixCoding.Acp do
   defp answered(s, {:choice, _kind, _left}, _result),
     do: Rpc.ended(s, :invalid_event, "a choice answered with no options")
 
-  defp answered(s, :prompt, %{"stopReason" => reason}) when is_map_key(@outcomes, reason) do
-    result = %{"type" => "result", "outcome" => @outcomes[reason]}
-    result = if unmetered?(s, reason), do: Map.put(result, "unmetered", true), else: result
-    Rpc.closed(s, Rpc.put_any(result, "unread", s.unread))
+  defp answered(%{compact: true} = s, :prompt, %{"stopReason" => "end_turn"} = result) do
+    if shortened?(s, result),
+      do: finished(s, "end_turn"),
+      else: Rpc.closed(s, Wire.failure(:not_compacted, Records.words(s.records)))
   end
+
+  defp answered(s, :prompt, %{"stopReason" => reason}) when is_map_key(@outcomes, reason),
+    do: finished(s, reason)
 
   defp answered(s, :prompt, %{"stopReason" => reason}) when reason in @short,
     do: Rpc.closed(s, Wire.failure(:native_error, reason))
@@ -275,6 +289,23 @@ defmodule FermixCoding.Acp do
     do: Rpc.ended(s, :invalid_event, "a turn that ended for no reason of the protocol")
 
   defp answered(s, read, result), do: Reads.answered(s, read, result)
+
+  defp finished(s, reason) do
+    result = %{"type" => "result", "outcome" => @outcomes[reason]}
+    result = if unmetered?(s, reason), do: Map.put(result, "unmetered", true), else: result
+    Rpc.closed(s, Rpc.put_any(result, "unread", s.unread))
+  end
+
+  # Whether a turn that was asked to shorten the session did. The program says nothing of it, but
+  # it has a model write the summary, and its answer says what a model wrote in the turn, as the
+  # answer of every turn does that one stood behind. Its count of the context tells nothing
+  # here: it sends one as it opens a session too, with no model behind it. One that says words or
+  # makes a call did something else, such as say that the owner's plan is used up.
+  defp shortened?(s, result),
+    do: wrote?(result["usage"]) and is_nil(s.words_began) and not Records.called?(s.records)
+
+  defp wrote?(%{"outputTokens" => tokens}), do: is_integer(tokens) and tokens > 0
+  defp wrote?(_none), do: false
 
   # Whether the turn's last words used no model, by the program's own count alone: it counts its
   # context anew after each call of a model, and had none to count after these words. A program

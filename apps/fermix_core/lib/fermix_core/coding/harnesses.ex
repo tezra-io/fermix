@@ -26,6 +26,10 @@ defmodule FermixCore.Coding.Harnesses do
     "goal" => :goal
   }
 
+  # The one of these of which a program says itself whether it can. Of the others it has no word
+  # to say, so its silence is no answer.
+  @said ~w(fork)
+
   # All there were when the first app, the first home and the first linked computer shipped.
   @first ~w(codex claude)
 
@@ -105,23 +109,27 @@ defmodule FermixCore.Coding.Harnesses do
   session of the harness of that name. What offers an action and what takes the request both
   ask here, so none is offered that would be refused.
 
-  `can` is what the harness's program on that computer said it can do (`reported/1`), which can
-  be less than the harness can. nil is for one that says nothing of it: the harness alone
-  decides.
+  `can` is what the harness's program on that computer said it can do, of the actions a program
+  has a word for (`reported/1`): one it left out is not offered, though the harness can. nil is
+  for a program that says nothing: the harness alone decides, as it does of every action that no
+  program has a word for.
   """
   @spec offers?(term(), String.t(), [String.t()] | nil) :: boolean()
   def offers?(name, action, can \\ nil)
       when is_binary(action) and (is_nil(can) or is_list(can)) do
     question = @some_can[action]
-    is_nil(question) or (can?(name, question) and (is_nil(can) or action in can))
+    is_nil(question) or (can?(name, question) and not denied?(action, can))
   end
 
+  defp denied?(action, can) when is_list(can) and action in @said, do: action not in can
+  defp denied?(_action, _can), do: false
+
   @doc """
-  Which of the actions only some harnesses take a program says it can do, by its driver's
-  words for what it does with its sessions (`can`).
+  Which of the actions a program has a word for it says it can do, by its driver's words for
+  what it does with its sessions (`can`).
   """
   @spec reported([String.t()]) :: [String.t()]
-  def reported(can) when is_list(can), do: Enum.filter(Map.keys(@some_can), &(&1 in can))
+  def reported(can) when is_list(can), do: Enum.filter(@said, &(&1 in can))
 
   @doc """
   Whether the harness of that name works on the files of its session's folder

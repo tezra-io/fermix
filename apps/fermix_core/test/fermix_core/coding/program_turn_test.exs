@@ -541,6 +541,49 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert [false, true] == Enum.map(models, & &1["default"])
   end
 
+  # The program says nothing of a compaction: it counts its context anew and ends the turn.
+  test "a session is shortened at its program's own command, and its history has the compaction where the command stood",
+       ctx do
+    ctx = put_in(ctx.s.opts[:draws_compact], true)
+    id = watered(ctx)
+
+    # What the program says it can do has no word for it, so a look at its list takes nothing away.
+    plays(ctx, lists([FakeAgy.row(@session, ctx.dir, "Water", "2027-01-15T07:00:00Z")]))
+    assert {:ok, _} = scan(ctx)
+    assert "compact" in row!(ctx, id)["allowed_actions"]
+
+    turn = plays(ctx, opens("session/resume", @session) ++ [FakeAgy.ends("end_turn")])
+    shorten!(ctx, id)
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert %{"method" => "session/prompt", "params" => params} = List.last(FakeAgy.heard(turn))
+    command = [%{"type" => "text", "text" => "/compact"}]
+    assert params == %{"sessionId" => @session, "prompt" => command}
+
+    watered = [
+      FakeAgy.asked(@session, "Water it"),
+      FakeAgy.reply(@session, "step-1", "All wet."),
+      FakeAgy.asked(@session, "/compact")
+    ]
+
+    plays(ctx, says(watered))
+    assert {:ok, %{"items" => read}} = history(ctx, id)
+    assert Enum.map(read, & &1["kind"]) == ~w(user reply compaction)
+    refute inspect(read) =~ "/compact"
+
+    # The plan is used up: it says so in words of its own, and counts nothing.
+    refused = FakeAgy.refuses(@session, "step-2")
+    plays(ctx, opens("session/resume", @session) ++ refused)
+    shorten!(ctx, id)
+    assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+    assert %{"failure" => "not_compacted", "vendor_message" => why} = view!(ctx, id)
+    assert why == "The garden is closed for today. It opens in the morning."
+
+    plays(ctx, says(watered ++ [FakeAgy.asked(@session, "/compact"), hd(refused)]))
+    assert {:ok, %{"items" => read}} = history(ctx, id)
+    assert Enum.map(read, & &1["kind"]) == ~w(user reply compaction user reply)
+    assert ["/compact", ^why] = read |> Enum.take(-2) |> Enum.map(& &1["text"])
+  end
+
   # The program is started for each turn and says nothing of them, so it is told the whole list
   # each time.
   test "the folders a session works in beside its own are named as each turn opens it", ctx do
@@ -665,6 +708,14 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     id = start!(ctx, "Water it")
     assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
     id
+  end
+
+  # The owner has the session shortened, as an app that can ask for it sends that.
+  defp shorten!(ctx, id) do
+    row = row!(ctx, id)
+    fields = %{"intent" => "compact", "task_id" => id, "expected_rev" => row["revision"]}
+    fields = Map.merge(fields, Map.take(options!(ctx.s, row), ["policy_revision"]))
+    assert {:ok, %{"task_id" => ^id}} = Service.call(ctx.s, request(ctx.s, "turn", fields))
   end
 
   defp labels(rows), do: Enum.map(rows, & &1["label"])

@@ -3,6 +3,9 @@ defmodule FermixCoding.Acp.Items do
   What the records of an ACP session show (`FermixCoding.Acp.Records`), live and when the
   session is read back. The protocol sorts calls by kind, which is all that is known of
   one here: its title is the program's own words for it.
+
+  The program says nothing of a compaction. In a session read back, its command for one
+  (`compact/0`) stands for it where nothing answered the command (`unanswered/1`).
   """
   alias FermixCoding.Calls
   alias FermixCoding.Change
@@ -31,6 +34,24 @@ defmodule FermixCoding.Acp.Items do
   @plan %{"pending" => "pending", "in_progress" => "running", "completed" => "completed"}
   @name_bytes 128
   @files 32
+  @compact "/compact"
+
+  @doc "The program's command that shortens a session, which a message runs that says it alone."
+  @spec compact() :: String.t()
+  def compact, do: @compact
+
+  @doc """
+  What a record stands for that is alone in its turn: the owner's message that is the program's
+  command to shorten the session (`compact/0`) is the compaction, still at the owner's word, and
+  any other record is what it is.
+  """
+  @spec unanswered(map()) :: map()
+  def unanswered(
+        %{"type" => "message", "role" => "user", "text" => @compact, "pictures" => 0} = asked
+      ),
+      do: asked |> Map.take(~w(role at id)) |> Map.put("type", "compaction")
+
+  def unanswered(record) when is_map(record), do: record
 
   @doc "What one record shows (`c:FermixCoding.Driver.items/3`)."
   @spec items(map(), :phone | :desktop, map()) :: [map()]
@@ -76,6 +97,8 @@ defmodule FermixCoding.Acp.Items do
       }
     ]
   end
+
+  defp shown(%{"type" => "compaction"}, _place), do: [%{kind: "compaction"}]
 
   # The live view says that it thinks (`FermixCoding.Acp.Shown`), and history nothing.
   defp shown(%{"type" => "thought"}, _place), do: []

@@ -233,7 +233,7 @@ defmodule FermixCore.Coding.Harness do
     * `settled`: which of these files need no new look, each with the mark it had then.
     * `holds`: takes in who had its sessions open as read at that time, and answers the
       sessions that moved, or that a later reading came first.
-    * `abilities`: takes in which of the actions only some harnesses take its program says
+    * `abilities`: takes in which of the actions a program has a word for its program says
       it can do (`FermixCore.Coding.Harnesses.reported/1`), and answers how much of the list
       moved with it. Only where the program says so, and before the first page: the rows
       offer what it says. Where a scan never calls it, the harness's callbacks alone decide.

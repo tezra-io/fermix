@@ -81,9 +81,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the summary must keep. It runs as a turn with the session's own settings, so
   you can stop it, and it shows one line in the session, never a message of
   yours. Where the session could not be compressed, such as one with nothing in
-  it yet, you are told so, with the agent's own words for why. Antigravity has
-  no way to be asked. The apps show it once they are updated; this is the
-  engine's half.
+  it yet, you are told so, with the agent's own words for why. Antigravity can
+  be asked too: it takes no words, and its line shows once the turn has ended.
+  The apps show it once they are updated; this is the engine's half.
 - **Go back to an earlier message in Code.** In a session of Codex or Claude Code
   you can go back to one of your earlier messages and send another in its place.
   The session goes on from there, without what came after it. Or fork from that

@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Harness.Antigravity do
 
   @behaviour FermixCore.Coding.Harness
 
+  alias FermixCoding.Acp.Items
   alias FermixCore.Coding.Executor.AntigravityAccount
   alias FermixCore.Coding.Executor.AntigravityUsage
   alias FermixCore.Coding.Executor.LockFiles
@@ -201,6 +202,12 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   @impl true
   def image_limits, do: %{}
 
+  # Its program shortens a session at a command of its own, which takes no words, and says nothing
+  # of it. The driver tells that it did by the program's count of its context, and the session's
+  # history by the command that nothing answered (`page/4`).
+  @impl true
+  def compact, do: %{words: false}
+
   @impl true
   def works_in_folder?, do: true
 
@@ -212,7 +219,7 @@ defmodule FermixCore.Coding.Harness.Antigravity do
 
   @impl true
   def page(session, from, limit, opts),
-    do: ReplayHistory.page(session, from, limit, @acp, opts)
+    do: ReplayHistory.page(session, from, limit, @acp, read(opts))
 
   # No file grows as a session of it does.
   @impl true
@@ -222,7 +229,9 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   def since(_session, _position, _opts), do: {:error, :history_unavailable}
 
   @impl true
-  def record(session, place, opts), do: ReplayHistory.record(session, place, @acp, opts)
+  def record(session, place, opts), do: ReplayHistory.record(session, place, @acp, read(opts))
+
+  defp read(opts), do: Keyword.put(opts, :unanswered, &Items.unanswered/1)
 
   # What it says of a session has no word on how a turn ended.
   @impl true

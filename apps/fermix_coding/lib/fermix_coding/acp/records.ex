@@ -51,14 +51,18 @@ defmodule FermixCoding.Acp.Records do
 
   @doc """
   One piece of a message. Pieces are of one message while its ID stays, which the
-  protocol says of them, or, where none has one, until anything else comes.
+  protocol says of them, or, where none has one, until anything else comes. The owner's text
+  with no ID is whole in its one piece, which is how a program says each of their messages
+  again: text that comes after it is their next message, which nothing stands before where the
+  first was not answered, as one that was stopped. Only a command goes on, with its words, which
+  come in a piece of their own from the space on. A picture after a message is that message's.
   """
   @spec message(t(), String.t(), map()) :: {:ok, t(), [change()]} | :error
   def message(records, role, %{"content" => %{"type" => type} = block} = piece)
       when role in ["user", "agent"] and is_binary(type) do
     id = id(piece["messageId"])
 
-    if same?(records.message, role, id) do
+    if same?(records.message, role, id) and not whole?(records.message, block) do
       grown(records, block, [])
     else
       {left, done} = ended(records)
@@ -72,6 +76,19 @@ defmodule FermixCoding.Acp.Records do
 
   defp same?(%{"role" => role} = message, role, id), do: message["id"] == id
   defp same?(_other, _role, _id), do: false
+
+  # Where the pieces have an ID, that says which message they are of.
+  defp whole?(%{"id" => _}, _block), do: false
+
+  defp whole?(%{"role" => "user", "text" => text}, %{"type" => "text", "text" => more})
+       when text != "" and is_binary(more),
+       do: not (command?(text) and String.starts_with?(more, " "))
+
+  defp whole?(_message, _block), do: false
+
+  # A command alone, as the program says one before its words.
+  defp command?("/" <> name), do: name != "" and not String.contains?(name, [" ", "\n", "\t"])
+  defp command?(_text), do: false
 
   defp grown(%{message: message} = records, %{"type" => "text", "text" => text}, done)
        when is_binary(text) do
@@ -206,6 +223,15 @@ defmodule FermixCoding.Acp.Records do
     calls = for {_key, call} <- records.calls, do: {:ended, unended(call)}
     {%{left | calls: %{}}, Enum.sort_by(message ++ calls, fn {:ended, r} -> r["at"] end)}
   end
+
+  @doc "Whether any call was made: one that is open, or one that ended."
+  @spec called?(t()) :: boolean()
+  def called?(%{calls: calls, ended: ended}), do: calls != %{} or MapSet.size(ended) > 0
+
+  @doc "The words of the agent's open message. Nil where it has none, or none is open."
+  @spec words(t()) :: String.t() | nil
+  def words(%{message: %{"role" => "agent", "text" => text}}) when text != "", do: text
+  def words(%{message: _none}), do: nil
 
   defp ended(%{message: nil} = records), do: {records, []}
 

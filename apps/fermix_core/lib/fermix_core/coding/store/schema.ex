@@ -735,8 +735,8 @@ defmodule FermixCore.Coding.Store.Schema do
   def steered_turns, do: "ALTER TABLE coding_turns ADD COLUMN steer INTEGER NOT NULL DEFAULT 1;"
 
   @doc """
-  What a harness's program last said it can do with its sessions, of the actions only some
-  harnesses take (`Coding.Harnesses.offers?/3`). None for one whose program says nothing of it.
+  What a harness's program last said it can do with its sessions, of the actions a program has
+  a word for (`Coding.Harnesses.reported/1`). None for one whose program says nothing of it.
   """
   @spec abilities() :: String.t()
   def abilities, do: "ALTER TABLE coding_sources ADD COLUMN abilities TEXT;"
