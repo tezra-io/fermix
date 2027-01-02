@@ -4,6 +4,12 @@ defmodule FermixCore.Coding.WatcherTest do
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
 
+  # How long the system may take to tell the listener of a change. That time is
+  # the system's own and no test here is about it: a Mac tells a change within a
+  # second as a rule, and a busy one has taken fourteen. It is less than the
+  # minute a test has, so a change that is never told fails as this wait.
+  @told_ms 45_000
+
   setup do
     root = SafeRm.make_tmp_dir!("code-observer")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -186,7 +192,7 @@ defmodule FermixCore.Coding.WatcherTest do
   defp told(_port, _source, _wanted, _again, 0), do: :never_told
 
   defp told(port, source, wanted, again, lines) do
-    assert_receive {^port, {:data, {:eol, line}}}, 10_000
+    assert_receive {^port, {:data, {:eol, line}}}, @told_ms
 
     case Watcher.hint(source, line) do
       ^wanted ->
