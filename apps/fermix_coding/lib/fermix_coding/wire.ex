@@ -153,6 +153,23 @@ defmodule FermixCoding.Wire do
   defp choice?(_choice), do: false
 
   @doc """
+  The commands and skills a program listed unasked, on the event that says they changed, as the
+  engine reads it: the `name` and the `description` of each. Nil where the driver passes none
+  on, as one does whose program is asked for them, and `:error` for any other form.
+  """
+  @spec listed(map()) :: {:ok, [map()] | nil} | :error
+  def listed(%{"type" => "commands_changed", "listed" => listed}) when is_list(listed),
+    do: if(Enum.all?(listed, &listed?/1), do: {:ok, listed}, else: :error)
+
+  def listed(%{"type" => "commands_changed"} = event) when not is_map_key(event, "listed"),
+    do: {:ok, nil}
+
+  def listed(_event), do: :error
+
+  defp listed?(%{"name" => name, "description" => text}), do: is_binary(name) and is_binary(text)
+  defp listed?(_entry), do: false
+
+  @doc """
   The number the owner typed for a field of a card that `takes` one, `:error` for a text that
   is none. The engine asks before it sends the answer, since a card is answered once, and the
   driver as it writes it.

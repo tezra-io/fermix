@@ -72,6 +72,11 @@ defmodule FermixCoding.AcpTest do
   defp said(_link, exit), do: [exit]
 
   defp items(events), do: for(%{"type" => "item"} = item <- events, do: Map.delete(item, "type"))
+
+  # The word that the program's commands changed, with the list it said.
+  defp listed(entries \\ [%{"name" => "tidy", "description" => "Invented"}]),
+    do: %{"type" => "commands_changed", "listed" => entries}
+
   defp types(events), do: Enum.map(events, & &1["type"])
 
   # What comes once the owner answered the questions, and in the order it came.
@@ -177,14 +182,9 @@ defmodule FermixCoding.AcpTest do
                }
              ]
 
-      events = link |> tell(@go) |> until("result")
-
-      assert hd(events) == %{
-               "type" => "started",
-               "native_turn" => "step-1",
-               "model" => "marble-2"
-             }
-
+      assert [list, started | _] = events = link |> tell(@go) |> until("result")
+      assert list == listed()
+      assert started == %{"type" => "started", "native_turn" => "step-1", "model" => "marble-2"}
       assert List.last(events) == %{"type" => "result", "outcome" => "completed"}
 
       command = %{
@@ -301,12 +301,12 @@ defmodule FermixCoding.AcpTest do
         offer = offer()
 
         assert [%{"type" => "bound", "model" => "slate-4", "offer" => ^offer} = bound] =
-                 until(link, "bound")
+                 link |> until("bound") |> Enum.reject(&(&1 == listed()))
 
         assert Wire.offer(bound) == {:ok, offer}
         assert bound["effective"] == %{"mode" => "auto"}
 
-        events = link |> tell(@go) |> until("result")
+        events = link |> tell(@go) |> until("result") |> Enum.reject(&(&1 == listed()))
         assert %{"type" => "started", "model" => "slate-4"} = hd(events)
         assert List.last(events) == %{"type" => "result", "outcome" => "completed"}
 
@@ -1053,7 +1053,7 @@ defmodule FermixCoding.AcpTest do
   describe "the items of a turn" do
     test "leave out what changes nothing an app shows" do
       {state, said} = hear(running(), FakeAgy.asides(@session))
-      assert said == []
+      assert events(said) == [listed()]
 
       changed = [
         FakeAgy.update(@session, "current_mode_update", %{"currentModeId" => "plan"}),
@@ -1188,6 +1188,55 @@ defmodule FermixCoding.AcpTest do
       assert {:ok, _state, [{:event, gap}]} = Acp.oversized(running())
       assert %{"kind" => "gap", "reason" => "item_too_large"} = gap
       assert {:ok, _state, []} = Acp.oversized(bound())
+    end
+  end
+
+  describe "the commands and skills the program lists" do
+    @shelf [
+      %{"name" => "prune", "description" => "Cut back what has flowered"},
+      %{"name" => "beds:sow", "description" => ""}
+    ]
+
+    # It says them once it answered for the session, most often with the message on its way, and
+    # again after each choice. They are of the folder, so a turn that is being stopped tells them.
+    test "go to the engine whenever it says them, from the opening of its session on" do
+      {state, said} = hear(bound(), FakeAgy.commands(@session, @shelf))
+      assert events(said) == [listed(@shelf)]
+      assert {:ok, state, [{:write, %{"id" => 3}}]} = Acp.control(state, @go)
+      {state, said} = hear(state, FakeAgy.commands(@session, tl(@shelf)))
+      assert events(said) == [listed(tl(@shelf))]
+      assert {:ok, state, [_cancel]} = Acp.control(state, %{"type" => "interrupt"})
+      {state, said} = hear(state, FakeAgy.commands(@session, []))
+      assert events(said) == [listed([])]
+      # None of them is the first thing it says of the turn.
+      {_state, said} = answered(state, 3, %{"stopReason" => "cancelled"})
+      assert [%{"type" => "started"}, %{"outcome" => "interrupted"}] = events(said)
+    end
+
+    # A session read back says them too. Nobody there asks for them.
+    test "are its own session's, and go nowhere from a connection that only reads" do
+      assert {_state, []} = hear(running(), FakeAgy.commands(@other, @shelf))
+      {opening, _said} = greeted()
+      assert {_state, []} = hear(opening, FakeAgy.commands(@session, @shelf))
+      {_state, said} = hear(opening, FakeAgy.commands(nil, @shelf))
+      assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+      {state, _said, _late} = reading(@replay)
+      assert {_state, []} = hear(state, FakeAgy.commands(@session, @shelf))
+    end
+
+    test "have a name and a line each, and no more is passed on of one" do
+      [prune, _sow] = @shelf
+      more = Map.merge(prune, %{"input" => %{"hint" => "[bed]"}, "_meta" => %{"bed" => 1}})
+      odd = [%{"name" => "dig"}, %{"description" => "Dig"}, %{prune | "name" => 7}, "dig", nil]
+      {_state, said} = hear(running(), FakeAgy.commands(@session, odd ++ [more]))
+      assert events(said) == [listed([prune])]
+    end
+
+    test "end the turn where they are in no form of the protocol" do
+      for state <- [bound(), spoken()], odd <- [nil, "prune", %{"prune" => %{}}] do
+        {_state, said} = hear(state, FakeAgy.commands(@session, odd))
+        assert [%{"type" => "error", "code" => @unreadable}] = events(said)
+      end
     end
   end
 

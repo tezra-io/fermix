@@ -474,6 +474,31 @@ defmodule FermixCore.Coding.ProgramTurnTest do
     assert %{"models" => [_marble, _slate]} = options!(ctx.s, place)
   end
 
+  # Both programs say them, and what an entry is among a message's words is their harness's to
+  # say. Chalk's has no answer to that.
+  test "the commands its program lists are offered where its harness says how one is run", ctx do
+    ctx = put_in(ctx.s.opts[:draws_commands], true)
+
+    offered = fn ->
+      folder = %{"agent" => ctx.agent, "folder_id" => ctx.c.folder}
+
+      with {:ok, %{"commands" => entries}} <-
+             Service.call(ctx.s, request(ctx.s, "commands", folder)),
+           do: Enum.map(entries, & &1["insert"])
+    end
+
+    {before, later} =
+      if ctx.agent == "chalk",
+        do: {{:error, :unsupported_operation}, {:error, :unsupported_operation}},
+        else: {[], ["/tidy "]}
+
+    assert offered.() == before
+    plays(ctx, opens("session/new", @session, [FakeAgy.commands(@session)]) ++ done("step-1"))
+    id = start!(ctx, "Water it")
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert offered.() == later
+  end
+
   test "an app that shows what can be chosen is told once its program offers something else",
        ctx do
     id = watered(ctx)

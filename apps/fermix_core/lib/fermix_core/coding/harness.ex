@@ -61,7 +61,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:extra_folders/0`: a session can work in more folders than its own. `c:kept_folders/2`
       goes with it where the program keeps such a list with the session itself.
     * `c:command/2`, with the `commands` of its `c:facts/3`: a message can be written from the
-      commands and skills its program lists in a folder.
+      commands and skills its program lists in a folder. `c:commands_said/1` goes with it where
+      the program cannot be asked for them and says them in each session.
     * `c:aside/2`: a copy of a session can be asked a question, which a recap is made of.
     * `c:terminal_children/0`: what it asks in a terminal can be answered from an app.
     * `c:login/2`, or `c:terminal_login/0` where only its own command signs it in: an app can
@@ -368,7 +369,9 @@ defmodule FermixCore.Coding.Harness do
     * `fast`: whether its settings run a model that has `fast` that way.
     * `commands`: what its program lists there that a message can run (`c:command/2`), as
       `FermixCore.Coding.Executor.Commands.kept/2` keeps it. It is left out where the program
-      says nothing of them, as one from before it could does.
+      says nothing of them, as one from before it could does. It is empty, and not left out,
+      for a program that says them only in a session (`c:commands_said/1`): what one says of
+      the folder then stands over it.
 
   Anything else in it is between the harness's own callbacks.
   """
@@ -824,6 +827,15 @@ defmodule FermixCore.Coding.Harness do
   @callback command(entry :: map(), text :: String.t()) :: map()
 
   @doc """
+  What are the commands and skills that a session of its program said there are
+  (`FermixCoding.Driver.commands_changed/1`), each with a `name` and a `description`? The answer
+  has a row for each that a message can be written from, as
+  `FermixCore.Coding.Executor.Commands.kept/2` takes it: also with its `kind`, and the `sign`
+  that is written before its name. Only for a program that cannot be asked for them.
+  """
+  @callback commands_said(listed :: [map()]) :: [map()]
+
+  @doc """
   How is a copy of this session asked a question, on the session's own model? The copy can do
   nothing, is saved nowhere, and leaves the session as it was. The answer may take
   `opts[:answer_ms]`. An error is why this one cannot be asked, before anything is started.
@@ -950,6 +962,7 @@ defmodule FermixCore.Coding.Harness do
                       extra_folders: 0,
                       kept_folders: 2,
                       command: 2,
+                      commands_said: 1,
                       aside: 2,
                       terminal_children: 0,
                       settings: 0,

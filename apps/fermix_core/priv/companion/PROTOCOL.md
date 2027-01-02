@@ -3163,11 +3163,11 @@ See `fixtures/coding_goal.jsonl`.
 
 ### Commands and skills
 
-Codex and Claude Code each have commands and skills that the owner can start a message with:
-the program's own, the owner's, the project's and those of plugins. Fermix has no list of them.
-An app that said `commands_v = 1` can ask for the one that the program gives in a folder, and
-offer it as the owner writes. A harness that has one says so with `commands: true` on its entry
-(*The harnesses an app is told of*).
+Codex, Claude Code and Antigravity each have commands and skills that the owner can start a
+message with: the program's own, the owner's, the project's and those of plugins. Fermix has no
+list of them. An app that said `commands_v = 1` can ask for the one that the program gives in a
+folder, and offer it as the owner writes. A harness that has one says so with `commands: true` on
+its entry (*The harnesses an app is told of*).
 
 Ask with `coding_commands`, which names the agent and the folder as `coding_options` does, and
 the `task_id` of a session there. A session can be asked about while its turn runs. The answer
@@ -3181,7 +3181,10 @@ is the whole list, at most 500 `commands` in the program's own order, each with:
 - `source`: the program's own word for where it comes from, such as `user`, left out where it
   gives none. The words are open: show one or leave it out, and decide nothing by it.
 - `insert`: what goes into the message box as the owner chooses it, `/name ` for Claude Code
-  and `$name ` for Codex.
+  and Antigravity, and `$name ` for Codex.
+
+Antigravity says its list as a session opens for a message, so it is empty in a folder until one
+has since Fermix started. Every entry of it is a `command`, with no `hint` and no `source`.
 
 Left out are Claude Code's commands for what an app does in its own way (the model, the
 effort, fast mode, a new name, a new session) and the two it runs for itself, and the skills
@@ -3191,13 +3194,14 @@ one, is refused `unsupported_operation`.
 The owner writes on behind `insert`. Send the message as it then stands, with the entry's `id`
 as `command_id`, in a `coding_turn` of any intent but `compact`, `restore_files` and
 `resume_goal`, and without a `goal`. `text`
-stays what the owner wrote, and is shown as that. Claude Code runs the command its text starts with. Codex is given
-the skill beside the text while the text still has its `$name`; where the owner took that out,
-the message goes as words alone. An entry that is on the list no more, or whose skill's file is
-gone, is refused `command_unavailable`, and nothing starts. Keep the owner's words, read the list
-again and let them choose. They can also send the words as they stand, without the `command_id`:
-a message that has none goes as it always did, so one that starts with `/` still runs that
-command in Claude Code. A `coding_steer` takes none.
+stays what the owner wrote, and is shown as that. Claude Code and Antigravity run the command it
+starts with. Codex is given the skill beside the text while the text still has its `$name`; where
+the owner took that out, the message goes as words alone. An entry that is on the list no more,
+or whose skill's file is gone, is refused `command_unavailable`, and nothing starts. Keep the
+owner's words, read the list again and let them choose. They can also send the words as they
+stand, without the `command_id`: a message that has none goes as it always did, so one that
+starts with `/` still runs that command in Claude Code and Antigravity. A `coding_steer` takes
+none.
 
 What a skill tells the agent is no message of the owner's: no item has it, live or in history.
 What a command that Claude Code runs itself printed, such as `/context`, is a `reply` item with
@@ -3209,10 +3213,11 @@ compressed with no message, see *Compress a session*.
 The first answer in a folder can take as long as the one to `coding_options`. Later ones come
 at once from what the computer kept. The program is asked again behind one where that is more
 than a minute old, or where it may have changed since: a session there said so, or an entry was
-refused. `coding_commands_changed` says that such a look found another list, and nothing else
-brings it, so read the list as the owner begins to choose from it. The frame names the
-`executor_id`, the `agent` and the `folder_id`, and comes only to an app that said the word. Read
-a list that is on screen again then, for a session in that folder too. Missing the frame is safe.
+refused. `coding_commands_changed` says that such a look found another list, or that a session of
+Antigravity said another, which the first in a folder is too. Nothing else brings it, so read the
+list as the owner begins to choose from it. The frame names the `executor_id`, the `agent` and
+the `folder_id`, and comes only to an app that said the word. Read a list that is on screen again
+then, for a session in that folder too. Missing the frame is safe.
 See `fixtures/coding_commands.jsonl`.
 
 ### More folders

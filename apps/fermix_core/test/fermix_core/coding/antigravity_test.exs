@@ -161,6 +161,7 @@ defmodule FermixCore.Coding.AntigravityTest do
                   default_model: "marble-2",
                   config: %{"mode" => "default"},
                   modes: ~w(default accept-edits auto plan),
+                  commands: [],
                   models: [
                     row("marble-2", "Marble 2", levels, true),
                     row("slate-4", "Slate 4", levels, false)
@@ -179,7 +180,7 @@ defmodule FermixCore.Coding.AntigravityTest do
     end
 
     test "is nothing where it offered none", ctx do
-      none = {:ok, %{models: [], default_model: nil, config: %{}, modes: []}}
+      none = {:ok, %{models: [], default_model: nil, config: %{}, modes: [], commands: []}}
 
       for folder <- [%{cwd: ctx.dir}, %{cwd: ctx.dir, offered: nil}, %{cwd: ctx.dir, offered: []}],
           do: assert(Antigravity.facts("/not/there/agy", folder, []) == none)
@@ -381,9 +382,10 @@ defmodule FermixCore.Coding.AntigravityTest do
 
     defp set(view, label), do: Enum.find(view["permissions"], &(&1["label"] == label))
 
-    # A session with one turn behind it, in which nothing was chosen.
-    defp watered(ctx) do
-      plays(ctx, opens("session/new", @session) ++ ends("step-1"))
+    # A session with one turn behind it, in which nothing was chosen. `says` is what its program
+    # says as it opens it.
+    defp watered(ctx, says \\ []) do
+      plays(ctx, opens("session/new", @session, says) ++ ends("step-1"))
       id = start!(ctx, "Water it")
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
       id
@@ -400,6 +402,102 @@ defmodule FermixCore.Coding.AntigravityTest do
       }
 
       Service.call(ctx.s, request(ctx.s, "turn", fields))
+    end
+  end
+
+  describe "the commands and skills it lists" do
+    @shelf [
+      %{"name" => "prune", "description" => "Cut back what has flowered"},
+      %{"name" => "beds:sow", "description" => "Sow what the bed is for"}
+    ]
+
+    setup ctx, do: put_in(ctx.s.opts[:draws_commands], true)
+
+    # Its program is asked for none, so there are none before a session of it said them. An app
+    # that has them on its screen is told of the first.
+    test "are what its program says as it opens a session, and none before one did", ctx do
+      assert listed(ctx) == []
+      wrong = [%{"name" => "two words", "description" => "No message could start with it"}]
+      id = watered(ctx, [FakeAgy.commands(@session, wrong ++ @shelf)])
+      told!(ctx)
+
+      assert [prune, sow] = entries = listed(ctx)
+      keys = ~w(description id insert kind name)
+      for entry <- entries, do: assert(Enum.sort(Map.keys(entry)) == keys)
+      assert %{"name" => "prune", "insert" => "/prune ", "kind" => "command"} = prune
+      assert %{"description" => "Cut back what has flowered"} = prune
+      assert %{"name" => "beds:sow", "insert" => "/beds:sow "} = sow
+      assert listed(ctx, row!(ctx, id)) == entries
+
+      # The choices that its program offered are kept with the session. This list is in memory.
+      assert Enum.any?(stored(ctx), &(&1 =~ "Marble 2"))
+      refute Enum.any?(stored(ctx), &(&1 =~ "has flowered"))
+    end
+
+    test "are told of again where its program lists others, and only then", ctx do
+      id = watered(ctx, [FakeAgy.commands(@session, @shelf)])
+      told!(ctx)
+      assert [_prune, _sow] = listed(ctx)
+
+      again!(ctx, id, [FakeAgy.commands(@session, @shelf)])
+      refute_received {:coding_commands, _, _, _}
+
+      again!(ctx, id, [FakeAgy.commands(@session, tl(@shelf))])
+      told!(ctx)
+      assert [%{"name" => "beds:sow"}] = listed(ctx)
+      refute_received {:coding_commands, _, _, _}
+    end
+
+    # It runs the command that a message starts with.
+    test "are run by the words alone, and one that is gone starts nothing", ctx do
+      id = watered(ctx, [FakeAgy.commands(@session, @shelf)])
+      assert [%{"id" => prune}, _sow] = listed(ctx)
+      turn = plays(ctx, opens("session/resume", @session) ++ ends("step-2"))
+      assert {:ok, %{"task_id" => ^id}} = with_it(ctx, id, "/prune the roses", prune)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert %{"method" => "session/prompt", "params" => params} = List.last(FakeAgy.heard(turn))
+      assert params["prompt"] == [%{"type" => "text", "text" => "/prune the roses"}]
+
+      again!(ctx, id, [FakeAgy.commands(@session, tl(@shelf))])
+      turn = plays(ctx, opens("session/resume", @session) ++ ends("step-4"))
+      assert with_it(ctx, id, "/prune the roses", prune) == {:error, :command_unavailable}
+      assert FakeAgy.heard(turn) == []
+    end
+
+    defp listed(ctx, place \\ nil) do
+      fields = place || %{"agent" => "antigravity", "folder_id" => ctx.c.folder}
+      ask = request(ctx.s, "commands", Map.take(fields, ~w(task_id agent folder_id)))
+      assert {:ok, %{"commands" => entries}} = Service.call(ctx.s, ask)
+      entries
+    end
+
+    # By the connection that has this folder's list on its screen.
+    defp told!(ctx) do
+      folder = ctx.c.folder
+      assert_receive {:coding_commands, _, "antigravity", ^folder}, @turn_ms
+    end
+
+    # What was said of the folder in that turn is taken in once this is over.
+    defp again!(ctx, id, says) do
+      plays(ctx, opens("session/resume", @session, says) ++ ends("step-3"))
+      sent!(ctx, row!(ctx, id), "continue", "Again")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      _done = :sys.get_state(ctx.s.opts[:agent_facts])
+    end
+
+    # A message written with the entry `command`.
+    defp with_it(ctx, id, text, command) do
+      %{"revision" => rev} = row = row!(ctx, id)
+      fields = %{"intent" => "continue", "task_id" => id, "expected_rev" => rev, "text" => text}
+      fields = Map.put(fields, "command_id", command)
+      turn = ThirdHarness.chosen(fields, ThirdHarness.options!(ctx.s, row))
+      Service.call(ctx.s, request(ctx.s, "turn", turn))
+    end
+
+    # All that the store has written, in its file and in the log beside it.
+    defp stored(ctx) do
+      path = :sys.get_state(ctx.store).path
+      for file <- [path, path <> "-wal"], File.regular?(file), do: File.read!(file)
     end
   end
 

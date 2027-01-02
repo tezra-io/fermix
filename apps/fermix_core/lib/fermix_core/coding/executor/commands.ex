@@ -85,7 +85,8 @@ defmodule FermixCore.Coding.Executor.Commands do
 
   @doc """
   The list an app is shown, from the facts of a folder. A program from before it could list
-  them says nothing of any.
+  them says nothing of any, and is refused. Where a session has to say them first
+  (`c:FermixCore.Coding.Harness.commands_said/1`) the facts have an empty list until one did.
   """
   @spec shown(map()) :: {:ok, [map()]} | {:error, :unsupported_operation}
   def shown(%{commands: entries}) when is_list(entries),

@@ -192,9 +192,15 @@ defmodule FermixCore.Coding.HarnessesTest do
           do: assert(Harnesses.can?(name, :goal) == Harnesses.can?(name, question))
     end
 
-    test "is told of the commands and skills its program lists" do
-      can = &Harnesses.can?(&1, :command)
-      assert Enum.filter(~w(codex claude antigravity paper pencil), can) == ~w(codex claude)
+    # Two of them are asked for their list. The others say it in each of their sessions.
+    test "is told of the commands and skills its program lists, and of who says them unasked" do
+      can = fn question ->
+        all = ~w(codex claude antigravity paper pencil chalk)
+        Enum.filter(all, &Harnesses.can?(&1, question))
+      end
+
+      assert can.(:command) == ~w(codex claude antigravity pencil)
+      assert can.(:commands_said) == ~w(antigravity pencil)
     end
 
     test "is told of what is left of the owner's plan too" do
@@ -395,6 +401,19 @@ defmodule FermixCore.Coding.HarnessesTest do
         assert answers in [[true], [false]], name
         assert answers == [false] or Harnesses.can?(name, :facts), name
         assert Harnesses.can?(name, :rename) == Harnesses.can?(name, :rename_opens?), name
+      end
+    end
+
+    # A list nobody could choose from, or that no facts hold until a session says it, is none.
+    test "that is told its commands by its sessions offers them, and has none before one" do
+      for harness <- Harnesses.all(),
+          name = harness.name(),
+          Harnesses.can?(name, :commands_said) do
+        assert Harnesses.can?(name, :command), name
+        assert [row] = harness.commands_said([%{"name" => "prune", "description" => "Cut back"}])
+        assert %{name: "prune", description: "Cut back", kind: kind, sign: sign} = row
+        assert kind in ["command", "skill"] and sign =~ ~r/\A\S+\z/, name
+        assert harness.commands_said([]) == []
       end
     end
 

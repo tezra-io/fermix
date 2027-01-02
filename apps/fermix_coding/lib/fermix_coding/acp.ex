@@ -44,9 +44,11 @@ defmodule FermixCoding.Acp do
   @reads ~w(list replay)
   @requests Requests.methods()
 
-  # What changes nothing an app shows. A session's title comes with the list.
-  @passed ~w(available_commands_update session_info_update current_mode_update
-             config_option_update)
+  # Which commands and skills there are, as the program says it unasked.
+  @lists "available_commands_update"
+  # What changes nothing an app shows. A session's title comes with the list of sessions, and the
+  # commands are a turn's to pass on, not a reader's.
+  @passed [@lists | ~w(session_info_update current_mode_update config_option_update)]
   @calls ~w(tool_call tool_call_update)
   # The words it says that nobody here knows are named at the end, the first few of them.
   @unread 8
@@ -385,6 +387,15 @@ defmodule FermixCoding.Acp do
   defp asks_owner(s, _id, _permission, _params),
     do: Rpc.ended(s, :invalid_event, "an approval in no form of the protocol")
 
+  # It lists them once it answered for the session, which can be before the message goes in. They
+  # are of the folder and nothing of the turn, so they are told at any stage of it.
+  defp told(
+         %{reads?: false, session: session} = s,
+         %{"sessionId" => session, "update" => %{"sessionUpdate" => @lists} = update}
+       )
+       when is_binary(session),
+       do: listed(s, update["availableCommands"])
+
   # What the program says of another session, or as it opens this one, is nothing the turn
   # shows.
   defp told(%{stage: stage, session: session} = s, %{"sessionId" => session, "update" => update})
@@ -395,6 +406,11 @@ defmodule FermixCoding.Acp do
     do: {:ok, s, []}
 
   defp told(s, _params), do: Rpc.ended(s, :invalid_event, "an update in no form of the protocol")
+
+  defp listed(s, entries) when is_list(entries),
+    do: {:ok, s, [Driver.commands_changed(entries)]}
+
+  defp listed(s, _unreadable), do: noted(s, :error)
 
   defp updated(s, kind, _update) when kind in @passed, do: {:ok, s, []}
   defp updated(s, "agent_thought_chunk", said), do: noted(s, Records.thought(s.records, said))

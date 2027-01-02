@@ -21,11 +21,12 @@ defmodule FermixCore.Coding.LiveLogTest do
     def handle_cast({:ack, _ref, _n}, state), do: {:noreply, state}
   end
 
-  test "a turn a driver refused logs which check failed, and that stays out of its outcome" do
+  # A turn whose worker says `event`.
+  defp told(event) do
     ref = make_ref()
 
     state = %{
-      stream: %{host: start_supervised!({Worker, nil}), ref: ref},
+      stream: %{host: start_supervised!({Worker, nil}, id: ref), ref: ref},
       r: %{turn_id: "turn-7"},
       buffer: "",
       stopping: false,
@@ -35,6 +36,11 @@ defmodule FermixCore.Coding.LiveLogTest do
       reported: false
     }
 
+    line = Jason.encode!(event) <> "\n"
+    with_log(fn -> Live.handle_info({:command_host_data, ref, line}, state) end)
+  end
+
+  test "a turn a driver refused logs which check failed, and that stays out of its outcome" do
     # Each word a driver ends a refused frame on, with a check it names.
     refusals = [
       {"incompatible", "model a asked, b reported"},
@@ -43,11 +49,16 @@ defmodule FermixCore.Coding.LiveLogTest do
     ]
 
     for {word, detail} <- refusals do
-      refusal = %{"type" => "error", "code" => word, "detail" => detail}
-      line = Jason.encode!(refusal) <> "\n"
-      {result, log} = with_log(fn -> Live.handle_info({:command_host_data, ref, line}, state) end)
+      {result, log} = told(%{"type" => "error", "code" => word, "detail" => detail})
       assert {:noreply, %{outcome: "failed", reason: ^word, said: nil}} = result
       assert log =~ "Coding turn turn-7 failed #{word}: #{detail}"
     end
+  end
+
+  # The names are the owner's own, and their projects'.
+  test "a list of commands in no form of a driver's ends the turn, and is not in the log" do
+    {result, log} = told(%{"type" => "commands_changed", "listed" => [%{"name" => "prune"}]})
+    assert {:noreply, %{outcome: "failed", reason: "invalid_event"}} = result
+    refute log =~ "prune"
   end
 end

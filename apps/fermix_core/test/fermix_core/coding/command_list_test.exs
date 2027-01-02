@@ -139,7 +139,7 @@ defmodule FermixCore.Coding.CommandListTest do
   test "is refused for a harness that has none, and for a program that says nothing of one",
        ctx do
     grant(ctx)
-    assert {:error, :unsupported_operation} = listed(ctx, "antigravity")
+    assert {:error, :unsupported_operation} = listed(ctx, "chalk")
     refute_received {:asked, _, _}
     Agent.update(ctx.said, fn _ -> nil end)
     assert {:error, :unsupported_operation} = listed(ctx, "codex")

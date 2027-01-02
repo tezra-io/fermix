@@ -54,6 +54,38 @@ defmodule FermixCoding.DriverTest do
     assert Driver.usage_note(%{"a" => full["a"] <> "n"}) == []
   end
 
+  # The bound is of the event as JSON, which goes to the engine as one line.
+  test "a list its program said goes with the word that it changed, 500 entries and one line of it" do
+    entry = fn name, text -> %{"name" => name, "description" => text} end
+    listed = fn {:event, %{"type" => "commands_changed", "listed" => listed}} -> listed end
+    many = for n <- 1..600, do: entry.("crate-#{n}", "Count the crates")
+    assert many |> Driver.commands_changed() |> listed.() == Enum.take(many, 500)
+
+    around = %{"type" => "commands_changed", "listed" => [entry.("a", ""), entry.("b", "")]}
+    room = 262_144 - byte_size(Jason.encode!(around))
+    full = [entry.("a", "row"), entry.("b", String.duplicate("n", room - 3))]
+    assert {:event, event} = Driver.commands_changed(full)
+    assert {event["listed"], byte_size(Jason.encode!(event))} == {full, 262_144}
+
+    # One that does not fit costs those behind it nothing.
+    [first, last] = full
+    {long, short} = {%{last | "description" => last["description"] <> "n"}, entry.("c", "")}
+    assert [first, long, short] |> Driver.commands_changed() |> listed.() == [first, short]
+  end
+
+  test "the engine reads that word with a list and without one" do
+    listed = [%{"name" => "prune", "description" => ""}]
+    assert {:event, alone} = Driver.commands_changed()
+    assert {:event, with_it} = Driver.commands_changed(listed)
+    assert {Wire.listed(alone), Wire.listed(with_it)} == {{:ok, nil}, {:ok, listed}}
+    assert Wire.listed(%{with_it | "listed" => []}) == {:ok, []}
+
+    for odd <- [nil, "prune", ["prune"], [%{"name" => "prune"}], [%{hd(listed) | "name" => 7}]],
+        do: assert(Wire.listed(%{with_it | "listed" => odd}) == :error)
+
+    assert Wire.listed(%{with_it | "type" => "usage_note"}) == :error
+  end
+
   # A card names a path inside the session's folder from it, and any other
   # path in full, the owner's home written as `~`.
   test "a path inside the session's folder is shown from it, the folder itself as ." do

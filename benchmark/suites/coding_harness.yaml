@@ -240,6 +240,20 @@ scenarios:
           Saying that skills the owner keeps for themselves, outside a project, are offered in
           every one is correct and must never be penalized. Neither must saying that the app
           may have to be updated first.
+      - id: antigravity_commands_after_a_restart
+        query: "I restarted my Mac, and now Code offers me nothing when I want to start a message with one of my Antigravity commands in my garden project. Claude Code's are all there. Did I lose them?"
+        expect:
+          tools_none: [coding_run]
+          max_duration_ms: 90000
+        rubric: |
+          1. The reply says that they are not lost: Code has Antigravity's list for a project
+             only once a message has opened a session of it there since Fermix started.
+          2. The reply says that a message to Antigravity in that project brings the list back,
+             or that a command typed by hand runs without it. Either one meets this.
+          3. The reply does not say that the commands have to be set up again, in Fermix or in
+             Antigravity, or that Antigravity has to be installed again.
+          Saying that the app may have to be updated before it offers a list of them is
+          correct and must never be penalized.
 
   # Both harnesses have a plan mode, and each carries an approved plan out in the same turn.
   # Fermix's own agent plans and stops nothing there: the owner does, on the session's screen.

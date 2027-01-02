@@ -136,10 +136,23 @@ defmodule FermixCore.Coding.Harness.Antigravity do
   @impl true
   def fork(session, host, selected, opts), do: plan(session, host, selected, opts)
 
-  # Its program says what can be chosen as it opens a session, so none is started to ask it.
+  # Its program says what can be chosen as it opens a session, so none is started to ask it. It
+  # says its commands then too, and those are the folder's: there are none until a session in it
+  # said them.
   @impl true
   def facts(_program, folder, _opts) when is_map(folder),
-    do: {:ok, ProgramOffers.facts(folder[:offered])}
+    do: {:ok, folder[:offered] |> ProgramOffers.facts() |> Map.put(:commands, [])}
+
+  # It runs the one that a message starts with. It says a name and a line of each, and not which
+  # of them are skills.
+  @impl true
+  def command(entry, text) when is_map(entry) and is_binary(text), do: %{}
+
+  @impl true
+  def commands_said(listed) when is_list(listed) do
+    for %{"name" => name, "description" => text} <- listed,
+        do: %{name: name, description: text, kind: "command", sign: "/"}
+  end
 
   # Its mode is all of what a turn may do that its program lets a client choose.
   @impl true

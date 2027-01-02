@@ -39,6 +39,11 @@ defmodule FermixCoding.Driver do
   # Larger than any note a harness sends on the owner's plan, and within the one chunk that a
   # session at rest is read by (`Session`).
   @usage_note_bytes 8_192
+  # As many commands as the engine keeps of a folder (`FermixCore.Coding.Executor.Commands`),
+  # and a line with several times what a program was seen to list. Four of them, one for the
+  # opening and one for each choice that is set, stay within what a turn may have waiting.
+  @listed 500
+  @listed_bytes 262_144
   # The most characters of a saved rule a label shows, "…" included.
   @rule_shown 80
   @typedoc """
@@ -189,6 +194,37 @@ defmodule FermixCoding.Driver do
   """
   @spec commands_changed() :: action()
   def commands_changed, do: {:event, %{"type" => "commands_changed"}}
+
+  @doc """
+  The same, with the list as it is now, where the program says that too and has no way to be
+  asked for it. Each entry has its `name` and its `description`, in the program's order. One
+  with no text for either is left out, and so is one that no longer fits the line this goes to
+  the engine in. What an entry is, and how it is run, is the harness's to say there
+  (`c:FermixCore.Coding.Harness.commands_said/1`).
+  """
+  @spec commands_changed([term()]) :: action()
+  def commands_changed(listed) when is_list(listed) do
+    entries =
+      for %{"name" => name, "description" => text} <- listed,
+          is_binary(name) and is_binary(text),
+          do: %{"name" => name, "description" => text}
+
+    fitting = entries |> Enum.take(@listed) |> fitting()
+    {:event, %{"type" => "commands_changed", "listed" => fitting}}
+  end
+
+  # One long entry costs those behind it nothing. Each but the first has a comma before it.
+  defp fitting(entries) do
+    around = byte_size(Jason.encode!(%{"type" => "commands_changed", "listed" => []}))
+
+    {fitting, _room} =
+      Enum.flat_map_reduce(entries, @listed_bytes - around + 1, fn entry, room ->
+        room_after = room - byte_size(Jason.encode!(entry)) - 1
+        if room_after >= 0, do: {[entry], room_after}, else: {[], room}
+      end)
+
+    fitting
+  end
 
   @doc """
   The turn goes on with other permissions than it was launched with, as the owner chose on a

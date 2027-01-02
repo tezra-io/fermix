@@ -15,7 +15,8 @@ defmodule FermixTestSupport.PencilHarness do
   history: that is what a harness does whose records Fermix cannot read. Its program stays up
   and is spoken with, and it can copy a session, where Paper's runs one turn and ends, and
   Paper can copy none. It has menus too, of permissions no other harness has, and can
-  be asked how a session stands, and Paper has none and cannot.
+  be asked how a session stands, and Paper has none and cannot. Each of its sessions says
+  which pencil tricks there are in the folder, and nobody can ask for them.
   """
 
   @behaviour FermixCore.Coding.Harness
@@ -120,7 +121,7 @@ defmodule FermixTestSupport.PencilHarness do
          {:ok, %{exit: 0, stdout: said}} <- Native.run(spec, opts),
          {:ok, %{"pencils" => pencils, "side" => side}} <- Jason.decode(said) do
       models = for pencil <- pencils, do: pencil(pencil)
-      {:ok, %{models: models, default_model: nil, config: %{"side" => side}}}
+      {:ok, %{models: models, default_model: nil, config: %{"side" => side}, commands: []}}
     else
       {:error, reason} -> {:error, {"case", reason}}
       _ -> {:error, {"case", :unreadable_answer}}
@@ -156,6 +157,16 @@ defmodule FermixTestSupport.PencilHarness do
     do: for(side <- ~w(both front), set = %{"side" => side}, permits?(facts, set, model), do: set)
 
   def unattended(_its_settings_name_one, _model), do: [%{}]
+
+  # A trick is run by its name after this sign, which is in the words already.
+  @impl true
+  def command(_entry, _text), do: %{}
+
+  @impl true
+  def commands_said(listed) do
+    for %{"name" => name, "description" => about} <- listed,
+        do: %{name: name, description: about, kind: "skill", sign: "%"}
+  end
 
   # `pencil ask` answers on a sheet it throws away.
   @impl true

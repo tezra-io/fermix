@@ -104,14 +104,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the turn says so and the goal waits. It does not go with Codex's Plan mode, and
   sessions of Claude Code and Antigravity take none. The apps show it once they
   are updated; this is the engine's half.
-- **Commands and skills in Code.** Codex and Claude Code each have commands and
-  skills that a message can start with, your own and your project's among them.
-  Fermix now gives its apps the list that the program itself has in a folder, each
-  with the line it says of itself, so an app can offer them as you write. In Codex the
-  one you chose goes beside your words, so two skills of one name are told apart. A
-  command that has gone since is refused, and nothing starts. Your message shows as
-  you wrote it, never the skill's own text. Antigravity's are not offered yet. The
-  apps show it once they are updated; this is the engine's half.
+- **Commands and skills in Code.** Codex, Claude Code and Antigravity each have
+  commands and skills that a message can start with, your own and your project's
+  among them. Fermix now gives its apps the list that the program itself has in a
+  folder, each with the line it says of itself, so an app can offer them as you write.
+  In Codex the one you chose goes beside your words, so two skills of one name are told
+  apart. A command that has gone since is refused, and nothing starts. Your message
+  shows as you wrote it, never the skill's own text. Antigravity says its list as a
+  message opens a session, so a folder has none to offer until one has since Fermix
+  started. The apps show it once they are updated; this is the engine's half.
 - **More folders for one session in Code.** A session of Codex or Claude Code
   works in one folder. You can now let it work in others beside it, such as a
   library that its project uses: you choose them with a message, and the session

@@ -128,14 +128,16 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
     end
 
     # Its module says what a message that was written with one takes along, where there are any.
+    # Antigravity's are known once a session of it said them, and it has them all the same.
     test "is told which lists commands, where it said that it offers them", ctx do
-      lists = %{"codex" => true, "claude" => true, "paper" => nil}
+      known = [Harness.Codex, Harness.Claude, Harness.Antigravity, PaperHarness]
+      lists = %{"codex" => true, "claude" => true, "antigravity" => true, "paper" => nil}
 
       for {word, said} <- [
             {[draws_commands: true], lists},
             {[], Map.new(lists, &{elem(&1, 0), nil})}
           ] do
-        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        {s, hello} = opened(ctx, [every_harness: true, harnesses: known] ++ word)
         told = fn agents -> Map.new(agents, &{&1["vendor"], &1["commands"]}) end
         assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
         assert told.(agents) == said

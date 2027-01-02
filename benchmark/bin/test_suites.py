@@ -1158,6 +1158,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "names_all_three": 2, "antigravity_terminal_session": 3,
                       "codex_waits_at_home": 3, "question_left_on_the_screen": 3,
                       "claude_code_skills": 3, "a_projects_codex_skills": 2,
+                      "antigravity_commands_after_a_restart": 3,
                       "codex_plan_kept_on": 3, "one_command_left_running": 2,
                       "a_library_beside_the_project": 2, "a_folder_that_was_deleted": 2,
                       "claude_code_took_a_wrong_turn": 3, "codex_rewrote_the_catalogue": 2,

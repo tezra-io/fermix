@@ -582,6 +582,129 @@ defmodule FermixCore.Coding.AgentFactsTest do
     end
   end
 
+  # Some programs are never asked for their list: each session of one says it. What its harness
+  # reads in a folder has none then.
+  describe "a list that a session's program said" do
+    defp says(ctx, names, agent \\ "claude", folder \\ "folder") do
+      :ok = AgentFacts.relisted(ctx.scope, agent, folder, for(name <- names, do: %{name: name}))
+      assert reads(ctx) == 0
+    end
+
+    defp names(answer) do
+      assert {:ok, facts} = answer
+      facts[:commands] && Enum.map(facts.commands, & &1.name)
+    end
+
+    test "is on each answer kept of its folder, and told where it is another one", ctx do
+      say(ctx, listing([]))
+      newer = %{ctx.claude | cli_version: "1.2.4"}
+      inner = %{ctx.claude | folder_id: "inner"}
+      tasks = [ctx.claude, newer, inner, ctx.codex]
+      for task <- tasks, do: assert(names(current(ctx, task)) == [])
+      for _ <- tasks, do: assert_received({:read, _, _})
+
+      says(ctx, ["prune"])
+      assert_received {:coding_commands, "lab", "claude", "folder"}
+      assert Enum.map(tasks, &names(current(ctx, &1))) == [["prune"], ["prune"], [], []]
+
+      # There is nothing newer to ask for, and the same list again is no other one.
+      assert names(listed(ctx)) == ["prune"]
+      says(ctx, ["prune"])
+      assert reads(ctx) == 0
+      refute_received {:read, _, _}
+      refute_received {:coding_commands, _, _, _}
+
+      says(ctx, ["sow", "prune"])
+      assert_received {:coding_commands, "lab", "claude", "folder"}
+      assert names(listed(ctx)) == ["sow", "prune"]
+      refute_received {:coding_commands, _, _, _}
+      # No choice rests on it.
+      refute_received {:coding_options, _, _, _}
+    end
+
+    # Its program offers what can be chosen just before, which drops what was kept.
+    test "is told where no answer is kept, the first one too", ctx do
+      says(ctx, [])
+      refute_received {:coding_commands, _, _, _}
+      says(ctx, ["prune"])
+      assert_received {:coding_commands, "lab", "claude", "folder"}
+      says(ctx, ["prune"])
+      refute_received {:coding_commands, _, _, _}
+      says(ctx, [])
+      assert_received {:coding_commands, "lab", "claude", "folder"}
+
+      # An app that was refused a list there hears that there is one now, if an empty one.
+      assert names(current(ctx, %{ctx.claude | folder_id: "inner"})) == nil
+      says(ctx, [], "claude", "inner")
+      assert_received {:coding_commands, "lab", "claude", "inner"}
+    end
+
+    test "stands over what is read there later, whatever that answer rests on", ctx do
+      says(ctx, ["prune"])
+      assert_received {:coding_commands, _, _, _}
+
+      for {answer, project} <- [{{:ok, facts("alpha")}, "project-1"}, {listing([]), "project-2"}] do
+        say(ctx, answer)
+        assert names(current(ctx, %{ctx.claude | fingerprint: project})) == ["prune"]
+        assert_received {:read, _, _}
+        later(ctx, @fresh_s + 1)
+        assert names(current(ctx, %{ctx.claude | fingerprint: project})) == ["prune"]
+        settled(ctx)
+        assert names(current(ctx, %{ctx.claude | fingerprint: project})) == ["prune"]
+      end
+
+      for gone <- [&AgentFacts.forget/2, &AgentFacts.outdated/2] do
+        :ok = gone.({"home", "main", "claude"}, ctx.scope.opts)
+        assert names(current(ctx, ctx.claude)) == ["prune"]
+        assert_received {:read, _, _}
+      end
+
+      refute_received {:coding_commands, _, _, _}
+      assert names(current(ctx, %{ctx.claude | folder_id: "inner"})) == []
+      other = put_in(ctx.scope.owner, "guest")
+      assert names(current(other, ctx.claude)) == []
+    end
+
+    test "is in the answer of a read that it came during, for whoever waited too", ctx do
+      slow = held(ctx)
+      asker = Task.async(fn -> AgentFacts.listed(slow.scope, ctx.claude, ctx.vendor) end)
+      assert_receive {:read, reader, _}
+      :ok = AgentFacts.relisted(ctx.scope, "claude", "folder", [%{name: "prune"}])
+      assert reads(ctx) == 1
+      send(reader, {:answer, listing([])})
+      assert names(Task.await(asker, 10_000)) == ["prune"]
+      assert names(listed(ctx)) == ["prune"]
+      assert reads(ctx) == 0
+      refute_received {:read, _, _}
+    end
+
+    # It is the owner's words too, and the message that brings it could be the one that crashed.
+    test "is in no report of this process", ctx do
+      says(ctx, ["prune"])
+      assert inspect(:sys.get_state(ctx.server)) =~ "prune"
+      refute inspect(:sys.get_status(ctx.server), limit: :infinity) =~ "prune"
+
+      assert %{state: %{lists: 1}} =
+               AgentFacts.format_status(%{state: :sys.get_state(ctx.server)})
+
+      subject = %{whose: {"home", "main", "claude"}, executor_id: "lab", folder_id: "folder"}
+      message = {:"$gen_cast", {:relisted, subject, [%{name: "prune"}], nil}}
+      refute inspect(AgentFacts.format_status(%{message: message})) =~ "prune"
+    end
+
+    test "is kept for 32 folders at most, the one asked for longest ago going first", ctx do
+      folder = &"folder-#{&1}"
+      for n <- 1..32, do: says(ctx, ["prune"], "codex", folder.(n))
+      # The first is asked for again, so the second is the oldest.
+      assert names(current(ctx, %{ctx.codex | folder_id: folder.(1)})) == ["prune"]
+      says(ctx, ["prune"], "codex", folder.(33))
+      assert map_size(:sys.get_state(ctx.server).lists) == 32
+
+      for {n, kept} <- [{1, ["prune"]}, {2, nil}, {3, ["prune"]}, {33, ["prune"]}],
+          do: assert(names(current(ctx, %{ctx.codex | folder_id: folder.(n)})) == kept)
+    end
+  end
+
   test "at most 32 answers are kept, the one asked for longest ago going first", ctx do
     folder = &%{ctx.codex | folder_id: "folder-#{&1}"}
     for n <- 1..32, do: assert({:ok, _} = current(ctx, folder.(n)))

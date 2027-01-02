@@ -27,10 +27,16 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   nothing and tells nobody. Only a list that was read and differs is told, by
   itself (`coding_commands`), since no choice rests on it.
 
+  Some CLIs cannot be asked for that list and say it in each of their sessions. It
+  is the folder's then (`relisted/4`): it is on every answer kept of the folder and on
+  each that is read there later, whatever that one rests on. Nothing is read again
+  for it. It is told where it differs from the one before, and so is the first.
+
   The process never waits for a CLI: each read is a task, one per key however
   many ask, and only an answer is kept, never a failure, nor one read while the
   CLI turned out to be signed in to another account. Answers live in memory
-  alone, at most `@most` of them, the one asked for longest ago going first.
+  alone, at most `@most` of them, the one asked for longest ago going first, and
+  so do the lists that sessions said.
   A turn the CLI refused for what an answer said drops them (`forget/2`), and so
   does one whose program offers something else by now (`outdated/2`), which the
   owner's connections hear too.
@@ -43,6 +49,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Watcher
@@ -120,6 +127,17 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
     GenServer.cast(server(opts), {:relisted, subject})
   end
 
+  @doc """
+  The list of `agent` in the folder is `listed`, as a session there said it (`Commands.kept/2`).
+  It stands over what any read says of it, until a session says another.
+  """
+  @spec relisted(map(), String.t(), String.t(), [Commands.entry()]) :: :ok
+  def relisted(%{home: home, owner: owner, executor_id: id, opts: opts}, agent, folder, listed)
+      when is_binary(agent) and is_binary(folder) and is_list(listed) and is_list(opts) do
+    subject = %{whose: {home, owner, agent}, executor_id: id, folder_id: folder}
+    GenServer.cast(server(opts), {:relisted, subject, listed, opts[:registry]})
+  end
+
   defp server(opts), do: Keyword.get(opts, :agent_facts, __MODULE__)
 
   # Everything the CLI reads for its answer that shows a change here. The
@@ -149,11 +167,15 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   defp offered(%{offered: offer}) when is_list(offer), do: %{offered: offer}
   defp offered(_t), do: %{}
 
+  # What a session says of its folder holds for every answer that is kept of it.
+  defp subject(key), do: Map.take(key, [:whose, :executor_id, :folder_id])
+
   @impl true
   def init(opts) do
     {:ok,
      %{
        kept: %{},
+       lists: %{},
        reads: %{},
        asked: 0,
        now: Keyword.get(opts, :now, fn -> System.os_time(:second) end),
@@ -165,8 +187,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   def handle_call({:current, key, read, registry, view}, from, state) do
     case state.kept do
       %{^key => answer} ->
-        state = %{state | asked: state.asked + 1}
-        state = put_in(state.kept[key].asked, state.asked)
+        state = asked(state, key)
 
         state =
           if fresh?(answer, state.now.(), view),
@@ -196,7 +217,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
 
   # A read under way may have begun before the change, so its list is an old one too.
   def handle_cast({:relisted, subject}, state) do
-    of? = fn key -> is_map(key) and Map.take(key, Map.keys(subject)) == subject end
+    of? = fn key -> is_map(key) and subject(key) == subject end
 
     kept =
       Map.new(state.kept, fn {key, answer} ->
@@ -209,6 +230,20 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       end)
 
     {:noreply, %{state | kept: kept, reads: reads}}
+  end
+
+  # It is all there is to know, so no answer is an old one for it. What an app was given last is
+  # on an answer, or was the list before, and with neither it was none.
+  def handle_cast({:relisted, subject, listed, registry}, state) do
+    keys = for {key, _answer} <- state.kept, subject(key) == subject, do: key
+    given = for key <- keys, do: state.kept[key].facts[:commands]
+    given = if given == [], do: [said(state, subject) || []], else: given
+    if Enum.any?(given, &(&1 != listed)), do: announce(subject, :coding_commands, registry)
+
+    kept = Enum.reduce(keys, state.kept, &put_in(&2[&1].facts[:commands], listed))
+    asked = state.asked + 1
+    lists = state.lists |> Map.put(subject, %{listed: listed, asked: asked}) |> bounded()
+    {:noreply, %{state | asked: asked, kept: kept, lists: lists}}
   end
 
   defp forgotten(state, whose) do
@@ -241,9 +276,12 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   @impl true
   def format_status(status) do
     status
-    |> Map.replace_lazy(:state, &%{&1 | kept: map_size(&1.kept), reads: map_size(&1.reads)})
+    |> Map.replace_lazy(:state, &counted/1)
     |> Map.replace_lazy(:message, &kind/1)
   end
+
+  defp counted(%{kept: kept, lists: lists, reads: reads} = state),
+    do: %{state | kept: map_size(kept), lists: map_size(lists), reads: map_size(reads)}
 
   defp kind(message) when is_tuple(message), do: elem(message, 0)
   defp kind(message), do: message
@@ -263,7 +301,8 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       state
     else
       task = Task.Supervisor.async_nolink(state.task_supervisor, read)
-      put_in(state.reads[task.ref], %{key: key, registry: registry, waiting: [], relisted: false})
+      read = %{key: key, subject: subject(key), registry: registry, waiting: [], relisted: false}
+      put_in(state.reads[task.ref], read)
     end
   end
 
@@ -274,10 +313,20 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
 
   defp finished(state, ref, {result, keep?}) do
     {read, reads} = Map.pop(state.reads, ref)
+    result = listing(result, said(state, read.subject))
     Enum.each(read.waiting, &GenServer.reply(&1, result))
     state = %{state | reads: reads}
     if keep?, do: settled(state, read, result), else: state
   end
+
+  # The list that a session of the folder said, nil where none did.
+  defp said(state, subject), do: state.lists[subject][:listed]
+
+  defp listing({:ok, facts}, listed), do: {:ok, with_list(facts, listed)}
+  defp listing({:error, _reason} = error, _listed), do: error
+
+  defp with_list(facts, nil), do: facts
+  defp with_list(facts, listed), do: Map.put(facts, :commands, listed)
 
   # Forgotten while it was read, so it may be what the CLI just refused.
   defp settled(state, %{key: nil}, _result), do: state
@@ -288,9 +337,16 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   defp settled(state, %{key: key} = read, {:ok, said}) do
     facts = state.kept |> get_in([key, :facts]) |> listed_before() |> Map.merge(said)
     :ok = tell(state.kept[key], facts, read)
-    asked = state.asked + 1
-    answer = %{facts: facts, read_at: state.now.(), relisted: read.relisted, asked: asked}
-    %{state | asked: asked, kept: state.kept |> Map.put(key, answer) |> bounded()}
+    answer = %{facts: facts, read_at: state.now.(), relisted: read.relisted, asked: nil}
+    state = asked(%{state | kept: Map.put(state.kept, key, answer)}, key)
+    %{state | kept: bounded(state.kept)}
+  end
+
+  # Of an answer and of the list on it, the ones that were asked for longest ago go first.
+  defp asked(state, key) do
+    now = state.asked + 1
+    mark = fn held, at -> if held[at], do: put_in(held[at].asked, now), else: held end
+    %{state | asked: now, kept: mark.(state.kept, key), lists: mark.(state.lists, subject(key))}
   end
 
   defp listed_before(nil), do: %{}
@@ -313,10 +369,10 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
     Activity.announce(scope, {subject, key.executor_id, agent, key.folder_id})
   end
 
-  defp bounded(kept) when map_size(kept) <= @most, do: kept
+  defp bounded(held) when map_size(held) <= @most, do: held
 
-  defp bounded(kept) do
-    {oldest, _} = Enum.min_by(kept, fn {_, answer} -> answer.asked end)
-    Map.delete(kept, oldest)
+  defp bounded(held) do
+    {oldest, _} = Enum.min_by(held, fn {_, one} -> one.asked end)
+    Map.delete(held, oldest)
   end
 end

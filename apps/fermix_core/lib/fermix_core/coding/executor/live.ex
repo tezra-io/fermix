@@ -22,6 +22,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Changes
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
@@ -1034,7 +1035,12 @@ defmodule FermixCore.Coding.Executor.Live do
     do: {:ok, usage_noted(s, note)}
 
   # It says so of the folder, and in a turn that is being stopped too.
-  defp event(s, %{"type" => "commands_changed"}), do: {:ok, relisted(s)}
+  defp event(s, %{"type" => "commands_changed"} = ev) do
+    case Wire.listed(ev) do
+      {:ok, listed} -> {:ok, relisted(s, listed)}
+      :error -> {:error, :unexpected_event}
+    end
+  end
 
   # The turn ended before its CLI answered the name a new session sent
   # (`cli_name/2`), so the session is not kept loaded: said once, in
@@ -1996,7 +2002,8 @@ defmodule FermixCore.Coding.Executor.Live do
     # Its process is there already, so the message is sent to it, however it was launched.
     state = put_in(state.launched_as.message, :sent)
 
-    {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded, :goal])),
+    # So is the part that is there of what it was saying.
+    {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded, :goal, :buffer])),
      {:continue, :resume}}
   end
 
@@ -2011,15 +2018,18 @@ defmodule FermixCore.Coding.Executor.Live do
   # Output from a kept session means it no longer rests, but for a refusal
   # of the title its CLI was still making as its turn ended, the word that it
   # lost Fermix's tools, what it says of the owner's plan, and that its commands
-  # changed.
+  # changed. A list of them can come in parts.
   defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, data}) do
     :ok = WorkerManager.ack(s.stream)
+    data = s.buffer <> data
+    s = %{s | buffer: ""}
 
     case aside(data) do
       {:title, reason} -> {:noreply, title_refused(s, reason)}
       {:tools, reason} -> {:noreply, without_tools(s, reason)}
       {:usage_note, note} -> {:noreply, usage_noted(s, note)}
-      :commands_changed -> {:noreply, relisted(s)}
+      {:commands_changed, listed} -> {:noreply, relisted(s, listed)}
+      :part -> {:noreply, %{s | buffer: data}}
       :error -> unload(s)
     end
   end
@@ -2039,7 +2049,8 @@ defmodule FermixCore.Coding.Executor.Live do
   defp kept(%{watch: ref} = s, {:DOWN, ref, :process, _, _}), do: {:stop, :normal, s}
   defp kept(s, _message), do: {:noreply, s}
 
-  # The worker sends one event a chunk (`FermixCoding.Session`).
+  # The worker sends one event a chunk, and a longer one in several
+  # (`FermixCoding.Session`).
   defp aside(data) do
     case Jason.decode(data) do
       {:ok, %{"type" => "tools_unavailable", "reason" => reason}} when is_binary(reason) ->
@@ -2048,8 +2059,8 @@ defmodule FermixCore.Coding.Executor.Live do
       {:ok, %{"type" => "usage_note", "note" => note}} when is_map(note) ->
         {:usage_note, note}
 
-      {:ok, %{"type" => "commands_changed"}} ->
-        :commands_changed
+      {:ok, %{"type" => "commands_changed"} = event} ->
+        with {:ok, listed} <- Wire.listed(event), do: {:commands_changed, listed}
 
       {:ok, event} ->
         with {:ok, "title", reason, _ref} <- Wire.rejected(event),
@@ -2057,7 +2068,7 @@ defmodule FermixCore.Coding.Executor.Live do
              else: (_ -> :error)
 
       {:error, _} ->
-        :error
+        if String.ends_with?(data, "\n") or byte_size(data) > @limit, do: :error, else: :part
     end
   end
 
@@ -2068,8 +2079,17 @@ defmodule FermixCore.Coding.Executor.Live do
     s
   end
 
-  defp relisted(%{scope: scope, c: c} = s) do
-    :ok = AgentFacts.relisted(scope, c.agent, c.folder_id)
+  # A list that came with the word is the folder's now, each entry as the harness says it is run.
+  # Without one, or where the harness reads the list, that read is the one that is out of date.
+  defp relisted(%{scope: scope, c: c} = s, listed) do
+    :ok =
+      if listed && Harnesses.can?(c.agent, :commands_said) do
+        said = Harnesses.fetch!(c.agent).commands_said(listed)
+        AgentFacts.relisted(scope, c.agent, c.folder_id, Commands.kept(c.agent, said))
+      else
+        AgentFacts.relisted(scope, c.agent, c.folder_id)
+      end
+
     s
   end
 

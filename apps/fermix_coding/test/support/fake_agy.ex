@@ -7,15 +7,15 @@ defmodule FermixTestSupport.FakeAgy do
   read back and the list have the shapes and the order the real program had, version 1.6.4,
   recorded on 30 December 2026. So have its thoughts, its questions as a form, a file it
   writes and both of those read back, version 1.6.7, recorded a day later. What it lets its
-  client choose, and what it says as a choice is set or refused, is of 1 January 2027, the same
-  version. Every value in them is invented. The recordings of 31 December also have a command
-  that ended well and an edit of a file there was, as the tests have them. A file it reads, and
-  its asking for that where the file is in no folder of the session, are of 1 January too. Read
-  back that day, it said the words of a message again and no picture of it. What it counts of its
-  context after each call of a model, and how it ends a turn that the owner's plan stopped
-  (`refuses/2`), are of both days. What a test calls built from the protocol was in no
-  recording: a form of any other fields, a plan and a picture read back. They prove nothing of
-  the real program.
+  client choose, what it says as a choice is set or refused, and when it lists its commands, are
+  of 1 January 2027, the same version. Every value in them is invented. The recordings of 31
+  December also have a command that ended well and an edit of a file there was, as the tests have
+  them. A file it reads, and its asking for that where the file is in no folder of the session,
+  are of 1 January too. Read back that day, it said the words of a message again and no picture
+  of it. What it counts of its context after each call of a model, and how it ends a turn that
+  the owner's plan stopped (`refuses/2`), are of both days. What a test calls built from the
+  protocol was in no recording: a form of any other fields, a plan and a picture read back. They
+  prove nothing of the real program.
   """
 
   @script Path.join(__DIR__, "fake_agy.sh")
@@ -203,7 +203,8 @@ defmodule FermixTestSupport.FakeAgy do
 
   @doc """
   It hears that its option `id` is to be `value`, and says how every option then stands (`now`),
-  as its answer and again unasked. A mode it says in one more way.
+  as its answer and again unasked. A mode it says in one more way, and the commands it lists
+  again, though they are as they were.
   """
   @spec sets(String.t(), String.t(), String.t(), map()) :: [step()]
   def sets(session, id, value, now \\ %{}) do
@@ -214,7 +215,7 @@ defmodule FermixTestSupport.FakeAgy do
       moded ++
       [
         update(session, "config_option_update", options),
-        update(session, "available_commands_update", %{"availableCommands" => []})
+        commands(session)
       ]
   end
 
@@ -229,19 +230,25 @@ defmodule FermixTestSupport.FakeAgy do
   end
 
   @doc "One `session/update` of `session`."
-  @spec update(String.t(), String.t(), map()) :: step()
+  @spec update(String.t() | nil, String.t(), map()) :: step()
   def update(session, kind, fields) do
     params = %{"sessionId" => session, "update" => Map.put(fields, "sessionUpdate", kind)}
     {:say, %{"jsonrpc" => "2.0", "method" => "session/update", "params" => params}}
   end
 
-  @doc "What it says of itself around a turn, which no app shows."
+  @doc """
+  The commands and skills it lists in the session's folder, each by its name and what it is for.
+  It says them unasked: once it answered for a session it opened, and again after each choice.
+  """
+  @spec commands(String.t() | nil, [map()]) :: step()
+  def commands(session, listed \\ [%{"name" => "tidy", "description" => "Invented"}]),
+    do: update(session, "available_commands_update", %{"availableCommands" => listed})
+
+  @doc "What it says of itself around a turn, of which a turn shows nothing."
   @spec asides(String.t()) :: [step()]
   def asides(session) do
-    commands = [%{"name" => "tidy", "description" => "Invented"}]
-
     [
-      update(session, "available_commands_update", %{"availableCommands" => commands}),
+      commands(session),
       used(session, 1200),
       update(session, "session_info_update", %{"title" => "Plan the herb bed"})
     ]

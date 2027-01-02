@@ -464,6 +464,115 @@ defmodule FermixCore.Coding.ThirdHarnessTurnTest do
     end
   end
 
+  # Pencil's program stays up between two messages and says its tricks whenever they change.
+  describe "the tricks that a session kept between two messages says" do
+    setup ctx, do: put_in(ctx.s.opts[:draws_commands], true)
+
+    test "are the folder's from then on, however long the list is", ctx do
+      few = [%{name: "shade", description: "Shade with the side"}]
+      many = for n <- 1..400, do: %{name: "row-#{n}", description: "Count the crates of row #{n}"}
+
+      {ctx, id, gate} =
+        resting(ctx, print(%{did: "list", tricks: few}), print(%{did: "list", tricks: many}))
+
+      told!(ctx)
+      assert [%{"name" => "shade", "insert" => "%shade ", "kind" => "skill"}] = tricks(ctx)
+
+      # The worker passes more than 16 KB on in parts.
+      assert byte_size(Jason.encode!(many)) > 16_384
+      owner = owner!(ctx, id)
+      open = CodingDriver.open_gate(gate)
+      told!(ctx)
+      File.close(open)
+      assert Enum.map(tricks(ctx), & &1["name"]) == Enum.map(many, & &1.name)
+      assert %{rest: {:idle, _}} = :sys.get_state(owner)
+
+      continue!(ctx, id, "And the next")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert commands(ctx) == [["sit"]]
+      refute_received {:coding_commands, _, _, _}
+    end
+
+    # The first part of its line is in, and the rest comes once the next message is on its way.
+    test "can come as the next message does, which runs all the same", ctx do
+      {ctx, id, gate} = resting(ctx, ":", ":")
+      owner = owner!(ctx, id)
+      %{stream: %{ref: ref}} = :sys.get_state(owner)
+      listed = [%{name: "shade", description: "Shade with the side"}]
+      line = Jason.encode!(%{type: "commands_changed", listed: listed}) <> "\n"
+      {first, rest} = String.split_at(line, 40)
+
+      send(owner, {:command_host_data, ref, first})
+      assert %{rest: {:idle, _}} = :sys.get_state(owner)
+      continue!(ctx, id, "And the next")
+      send(owner, {:command_host_data, ref, rest})
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:coding_activity, _, ^id, outcome} when outcome != :running, @turn_ms
+      File.close(open)
+      told!(ctx)
+      assert {outcome, commands(ctx)} == {:completed, [["sit"]]}
+      assert [%{"name" => "shade"}] = tricks(ctx)
+    end
+
+    for {what, line} <- [
+          {"ended and is none", "{\"type\":\n"},
+          {"has no list in it", ~s({"type":"commands_changed","listed":"shade"}\n)},
+          {"is longer than any", :long}
+        ] do
+      test "are not waited for in a line that #{what}", ctx do
+        {ctx, id, _gate} = resting(ctx, ":", ":")
+        owner = owner!(ctx, id)
+        %{stream: %{ref: ref}} = :sys.get_state(owner)
+        ended = Process.monitor(owner)
+        send(owner, {:command_host_data, ref, line(unquote(line))})
+        assert_receive {:DOWN, ^ended, :process, ^owner, :normal}, @turn_ms
+      end
+    end
+
+    defp line(:long), do: "\"" <> String.duplicate(String.duplicate("n", 1_024), 1_024)
+    defp line(text), do: text
+
+    # A session whose first turn is done and whose program `opening` ran in. Once its gate is
+    # open it runs `resting`, and takes the next message.
+    defp resting(ctx, opening, resting) do
+      gate = gate(ctx, "gate")
+
+      ctx =
+        program(ctx, """
+        #{command()}
+        #{hear("opened")}
+        #{print(%{did: "sit", desk: "d-1"})}
+        #{opening}
+        #{hear("heard")}
+        #{print(%{did: "draw", turn: "t-1"})}
+        #{print(%{did: "done", stays: true})}
+        IFS= read -r passed < gate
+        #{resting}
+        #{hear("heard")}
+        #{print(%{did: "draw", turn: "t-2"})}
+        #{print(%{did: "done", stays: true})}
+        IFS= read -r never
+        """)
+
+      id = start!(ctx, "pencil", "Draw a crane")
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      # Its turn's end is published before it rests.
+      assert %{rest: {:idle, _}} = :sys.get_state(owner!(ctx, id))
+      {ctx, id, gate}
+    end
+
+    defp told!(ctx) do
+      folder = ctx.folder
+      assert_receive {:coding_commands, _, "pencil", ^folder}, @turn_ms
+    end
+
+    defp tricks(ctx) do
+      ask = request(ctx.s, "commands", %{"agent" => "pencil", "folder_id" => ctx.folder})
+      assert {:ok, %{"commands" => entries}} = Service.call(ctx.s, ask)
+      entries
+    end
+  end
+
   describe "the tools Fermix gives a session" do
     # A harness that has no way to call them is told of none. Codex's is the engine's
     # own listener, and its key.

@@ -40,6 +40,9 @@ defmodule FermixTestSupport.PencilDriver do
 
   def native(s, %{"did" => "add", "ref" => ref}), do: Driver.accepted(s, "steer", ref)
 
+  def native(s, %{"did" => "list", "tricks" => listed}),
+    do: {:ok, s, [Driver.commands_changed(listed)]}
+
   def native(s, %{"did" => "stop"}),
     do: {:ok, s, [event("result", %{"outcome" => "interrupted"})]}
 

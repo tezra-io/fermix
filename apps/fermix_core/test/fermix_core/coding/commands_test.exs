@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.CommandsTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Commands
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixTestSupport.SafeRm
 
@@ -140,6 +141,17 @@ defmodule FermixCore.Coding.CommandsTest do
           do: assert(chosen(facts, "claude", entry, text) == {:ok, %{}})
     end
 
+    # Its program said the two, and no more of either than its name and a line.
+    test "goes to Antigravity as its words alone" do
+      said = [%{"name" => "prune", "description" => "Cut back"}]
+
+      assert [%{insert: "/prune ", kind: "command"} = entry] =
+               kept(Harnesses.fetch!("antigravity").commands_said(said), "antigravity")
+
+      assert Map.keys(entry) -- ~w(id name description kind insert)a == []
+      assert chosen(%{commands: [entry]}, "antigravity", entry, "/prune the roses") == {:ok, %{}}
+    end
+
     test "has the skill beside it for Codex, while the words still name it", ctx do
       %{facts: facts, path: path} = ctx
       [skill, map] = facts.commands
@@ -175,7 +187,7 @@ defmodule FermixCore.Coding.CommandsTest do
       assert chosen(%{models: []}, "codex", skill, "$orchard") == gone
       assert Commands.chosen(facts, "codex", "orchard", "$orchard") == gone
       # One of these lists nothing at all.
-      assert chosen(facts, "antigravity", skill, "$orchard") == gone
+      assert chosen(facts, "paper", skill, "$orchard") == gone
       assert Protocol.error("r", :command_unavailable).message =~ "Choose it again."
     end
 
