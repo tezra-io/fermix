@@ -34,7 +34,12 @@
 (* - the continuation depth cap itself (a pure per-row rule; ExUnit)       *)
 (* - delivery_mode "none" and "local", which succeed without a channel     *)
 (*   send (delivery.ex:70-72)                                              *)
-(* - advisory notices and telemetry                                        *)
+(* - the files a run left, which the Manager and the worker read before a  *)
+(*   send (the reply; of a run that went through Code its report too:      *)
+(*   deliver_to_channel/2, Continuation.dispatch/4): local reads that      *)
+(*   write no row, and one that fails leaves only its words out            *)
+(* - advisory notices, those of a run that goes through Code among them,   *)
+(*   and telemetry                                                         *)
 (* - admission in the machine ledger, including the interval before the    *)
 (*   home accepts a run. Pending routes cannot dispatch. The status here   *)
 (*   is the home delivery projection. A machine commit alone enables no    *)
@@ -47,13 +52,15 @@
 (*   is a turn of a session there (one_shot.ex may_begin/2). No harness is *)
 (*   offered that way yet. The machine ledger ends it with its turn, and   *)
 (*   refuses the Manager's terminal write until then. Its process          *)
-(*   (session_run.ex) only follows that record. So where the process of a  *)
-(*   local run decides its end, here another one is started, a bounded     *)
-(*   number of times: at a DOWN of any reason, at a terminal write that    *)
-(*   failed, at boot, and at a cancel with no process there (manager.ex    *)
-(*   follow_later/4, reconcile_row/2, request_cancel/3). Its report then   *)
-(*   goes through the one terminal write modelled here. After that write   *)
-(*   the machine ledger drops its copy of what the turn left               *)
+(*   (session_run.ex) only follows that record. As it hears of the turn it *)
+(*   writes first_event_at to the row (Ledger.began/4), as a local run     *)
+(*   does at its first event, and no step here reads that. So where the    *)
+(*   process of a local run decides its end, another one is started, a     *)
+(*   bounded number of times: at a DOWN of any reason, at a terminal write *)
+(*   that failed, at boot, and at a cancel with no process there           *)
+(*   (manager.ex follow_later/4, reconcile_row/2, request_cancel/3). Its   *)
+(*   report then goes through the one terminal write modelled here. After  *)
+(*   that write the machine ledger drops its copy of what the turn left    *)
 (*   (report_taken/3), or the next boot has it dropped (follow_untaken/1), *)
 (*   which changes no row and sends nothing                                *)
 (* - the worker's backoff clock and max-age rule (a rescheduled row is     *)
@@ -87,15 +94,15 @@
 (* up to its next call into another process, one Memory.Repo call for      *)
 (* the home projection, or one effect at a platform.                       *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 929571da7795
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 2c6917905956
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ cf7d36997aaf
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ 1108a6a61950
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 015004a85861
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ c291caeb98ec
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 257b285c4f2c
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ b043c758e158
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 8c88222a868e
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ fe922cb550c3
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/cutover.ex#for_run,published @ 6ff15aa3ab3a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_sql.ex#run_route,published_run @ a18af8f9c25e
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/memory_writeback.ex @ d85eb40385ad

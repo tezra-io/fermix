@@ -94,7 +94,9 @@ send (`manager.ex:756-762`).
   (`with_vendor_config_changes/4`);
 - a run that goes through Code (`rail` is `code`, `Harness.SessionRun`), which
   no harness is offered yet. Its work is a turn there, and its process only
-  follows this machine's record of the run. So where the process of a local run
+  follows this machine's record of the run: as it hears of the turn it writes
+  `first_event_at` to the row, as a local run does at its first event, and no
+  step here reads that. So where the process of a local run
   decides its end, here another one is started, a bounded number of times: at a
   DOWN of any reason, a failed terminal write, a boot, or a cancel with no
   process there. Its report then takes the modelled terminal write and
@@ -107,7 +109,12 @@ send (`manager.ex:756-762`).
 - the continuation depth cap itself, a pure per-row rule that ExUnit covers;
 - `delivery_mode` `none` and `local`, which succeed with no channel send
   (`delivery.ex:70-72`);
-- advisory notices and telemetry;
+- the files a run left, which the Manager and the worker read before a send: the
+  reply, and of a run that went through Code its report
+  (`deliver_to_channel/2`, `Continuation.dispatch/4`). They are local reads that
+  write no row, and one that fails leaves only its words out of the message;
+- advisory notices, those of a run that goes through Code among them, and
+  telemetry;
 - this machine's coding store (`Harness.MachineStore`, `device/coding.db`), the
   first child of `Harness.Supervisor`'s `:rest_for_one` list, and the sign-in
   marks the Manager keeps in it (`Harness.SignIn`, M98 D10). After the
