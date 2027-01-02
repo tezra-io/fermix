@@ -28,7 +28,9 @@
 (*    holder and stays a one-shot one: their count does not move, no Code  *)
 (*    row is counted or displaced for it, and it is never kept idle: its   *)
 (*    CLI is asked to end as the turn completes (live.ex rested/1, turn.ex *)
-(*    kept/2). Until it is free the session takes no Send;                 *)
+(*    kept/2). It needs no folder's approval, so a folder's revoke does not*)
+(*    reach its owner, and Code turned off does (live.ex folders/2). Until *)
+(*    the place is free the session takes no Send;                         *)
 (*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
 (*    into Admit: the row counts from the begin's commit on, before any    *)
 (*    process exists;                                                      *)
@@ -113,8 +115,8 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ d662e967adc0
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ f5bcaf423be5
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 443506a0c450
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 2c8bc772d220
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 3fa70c8b9249
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
