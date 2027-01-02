@@ -119,7 +119,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 498c3d03bfaf
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 2c8bc772d220
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 7310c608463f
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 02bdb3093698
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064

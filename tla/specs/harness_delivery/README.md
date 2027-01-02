@@ -92,6 +92,13 @@ send (`manager.ex:756-762`).
   A store that gives no answer leaves what the run was admitted on. The result
   is one more ledger field of that write, and the lease clock starts after it
   (`with_vendor_config_changes/4`);
+- a run that goes through Code (`rail` is `code`, `Harness.SessionRun`), which
+  no harness is offered yet. Its work is a turn there, and its process only
+  follows this machine's record of the run. So where the process of a local run
+  decides its end, here another one is started, a bounded number of times: at a
+  DOWN of any reason, a failed terminal write, a boot, or a cancel with no
+  process there. Its report then takes the modelled terminal write and
+  hand-off. What those steps have to keep is for checks of their own;
 - the owner's cancel of a tracked run, and `/stop`, and the rest of the
   client-owned "no continuation" arm. A client-owned row that is depth-capped,
   or has no dispatcher, is dead-lettered with no send at all

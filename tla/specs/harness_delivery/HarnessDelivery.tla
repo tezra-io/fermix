@@ -43,9 +43,19 @@
 (*   The manager pages pending claims for its own executor separately.    *)
 (*   A pending scan failure does not suppress the published-run scan.     *)
 (*   Rechecking fenced groups after reconciliation changes no delivery.   *)
-(* - a run whose work is a turn of a session in Code (one_shot.ex          *)
-(*   may_begin/2), which nothing starts yet: the machine ledger ends it    *)
-(*   with its turn, and refuses the Manager's terminal write until then    *)
+(* - a run that goes through Code (its row's rail is "code"), whose work   *)
+(*   is a turn of a session there (one_shot.ex may_begin/2). No harness is *)
+(*   offered that way yet. The machine ledger ends it with its turn, and   *)
+(*   refuses the Manager's terminal write until then. Its process          *)
+(*   (session_run.ex) only follows that record. So where the process of a  *)
+(*   local run decides its end, here another one is started, a bounded     *)
+(*   number of times: at a DOWN of any reason, at a terminal write that    *)
+(*   failed, at boot, and at a cancel with no process there (manager.ex    *)
+(*   follow_later/4, reconcile_row/2, request_cancel/3). Its report then   *)
+(*   goes through the one terminal write modelled here. After that write   *)
+(*   the machine ledger drops its copy of what the turn left               *)
+(*   (report_taken/3), or the next boot has it dropped (follow_untaken/1), *)
+(*   which changes no row and sends nothing                                *)
 (* - the worker's backoff clock and max-age rule (a rescheduled row is     *)
 (*   simply due again at a later tick)                                     *)
 (* - the hand-off lease's length: the lease is a flag here, and its end    *)
@@ -77,20 +87,20 @@
 (* up to its next call into another process, one Memory.Repo call for      *)
 (* the home projection, or one effect at a platform.                       *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 6f5bb12152ae
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 929571da7795
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ cf7d36997aaf
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 015004a85861
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 521e946d7814
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ 5c0f55c68856
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 257b285c4f2c
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ b043c758e158
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/cutover.ex#for_run,published @ 6ff15aa3ab3a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_sql.ex#run_route,published_run @ a18af8f9c25e
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/memory_writeback.ex @ d85eb40385ad
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/supervisor.ex @ 3d9ec8eecbf0
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/run_supervisor.ex @ 434b12f3182b
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/run_supervisor.ex @ 433302eb5530
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/run.ex @ 30ddd3579cee
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,request_message,deadline_after,deadline_passed?,periodic_opts,call_or_timeout_error,request_name,admit_harness_run,admit_harness_run_tx,admit_harness_run_in_tx,project_terminal_run,insert_harness_run_row,terminalize_harness_run,terminalize_harness_run_row,update_harness_run,update_harness_run_row,pending_harness_deliveries,fetch_pending_harness_deliveries,active_harness_runs,fetch_active_harness_runs,normalize_harness_run_attrs,upsert_memory,@harness_runs_schema_sql,@harness_active_status_sql @ 1a3f70d4793d
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#interpret_harness_terminalize,harness_terminalize_rejection,harness_run_set_clause,harness_run_set_entry,@harness_run_timestamp_cols @ 4b5ebe58876d
