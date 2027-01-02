@@ -73,6 +73,33 @@ defmodule FermixCore.RawFileTest do
     end
   end
 
+  test "read_link/1 answers as File.read_link/1", %{dir: dir} do
+    link = Path.join(dir, "link")
+    File.ln_s!("naïve/one.txt", link)
+
+    assert RawFile.read_link(link) == {:ok, "naïve/one.txt"}
+
+    for path <- [link, dir, link <> "s"],
+        do: assert(RawFile.read_link(path) == File.read_link(path))
+  end
+
+  test "read/2 gives a file up to a length", %{dir: dir} do
+    file = Path.join(dir, "one.txt")
+    File.write!(file, "")
+    assert RawFile.read(file, 4) == {:ok, ""}
+    File.write!(file, "three")
+    assert RawFile.read(file, 4) == {:ok, "thre"}
+    assert RawFile.read(file, 64) == {:ok, "three"}
+    assert RawFile.read(Path.join(dir, "absent"), 4) == {:error, :enoent}
+  end
+
+  test "find_executable/1 finds a program as System.find_executable/1 does" do
+    assert "/" <> _ = RawFile.find_executable("sh")
+
+    for name <- ~w(sh git diff fermix-absent),
+        do: assert(RawFile.find_executable(name) == System.find_executable(name), name)
+  end
+
   test "none of it asks the file server", %{dir: dir} do
     file = Path.join(dir, "tree/a/one.txt")
 
@@ -83,6 +110,9 @@ defmodule FermixCore.RawFileTest do
         {:ok, ["one.txt"]} = RawFile.ls(Path.dirname(file))
         {:ok, %File.Stat{type: :regular}} = RawFile.lstat(file)
         {:ok, %File.Stat{type: :regular}} = RawFile.stat(file)
+        {:ok, "one"} = RawFile.read(file, 64)
+        {:error, :einval} = RawFile.read_link(file)
+        "/" <> _ = RawFile.find_executable("sh")
       end)
 
     assert requests == []

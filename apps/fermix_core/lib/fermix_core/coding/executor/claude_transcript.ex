@@ -21,6 +21,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.RawFile
   alias FermixCore.Sandbox.PathPolicy
   @window 65_536
   # How far past the first window the folder is looked for, in windows: 32 MiB,
@@ -52,11 +53,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   defp location(_, path, _) when is_binary(path), do: {:ok, path}
 
   defp location(source, nil, id) do
-    with {:ok, dirs} when length(dirs) <= 2048 <- File.ls(source.dir) do
+    with {:ok, dirs} when length(dirs) <= 2048 <- RawFile.ls(source.dir) do
       matches =
         for dir <- dirs,
             path = Path.join([source.dir, dir, id <> ".jsonl"]),
-            {:ok, %{type: :regular}} <- [File.lstat(path)],
+            {:ok, %{type: :regular}} <- [RawFile.lstat(path)],
             do: path
 
       case matches do
@@ -88,14 +89,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   end
 
   defp projects(dir) do
-    case File.ls(dir) do
+    case RawFile.ls(dir) do
       {:error, :enoent} -> {:ok, []}
       listed -> listed
     end
   end
 
   defp missing?(path),
-    do: match?({:error, reason} when reason in [:enoent, :enotdir], File.lstat(path))
+    do: match?({:error, reason} when reason in [:enoent, :enotdir], RawFile.lstat(path))
 
   @spec source(keyword()) :: map()
   def source(opts) when is_list(opts), do: Watcher.source(%{vendor: "claude"}, opts)

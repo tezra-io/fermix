@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Executor.Folders do
 
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.RawFile
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Setup.ConfigStore
@@ -151,7 +152,7 @@ defmodule FermixCore.Coding.Executor.Folders do
 
   defp physical(path) do
     with {:ok, resolved} <- PathPolicy.resolve_links(path),
-         {:ok, %{type: :directory}} <- File.stat(resolved) do
+         {:ok, %{type: :directory}} <- RawFile.stat(resolved) do
       {:ok, resolved}
     else
       {:ok, _} -> {:error, :folder_unavailable}
@@ -194,7 +195,7 @@ defmodule FermixCore.Coding.Executor.Folders do
   defp repository(dir, remaining) do
     dot = Path.join(dir, ".git")
 
-    case File.lstat(dot) do
+    case RawFile.lstat(dot) do
       {:ok, %{type: :directory}} -> {:ok, dir, dot}
       {:ok, %{type: :regular, size: n}} when n <= 4096 -> worktree(dir, dot)
       {:ok, _} -> {:error, :invalid_git_directory}
@@ -223,7 +224,7 @@ defmodule FermixCore.Coding.Executor.Folders do
   defp common_dir(metadata, dot) do
     commondir = Path.join(metadata, "commondir")
 
-    case File.lstat(commondir) do
+    case RawFile.lstat(commondir) do
       {:error, :enoent} -> own_repository(metadata)
       _ -> linked(metadata, commondir, dot)
     end
@@ -246,8 +247,8 @@ defmodule FermixCore.Coding.Executor.Folders do
   end
 
   defp bounded_read(path) do
-    case File.lstat(path) do
-      {:ok, %{type: :regular, size: n}} when n <= 4096 -> File.read(path)
+    case RawFile.lstat(path) do
+      {:ok, %{type: :regular, size: n}} when n <= 4096 -> RawFile.read(path, 4096)
       _ -> {:error, :invalid_git_directory}
     end
   end

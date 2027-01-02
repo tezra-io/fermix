@@ -3,13 +3,14 @@ defmodule FermixCore.Coding.Executor.Checkout do
   Read Git object bytes and compare the approved working file directly.
   Never run a checkout's diff driver, filter, hook or shell fragment.
   `head/2` and `version/4` find Git with `opts[:find_executable]` (default
-  `System.find_executable/1`), which tests inject to stay hermetic, and
+  `RawFile.find_executable/1`), which tests inject to stay hermetic, and
   `lines/4` finds `diff` the same way.
   """
   require Logger
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Protocol
   alias FermixCore.CommandRunner
+  alias FermixCore.RawFile
 
   @limit 4_194_304
   @run_ms 10_000
@@ -186,7 +187,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   # Git finds no repository in a folder outside Git, which has no commit to
   # compare with, and in one whose `.git` it cannot read, which is a fault.
   defp outside(root) do
-    case File.lstat(Path.join(root, ".git")) do
+    case RawFile.lstat(Path.join(root, ".git")) do
       {:error, :enoent} -> {:error, :no_commit}
       {:ok, _unreadable} -> {:error, :invalid_git_directory}
       {:error, reason} -> {:error, reason}
@@ -274,7 +275,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   # A computer without Git cannot read the checkout (`git_unavailable`); one
   # without `diff` cannot compare (`diff_unavailable`).
   defp executable(tool, missing, opts) do
-    case Keyword.get(opts, :find_executable, &System.find_executable/1).(tool) do
+    case Keyword.get(opts, :find_executable, &RawFile.find_executable/1).(tool) do
       nil -> {:error, missing}
       exe -> {:ok, exe}
     end

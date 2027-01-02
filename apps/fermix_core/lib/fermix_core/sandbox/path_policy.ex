@@ -4,6 +4,7 @@ defmodule FermixCore.Sandbox.PathPolicy do
   """
 
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.RawFile
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.Mode
   alias FermixCore.Setup.ConfigStore
@@ -437,7 +438,7 @@ defmodule FermixCore.Sandbox.PathPolicy do
   end
 
   defp resolve_symlink(path, rest, hops_left, name) do
-    with {:ok, target} <- File.read_link(path) do
+    with {:ok, target} <- RawFile.read_link(path) do
       target
       |> symlink_target(Path.dirname(path))
       |> append_parts(rest)

@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Watcher do
   alias FermixCoding.Wire
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Identity
+  alias FermixCore.RawFile
   alias FermixCore.Sandbox.PathPolicy
 
   @spec source(map(), keyword()) :: map()
@@ -101,7 +102,7 @@ defmodule FermixCore.Coding.Executor.Watcher do
   end
 
   defp under?(file, root) do
-    with {:ok, %{type: :directory}} <- File.lstat(root),
+    with {:ok, %{type: :directory}} <- RawFile.lstat(root),
          {:ok, dir} <- PathPolicy.resolve_links(root) do
       String.starts_with?(file, dir <> "/")
     else

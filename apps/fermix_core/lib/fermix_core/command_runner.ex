@@ -25,6 +25,7 @@ defmodule FermixCore.CommandRunner do
   """
 
   alias FermixCore.ProcessGroup
+  alias FermixCore.RawFile
 
   @type env_mode :: :overlay | :replace
 
@@ -256,7 +257,7 @@ defmodule FermixCore.CommandRunner do
   # "Permission denied". One that goes after this check is the shell's exit
   # 127, as any command that vanishes mid-run.
   defp runnable?(executable) do
-    case File.stat(executable) do
+    case RawFile.stat(executable) do
       {:ok, %File.Stat{type: :regular, mode: mode}} -> Bitwise.band(mode, 0o111) != 0
       {:ok, %File.Stat{}} -> false
       {:error, _absent_or_unreadable} -> false

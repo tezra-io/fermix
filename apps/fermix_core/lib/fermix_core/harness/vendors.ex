@@ -37,6 +37,7 @@ defmodule FermixCore.Harness.Vendors do
   alias FermixCore.Harness.Adapters
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
+  alias FermixCore.RawFile
 
   @adapters [Adapters.CodexExec, Adapters.ClaudeHeadless]
   @version_timeout_ms 5_000
@@ -337,7 +338,7 @@ defmodule FermixCore.Harness.Vendors do
   end
 
   defp drop_ins(folder) do
-    case File.ls(folder) do
+    case RawFile.ls(folder) do
       {:ok, names} ->
         for n <- Enum.sort(names), Path.extname(n) == ".json", do: Path.join(folder, n)
 

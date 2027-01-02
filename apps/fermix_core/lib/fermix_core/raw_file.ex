@@ -41,6 +41,52 @@ defmodule FermixCore.RawFile do
          do: {:ok, File.Stat.from_record(info)}
   end
 
+  @doc "`File.read_link/1`."
+  @spec read_link(Path.t()) :: {:ok, String.t()} | {:error, reason()}
+  def read_link(path) when is_binary(path) do
+    with {:ok, target} <- :prim_file.read_link(path),
+         do: {:ok, IO.chardata_to_string(target)}
+  end
+
+  @doc """
+  The first `max` bytes of a file, all of it when it is no longer. Opened and read here: a file
+  that `File.open/2` opens has a process of its own, which the file server starts.
+  """
+  @spec read(Path.t(), pos_integer()) :: {:ok, binary()} | {:error, reason()}
+  def read(path, max) when is_binary(path) and is_integer(max) and max > 0 do
+    with {:ok, file} <- :file.open(path, [:read, :binary, :raw]) do
+      try do
+        case :file.read(file, max) do
+          :eof -> {:ok, ""}
+          answer -> answer
+        end
+      after
+        :ok = :file.close(file)
+      end
+    end
+  end
+
+  @doc """
+  `System.find_executable/1` for a program's bare name: the first folder of `PATH` that holds a
+  file of that name which someone may run. An empty entry, which stands for the current folder,
+  is passed over.
+  """
+  @spec find_executable(String.t()) :: String.t() | nil
+  def find_executable(name) when is_binary(name) and name != "" do
+    "PATH"
+    |> System.get_env("")
+    |> String.split(":", trim: true)
+    |> Enum.map(&Path.absname(Path.join(&1, name)))
+    |> Enum.find(&executable?/1)
+  end
+
+  defp executable?(path) do
+    case stat(path) do
+      {:ok, %File.Stat{type: :regular, mode: mode}} -> Bitwise.band(mode, 0o111) != 0
+      _ -> false
+    end
+  end
+
   @doc "`File.rm/1`."
   @spec rm(Path.t()) :: :ok | {:error, reason()}
   def rm(path) when is_binary(path), do: :file.delete(path, [:raw])

@@ -67,6 +67,7 @@ defmodule FermixCore.Harness.VendorConfig do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Harnesses
   alias FermixCore.CommandRunner
+  alias FermixCore.RawFile
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.GitCommand
 
@@ -193,14 +194,21 @@ defmodule FermixCore.Harness.VendorConfig do
   @spec project(String.t(), String.t() | [String.t()]) :: {:ok, fingerprint()} | {:error, atom()}
   def project(root, cwd) when is_binary(root) and is_binary(cwd) do
     case cwd_chain([root], cwd) do
-      [^root | _] = dirs -> project(root, dirs ++ beside([root]))
-      _ -> {:error, :config_unverifiable}
+      [^root | _] = dirs ->
+        beside = beside([root])
+        project(root, dirs ++ beside, beside)
+
+      _ ->
+        {:error, :config_unverifiable}
     end
   end
 
-  def project(root, dirs) when is_binary(root) and is_list(dirs) and length(dirs) <= 128 do
-    beside = beside([root])
+  def project(root, dirs) when is_binary(root) and is_list(dirs),
+    do: project(root, dirs, beside([root]))
 
+  def project(_, _), do: {:error, :config_too_large}
+
+  defp project(root, dirs, beside) when length(dirs) <= 128 do
     Enum.reduce_while(dirs, {:ok, %{}}, fn dir, {:ok, acc} ->
       case project_dir(root, beside, dir) do
         {:ok, files} -> {:cont, {:ok, Map.put(acc, dir, files)}}
@@ -210,7 +218,7 @@ defmodule FermixCore.Harness.VendorConfig do
     end)
   end
 
-  def project(_, _), do: {:error, :config_too_large}
+  defp project(_root, _dirs, _beside), do: {:error, :config_too_large}
 
   defp project_dir(root, beside, dir) do
     if dir in beside do
@@ -223,25 +231,28 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   defp project_files(root, dir) do
-    Enum.reduce_while(entries(dir), {:ok, %{}}, fn
-      :limit, _ -> {:halt, {:error, :config_too_large}}
-      :unreadable, _ -> {:halt, {:error, :config_unverifiable}}
-      name, {:ok, acc} -> project_file(name, acc, root, dir)
-    end)
+    with {:ok, names} <- whole(entries(dir)),
+         {:ok, paths} <- PathPolicy.resolve_all(Enum.map(names, &Path.join(dir, &1))) do
+      names |> Enum.zip(paths) |> Enum.reduce_while({:ok, %{}}, &project_file(&1, &2, root))
+    end
   end
 
-  defp project_file(name, acc, root, dir) do
-    with true <- String.valid?(name),
-         {:ok, path} <- PathPolicy.resolve_links(Path.join(dir, name)),
-         true <- under?(path, root) do
-      case entry(path) do
-        nil -> {:cont, {:ok, acc}}
-        "sha256:" <> _ = digest -> {:cont, {:ok, Map.put(acc, name, digest)}}
-        "oversize" <> _ -> {:halt, {:error, :config_too_large}}
-        _ -> {:halt, {:error, :config_unverifiable}}
-      end
-    else
-      _ -> {:halt, {:error, :config_unverifiable}}
+  # Every entry by its name, or why the folder cannot be bound whole.
+  defp whole(entries) do
+    cond do
+      :limit in entries -> {:error, :config_too_large}
+      :unreadable in entries -> {:error, :config_unverifiable}
+      Enum.all?(entries, &String.valid?/1) -> {:ok, entries}
+      true -> {:error, :config_unverifiable}
+    end
+  end
+
+  defp project_file({name, path}, {:ok, acc}, root) do
+    case under?(path, root) and entry(path) do
+      nil -> {:cont, {:ok, acc}}
+      "sha256:" <> _ = digest -> {:cont, {:ok, Map.put(acc, name, digest)}}
+      "oversize" <> _ -> {:halt, {:error, :config_too_large}}
+      _outside_or_unreadable -> {:halt, {:error, :config_unverifiable}}
     end
   end
 
@@ -560,7 +571,7 @@ defmodule FermixCore.Harness.VendorConfig do
     do: walk(root, queue, [issue | files], visits + 1)
 
   defp walk(root, [{rel, depth} | queue], files, visits) do
-    case File.lstat(Path.join(root, rel)) do
+    case RawFile.lstat(Path.join(root, rel)) do
       {:ok, %File.Stat{type: :directory}} ->
         walk(root, queue ++ children(root, rel, depth), files, visits + 1)
 
@@ -578,7 +589,7 @@ defmodule FermixCore.Harness.VendorConfig do
   defp children(_root, _rel, depth) when depth >= @tree_max_depth, do: [{:limit, depth}]
 
   defp children(root, rel, depth) do
-    case File.ls(Path.join(root, rel)) do
+    case RawFile.ls(Path.join(root, rel)) do
       {:ok, names} -> names |> Enum.sort() |> Enum.map(&{Path.join(rel, &1), depth + 1})
       {:error, _unreadable} -> [{:unreadable, depth}]
     end
@@ -592,7 +603,7 @@ defmodule FermixCore.Harness.VendorConfig do
   """
   @spec entry(Path.t()) :: String.t() | nil
   def entry(path) when is_binary(path) do
-    case File.stat(path) do
+    case RawFile.stat(path) do
       {:ok, %File.Stat{type: :regular, size: size}} when size > @file_max_bytes ->
         "oversize:#{size}"
 
@@ -612,11 +623,9 @@ defmodule FermixCore.Harness.VendorConfig do
 
   # Bounded read: a file that grew past the cap since `stat` is marked, not hashed.
   defp content_entry(path) do
-    case File.open(path, [:read, :binary], &IO.binread(&1, @file_max_bytes + 1)) do
-      {:ok, bytes} when is_binary(bytes) and byte_size(bytes) > @file_max_bytes -> "oversize"
-      {:ok, bytes} when is_binary(bytes) -> hash(bytes)
-      {:ok, :eof} -> hash("")
-      {:ok, {:error, reason}} -> "unreadable:#{reason}"
+    case RawFile.read(path, @file_max_bytes + 1) do
+      {:ok, bytes} when byte_size(bytes) > @file_max_bytes -> "oversize"
+      {:ok, bytes} -> hash(bytes)
       {:error, reason} -> "unreadable:#{reason}"
     end
   end
