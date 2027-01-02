@@ -576,6 +576,18 @@ defmodule FermixCore.Coding.OptionsTest do
     assert Enum.map(plan, & &1.label) == Enum.map(default, &("Plan · " <> &1.label))
     assert "Workspace write · You" in Enum.map(default, & &1.label)
 
+    # An app fills the parts its owner left open from the first that fits.
+    order = Enum.map(view.permissions, & &1.id)
+    for %{permission_ids: ids} <- view.models, do: assert(ids == Enum.filter(order, &(&1 in ids)))
+
+    for field <- view.permission_fields,
+        %{permission_ids: ids} <- field.choices,
+        do: assert(ids == Enum.filter(order, &(&1 in ids)))
+
+    reviewed = adjusted(ctx.scope, %{config: %{"approvals_reviewer" => "auto_review"}})
+    assert {:ok, %{permissions: [_settings | sets]}} = Options.describe(reviewed, ctx.req)
+    assert ["user", "auto_review" | _] = Enum.map(sets, & &1.values["reviewer"])
+
     # One that has none is offered as it was.
     for facts <- [%{plan_mode: false}, %{}] do
       assert {:ok, before} = Options.describe(adjusted(ctx.scope, facts), ctx.req)

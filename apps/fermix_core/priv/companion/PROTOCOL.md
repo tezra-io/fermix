@@ -3434,6 +3434,9 @@ change nothing, whatever the access. A Codex without the mode has no such field.
 or a default chosen before it had one goes on in Default. Each choice names the `permission_ids` of complete
 compatible combinations. Intersect them with the selected model's
 `permission_ids`. Send one offered combination, never field text or flags.
+Every such list is in one order, the usual combination first: what the host's own settings
+say, then Default before Plan and You before Auto-review. So where the owner chose one part
+and left others open, the first combination of the model's that fits fills them.
 At Send the host checks the choice against the options as they are then, and
 the agent holds the turn to its own policy and models when it starts.
 In a session, `selected_permission_id` names what Fermix last ran it with. One
