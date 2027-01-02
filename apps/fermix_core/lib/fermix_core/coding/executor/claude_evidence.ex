@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Executor.ClaudeEvidence do
   (`FermixCore.Coding.Executor.NativeEvidence`).
   """
   alias FermixCoding.Claude.Items
+  alias FermixCore.Coding.Executor.ClaudeBranch
   alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.NativeEvidence
 
@@ -15,7 +16,8 @@ defmodule FermixCore.Coding.Executor.ClaudeEvidence do
 
   # The transcript's name and its records' session id say whose turn it is. A
   # prompt's own folder does not: it is where the last command's `cd` left
-  # Claude Code.
+  # Claude Code. The newest turn is the conversation's (`ClaudeBranch`); one asked for by
+  # name ended as it did, whether or not its owner took it back since.
   defp verify(%{native_id: id, source_path: path}, wanted, rows) do
     chain = Enum.filter(rows, &(&1["sessionId"] == id and &1["isSidechain"] != true))
 
@@ -24,12 +26,15 @@ defmodule FermixCore.Coding.Executor.ClaudeEvidence do
           ClaudeTranscript.prompt?(entry),
           do: uuid
 
-    turn = wanted || chain |> Enum.reverse() |> ClaudeTranscript.latest_turn()
+    turn = wanted || newest(chain)
 
     if NativeEvidence.turn_id?(turn) and turn in users and Path.basename(path, ".jsonl") == id,
       do: {:ok, %{native_turn: turn, outcome: outcome(chain, turn)}},
       else: {:error, :unverified_turn}
   end
+
+  defp newest(chain),
+    do: chain |> ClaudeBranch.live(:end) |> Enum.reverse() |> ClaudeTranscript.latest_turn()
 
   # The turn's own records are those that descend from its prompt with no
   # other prompt between. The newest word of the agent, answer to a tool's

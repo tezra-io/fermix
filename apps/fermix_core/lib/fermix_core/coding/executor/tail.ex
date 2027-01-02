@@ -16,7 +16,10 @@ defmodule FermixCore.Coding.Executor.Tail do
   (`tail_ended`), so the app's next `coding_live` finds no tail and the app
   opens the session again. Close ends a tail without one. Each connection
   (`stream`) has a tail of its own, and only it hears where its tail
-  stands or that it ended.
+  stands or that it ended. A session that goes on in another file, as a Codex
+  thread taken back to an earlier message does, has no tail once the computer
+  knows that file: the app that reads the live view is told so, and opens the
+  session again.
   """
   use GenServer, restart: :temporary
   require Logger
@@ -50,7 +53,7 @@ defmodule FermixCore.Coding.Executor.Tail do
   @spec resume(map(), map(), keyword()) :: {:ok, History.read() | nil} | {:error, term()} | :none
   def resume(scope, %{task_id: id} = task, opts) when is_binary(id) and is_list(opts) do
     with [{pid, _}] <- Registry.lookup(active(scope), key(scope, id)),
-         :waited <- keep(pid),
+         :waited <- keep(pid, task),
          {:ok, position, _path, read} <- History.anchor(task, scope.client, opts),
          :ok <- call(pid, {:start, position}) do
       {:ok, read}
@@ -65,11 +68,11 @@ defmodule FermixCore.Coding.Executor.Tail do
   @spec renew(map(), String.t()) :: :ok
   def renew(scope, id) when is_binary(id), do: cast(scope, id, :renew)
 
-  @doc "The app read the session's live view: keep its tail, and say whether one runs."
-  @spec kept?(map(), String.t()) :: boolean()
-  def kept?(scope, id) when is_binary(id) do
+  @doc "The app read the live view of `task`: keep its tail, and say whether one runs."
+  @spec kept?(map(), map()) :: boolean()
+  def kept?(scope, %{task_id: id} = task) when is_binary(id) do
     case Registry.lookup(active(scope), key(scope, id)) do
-      [{pid, _}] -> keep(pid) != :gone
+      [{pid, _}] -> keep(pid, task) != :gone
       [] -> false
     end
   end
@@ -97,14 +100,15 @@ defmodule FermixCore.Coding.Executor.Tail do
     with {:ok, position, path, read} <- History.anchor(task, scope.client, opts) do
       case child(scope, {scope, task, opts, position, path}) do
         :ok -> {:ok, read}
-        {:error, {:already_started, pid}} -> kept(pid)
+        {:error, {:already_started, pid}} -> kept(pid, task)
         {:error, reason} -> {:error, reason}
       end
     end
   end
 
   # A tail another request started meanwhile can start after this read.
-  defp kept(pid), do: if(keep(pid) == :gone, do: {:error, :tail_ending}, else: {:ok, nil})
+  defp kept(pid, task),
+    do: if(keep(pid, task) == :gone, do: {:error, :tail_ending}, else: {:ok, nil})
 
   defp child(scope, args) do
     case DynamicSupervisor.start_child(tails(scope), {__MODULE__, args}) do
@@ -114,9 +118,10 @@ defmodule FermixCore.Coding.Executor.Tail do
   end
 
   # `:waited` from a tail that has yet to start again after a Fermix turn.
-  defp keep(pid), do: call(pid, :renew)
+  defp keep(pid, task), do: call(pid, {:renew, task.source_path})
 
-  # A tail still listed can be on its way out, and then answers nothing.
+  # A tail still listed can be on its way out, and then answers nothing. So does one
+  # that reads another file than the session's.
   defp call(pid, message) do
     GenServer.call(pid, message)
   catch
@@ -141,6 +146,8 @@ defmodule FermixCore.Coding.Executor.Tail do
       # The checked path is read from then on, never looked for again.
       task: Map.put(task, :source_path, path),
       path: path,
+      # What the session's file was called as the tail began.
+      named: task.source_path,
       opts: opts,
       position: position,
       stream: @empty,
@@ -160,7 +167,11 @@ defmodule FermixCore.Coding.Executor.Tail do
   def handle_cast(:close, state), do: {:stop, :normal, state}
 
   @impl true
-  def handle_call(:renew, _from, state) do
+  def handle_call({:renew, path}, _from, %{named: named} = state)
+      when is_binary(path) and is_binary(named) and path != named,
+      do: {:stop, :normal, :gone, unlisted(state)}
+
+  def handle_call({:renew, _path}, _from, state) do
     waited? = state.paused and not Live.active?(state.scope, state.task.task_id)
     reply = if waited?, do: :waited, else: :ok
     {:reply, reply, %{state | until: state.now.() + @lease_ms}}
@@ -298,8 +309,13 @@ defmodule FermixCore.Coding.Executor.Tail do
   # Out of the registry first, so the app that hears of the end finds no
   # tail, reads its history again and opens a new one.
   defp gone(%{scope: scope, task: %{task_id: id}} = state) do
-    :ok = Registry.unregister(active(scope), key(scope, id))
+    state = unlisted(state)
     :ok = Activity.tail(scope, id, scope.stream, :ended)
+    state
+  end
+
+  defp unlisted(%{scope: scope, task: %{task_id: id}} = state) do
+    :ok = Registry.unregister(active(scope), key(scope, id))
     state
   end
 

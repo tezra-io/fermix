@@ -4,6 +4,10 @@ defmodule FermixCore.Coding.Executor.CodexSource do
   them, page by page. A rollout, the file it keeps each in, is a sign that its session
   changed, and Codex is asked for that session: only its account-scoped index gives a
   rollout an identity.
+
+  A session taken back to an earlier message goes on in a rollout of its own: Codex names
+  it `rollout-<time>-<thread>_<part>.jsonl` and never writes the one before it again. Its
+  index names the newest.
   """
   require Logger
 
@@ -17,6 +21,8 @@ defmodule FermixCore.Coding.Executor.CodexSource do
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harness
 
+  @uuid "[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}"
+  @rollout Regex.compile!("\\Arollout-(?:.*-)?(#{@uuid})(?:_#{@uuid})?\\.jsonl\\z")
   @kinds ~w(cli vscode exec appServer subAgent subAgentReview subAgentCompact subAgentThreadSpawn subAgentOther unknown)
 
   @doc "Every session of the account, archived ones too."
@@ -102,8 +108,11 @@ defmodule FermixCore.Coding.Executor.CodexSource do
 
   @doc """
   A rollout name narrows the lookup. Only an account-scoped result for the
-  same file can register it; the stamp it carries is the file as Codex
-  answered, so a rollout still being written registers on the first look.
+  same file can register it, or one for the file its session went on in; the
+  stamp it carries is the file as Codex answered, so a rollout still being
+  written registers on the first look. The rollouts its session went on from
+  are its `earlier` ones, each with its stamp: what they say is over, and they
+  need no second look.
   """
   @spec changes(map(), list(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def changes(s, files, opts)
@@ -112,18 +121,24 @@ defmodule FermixCore.Coding.Executor.CodexSource do
       for {path, stamp} <- files, id = rollout_id(path), is_binary(id), reduce: %{} do
         acc ->
           archive = String.starts_with?(path, Path.join(s.dir, "archived_sessions") <> "/")
-          Map.update(acc, archive, %{id => {path, stamp}}, &Map.put(&1, id, {path, stamp}))
+          file = {path, stamp}
+
+          Map.update(
+            acc,
+            archive,
+            %{id => [file]},
+            &Map.update(&1, id, [file], fn f -> [file | f] end)
+          )
       end
 
     fetch_changes(groups, s, opts)
   end
 
+  # The thread a rollout belongs to, by its name.
   defp rollout_id(path) do
-    name = Path.basename(path)
-
-    if String.starts_with?(name, "rollout-") and byte_size(name) >= 50 do
-      suffix = binary_part(name, byte_size(name) - 42, 42)
-      if SessionFile.name?(suffix), do: Path.rootname(suffix)
+    case Regex.run(@rollout, Path.basename(path)) do
+      [_name, id] -> id
+      nil -> nil
     end
   end
 
@@ -152,14 +167,19 @@ defmodule FermixCore.Coding.Executor.CodexSource do
          {:ok, entries, _} <- page(s, params, reply, opts) do
       accepted =
         for %{native_id: key, source_path: path} = row <- entries,
-            match?({^path, _hint}, files[key]),
-            do: row
+            files = Map.get(files, key, []),
+            earlier = Enum.filter(files, &earlier?(&1, path)),
+            earlier != [] or List.keymember?(files, path, 0),
+            do: Map.put(row, :earlier, earlier)
 
       {:cont, {:ok, Enum.uniq_by(accepted, & &1.native_id) ++ prior, next}}
     else
       {:error, why} -> {:halt, {:error, why}}
     end
   end
+
+  # A rollout's name opens with the time it was begun at, so they sort as they follow.
+  defp earlier?({file, _stamp}, path), do: Path.basename(file) < Path.basename(path)
 
   @doc """
   One page of Codex's answer. A row it sent malformed is left out, and never buries the

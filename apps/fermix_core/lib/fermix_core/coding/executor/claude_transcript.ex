@@ -9,11 +9,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   on past the first window when a picture there is longer: a later record names
   wherever a command's `cd` had moved to. Its latest turn is the last one
   opened in the last window (`opens/2`): a turn that wrote more than that hides
-  its own prompt, and then none is named, never an earlier one.
+  its own prompt, and then none is named, never an earlier one. A prompt its owner
+  took back (`ClaudeBranch`) is neither the first nor the last, as far as the
+  window it is in tells of that.
   """
   alias FermixCoding.Claude.Items
   alias FermixCoding.Claude.PeerMessage
   alias FermixCoding.SessionMessage
+  alias FermixCore.Coding.Executor.ClaudeBranch
   alias FermixCore.Coding.Executor.LineReader
   alias FermixCore.Coding.Executor.SessionFile
   alias FermixCore.Coding.Executor.Title
@@ -120,11 +123,13 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
          {:ok, folder, more} <- folder(fd, head, opening, stat.size),
          {:ok, meta} <- metadata(path, opening, rows, folder, stat) do
       last = Enum.reverse(ending)
-      turn = last_turn(last, Path.basename(path, ".jsonl"))
+      reach = if tail == :whole, do: :whole, else: :end
+      said = ending |> ClaudeBranch.live(reach) |> Enum.reverse()
+      turn = last_turn(said, Path.basename(path, ".jsonl"))
 
       seen = %{
         native_turn: turn,
-        turn_model: turn_model(last, turn),
+        turn_model: turn_model(said, turn),
         updated_at: active_at(last, stat.mtime),
         written_at: stat.mtime,
         read_bytes: n + more
@@ -293,10 +298,10 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   @type turn :: %{from: LineReader.place(), id: String.t() | nil, asked: LineReader.line() | nil}
 
   @doc """
-  The turn a place in session `id`'s transcript is in. `answered?` is what
-  `opens/2` said of the row after it, false at the end. The turn has no ID
-  past a line no read can take, which can have opened one, at the start of the
-  file and after 64 MiB.
+  The turn a place in session `id`'s transcript is in, never one that was taken back
+  (`ClaudeBranch`). `answered?` is what `opens/2` said of the row after it, false at
+  the end. The turn has no ID past a line no read can take, which can have opened one,
+  at the start of the file and after 64 MiB.
   """
   @spec turn_before(:file.fd(), LineReader.place(), String.t(), boolean()) ::
           {:ok, turn()} | {:error, :history_unavailable}
@@ -304,7 +309,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
       when is_integer(at) and at >= 0 and is_binary(id) and is_boolean(answered?) do
     seen = %{answered?: answered?, asked: nil, open?: not answered?}
 
-    case LineReader.back(fd, at, @turn_bytes, seen, &look(&1, &2, id)) do
+    case ClaudeBranch.back(fd, at, @turn_bytes, seen, &look(&1, &2, id)) do
       {:halt, turn} -> {:ok, turn}
       {:start, seen} -> {:ok, %{from: 0, id: nil, asked: seen.asked}}
       {:more, place, seen} -> {:ok, %{from: place, id: nil, asked: seen.asked}}
@@ -345,7 +350,9 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   defp looked({:error, _reason}, {start, _stop, _line}, seen, _id),
     do: {:halt, %{from: start, id: nil, asked: seen.asked}}
 
-  defp said?(line) do
+  @doc "Whether `line` may be a prompt (`prompt?/1`), told by its bytes without decoding it."
+  @spec said?(binary()) :: boolean()
+  def said?(line) when is_binary(line) do
     has?(line, ~s("user")) and
       (has?(line, ~s("text")) or not has?(line, ~s("type":"tool_result")))
   end
@@ -473,7 +480,9 @@ defmodule FermixCore.Coding.Executor.ClaudeTranscript do
   # The title of the first prompt that holds words to show, the owner's or
   # another session's, never what was written around those for the agent.
   defp first_prompt(rows) do
-    Enum.find_value(rows, fn row -> if prompt?(row), do: Title.from_prompt(said(row)) end)
+    rows
+    |> ClaudeBranch.live(:whole)
+    |> Enum.find_value(fn row -> if prompt?(row), do: Title.from_prompt(said(row)) end)
   end
 
   # A command is no title.

@@ -74,7 +74,20 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   defp merge_row(conn, s, row, now) do
-    with {:ok, n} <- observe(conn, s, row, now), :ok <- mark(conn, s, row), do: {:ok, n}
+    with {:ok, n} <- observe(conn, s, row, now),
+         :ok <- mark(conn, s, row),
+         :ok <- earlier(conn, s, Map.get(row, :earlier, [])),
+         do: {:ok, n}
+  end
+
+  # The files a session went on from, which its agent never writes again.
+  defp earlier(conn, s, files) do
+    Enum.reduce_while(files, :ok, fn {path, stamp}, :ok ->
+      case mark(conn, s, %{source_path: path, stamp: stamp}) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   @spec mark(term(), map(), map()) :: :ok | {:error, term()}
@@ -329,10 +342,10 @@ defmodule FermixCore.Coding.Store.Inventory do
     end
   end
 
-  # What makes a row news of its session: where its title came from and when
-  # the list that names its holder was read do not.
+  # What makes a row news of its session: where its title came from, when the
+  # list that names its holder was read and its earlier files do not.
   defp fingerprint(row),
-    do: Protocol.digest(Map.drop(row, [:prompt_title, :generated, :listed_at]))
+    do: Protocol.digest(Map.drop(row, [:prompt_title, :generated, :listed_at, :earlier]))
 
   defp observed(conn, s, row, task, thread, role, now) do
     with {:ok, before} <- shown(conn, task, thread, now),

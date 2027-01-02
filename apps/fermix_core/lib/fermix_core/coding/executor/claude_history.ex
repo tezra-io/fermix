@@ -3,10 +3,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   A Claude Code session's history (`FermixCore.Coding.Harness`), read from the end of its
   transcript, so a page costs the same however long the session is. A place in it is a
   byte offset, which writing on leaves where it is, in the transcript it was read from:
-  one from another file at the same path, one written anew, is `:stale_page`.
+  one from another file at the same path, one written anew, is `:stale_page`. What its
+  owner took back is no history any more (`ClaudeBranch`): no page shows it, and a place in
+  it is stale, as a tail is that showed any of it.
   """
   alias FermixCoding.Claude.Items
   alias FermixCoding.Claude.PeerMessage
+  alias FermixCore.Coding.Executor.ClaudeBranch
   alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.HistoryPage
   alias FermixCore.Coding.Executor.HistoryRecord
@@ -31,8 +34,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
 
   @doc """
   The page that ends at `from`. A place says how many of its record's items are still to
-  come (`part`), whether a reply follows it (`answered`) and the turn it is in, once that
-  was looked for, with how far back it holds (`turn`). Claude Code writes the transcript
+  come (`part`), whether a reply follows it (`answered`), the turn it is in, once that
+  was looked for, with how far back it holds (`turn`), and how long the transcript was
+  (`known`). Claude Code writes the transcript
   once it reads the first prompt, so a session with none on this computer is `:unwritten`.
   """
   @spec page(map(), map() | nil, pos_integer(), keyword()) ::
@@ -46,13 +50,16 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
     end
   end
 
-  defp place(nil), do: {:ok, %{at: nil, part: nil, answered?: false, turn: nil, file: nil}}
+  defp place(nil),
+    do: {:ok, %{at: nil, part: nil, answered?: false, turn: nil, file: nil, known: nil}}
 
-  defp place(%{"at" => at, "part" => part} = from)
-       when is_integer(at) and at >= 0 and (is_nil(part) or is_integer(part)) do
+  defp place(%{"at" => at, "part" => part, "known" => known} = from)
+       when is_integer(at) and at >= 0 and (is_nil(part) or is_integer(part)) and
+              is_integer(known) do
     turn = turn(from["turn"], at)
     answered? = from["answered"] == true
-    {:ok, %{at: at, part: part, answered?: answered?, turn: turn, file: from["file"]}}
+    place = %{at: at, part: part, answered?: answered?, turn: turn}
+    {:ok, Map.merge(place, %{file: from["file"], known: known})}
   end
 
   defp place(_another), do: {:error, :stale_page}
@@ -67,25 +74,28 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
 
   defp filled(fd, size, path, task, from, limit, opts) do
     with {:ok, file} <- same_file(path, from.file),
-         {:ok, at} <- within(from.at, size),
+         {:ok, at} <- within(fd, from, size),
          from = %{from | at: at, turn: from.turn || known(opts[:read])},
          {:ok, page, next, turn} <- walked(fd, task, from, limit),
-         do: {:ok, page, next(next, turn, file)}
+         do: {:ok, page, next(next, turn, file, size)}
   end
 
   defp known({:turn, found}), do: found
   defp known(nil), do: nil
 
-  defp next(nil, _turn, _file), do: nil
+  defp next(nil, _turn, _file, _size), do: nil
 
-  defp next({at, part, answered?}, turn, file) do
+  defp next({at, part, answered?}, turn, file, size) do
     turn = with {from, _until, ref} <- turn, do: [from, ref]
-    %{at: at, part: part, answered: answered?, turn: turn, file: file}
+    %{at: at, part: part, answered: answered?, turn: turn, file: file, known: size}
   end
 
-  defp within(nil, size), do: {:ok, size}
-  defp within(at, size) when at <= size, do: {:ok, at}
-  defp within(_, _), do: {:error, :stale_page}
+  defp within(_fd, %{at: nil}, size), do: {:ok, size}
+
+  defp within(fd, %{at: at, known: known}, size) do
+    with {:ok, held?} <- ClaudeBranch.holds?(fd, size, known, at),
+         do: if(held?, do: {:ok, at}, else: {:error, :stale_page})
+  end
 
   defp same_file(path, file) do
     case File.lstat(path) do
@@ -131,7 +141,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
 
   @doc """
   What the session wrote after `position`: one bounded read to the last whole line. A line
-  still being written waits for the next one.
+  still being written waits for the next one. Where a message there takes back what was
+  written before it, what was shown of that is no history any more: `:stale_page`.
   """
   @spec since(map(), {LineReader.place(), mark()}, keyword()) ::
           {:ok, [map()], {LineReader.place(), mark()}} | {:error, term()}
@@ -154,10 +165,21 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   defp tail(_fd, _task, {offset, _}, size) when offset > size, do: {:error, :stale_page}
 
   defp tail(fd, task, {offset, at}, size) do
-    with {:ok, lines, {next, line}} <- LineReader.ahead(fd, {offset, at.line}, size) do
+    with {:ok, lines, {next, line}} <- LineReader.ahead(fd, {offset, at.line}, size),
+         :ok <- added(fd, lines) do
       {items, at} = Enum.flat_map_reduce(lines, at, &follow(taken(&1, task), &2, task))
       {:ok, items, {next, %{at | line: line}}}
     end
+  end
+
+  defp added(fd, lines) do
+    Enum.reduce_while(lines, :ok, fn line, :ok ->
+      case ClaudeBranch.takes_back?(fd, line) do
+        {:ok, false} -> {:cont, :ok}
+        {:ok, true} -> {:halt, {:error, :stale_page}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   # One line's items in the turn it stands in, and the turn after it. A
@@ -299,7 +321,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   defp walked(fd, task, from, limit) do
     way = %{page: HistoryPage.new(), low: from.at, answered?: from.answered?, part: from.part}
 
-    case LineReader.back(fd, from.at, @page_bytes, way, &take_line(&1, &2, task, limit)) do
+    case ClaudeBranch.back(fd, from.at, @page_bytes, way, &take_line(&1, &2, task, limit)) do
       {:halt, {way, next}} -> closed(fd, task, way, next, from.turn)
       {:start, way} -> closed(fd, task, %{way | low: 0}, nil, from.turn)
       {:more, at, way} -> closed(fd, task, %{way | low: at}, {at, nil, way.answered?}, from.turn)

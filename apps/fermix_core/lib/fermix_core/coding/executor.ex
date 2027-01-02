@@ -268,7 +268,7 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id) do
       :ok = shown(scope, task, &Shown.renew/3)
-      tail = Tail.kept?(scope, id)
+      tail = Tail.kept?(scope, task)
 
       with {:ok, view} <- live(scope, task, Map.get(request, "after_seq", 0)),
            do: {:ok, view |> Map.put(:tail, tail) |> with_observed(scope, task, :debug)}

@@ -41,6 +41,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     ],
     "claude" => [
       @executor <> "claude_account.ex",
+      @executor <> "claude_branch.ex",
       @executor <> "claude_evidence.ex",
       @executor <> "claude_flags.ex",
       @executor <> "claude_history.ex",

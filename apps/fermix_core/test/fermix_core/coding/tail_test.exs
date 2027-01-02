@@ -103,7 +103,7 @@ defmodule FermixCore.Coding.TailTest do
     tick(tail)
     refute_received {:coding_tail, _, _, _, _}
     # A tail waiting on Fermix's turn still runs: the app keeps it.
-    assert Tail.kept?(ctx.scope, "t1")
+    assert Tail.kept?(ctx.scope, ctx.task)
 
     Agent.get(turn, fn _ -> Registry.unregister(ctx.active, key) end)
     tick(tail)
@@ -153,7 +153,7 @@ defmodule FermixCore.Coding.TailTest do
     assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
     ref = Process.monitor(tail)
-    assert Tail.kept?(ctx.scope, "t1")
+    assert Tail.kept?(ctx.scope, ctx.task)
     Agent.update(ctx.clock, fn _ -> 599_000 end)
     :ok = Tail.renew(ctx.scope, "t1")
     :sys.get_state(tail)
@@ -169,7 +169,7 @@ defmodule FermixCore.Coding.TailTest do
              []
 
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
-    refute Tail.kept?(ctx.scope, "t1")
+    refute Tail.kept?(ctx.scope, ctx.task)
     assert {:ok, %{items: [], seq: 0, resync: true}} = Tail.view(ctx.scope, "t1", 3)
 
     assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
@@ -208,7 +208,7 @@ defmodule FermixCore.Coding.TailTest do
     assert_receive {:coding_tail, "lab", "t1", "conn-2", :ended}
     assert_receive {:DOWN, ^ref, :process, ^second, :normal}
     refute_received {:coding_tail, _, _, "conn-1", :ended}
-    assert Tail.kept?(ctx.scope, "t1")
+    assert Tail.kept?(ctx.scope, ctx.task)
   end
 
   @tag :capture_log
@@ -220,7 +220,28 @@ defmodule FermixCore.Coding.TailTest do
     send(tail, {:tick, elem(:sys.get_state(tail).tick, 0)})
     assert_receive {:coding_tail, "lab", "t1", "conn-1", :ended}
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
-    refute Tail.kept?(ctx.scope, "t1")
+    refute Tail.kept?(ctx.scope, ctx.task)
+  end
+
+  # Codex goes on in another file once a thread is taken back, and writes the first no more.
+  test "a tail whose session goes on in another file is over, and the next follows that one",
+       ctx do
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    tail = tail(ctx)
+    ref = Process.monitor(tail)
+    other = Path.join(Path.dirname(ctx.path), "later")
+    File.mkdir!(other)
+    path = Path.join(other, @id <> ".jsonl")
+    File.write!(path, row("u1", %{type: "user", message: %{content: "Count the trees"}}))
+    task = %{ctx.task | source_path: path}
+
+    refute Tail.kept?(ctx.scope, task)
+    assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
+    assert {:ok, _} = Tail.open(ctx.scope, task, ctx.opts)
+    File.write!(path, row("a1", reply("Nineteen")), [:append])
+    tick(tail(ctx))
+    assert {:ok, %{items: [%{"text" => "Nineteen"}]}} = Tail.view(ctx.scope, "t1", 0)
+    assert Tail.kept?(ctx.scope, task)
   end
 
   test "a session with no transcript to read has no tail", ctx do

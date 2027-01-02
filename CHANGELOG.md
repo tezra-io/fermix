@@ -185,6 +185,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **What you took back in a terminal is gone from Code too.** Where you went back to an
+  earlier message in Claude Code, Code went on showing the messages and answers you had
+  taken back, among those that count. And a Codex session you took back kept showing
+  what it held before, until Fermix next read the whole list. Both now show the
+  conversation as it is, while you have it open too.
 - **A Codex session that works in more folders than its own runs in Code.** One that
   a terminal had given another folder with `--add-dir`, and every session where
   Codex's settings name such folders, was refused. And its permissions showed as

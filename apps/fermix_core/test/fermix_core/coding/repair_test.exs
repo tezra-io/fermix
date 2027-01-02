@@ -180,6 +180,84 @@ defmodule FermixCore.Coding.RepairTest do
     assert {:ok, %{changed: 0, reads: 0, deleted: true}} = look.(:repair)
   end
 
+  # Taking a thread back to an earlier message ends its rollout: Codex goes on in a second
+  # one, named for the thread and for that part of it, and never writes the first again.
+  test "a thread that goes on in a second rollout is read from that one", ctx do
+    assert {:ok, %{changed: 1}} = repair(ctx, [row(ctx)])
+    later = later(ctx)
+    answer(ctx, [%{row(ctx) | "path" => later, "updatedAt" => 99}])
+    look = &Repair.run(ctx.source, ctx.store, ctx.opts, &1, nil)
+
+    assert {:ok, %{changed: 1, reads: 1}} = look.(MapSet.new([later]))
+    assert %{@id => %{path: ^later}} = rollouts(ctx)
+    assert %{native_turn: "second-turn", source_path: ^later} = listed(ctx, later)
+    assert {:ok, %{changed: 0, reads: 0}} = look.(:repair)
+  end
+
+  test "a rollout its thread went on from is looked up once, and never again", ctx do
+    later = later(ctx)
+    answer(ctx, [%{row(ctx) | "path" => later}])
+    look = &Repair.run(ctx.source, ctx.store, ctx.opts, &1, nil)
+
+    assert {:ok, %{changed: 1, reads: 1}} = look.(MapSet.new([ctx.rollout]))
+    assert %{@id => %{path: ^later}} = rollouts(ctx)
+    assert {:ok, %{changed: 0, reads: 0}} = look.(:repair)
+    assert [_] = requests(ctx)
+  end
+
+  test "both rollouts of a thread found at once register the newer one", ctx do
+    later = later(ctx)
+    answer(ctx, [%{row(ctx) | "path" => later}])
+    look = &Repair.run(ctx.source, ctx.store, ctx.opts, &1, nil)
+
+    assert {:ok, %{changed: 1, reads: 2}} = look.(:repair)
+    assert %{@id => %{path: ^later}} = rollouts(ctx)
+    assert {:ok, %{changed: 0, reads: 0}} = look.(:repair)
+    assert [%{"params" => %{"includedThreadIds" => [@id]}}] = requests(ctx)
+  end
+
+  test "a second rollout Codex does not name yet stays pending", ctx do
+    later = later(ctx)
+    look = &Repair.run(ctx.source, ctx.store, ctx.opts, &1, nil)
+    answer(ctx, [row(ctx)])
+    assert {:ok, %{changed: 0, reads: 1}} = look.(MapSet.new([later]))
+    answer(ctx, [%{row(ctx) | "path" => later}])
+    assert {:ok, %{changed: 1, reads: 1}} = look.(MapSet.new([later]))
+    assert %{@id => %{path: ^later}} = rollouts(ctx)
+  end
+
+  defp later(ctx) do
+    folder = Path.join(ctx.source.dir, "sessions/2026/02/01")
+    File.mkdir_p!(folder)
+    path = Path.join(folder, "rollout-2026-02-01T09-10-11-#{@id}_#{@other}.jsonl")
+    begun = %{type: "event_msg", payload: %{type: "task_started", turn_id: "second-turn"}}
+    File.write!(path, Jason.encode!(begun) <> "\n")
+    path
+  end
+
+  defp answer(ctx, data),
+    do: File.write!(Path.join(ctx.source.dir, "reply"), Jason.encode!(%{data: data}))
+
+  defp requests(ctx) do
+    Path.join(ctx.source.dir, "requests")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  defp rollouts(ctx) do
+    {:ok, paths} =
+      MachineStore.operation({:catalog, {:rollouts, ctx.source, [@id]}}, server: ctx.store)
+
+    paths
+  end
+
+  defp listed(ctx, path) do
+    reply = %{"data" => [%{row(ctx) | "path" => path}]}
+    {:ok, [seen], _} = CodexSource.page(ctx.source, CodexSource.params(nil), reply, ctx.opts)
+    seen
+  end
+
   test "a rollout Codex keeps writing while it is looked up registers at once", ctx do
     File.write!(Path.join(ctx.source.dir, "grow"), ctx.rollout)
     assert {:ok, %{changed: 1, reads: 1}} = repair(ctx, [row(ctx)])

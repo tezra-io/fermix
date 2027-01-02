@@ -2491,8 +2491,9 @@ change for the open session as a row update and a `coding_live` pull, and
 read history again on `resync` or when a Fermix turn starts or ends, after
 which the tail starts again after that turn. Every `coding_live` answer
 carries `tail`, true while this app's tail runs, also while it waits on a
-Fermix turn. A tail that ends other than by `coding_close`, at its lease or
-on a read the computer cannot make, sends a row change for the session
+Fermix turn. A tail that ends other than by `coding_close`, at its lease, on
+a read the computer cannot make or where another app took back part of what
+it shows, sends a row change for the session
 (`coding_changed` with `status` `tail_ended`) once it is gone, so the pull
 answers `tail: false`: open the session again, which starts a new tail.
 A tail belongs to one connection: two apps, or two connections of one app,
@@ -3964,8 +3965,10 @@ was, and its new items are on the first page read again. A page can contain a
 `item_too_large`. Continue while a cursor is present,
 including after a gap or an empty page. Reload on `stale_page`, which a
 cursor gets once its history is no longer the one it was read from: a
-Claude transcript written anew or cut shorter, or a Codex turn newer turns
-have pushed past reach.
+Claude transcript written anew or cut shorter, a place in turns the owner
+has taken back since, or a Codex turn newer turns have pushed past reach.
+What an owner took back, in Code or in a terminal, is in no page read after
+the message that did it.
 `history_unavailable` means the original history cannot be verified.
 `history_too_large` means that it is more than the computer can read at once:
 nothing of it is shown, and reading again answers the same.
