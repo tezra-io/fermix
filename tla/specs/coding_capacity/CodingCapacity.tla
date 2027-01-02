@@ -26,8 +26,9 @@
 (*    work is a turn in Code hands its place to that session's thread as   *)
 (*    the turn begins (admission.ex hand_over/3). The place changes its    *)
 (*    holder and stays a one-shot one: their count does not move, no Code  *)
-(*    row is counted or displaced for it, and it is never kept idle        *)
-(*    (turn.ex kept/2). Until it is free the session takes no Send;        *)
+(*    row is counted or displaced for it, and it is never kept idle: its   *)
+(*    CLI is asked to end as the turn completes (live.ex rested/1, turn.ex *)
+(*    kept/2). Until it is free the session takes no Send;                 *)
 (*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
 (*    into Admit: the row counts from the begin's commit on, before any    *)
 (*    process exists;                                                      *)
@@ -112,14 +113,14 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 0ba17cf4e1f7
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 7345383492fe
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 7d7fab7ab2bb
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 2bb91e13a4fe
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ f5bcaf423be5
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 3fa70c8b9249
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 48fa059ee6f9
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 98d72fc1215c
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f17ee56a8445
 EXTENDS Naturals, FiniteSets
 
