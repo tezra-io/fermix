@@ -176,6 +176,18 @@ defmodule FermixCoding.CodexGoalTest do
       end
     end
 
+    # Its words could have the agent set itself a goal there.
+    test "and a new session or a fork that is to leave goals alone opens without them" do
+      for {new, method} <- [{%{}, "thread/start"}, {%{"fork_of" => "thread-B"}, "thread/fork"}] do
+        {_s, [_initialized, {:write, open}]} = greeted(nil, open: Map.put(new, "goal", "held"))
+        assert %{"method" => ^method} = open
+        assert config(open) == %{"features.goals" => false}
+        {_s, [_initialized, {:write, open}]} = greeted(nil, open: new)
+        assert %{"method" => ^method, "params" => params} = open
+        refute is_map_key(params, "config")
+      end
+    end
+
     # Nothing goes on with it there, so there is nothing to pause.
     test "is stopped with the goal as it was" do
       {s, [_initialized, _open]} = greeted("thread-A", open: %{"goal" => "held"})

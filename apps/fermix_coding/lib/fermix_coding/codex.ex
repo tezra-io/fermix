@@ -825,6 +825,8 @@ defmodule FermixCoding.Codex do
         "sandbox" => s.policy["sandbox"]
       })
 
+    params = if s.goal.held, do: configured(params, %{"features.goals" => false}), else: params
+
     cond do
       s.requested ->
         rpc(
@@ -832,9 +834,9 @@ defmodule FermixCoding.Codex do
           "thread/resume",
           Map.merge(params, %{
             "threadId" => s.requested,
-            "excludeTurns" => true,
-            "config" => before_it(s, params["config"])
+            "excludeTurns" => true
           })
+          |> configured(before_it(s))
         )
 
       s.fork_of ->
@@ -855,11 +857,13 @@ defmodule FermixCoding.Codex do
 
   # What a message says for its own turn and those after it holds from the opening of the thread
   # on: Codex goes on with a goal there before any message is in.
-  defp before_it(s, config) do
-    said = %{"model_reasoning_effort" => s.effort, "features.goals" => if(s.goal.held, do: false)}
-    config = Map.merge(config || %{}, Map.reject(said, fn {_, v} -> is_nil(v) end))
-    if config != %{}, do: config
-  end
+  defp before_it(%{effort: nil}), do: %{}
+  defp before_it(%{effort: effort}), do: %{"model_reasoning_effort" => effort}
+
+  defp configured(params, said) when said == %{}, do: params
+
+  defp configured(params, said),
+    do: Map.update(params, "config", said, &Map.merge(&1, said))
 
   # The thread Codex opened is the one asked for, or which part is not.
   defp opened(s, id, thread, result) do
