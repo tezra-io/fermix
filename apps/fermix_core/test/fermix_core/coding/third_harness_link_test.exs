@@ -479,6 +479,39 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert [] = listing.(json(List.last(targets).agents))
     end
 
+    # Its folder waits for its owner's approval, and what an app is told goes by that app's word.
+    test "shows a run's session there that waits to an app that can show it, and to no other",
+         ctx do
+      {s, hello} = opened(ctx, every_harness: true, draws_runs: true)
+      continue!(s, hello)
+      there = listed!(ctx, s, List.last(hello.targets))
+      closed!(ctx)
+      id = of_a_chat!(ctx, there, "claude")
+      sent_args()
+      assert %{"restriction" => "access_required", "started_by" => "chat"} = row = row(there, id)
+      assert row["allowed_actions"] == ~w(open grant forget)
+      assert looked(there, id) == ["open", "details", "live", "cancel"]
+      assert [1, 1, 1, 1, 1] = Enum.map(sent_args(), & &1["runs_v"])
+
+      silent = %{there | opts: Keyword.delete(there.opts, :draws_runs)}
+      shut = %{row | "allowed_actions" => ~w(grant forget)}
+      assert row(silent, id) == shut
+      assert looked(silent, id) == []
+      assert [nil, nil, nil, nil, nil] = Enum.map(sent_args(), & &1["runs_v"])
+
+      # A computer of an older engine would refuse a request with the word, so its home sends it
+      # none, and `opened/2` holds every request of it to what that engine took.
+      older =
+        ctx
+        |> Map.put(:older, true)
+        |> put_in([:coding, :harnesses], [Harness.Codex, Harness.Claude])
+
+      {s, %{targets: targets}} = opened(older, every_harness: true, draws_runs: true)
+      assert {:ok, there} = Route.select(s, List.last(targets).executor_id)
+      assert row(there, id) == shut
+      assert looked(there, id) == []
+    end
+
     # The words of one request are its own app's, so another's brings nothing here.
     test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
       ctx = ctx |> choices() |> unanswered()
@@ -868,6 +901,31 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
   end
 
+  defp row(there, id) do
+    assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
+    Enum.find(rows, &(&1["task_id"] == id))
+  end
+
+  # Which of the four requests on session `id` there the app of `there` has an answer to.
+  defp looked(there, id) do
+    for op <- ~w(open details live cancel), answered?(there, op, id), do: op
+  end
+
+  defp answered?(there, op, id) do
+    fields = %{"open" => %{}, "details" => %{}, "live" => %{"after_seq" => 0}}
+    stop = %{"turn_id" => "turn-of-a-chat", "expected_rev" => 1}
+    ask = fields |> Map.get(op, stop) |> Map.put("task_id", id)
+
+    case Route.call(there, request(there, op, ask)) do
+      {:ok, %{}} ->
+        true
+
+      {:error, reason} ->
+        assert %{code: "access_required"} = Protocol.error("r", reason)
+        false
+    end
+  end
+
   defp sent(there, vendor, more \\ %{}) do
     row = listed(there, vendor)
     Route.call(there, Map.merge(turn(there, row["task_id"], row["revision"]), more))
@@ -951,6 +1009,40 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       :ok = Exqlite.Sqlite3.release(conn, stmt)
       assert {:ok, 1} = Exqlite.Sqlite3.changes(conn)
     end)
+  end
+
+  # The session of `vendor` there, as one that a chat started, whose turn is over and whose
+  # folder its owner took back. No chat can have a linked computer start one.
+  defp of_a_chat!(ctx, there, vendor) do
+    %{"task_id" => id} = listed(there, vendor)
+
+    written(ctx, fn conn ->
+      for sql <- [
+            """
+            INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,outcome,
+              started_at,ended_at)
+            SELECT 'turn-of-a-chat',task_id,1,thread_id,'a','start','completed','completed',1,2
+            FROM coding_threads WHERE task_id='#{id}'
+            """,
+            """
+            INSERT INTO coding_runs(run_id,vendor,status,worktree_root,lock_roots_json,lineage,
+              created_at,task_id,thread_id,turn_id)
+            SELECT 'hr_crane','#{vendor}','completed','/h','["/h"]','chat:main-1','1',task_id,
+              thread_id,'turn-of-a-chat' FROM coding_threads WHERE task_id='#{id}'
+            """,
+            "UPDATE coding_threads SET source='one_shot' WHERE task_id='#{id}'"
+          ] do
+        :ok = Exqlite.Sqlite3.execute(conn, sql)
+        assert {:ok, 1} = Exqlite.Sqlite3.changes(conn)
+      end
+    end)
+
+    machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
+    assert {:ok, [source | _]} = machine.(:sources)
+    assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
+    assert {:ok, %{revision: rev}} = machine.({:folder, source, folder.folder_id})
+    assert {:ok, {:revoked, _}} = machine.({:ungrant, source, folder.folder_id, rev})
+    id
   end
 
   # Once the computer's own harness has said which limit refused that turn of `home`.

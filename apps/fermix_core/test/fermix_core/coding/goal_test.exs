@@ -109,6 +109,7 @@ defmodule FermixCore.Coding.GoalTest do
       protected: [],
       draws_goal: true,
       draws_compact: true,
+      draws_runs: true,
       # No view moves for a goal a second time until a test says that its time has come.
       goal_moves_ms: 600_000,
       attachments: %{max_bytes: 1_000, copy: fn _id -> {:error, :unknown_attachment} end},

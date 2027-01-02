@@ -1081,7 +1081,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # computer's store and a turn run by a scripted CLI. Each holds to its
   # closed schema in coding.schema.json and to its golden reply in
   # fixtures/coding_replies.jsonl, which is the engine's reply with its
-  # handles renamed.
+  # handles renamed. What an app that says less is told of a run's session has
+  # its own in fixtures/coding_runs.jsonl.
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.ClaudeHost
@@ -1117,6 +1118,11 @@ defmodule FermixCore.Coding.WireRepliesTest do
   @schema @priv |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
   @golden @priv
           |> Path.join("fixtures/coding_replies.jsonl")
+          |> File.read!()
+          |> String.split("\n", trim: true)
+          |> Enum.map(&Jason.decode!/1)
+  @silent @priv
+          |> Path.join("fixtures/coding_runs.jsonl")
           |> File.read!()
           |> String.split("\n", trim: true)
           |> Enum.map(&Jason.decode!/1)
@@ -2124,7 +2130,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # was given, and a chat's waits for its owner in one that it was not.
   test "what a run left, and one at work where Code was not given the folder, hold to their goldens",
        ctx do
-    s = %{ctx.s | opts: Keyword.merge(ctx.s.opts, harnesses: [PaperHarness])}
+    s = %{ctx.s | opts: Keyword.merge(ctx.s.opts, harnesses: [PaperHarness], draws_runs: true)}
     source = Map.take(s, [:home, :owner, :executor_id])
     source = Map.merge(source, %{vendor: "paper", account_id: "userA", generation: "paper"})
 
@@ -2153,6 +2159,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     # How far the other harnesses have been read by then is not these runs' to say.
     others = Map.take(golden("r102")["result"], ~w(coverage revision))
     held_timeless(Map.merge(call(s, "list", %{}), others), "coding_list_result", "r102")
+    held_silent(%{s | opts: Keyword.delete(s.opts, :draws_runs)}, waits, others)
     asked = %{"task_id" => waits, "history" => true}
     view = held_timeless(call(s, "open", asked), "coding_open_result", "r103")
     stop = %{"task_id" => waits, "turn_id" => turn, "expected_rev" => view["revision"]}
@@ -2279,6 +2286,17 @@ defmodule FermixCore.Coding.WireRepliesTest do
   defp with_cli(s, prepare, vendor) do
     opts = Keyword.merge(s.opts, prepare: prepare, vendor_opts: vendor)
     %{s | opts: opts}
+  end
+
+  # The same list, and the answer to an open of `waits`, for an app that has not said `runs_v`.
+  defp held_silent(s, waits, others) do
+    told = &Enum.find(@silent, fn frame -> frame["type"] == &1 end)
+    list = Map.merge(call(s, "list", %{}), others)
+    assert canonical(timeless(list)) == canonical(timeless(told.("coding_result")["result"]))
+    asked = request(s, "open", %{"task_id" => waits})
+    assert {:error, reason} = Service.call(s, asked)
+    error = Protocol.error("open", reason) |> Jason.encode!() |> Jason.decode!()
+    assert Map.put(error, "coding_v", 2) == told.("coding_error")
   end
 
   @clocks ~w(started_at ended_at updated_at last_activity observed_at)

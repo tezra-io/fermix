@@ -950,6 +950,38 @@ defmodule FermixCore.Coding.ProtocolTest do
            ]
   end
 
+  test "an app's word that it shows a run's session that waits is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+
+    path = &Path.join(dir, "fixtures/" <> &1)
+    frames = fn name -> name |> path.() |> File.stream!() |> Enum.map(&Jason.decode!/1) end
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code, silent, list, listed, open, refused] =
+             frames.("coding_runs.jsonl")
+
+    assert %{"coding" => %{"runs_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "runs_v" => 1} = code
+    for frame <- [client, server, code, silent], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "runs_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "runs_v"], 2)) == [])
+
+    # An app that has not said it is told of that session as of any other in such a folder. Its
+    # list is that of the one that has (`coding_replies.jsonl`), but for what can be done there.
+    assert silent == Map.delete(code, "runs_v")
+    for ask <- [list, open], do: assert(:ok = Protocol.validate(ask))
+    told = Enum.find(frames.("coding_replies.jsonl"), &(&1["request_id"] == "r102"))["result"]
+    assert %{"rows" => [%{"allowed_actions" => ~w(open cancel grant forget)} = waits, job]} = told
+    waits = %{waits | "allowed_actions" => ~w(grant forget)}
+    assert listed["result"] == %{told | "rows" => [waits, job]}
+    assert open["task_id"] == waits["task_id"]
+    assert refused == Map.put(json(Protocol.error("open", :access_required)), "coding_v", 2)
+  end
+
   test "an app's word that it shows a session's further folders is offered, echoed and repeated" do
     dir = Application.app_dir(:fermix_core, "priv/companion")
     schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()

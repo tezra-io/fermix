@@ -90,8 +90,9 @@ defmodule FermixCore.Coding.RunsTest do
     c = CodeProjects.start!()
     runtime = CodingDriver.options(worker: ctx.worker)
     known = [Harness.Codex, Harness.Claude, PaperHarness, PencilHarness, ChalkHarness]
-    # Room for several sessions at once, whatever the computer has.
-    more = [harnesses: known, total_memory_bytes: 64 * 1024 ** 3]
+    # Room for several sessions at once, whatever the computer has. The app says that it can show
+    # a run's session whose folder waits for its owner (`runs_v`, `Coding.AppWords`).
+    more = [harnesses: known, total_memory_bytes: 64 * 1024 ** 3, draws_runs: true]
     s = %{c.s | opts: c.s.opts |> Keyword.merge(runtime) |> Keyword.merge(more)}
     {:ok, _} = Registry.register(s.opts[:registry], {:index, s.home, s.owner}, :phone)
     {:ok, [root]} = Workspace.physical_roots([c.dir])
@@ -1121,6 +1122,63 @@ defmodule FermixCore.Coding.RunsTest do
     end
   end
 
+  # What holds of it in an app that says it can show one is above.
+  describe "a run's session in a folder Code was not given, where no app says that it shows one" do
+    test "is as any other there, until its owner approves the folder", ctx do
+      ctx = ctx |> beside("Orchard") |> heard()
+      silent = silent(ctx)
+      recorded!(ctx, "s-1")
+      gate = gate(ctx, "gate")
+      at_work = program(ctx, sheet("s-1") <> "\nIFS= read -r passed < gate\n" <> folded())
+
+      assert {:ok, %{task_id: id}} =
+               Runs.start(started(ctx, "hr_pear"), work(ctx), at_work.s.opts)
+
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      every = @placed.looks ++ @placed.shut
+      assert opened(silent, named(ctx, id), every) == []
+
+      # The row says all that it says to the other app, but for what can be done there.
+      row = row!(silent, id)
+      assert %{"restricted" => true, "restriction" => "access_required"} = row
+      assert %{"started_by" => "chat", "activity" => "running"} = row
+      assert row["allowed_actions"] == ~w(grant forget)
+      assert row == %{row!(ctx, id) | "allowed_actions" => ~w(grant forget)}
+
+      # Its Stop was refused too: the turn goes on to its own end, and a change says no more.
+      cursor = cursor(silent)
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      File.close(open)
+      assert changed(silent, cursor, id)["allowed_actions"] == ~w(grant forget)
+      assert opened(silent, named(ctx, id), every) == []
+
+      access!(ctx, "grant")
+      assert row!(silent, id) == row!(ctx, id)
+      assert opened(silent, named(ctx, id), every) == every
+      access!(ctx, "ungrant")
+      assert opened(silent, named(ctx, id), every) == []
+    end
+
+    # A run is no app, and says nothing of what it draws.
+    test "is its run's all the same, to go on in, to answer for and to stop", ctx do
+      ctx = ctx |> beside("Orchard") |> silent()
+      works_twice!(ctx)
+
+      gate(ctx, "gate")
+      asks = %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &busy/3)}}
+      run = started(ctx, "hr_fig")
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx), asks.s.opts)
+      assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+      assert {:ok, [asked]} = Runs.requests(run, ctx.s.opts)
+      answer = asked |> Map.take([:decision_id, :digest]) |> Map.put(:answer, :allow_once)
+      assert {:ok, %{accepted: true}} = Runs.answer(run, answer, ctx.s.opts)
+      assert Runs.stop(run, ctx.s.opts) == {:ok, %{status: "stopping"}}
+      assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+      assert %{status: "cancelled", outcome: "owner_stop"} = read(ctx, run)
+    end
+  end
+
   describe "a run ends with its turn" do
     # Its program stays up, and a session of the owner's would stay loaded with it.
     test "completed, its place free and its session not kept loaded", ctx do
@@ -1604,6 +1662,10 @@ defmodule FermixCore.Coding.RunsTest do
     [run] = for row <- rows(ctx, "coding_runs"), row["thread_id"] == thread["thread_id"], do: row
     {thread["source"], run["transferred"], Enum.map(its.("coding_turns"), & &1["intent"])}
   end
+
+  # The same home, whose app says nothing of a run's session whose folder waits.
+  defp silent(ctx),
+    do: %{ctx | s: %{ctx.s | opts: Keyword.delete(ctx.s.opts, :draws_runs)}}
 
   # A home that can take a recording.
   defp heard(ctx) do

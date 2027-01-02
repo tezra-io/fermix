@@ -1974,7 +1974,8 @@ session*), `caps.coding.commands_v = 1` (*Commands and skills*),
 `caps.coding.reason_v = 1` (*A plan, and a no that says why*),
 `caps.coding.stop_step_v = 1` (*Stop what one step left running*),
 `caps.coding.folders_v = 1` (*More folders*), `caps.coding.rewind_v = 1`
-(*Go back to an earlier message*), and `caps.coding.goal_v = 1` (*A goal*). A
+(*Go back to an earlier message*), `caps.coding.goal_v = 1` (*A goal*), and
+`caps.coding.runs_v = 1` (*Sessions that a chat or a job started*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2641,6 +2642,10 @@ itself. See `fixtures/coding_rewind.jsonl`.
 It too is offered, echoed and repeated in the same way, and stands by itself. See
 `fixtures/coding_goal.jsonl`.
 
+`runs_v = 1` says that this app shows how the session of a run stands in a folder that waits
+for the owner's approval (*Sessions that a chat or a job started*). It too is offered, echoed
+and repeated in the same way, and stands by itself. See `fixtures/coding_runs.jsonl`.
+
 ### Sessions that a chat or a job started
 
 A chat of the home's or one of its scheduled jobs can have a harness do its
@@ -2654,8 +2659,16 @@ session out, and `allowed_actions` what can be done with it.
 
 Such a run can work in a folder that the owner has not approved for Code.
 Its row then has `restricted` true and `access_required` as its
-`restriction`, as any session's there has, and `allowed_actions` offers more
-than for those: `open`, and `cancel` while its turn is at work, beside
+`restriction`, as any session's there has. To an app that has not said
+`runs_v = 1`, the session is as any other there in all else too:
+`allowed_actions` are `grant` and `forget`, and `coding_open`, `coding_live`,
+`coding_details`, `coding_cancel` and every other request about it that needs
+the folder answer `access_required`. Its row still says `started_by`, and how
+the session stands. `fixtures/coding_runs.jsonl` has the list and the refused
+open of such an app.
+
+To an app that said it, `allowed_actions` offers more than for the other
+sessions there: `open`, and `cancel` while its turn is at work, beside
 `grant` and `forget`. Show how the session stands and its Stop together with
 the access question. Until the folder is approved nothing in it is read, and:
 
@@ -2677,9 +2690,9 @@ the access question. Until the folder is approved nothing in it is read, and:
 After the grant, open the session again. All of this holds while the session
 is the run's. Once its owner has sent a message in it, or somebody has gone on
 in it in another app, it is as any other session in its folder is.
-`fixtures/coding_replies.jsonl` has a list with a job's and a chat's session,
-the chat's in a folder that is not approved, and the open and the details
-replies of that one.
+`fixtures/coding_replies.jsonl` has, for an app that said `runs_v = 1`, a list
+with a job's and a chat's session, the chat's in a folder that is not
+approved, and the open and the details replies of that one.
 
 ### List changes
 

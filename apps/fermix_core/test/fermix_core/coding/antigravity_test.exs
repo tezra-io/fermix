@@ -790,6 +790,9 @@ defmodule FermixCore.Coding.AntigravityTest do
   end
 
   describe "the session of a run in a folder its owner has not approved" do
+    # Its app says that it can show such a session (`runs_v`, `Coding.AppWords`).
+    setup ctx, do: put_in(ctx.s.opts[:draws_runs], true)
+
     # What the program says of a session it says only once it is started in the session's folder.
     test "is shown with no start of its program, which says its history after the approval",
          ctx do

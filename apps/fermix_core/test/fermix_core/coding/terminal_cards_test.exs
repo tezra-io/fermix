@@ -226,8 +226,10 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     assert shown.(%{task | active_turn_id: nil}) == []
   end
 
-  # A card is asked for in an approved folder alone, and outlives the approval.
+  # A card is asked for in an approved folder alone, and outlives the approval. The app is one
+  # that says it can show a run's session whose folder waits (`runs_v`, `Coding.AppWords`).
   test "a card in a run's session is not shown once its folder is approved no more", ctx do
+    ctx = put_in(ctx.s.opts[:draws_runs], true)
     id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
     :ok = of_run!(ctx)
     for op <- ~w(open live), do: assert([%{"decision_id" => ^id}] = reply(ctx, op)["pending"])

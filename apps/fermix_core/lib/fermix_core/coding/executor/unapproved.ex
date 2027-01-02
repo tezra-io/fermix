@@ -1,7 +1,9 @@
 defmodule FermixCore.Coding.Executor.Unapproved do
   @moduledoc """
-  What an app is told of a run's session whose folder its owner has not approved for Code: how
-  it stands, as its row in the list has it, and the turn that Fermix runs there now. Of what was
+  What an app that said it can show one (`runs_v`, `Coding.AppWords`) is told of a run's session
+  whose folder its owner has not approved for Code: how it stands, as its row in the list has
+  it, and the turn that Fermix runs there now. Any other app is told of it as of any session in
+  such a folder, and nothing here is asked (`FermixCore.Coding.Executor`). Of what was
   done in it before, its turns are listed as the store has them, each with how and when it
   ended, its model and what it used, and none of their words. Nothing here reads the folder or
   the harness's record of the session, and nothing starts a program or asks one: that is for an

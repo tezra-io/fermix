@@ -40,8 +40,8 @@ defmodule FermixCore.Computers.Offers do
       no room for, `Coding.Executor.Link`), 1 to #{32} of `{vendor, state}`,
       each `^[a-z][a-z0-9_]{0,31}$` and each `vendor` named once;
     * `usage_v`, `fast_v`, `compact_v`, `commands_v`, `reason_v`, `stop_step_v`, `folders_v`,
-      `rewind_v` and `goal_v`, each when present (the `coding` offer: a request may have this
-      word of its app's, `Coding.AppWords`), the version of that word, 1 or more.
+      `rewind_v`, `goal_v` and `runs_v`, each when present (the `coding` offer: a request may
+      have this word of its app's, `Coding.AppWords`), the version of that word, 1 or more.
 
   An id this engine has no module for is kept as it came: a newer computer
   may offer more, and the home lists only what it was told.
@@ -96,7 +96,8 @@ defmodule FermixCore.Computers.Offers do
           optional(:stop_step_v) => pos_integer(),
           optional(:folders_v) => pos_integer(),
           optional(:rewind_v) => pos_integer(),
-          optional(:goal_v) => pos_integer()
+          optional(:goal_v) => pos_integer(),
+          optional(:runs_v) => pos_integer()
         }
 
   @typedoc "A harness of an offer's `agents`, and what a look at it found."

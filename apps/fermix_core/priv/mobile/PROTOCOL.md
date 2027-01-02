@@ -1973,6 +1973,7 @@ computer's record; a phone sends none of it.
 | `folders_v?` | that a request may say its app shows the folders a session works in beside its own (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `rewind_v?` | that a request may say its app can go back to an earlier message of the owner's (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `goal_v?` | that a request may say its app can give a session a goal (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `runs_v?` | that a request may say its app shows how the session of a run stands in a folder that waits for the owner's approval (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2703,6 +2704,11 @@ whose offer has it takes `goal` with a message, `resume_goal` as a turn and `cod
 home says `goal` of its harnesses to such an app. Where a request has none, no answer has `goal`,
 and no session's `allowed_actions` have any of its actions.
 
+And so does the word of an app that shows how the session of a run stands in a folder that waits
+for the owner's approval, `runs_v: 1`. Where a request has none, such a session is as any other in
+that folder: its `allowed_actions` have no `open` and no `cancel`, and a request about it that
+needs the folder is answered `access_required`.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2767,6 +2773,10 @@ earlier message*).
 
 A phone that can give a session a goal includes `goal_v = 1` with them, and repeats it in the same
 way (companion `PROTOCOL.md`, *A goal*).
+
+A phone that shows how the session of a run stands in a folder that waits for the owner's approval
+includes `runs_v = 1` beside these, and repeats it in the same way (companion `PROTOCOL.md`,
+*Sessions that a chat or a job started*).
 
 ### Code alerts
 

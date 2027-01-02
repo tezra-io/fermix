@@ -365,6 +365,10 @@
             "goal_v": {
               "const": 1,
               "description": "The app can give a session a goal, and shows the one it has (PROTOCOL.md, A goal). Without it no harness has goal and no answer has one. Echoed by a server that takes it; repeated as client_hello.goal_v on the Code stream."
+            },
+            "runs_v": {
+              "const": 1,
+              "description": "The app shows how the session of a run stands in a folder that waits for the owner's approval (PROTOCOL.md, Sessions that a chat or a job started). Without it such a session is as any other in that folder. Echoed by a server that takes it; repeated as client_hello.runs_v on the Code stream."
             }
           }
         }
@@ -388,6 +392,7 @@
         "folders_v": { "const": 1 },
         "rewind_v": { "const": 1 },
         "goal_v": { "const": 1 },
+        "runs_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

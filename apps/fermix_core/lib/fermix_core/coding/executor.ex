@@ -40,6 +40,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Usage
   alias FermixCore.Harness.MachineStore
 
@@ -446,16 +447,24 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, task} <- catalog(scope, {:open, scope, id}), do: there(scope, task)
   end
 
-  # As `task/2`, and a run's session in a folder the owner has not approved as
-  # `{:unapproved, session}`, whose folder is not read: it is `Unapproved`'s to tell, and its
-  # turn can be stopped. Whoever asks this way matches both forms by name.
+  # As `task/2`, and for who is shown it (`shown_runs?/1`) a run's session in a folder the
+  # owner has not approved as `{:unapproved, session}`, whose folder is not read: it is
+  # `Unapproved`'s to tell, and its turn can be stopped. Whoever asks this way matches both
+  # forms by name.
   defp look(scope, id) do
-    case catalog(scope, {:look, scope, id}) do
+    way = if shown_runs?(scope), do: :look, else: :open
+
+    case catalog(scope, {way, scope, id}) do
       {:ok, {:unapproved, session}} -> {:ok, {:unapproved, session}}
       {:ok, %{} = task} -> there(scope, task)
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # Whether `scope` is shown how a run's session stands while its folder waits for the owner's
+  # approval: an app that said it can show that, and a run, which is no app. Both what the list
+  # offers of such a session and what answers for it go by this.
+  defp shown_runs?(scope), do: is_run(scope) or AppWords.takes?(scope, :runs)
 
   defp there(scope, task),
     do: with(:ok <- Folders.recheck(task, scope, scope.opts), do: {:ok, task})
@@ -471,15 +480,21 @@ defmodule FermixCore.Coding.Executor do
   end
 
   # An app that says nothing of shortening a session, of going back in one or of its goal is
-  # told of no such action.
+  # told of no such action. One that is not shown how a run's session stands before its folder is
+  # approved is offered neither to open it nor to stop its turn.
   defp askable(row, scope) do
     untold =
       for {word, action} <- [compact: "compact", rewind: "restore_files", goal: "goal"],
           not AppWords.draws?(scope, word),
           do: action
 
-    Map.update!(row, :allowed_actions, &(&1 -- untold))
+    Map.update!(row, :allowed_actions, &((&1 -- untold) -- unshown(row, scope)))
   end
+
+  defp unshown(%{restriction: "access_required"}, scope),
+    do: if(shown_runs?(scope), do: [], else: Pages.looks())
+
+  defp unshown(_row, _scope), do: []
 
   # What the other app runs the session with, where that app ran its newest turn.
   defp with_observed(view, scope, %{outside: true} = task, level) do

@@ -919,8 +919,15 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
-  # What the owner can do with a run's session before they approve its folder (`look/4`).
   @looks ~w(open cancel)
+
+  @doc """
+  What the owner can do with a run's session before they approve its folder (`look/4`). Its
+  row offers them, and `FermixCore.Coding.Executor` leaves them out for an app that has not said
+  it can show such a session.
+  """
+  @spec looks() :: [String.t(), ...]
+  def looks, do: @looks
 
   defp actions(%{status: "unavailable"}, _), do: {"missing_cli", ~w(forget)}
 
