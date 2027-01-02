@@ -42,6 +42,8 @@ defmodule FermixCore.Harness.Continuation do
 
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Delivery.ChannelSend
+  alias FermixCore.Harness.Artifacts
+  alias FermixCore.Harness.SessionOutcome
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.VendorConfig
 
@@ -86,7 +88,16 @@ defmodule FermixCore.Harness.Continuation do
   # failed — so "nothing happened, redo it" would invite a second implementation on
   # top of a half-applied one. Inspecting first is the only opening that is true for
   # every class, and it costs the agent one cheap command.
-  @failed_closing "This run ended without reporting a result, and it may have left partial changes behind — check the working tree before redoing anything. Then decide from the failure above: run it again if the cause looks transient; if the harness cannot serve this request until someone intervenes, carry out the work yourself with your ordinary file and shell tools. Either way tell the owner plainly what failed and what it needs."
+  #
+  # Of a run that went through Code more is known: one that never began left nothing, and one
+  # that was interrupted may have finished. Those two open with that; the decision is the same.
+  @decision "decide from the failure above: run it again if the cause looks transient; if the harness cannot serve this request until someone intervenes, carry out the work yourself with your ordinary file and shell tools. Either way tell the owner plainly what failed and what it needs."
+  @look_first "check the working tree before redoing anything. Then "
+  @failed_closing "This run ended without reporting a result, and it may have left partial changes behind — " <>
+                    @look_first <> @decision
+  @unstarted_closing "This run never began, so it left nothing behind — " <> @decision
+  @interrupted_closing "This run was interrupted: it may have finished, or left partial changes behind — " <>
+                         @look_first <> @decision
 
   @doc "Maximum continuation chain depth (design §23.2)."
   @spec max_depth() :: pos_integer()
@@ -137,14 +148,16 @@ defmodule FermixCore.Harness.Continuation do
   the harness Manager: a wedged or crashing re-ingest must not block it. Cap
   behavior is the honest one — a timeout/crash is an `{:error, _}` dispatch, so
   the row stays `pending` and the `DeliveryWorker` delivers the outcome as text.
-  `opts[:machine]` names this machine in a sign-in sentence (`notice_text/3`).
+  `opts[:machine]` names this machine in a sign-in sentence (`notice_text/3`). Of a run
+  that went through Code, what its turn left with the run is read here.
   """
   @spec dispatch(module(), map(), String.t() | nil, keyword()) :: :ok | {:error, term()}
   def dispatch(dispatcher, row, result_text, opts \\ [])
       when is_atom(dispatcher) and is_map(row) and is_list(opts) do
     case destination(row) do
       {:ok, platform, target} ->
-        notice = notice(row, result_text, platform, target, opts)
+        report = Artifacts.read_report(Map.get(row, :artifacts_dir))
+        notice = notice(row, result_text, platform, target, [{:report, report} | opts])
         timeout_ms = Keyword.get(opts, :timeout_ms, @dispatch_timeout_ms)
         ChannelSend.with_timeout(timeout_ms, fn -> dispatcher.dispatch(notice) end)
 
@@ -168,15 +181,16 @@ defmodule FermixCore.Harness.Continuation do
   config the run changed (both in Fermix's own voice, outside the frame), the
   launching request (client-owned origins only, in a frame of its own), and the
   closing instruction. `opts[:machine]` names this machine; without it the
-  sign-in sentence reads it off this host.
+  sign-in sentence reads it off this host. Of a run that went through Code, how
+  it ended stands below the frame in Fermix's words (`Harness.SessionOutcome`),
+  from the row and `opts[:report]`, and only what came from outside in it.
   """
   @spec notice_text(map(), String.t() | nil, keyword()) :: String.t()
   def notice_text(row, result_text, opts \\ []) when is_map(row) and is_list(opts) do
     [
       "[coding run #{Map.get(row, :id)} finished]",
       status_line(row),
-      body(row, result_text),
-      SignIn.run_note(row, opts),
+      body(row, result_text, opts),
       vendor_config_note(row),
       launching_request(row),
       closing(row)
@@ -208,7 +222,14 @@ defmodule FermixCore.Harness.Continuation do
   # An owner halt never reaches here (`continuable?/1` excludes cancelled), so
   # every non-completed status that does is a run that tried and failed.
   defp outcome_closing(%{status: "completed"}), do: @closing
-  defp outcome_closing(_failed), do: @failed_closing
+
+  defp outcome_closing(row) do
+    case SessionOutcome.ended?(row) and {SessionOutcome.began(row), row.status} do
+      {:no, _status} -> @unstarted_closing
+      {_begun, "interrupted"} -> @interrupted_closing
+      _failed_or_an_adapters -> @failed_closing
+    end
+  end
 
   # The frozen client origin is the single fact that decides this (M29 §17.4) —
   # never a channel-name list, which would go stale the first time a second
@@ -262,10 +283,16 @@ defmodule FermixCore.Harness.Continuation do
   # Fermix-authored and must keep their instructional authority. `frame/2`
   # neutralizes any frame delimiter the payload carries, so the outcome cannot
   # close the boundary early.
-  defp body(row, result_text) do
-    row
-    |> outcome(result_text)
-    |> frame_outcome()
+  defp body(row, result_text, opts) do
+    {outcome, note} =
+      if SessionOutcome.ended?(row) do
+        told = SessionOutcome.told(row, result_text, opts[:report], opts)
+        {bound(told.outside), told.facts}
+      else
+        {outcome(row, result_text), SignIn.run_note(row, opts)}
+      end
+
+    [frame_outcome(outcome), note] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
   end
 
   defp frame_outcome(""), do: ""

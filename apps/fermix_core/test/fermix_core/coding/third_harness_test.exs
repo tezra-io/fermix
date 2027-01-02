@@ -160,6 +160,20 @@ defmodule FermixCore.Coding.ThirdHarnessTest do
                Telemetry.metadata(%{turn_id: "t1", agent: "paper"})
 
       assert_raise ArgumentError, fn -> Telemetry.metadata(%{turn_id: "t1", agent: "cursor"}) end
+
+      # The owner's own turn is nobody's work but theirs, and a run's is its run's.
+      assert %{origin_kind: "interactive"} =
+               own = Telemetry.metadata(%{turn_id: "t1", agent: "paper"})
+
+      refute is_map_key(own, :parent_session)
+      run = %{id: "hr_pear", origin: %{kind: "chat", session_id: "main-3"}}
+
+      assert %{
+               parent_session: "harness_hr_pear",
+               origin_kind: "chat",
+               origin_session_id: "main-3"
+             } =
+               Telemetry.metadata(%{turn_id: "t1", agent: "paper"}, run)
     end
 
     test "the home's watch over its sign-in alert is answered" do

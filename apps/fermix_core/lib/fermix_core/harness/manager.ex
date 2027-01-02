@@ -435,7 +435,8 @@ defmodule FermixCore.Harness.Manager do
     limit_ms = max_duration_ms(request)
     Telemetry.run_start(row, request.prompt, limit_ms)
     work = SessionRun.work_of(request, limit_ms)
-    {{:ok, row.id}, follow(state, row, session_args(row, work, state))}
+    told = %{progress: request.progress, notice_fn: build_notice_fn(row, state)}
+    {{:ok, row.id}, follow(state, row, row |> session_args(work, state) |> Map.merge(told))}
   end
 
   defp launch(row, plan, request, state) do

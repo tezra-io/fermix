@@ -114,16 +114,30 @@ defmodule FermixCore.Coding.Telemetry do
   defp word(reason) when is_tuple(reason) and is_atom(elem(reason, 0)), do: elem(reason, 0)
   defp word(_reason), do: :operation_failed
 
-  @spec metadata(map()) :: map()
-  def metadata(%{turn_id: id, agent: vendor})
+  @doc """
+  What each event of a turn says of it: that it is the owner's own, or, with the `run` of its
+  scope (`Coding.Home.Runs`), whose work it is. Then the run's session is its parent, and where
+  the run came from is where the turn did.
+  """
+  @spec metadata(map(), map() | nil) :: map()
+  def metadata(%{turn_id: id, agent: vendor}, run \\ nil)
       when is_binary(id) do
-    %{
-      id: "code_" <> id,
-      vendor: Harnesses.fetch!(vendor).name(),
-      rail: "code",
-      started_at: DateTime.utc_now(),
-      origin_kind: "interactive"
-    }
+    Map.merge(
+      %{
+        id: "code_" <> id,
+        vendor: Harnesses.fetch!(vendor).name(),
+        rail: "code",
+        started_at: DateTime.utc_now()
+      },
+      origin(run)
+    )
+  end
+
+  defp origin(nil), do: %{origin_kind: "interactive"}
+
+  defp origin(%{id: id, origin: %{kind: kind, session_id: session}}) when is_binary(id) do
+    parent = HarnessTelemetry.session_id(id)
+    %{parent_session: parent, origin_kind: kind, origin_session_id: session}
   end
 
   @spec start(map()) :: :ok

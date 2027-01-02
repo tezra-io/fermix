@@ -14,6 +14,10 @@ defmodule FermixCore.Harness.Telemetry do
   nest into (or resurrect) the origin's trace and mint a broken second root — see
   `docs/design/CODING_HARNESS_ORCHESTRATION.md` §11 (H7 fix).
 
+  The turn that is the work of a run that goes through Code has these events too,
+  from `Coding.Telemetry`. It alone names a `parent_session`: its run's, which ends
+  after it does.
+
   The prompt and final response are attached only when content capture is
   enabled. The events also route into `FermixCore.Trace` as `agent_event` rows,
   so harness runs are visible in the JSONL trace stream with or without Opik.
@@ -127,13 +131,18 @@ defmodule FermixCore.Harness.Telemetry do
     execute(@progress_event, measurements, metadata)
   end
 
+  @doc "The session that every event of run `id` carries."
+  @spec session_id(String.t()) :: String.t()
+  def session_id(id) when is_binary(id), do: "harness_" <> id
+
   defp base_metadata(run) do
     run_id = fetch_id!(run)
 
     %{
       agent: "harness:#{stringify(Map.get(run, :vendor))}",
       run_id: run_id,
-      session_id: "harness_" <> run_id,
+      session_id: session_id(run_id),
+      parent_session: Map.get(run, :parent_session),
       vendor: stringify(Map.get(run, :vendor)),
       rail: stringify(Map.get(run, :rail)),
       origin_kind: stringify(Map.get(run, :origin_kind)),

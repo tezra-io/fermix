@@ -109,6 +109,27 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert Protocol.refusal("a word of another's") == nil
   end
 
+  # A chat and a job have no screen of Code's to go by, and no computer that they selected.
+  test "what a run is told in other words than an app is a sentence of its own, by what it met" do
+    another = "belongs to another project than the one this run was started on"
+    opened = "opened a different session"
+
+    for {word, app, refused, failed} <- [
+          {"binding_mismatch", opened, another, opened},
+          {"invalid_field", "Update Fermix and the app", "may be too long", "may be too long"},
+          {"resume_not_owned", "Continue it where it started", "taken over in", "taken over in"},
+          {"start_failed", "the execution computer", "Check its CLI.", "Check its CLI."}
+        ] do
+      assert Protocol.error("r", String.to_existing_atom(word)).message =~ app
+      assert Protocol.refusal(word) =~ refused
+      assert Protocol.run_failure(word) =~ failed
+      refute Protocol.refusal(word) =~ app
+    end
+
+    assert Protocol.run_failure("a word of another's") == nil
+    assert Protocol.run_failure(nil) == nil
+  end
+
   test "a timed-out writer cannot be reported as a definite rejection or a sign-in problem" do
     assert Protocol.uncertain?({:store_unavailable, :timeout})
     assert Protocol.error("r", {:store_unavailable, :timeout}).code == "outcome_unknown"

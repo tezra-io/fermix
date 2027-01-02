@@ -4,6 +4,7 @@ defmodule FermixCore.Tools.CodingRunManageTest do
   # via the `:harness_manager` seam.
   use ExUnit.Case, async: true
 
+  alias FermixCore.Harness.Artifacts
   alias FermixCore.Tools.CancelCodingRun
   alias FermixCore.Tools.GetCodingRun
   alias FermixCore.Tools.HarnessSupport
@@ -125,6 +126,90 @@ defmodule FermixCore.Tools.CodingRunManageTest do
       row = %{id: @run_id, status: "failed", reason: "spawn", artifacts_dir: dir}
 
       assert HarnessSupport.run_payload(row, HarnessSupport.read_run_text(row)).result_tail == nil
+    end
+  end
+
+  # What such a run left is its harness's, and lies with the run's files.
+  describe "the payload of a run that went through Code" do
+    setup do
+      dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-payload-code")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+
+      row = %{
+        id: @run_id,
+        vendor: "paper",
+        rail: "code",
+        status: "failed",
+        reason: "quota",
+        cwd: "/repo/orchard/crane",
+        artifacts_dir: dir,
+        first_event_at: ~U[2027-03-05 09:12:03Z],
+        diagnostics_tail: "You're out of sheets.",
+        usage: %{"scope" => "turn", "input" => 900, "output" => 41}
+      }
+
+      limit = %{"length" => "5 hours", "used" => 100, "mark" => "used_up"}
+
+      report = %{
+        "words" => "You're out of sheets.",
+        "model" => "folder-2",
+        "limits" => [Map.put(limit, "opens_at", 1_804_239_600)]
+      }
+
+      {:ok, _} = Artifacts.write_report(dir, report)
+      %{row: row, dir: dir}
+    end
+
+    test "adds what its turn left, and says in Fermix's words how it ended", ctx do
+      payload = payload(ctx.row)
+      assert payload.model == "folder-2"
+      limit = %{"length" => "5 hours", "used" => 100, "mark" => "used_up"}
+      assert payload.limits == [Map.put(limit, "opens_at", "2027-03-05T09:40:00Z")]
+
+      assert payload.outcome ==
+               "The plan's limit is used up, so it stopped. The work may be half done.\n" <>
+                 "Its session is in Code: Paper Harness, in the folder crane."
+
+      assert payload.usage == %{"scope" => "turn", "input" => 900, "output" => 41}
+      assert payload.result_tail == nil
+      assert payload.diagnostics_tail =~ ~s(source="coding_harness")
+      assert payload.diagnostics_tail =~ "You're out of sheets."
+      refute is_map_key(payload, :limit_minutes) or is_map_key(payload, :plan_unread)
+      assert {:ok, _} = Jason.encode(payload)
+    end
+
+    test "has the minutes of a limit that passed, and a plan that could not be read", ctx do
+      report = %{"limit_minutes" => 30, "plan_unread" => true}
+      {:ok, _} = Artifacts.write_report(ctx.dir, report)
+      payload = payload(%{ctx.row | reason: "timeout", diagnostics_tail: nil})
+      assert %{limit_minutes: 30, plan_unread: true, diagnostics_tail: nil} = payload
+      refute is_map_key(payload, :limits) or is_map_key(payload, :model)
+    end
+
+    # Why it never began is in Fermix's words, which are said once.
+    test "says of one that never began why, and quotes nobody", ctx do
+      said = "Code is turned off, and this harness works only there. Nothing was started."
+      row = %{ctx.row | reason: "disabled", first_event_at: nil, diagnostics_tail: said}
+      payload = payload(%{row | artifacts_dir: nil})
+      assert {payload.outcome, payload.diagnostics_tail} == {said, nil}
+    end
+
+    test "has no outcome while the run is at work", ctx do
+      payload = payload(%{ctx.row | status: "running", reason: nil, diagnostics_tail: nil})
+      refute is_map_key(payload, :outcome) or is_map_key(payload, :model)
+    end
+
+    test "is for an adapter's run as it was", ctx do
+      plain = ctx.row |> Map.delete(:rail) |> Map.delete(:first_event_at)
+      payload = payload(%{ctx.row | rail: "local"})
+      assert Map.delete(payload, :rail) == plain |> payload() |> Map.delete(:rail)
+      assert payload.diagnostics_tail == "You're out of sheets."
+      for key <- [:outcome, :model, :limits], do: refute(is_map_key(payload, key))
+    end
+
+    defp payload(row) do
+      text = HarnessSupport.read_run_text(row)
+      HarnessSupport.run_payload(row, text, HarnessSupport.read_run_report(row))
     end
   end
 

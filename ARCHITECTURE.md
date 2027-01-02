@@ -1588,7 +1588,9 @@ of the one the same chat or job left, and brings the outcome home from
 (`report.json`, `result.txt`). The work is not in that process. So the
 Manager starts one that is lost again, and after a restart ends no such run
 before one has read the record. It says that the report was taken once the
-home's own record of the end is kept.
+home's own record of the end is kept. `SessionOutcome` has the words for how
+such a run ended, for its message, its chat's next turn and the tool
+that reads one run.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 `machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a new home

@@ -32,7 +32,10 @@ defmodule FermixCore.Coding.Home.Runs do
   def scope(%{id: id} = run, opts) when is_binary(id) and is_list(opts) do
     with {:ok, here} <- Service.own_computer(opts) do
       lineage = OneShot.lineage(run)
-      {:ok, Map.merge(here, %{owner: "main", actor: lineage, run: %{id: id, lineage: lineage}})}
+      # Where the run came from, for the trace of its turn alone (`Coding.Telemetry.metadata/2`).
+      origin = %{kind: run[:origin_kind], session_id: run[:origin_session_id]}
+      run = %{id: id, lineage: lineage, origin: origin}
+      {:ok, Map.merge(here, %{owner: "main", actor: lineage, run: run})}
     end
   end
 

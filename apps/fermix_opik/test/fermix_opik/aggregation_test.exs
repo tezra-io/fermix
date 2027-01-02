@@ -2521,6 +2521,71 @@ defmodule FermixOpik.AggregationTest do
     assert result.trace.metadata.origin_kind == "review"
   end
 
+  # Both name `rail` "code". The run is the chat's or the job's, as any coding run is, and its
+  # turn is one of Code's, as the owner's own are.
+  test "a run that goes through Code is a coding run with its task and answer, and its turn is in it" do
+    run = %{
+      agent: "harness:paper",
+      rail: "code",
+      vendor: "paper",
+      run_id: "hr_pear",
+      session_id: "harness_hr_pear",
+      origin_kind: "chat",
+      origin_session_id: "main-3",
+      code_owner: self()
+    }
+
+    turn = %{
+      run
+      | run_id: "code_t15",
+        session_id: "harness_code_t15"
+    }
+
+    turn = Map.put(turn, :parent_session, "harness_hr_pear")
+    done = %{status: "completed"}
+    usage = %{"scope" => "turn", "input" => 900, "output" => 41}
+
+    {state, []} =
+      run([
+        {[:fermix, :harness, :run_start], %{},
+         Map.merge(run, %{input: "Fold a crane", max_duration_ms: 60_000})},
+        {[:fermix, :harness, :run_start], %{}, Map.put(turn, :input, "sensitive instruction")}
+      ])
+
+    # Its turn may not have begun yet where its own time is over, so it is open while the
+    # process that owns it lives.
+    assert {state, []} = Aggregation.sweep(state, 604_800_000_000)
+
+    {state, []} =
+      Aggregation.apply_event(
+        state,
+        [:fermix, :harness, :run_complete],
+        %{},
+        turn |> Map.merge(done) |> Map.put(:output, "sensitive answer"),
+        %{at: ~U[2026-06-10 12:00:00.000Z], mono: 691_200_000_000}
+      )
+
+    assert {_, [%{trace: trace, spans: spans}]} =
+             Aggregation.apply_event(
+               state,
+               [:fermix, :harness, :run_complete],
+               %{},
+               run |> Map.merge(done) |> Map.merge(%{output: "A folded crane.", usage: usage}),
+               %{at: ~U[2026-06-10 12:00:01.000Z], mono: 691_201_000_000}
+             )
+
+    assert trace.name == "harness:paper"
+    assert trace.output == %{text: "A folded crane."}
+    assert trace.metadata.origin_session_id == "main-3"
+    assert trace.metadata.usage == usage
+    root = span_named(spans, "harness:paper")
+    assert root.input == %{text: "Fold a crane"}
+    work = span_named(spans, "code:paper")
+    assert work.parent_span_id == root.id
+    assert work.metadata.run_id == "code_t15"
+    refute inspect(spans) =~ "sensitive"
+  end
+
   test "a harness run is its own root trace, correlated to the turn but never nested" do
     # The harness run spawns from main-1, but its run_start hard-codes
     # parent_session: nil, so it opens a standalone root even while main-1's

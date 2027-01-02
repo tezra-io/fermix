@@ -315,10 +315,10 @@ priced at the standard rate.
 
 The existing harness lifecycle brackets every accepted Code turn with
 `rail = "code"` and a unique `harness_code_<turn_id>` session. Its
-`origin_kind` is `interactive`. A terminal owner failure closes the root
-with a safe failure class. A pending decision can span days. Opik closes
-these roots on a terminal bookend or shutdown, independently of the
-ordinary idle sweep.
+`origin_kind` is `interactive` where the owner sent it. A terminal owner
+failure closes the root with a safe failure class. A pending decision can
+span days. Opik closes these roots on a terminal bookend or shutdown,
+independently of the ordinary idle sweep.
 
 Never attach prompts, replies, paths, decisions, sign-in challenges,
 credentials or native stream content, including when capture is on.
@@ -327,9 +327,21 @@ two tools Fermix itself answers (below).
 
 A run that a chat or a job starts with a harness that has no adapter is such
 a turn (`Harness.SessionRun`), and has the bookends of any run beside the
-turn's: the session `harness_<run_id>`, its chat or job as `origin_kind` and
-`origin_session_id`, and `rail = "code"`, by which the exporter leaves out
-its task and its answer as it does those of a turn.
+turn's. Both have `rail = "code"`, and the `session_id` tells them apart:
+
+- `harness_<run_id>` (a run ID begins with `hr_`) is the run. It is a root of
+  its own like any coding run's, with its chat or its job as `origin_kind` and
+  `origin_session_id`. Its task and its answer are on its bookends, and are
+  exported, by the rule for every coding run: only while content capture is on.
+- `harness_code_<turn_id>` is the turn that is its work. It names the run's
+  session as its `parent_session`, has the run's `origin_kind` and
+  `origin_session_id`, and ends before the run does, so the exporter files it
+  inside the run's trace. Nothing of its content is attached or exported, as
+  of no turn's.
+
+A turn that the owner sent has no `parent_session`. The exporter keeps the
+root of either open for as long as the process lives that ends it, since the
+time limit of such a run is its turn's alone.
 
 The `[:fermix, :code, :recap]` event is a point for each time a session was
 asked for its recap (`Coding.Executor.Recaps`), recorded once the store has

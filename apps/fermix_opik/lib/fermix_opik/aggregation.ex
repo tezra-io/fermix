@@ -515,25 +515,32 @@ defmodule FermixOpik.Aggregation do
 
   # A coding-harness run (codex/claude) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
-  # parent_session (hard-coded nil below). A detached run finishing after its
+  # parent_session. A detached run finishing after its
   # origin turn already closed would otherwise nest into — or resurrect — the
   # origin's trace and mint a broken second root (H7 fix; see the fermix repo
   # docs/design/CODING_HARNESS_ORCHESTRATION.md §11). run_start opens the root;
   # the run's provider/tool spans nest via the shared `harness_<run_id>` session;
   # run_complete/run_error close it. Bounded by the run's own max_duration
   # (sweep floor), not the idle TTL.
+  #
+  # A turn of Code has the same events, its session `harness_code_<turn_id>`, which
+  # alone tells it from a run: both may name `rail` "code". What it was asked and
+  # answered is left out. The owner's own is a root. One that is a run's work names
+  # that run's session as its `parent_session`, and ends before it.
   def apply_event(state, [:fermix, :harness, :run_start], _meas, meta, at) do
     case Map.get(meta, :session_id) do
       nil ->
         {state, []}
 
       session_id ->
+        kind = infer_kind(session_id)
+
         ctx = %{
-          parent_session: nil,
-          kind: if(meta[:rail] == "code", do: :code, else: :harness),
+          parent_session: if(kind == :code, do: meta[:parent_session]),
+          kind: kind,
           code_owner: meta[:code_owner],
           name: Map.get(meta, :vendor) || Map.get(meta, :agent),
-          input: unless(meta[:rail] == "code", do: Map.get(meta, :input)),
+          input: unless(kind == :code, do: Map.get(meta, :input)),
           max_duration_ms: Map.get(meta, :max_duration_ms),
           trace_metadata:
             compact(%{
@@ -557,7 +564,7 @@ defmodule FermixOpik.Aggregation do
     status = if run == :run_error, do: "error", else: Map.get(meta, :status, "ok")
 
     close_root(state, meta, at, %{
-      output: unless(meta[:rail] == "code", do: Map.get(meta, :output) || Map.get(meta, :error)),
+      output: unless(code_turn?(meta), do: Map.get(meta, :output) || Map.get(meta, :error)),
       status: status,
       metadata:
         compact(%{
@@ -1956,14 +1963,16 @@ defmodule FermixOpik.Aggregation do
     {trace_id, nil, put_in(state, [Access.key(:traces), trace_id], acc)}
   end
 
+  # A turn of Code may wait for its owner for days, and the time limit of a run that goes through
+  # Code is its turn's alone. So either is open for as long as the process that ends it lives.
+  defp sweep_floor(%{code_owner: pid}) when is_pid(pid) and node(pid) == node(),
+    do: {:owner, pid}
+
   # A scheduled run is bounded by its own wall-clock timeout, not the idle TTL:
   # a long job can sit silent past the idle window yet still be running, so we
   # only force-close once it is past the point where it could still be alive
   # (its max duration + grace). Roots without a max duration (main turns,
   # subagents, realtime) get `nil` and fall back to the idle TTL.
-  defp sweep_floor(%{kind: :code, code_owner: pid}) when is_pid(pid) and node(pid) == node(),
-    do: {:owner, pid}
-
   defp sweep_floor(ctx) do
     case Map.get(ctx, :max_duration_ms) do
       ms when is_integer(ms) and ms > 0 -> ctx.mono + (ms + @sweep_grace_ms) * 1000
@@ -2175,6 +2184,8 @@ defmodule FermixOpik.Aggregation do
   defp io(nil), do: nil
   defp io(value) when is_binary(value), do: %{text: value}
   defp io(value), do: %{value: value}
+
+  defp code_turn?(meta), do: match?(%{session_id: "harness_code_" <> _}, meta)
 
   defp infer_kind("main-" <> _), do: :main
   defp infer_kind("cron_" <> _), do: :scheduled

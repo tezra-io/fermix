@@ -60,7 +60,7 @@ defmodule FermixCore.Coding.Protocol do
 
   @doc """
   Whether a scope is that of the home's own run, which a chat or a job started
-  (`Coding.Home.Runs`), and no app's. Its `run` holds the run's ID and lineage.
+  (`Coding.Home.Runs`), and no app's. Its `run` holds the run's ID, its lineage and its origin.
   """
   defguard is_run(scope) when is_map_key(scope, :run)
 
@@ -628,7 +628,63 @@ defmodule FermixCore.Coding.Protocol do
       "This harness cannot work in Code while nobody is there. Choose another one.",
     unattended_not_allowed:
       "The settings of this harness leave it no way to work while nobody is there. " <>
-        "Check its permissions on the selected computer."
+        "Check its permissions."
+  }
+
+  # What a run is told of a code of the contract whose own sentence is for an app: it would be
+  # untrue of a run, or send its reader to a screen or to a computer that a chat has not got.
+  @of_a_run %{
+    "access_changed" =>
+      "The folder, its settings or its access changed as the run began, so the harness was not " <>
+        "given the task.",
+    "authentication_required" =>
+      "The account of this harness needs attention. Check it in the harness itself.",
+    "cancelled" => "The work was cancelled before it finished.",
+    "cleanup_unconfirmed" =>
+      "Fermix could not confirm that the harness stopped. It may be at work still.",
+    "cli_unavailable" =>
+      "The CLI of this harness was not found on the computer that Fermix runs on.",
+    "disabled" => "Code is turned off, and this harness works only there.",
+    "expired" => "The sign-in of this harness ran out. Sign in to it again.",
+    "external_writer" =>
+      "Another app is at work in that session. It can go on here once that is done.",
+    "folder_changed" => "The folder changed after this run was asked for.",
+    "folder_unavailable" =>
+      "The folder is gone, or is one Code never opens, such as the home folder.",
+    "folder_unreadable" => "Fermix could not read the folder.",
+    "handshake_timeout" =>
+      "The harness did not open its session in time, so it was stopped. Check its CLI.",
+    "held_elsewhere" =>
+      "That session is open in another app. It can go on here once it is closed there.",
+    "incompatible" => "The harness did not confirm the model or the settings it was given.",
+    "invalid_effort" => "This model does not offer the effort that was asked for.",
+    "invalid_event" => "The harness sent something Fermix could not read. Check its version.",
+    "invalid_field" => "Code cannot take this task. It may be too long.",
+    "invalid_launch" =>
+      "Fermix could not prepare the harness’s launch. Check its CLI and the folder.",
+    "invalid_model" => "This harness does not offer the model that was asked for.",
+    "model_unavailable" => "The model is not available.",
+    "native_error" => "The harness reported an error and did not say which.",
+    "not_found" => "That session is no longer in Code.",
+    "open_failed" =>
+      "Fermix could not ask the harness to open its session, so it was not given the task.",
+    "operation_failed" => "Code could not do this. The log of Fermix says more.",
+    "quota" => "The provider’s usage or spending limit was reached.",
+    "restart_pending" => "Fermix is waiting to restart, and takes no new work until then.",
+    "resume_not_owned" =>
+      "That session was taken over in Code, or belongs to another chat or job, so a run cannot " <>
+        "go on in it.",
+    "sandbox_unavailable" => "The harness reported a sandbox error. Check its setup.",
+    "signed_out" => "This harness is signed out.",
+    "start_failed" => "The harness did not start, so nothing ran. Check its CLI.",
+    "stop_unconfirmed" => "Fermix could not confirm the stop. The harness may be at work still."
+  }
+
+  # The same for a word that says another thing of a start than of the turn that began.
+  @before_a_run %{
+    "binding_mismatch" =>
+      "In Code, this folder belongs to another project than the one this run was started on.",
+    "outcome_unknown" => "Code did not answer when this run was to begin."
   }
 
   @doc """
@@ -638,20 +694,27 @@ defmodule FermixCore.Coding.Protocol do
   @spec error_codes() :: [String.t()]
   def error_codes, do: Map.keys(@messages)
 
-  # The same by the word a run's record keeps (`refusal_word/1`).
-  @refusals Map.merge(
-              @messages,
-              Map.new(@run_messages, fn {reason, said} -> {Atom.to_string(reason), said} end)
+  # By the word a run's record keeps, of how its turn ended and of why it got none.
+  @run_failures Map.merge(@messages, @of_a_run)
+  @refusals @run_failures
+            |> Map.merge(@before_a_run)
+            |> Map.merge(
+              Map.new(@run_messages, fn {why, said} -> {Atom.to_string(why), said} end)
             )
 
   @doc """
   The sentence for the `reason` a run's request was refused with (`Coding.Home.Runs`), or for
-  the word that a run's record keeps of it: nil for a word Code has no sentence for.
+  the word that a run's record keeps of it: nil for a word Code has no sentence for. It is a
+  run's own where the one an app is told reads wrong for a run.
   """
   @spec refusal(term()) :: String.t() | nil
-  def refusal(reason) when is_map_key(@run_messages, reason), do: @run_messages[reason]
   def refusal(word) when is_binary(word), do: @refusals[word]
-  def refusal(reason), do: error(nil, reason).message
+  def refusal(reason), do: reason |> refusal_word() |> refusal()
+
+  @doc "The same for the word that the record keeps of a turn of a run's that began and failed."
+  @spec run_failure(String.t() | nil) :: String.t() | nil
+  def run_failure(nil), do: nil
+  def run_failure(word) when is_binary(word), do: @run_failures[word]
 
   @doc "The word for the `reason` a run's request was refused with, as the run's record keeps it."
   @spec refusal_word(term()) :: String.t()

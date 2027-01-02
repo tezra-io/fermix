@@ -27,6 +27,11 @@ defmodule FermixCore.Harness.Delivery do
   hit its cap closes with `Harness.Continuation.note/0`, so the owner is told
   the automatic follow-up stopped (§23.2) rather than wondering why nothing
   happened.
+
+  A run that went through Code (`rail` `code`) has the same first line and the same last ones.
+  Between them stand its reply, or the words of its harness, and below those how it ended in
+  Fermix's own words (`Harness.SessionOutcome`), from the row and from the report its turn left
+  with the run.
   """
 
   require Logger
@@ -35,6 +40,7 @@ defmodule FermixCore.Harness.Delivery do
   alias FermixCore.Delivery.FrozenSend
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Continuation
+  alias FermixCore.Harness.SessionOutcome
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
@@ -94,7 +100,8 @@ defmodule FermixCore.Harness.Delivery do
   failed one (`nil` when the run produced neither). Pure and golden-tested. A run
   that failed to sign in carries, after the vendor's words, the sentence naming
   the agent and this machine (`Harness.SignIn`, M98 D10): `opts[:machine]` names
-  the machine, else that sentence reads it off this host.
+  the machine, else that sentence reads it off this host. `opts[:report]` is what
+  the turn of a run that went through Code left (`Artifacts.read_report/1`).
   """
   @spec compose(map(), String.t() | nil, keyword()) :: String.t()
   def compose(row, result_text, opts \\ []) when is_map(row) and is_list(opts) do
@@ -109,11 +116,9 @@ defmodule FermixCore.Harness.Delivery do
   # (`Delivery.FrozenSend`), under this run kind's watchdog unless the caller
   # names one.
   defp deliver_to_channel(row, opts) do
-    FrozenSend.send_text(
-      row,
-      compose(row, result_text_for(row), opts),
-      Keyword.put_new(opts, :timeout_ms, deliver_timeout_ms())
-    )
+    report = Artifacts.read_report(Map.get(row, :artifacts_dir))
+    text = compose(row, result_text_for(row), [{:report, report} | opts])
+    FrozenSend.send_text(row, text, Keyword.put_new(opts, :timeout_ms, deliver_timeout_ms()))
   end
 
   defp send_notice(row, text, opts) do
@@ -195,9 +200,18 @@ defmodule FermixCore.Harness.Delivery do
     "#{minutes}m#{rest}s"
   end
 
-  defp body(%{status: "completed"} = _row, result_text, _opts), do: completed_body(result_text)
+  defp body(row, result_text, opts) do
+    cond do
+      SessionOutcome.ended?(row) -> session_body(row, result_text, opts)
+      Map.get(row, :status) == "completed" -> completed_body(result_text)
+      true -> failed_body(row, result_text, opts)
+    end
+  end
 
-  defp body(row, result_text, opts) when is_map(row), do: failed_body(row, result_text, opts)
+  defp session_body(row, result_text, opts) do
+    told = SessionOutcome.told(row, result_text, opts[:report], opts)
+    [bound_text(told.outside), told.facts] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+  end
 
   defp completed_body(nil), do: ""
   defp completed_body(text) when is_binary(text), do: bound_text(text)

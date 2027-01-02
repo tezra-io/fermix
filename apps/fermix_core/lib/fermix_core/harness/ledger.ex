@@ -194,14 +194,24 @@ defmodule FermixCore.Harness.Ledger do
     with {:ok, context} <- Cutover.for_run(id, opts), do: machine(context, {:read, id})
   end
 
-  @doc "Turn `turn` of session `task` is the work of run `id`, which is at work from now on."
+  @doc """
+  Turn `turn` of session `task` is the work of run `id`, which is at work from now on. Its row
+  has when the home first heard of that, as an adapter's run has its first event. One that ended
+  there stays as it is.
+  """
   @spec began(String.t(), String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def began(id, task, turn, opts \\ [])
       when is_binary(id) and is_binary(task) and is_binary(turn) and is_list(opts) do
-    with {:ok, _row} <- mark_running(id, opts),
+    with {:ok, row} <- mark_running(id, opts),
+         {:ok, _row} <- first_heard(row, opts),
          {:ok, :recorded} <- Repo.coding({:run_turn, id, task, turn}, opts),
          do: :ok
   end
+
+  defp first_heard(%{status: "running", first_event_at: nil, id: id}, opts),
+    do: record_progress(id, %{first_event_at: DateTime.utc_now()}, opts)
+
+  defp first_heard(row, _opts), do: {:ok, row}
 
   @doc """
   Has the computer that works on run `id` end it, if it has not ended and no turn of its is at

@@ -27,6 +27,16 @@ defmodule FermixCore.Harness.SessionRun do
   reply in `result.txt`, where every reader looks for one) before the Manager hears of it. It is
   the Manager that says it was taken, once the home's own record of the end is kept.
 
+  ## Notices
+
+  A run asked with `progress: :milestones` has two things to say while it works, each by
+  `notice_fn` and in Fermix's words: that its session is at work, and that it waits for an answer,
+  which its owner gives in Code. Code's signal is all there is to go by: `:needs_input` says that a
+  request waits, and anything but `:running` after it that none does any more. No two notices come
+  within `@notice_ms`. One that has to wait for that is sent at the next look after, if it is true
+  still. A process that takes up a run where another was lost does not know what that one said, so
+  it says nothing of the start, and waits as long as if a notice had just gone.
+
   ## Bounds
 
   Each wait has one, and at each something is done: a start that Code does not answer
@@ -47,11 +57,14 @@ defmodule FermixCore.Harness.SessionRun do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.SessionOutcome
 
   # Past every limit that the steps of a start have of their own.
   @start_ms 360_000
   @asks 3
   @look_ms 60_000
+  # As seldom as the phases of an adapter's run (`Harness.Run`).
+  @notice_ms 60_000
   # What a turn may take to stop once its time is over, and the longest time a run can have
   # (`coding_run`'s `timeout_minutes`), for one whose own is not known any more.
   @overtime_ms 600_000
@@ -64,7 +77,8 @@ defmodule FermixCore.Harness.SessionRun do
   What a run's process gets: the run's row, the work to ask of Code for it (`task_id` of the
   session it goes on in, or the `agent` and the `folder` of a new one), nil for a run that an
   earlier engine started, whether it is to be stopped, and the home's own `repo`, `runs_root`
-  and options of Code's.
+  and options of Code's. With `progress: :milestones` its notices go to `notice_fn`, by `clock` (in
+  milliseconds, the VM's own unless named).
   """
   @type args :: %{
           required(:row) => map(),
@@ -74,7 +88,10 @@ defmodule FermixCore.Harness.SessionRun do
           required(:repo) => GenServer.server(),
           required(:runs_root) => String.t() | nil,
           required(:code) => keyword(),
-          optional(:waits_ms) => [non_neg_integer()] | nil
+          optional(:waits_ms) => [non_neg_integer()] | nil,
+          optional(:progress) => atom() | String.t(),
+          optional(:notice_fn) => (String.t() -> term()),
+          optional(:clock) => (-> integer())
         }
 
   @doc """
@@ -168,10 +185,20 @@ defmodule FermixCore.Harness.SessionRun do
       stopped?: false,
       asks: @asks,
       unanswered: "outcome_unknown",
+      notices: notices(args),
       all_waits: waits,
       waits: waits
     })
   end
+
+  # What is to be said (`next`), when something was last (`at`), and whether a request waits.
+  defp notices(%{progress: progress, notice_fn: tell} = args)
+       when progress in [:milestones, "milestones"] and is_function(tell, 1) do
+    clock = args[:clock] || fn -> System.monotonic_time(:millisecond) end
+    %{tell: tell, clock: clock, at: clock.(), next: nil, waits?: false}
+  end
+
+  defp notices(_quiet), do: nil
 
   defp ending(%{stop?: true}), do: {"cancelled", nil}
   defp ending(%{work: nil}), do: {"interrupted", nil}
@@ -217,7 +244,7 @@ defmodule FermixCore.Harness.SessionRun do
 
   defp ask(run) do
     case started(run) do
-      {:ok, _row} -> answered(%{run | asks: run.asks - 1}, asked(run))
+      {:ok, _row} -> answered(begun(%{run | asks: run.asks - 1}), asked(run))
       {:error, reason} -> later(run, reason)
     end
   end
@@ -279,7 +306,7 @@ defmodule FermixCore.Harness.SessionRun do
 
   defp follow(run, task) do
     case stop(run) do
-      {:ok, run} -> wait(run, task)
+      {:ok, run} -> run |> noticed() |> wait(task)
       {:error, reason} -> later(run, reason)
     end
   end
@@ -311,16 +338,51 @@ defmodule FermixCore.Harness.SessionRun do
 
     if heard == :over,
       do: give_up(run, "timeout", "its turn is at work past its time"),
-      else: look(%{run | waits: run.all_waits})
+      else: look(%{changed(run, heard) | waits: run.all_waits})
   end
 
   # It hears of every session of the owner's. Every other is let go of.
   defp hear(task) do
     receive do
-      {:coding_activity, _computer, ^task, _status} -> :look
+      {:coding_activity, _computer, ^task, status} -> {:now, status}
       word when word in [:look, :over] -> word
       _of_another -> hear(task)
     end
+  end
+
+  # --- its notices ------------------------------------------------------------------
+
+  # This process asks for the turn itself, so nothing was said of that yet.
+  defp begun(%{notices: nil} = run), do: run
+  defp begun(run), do: %{run | notices: %{run.notices | next: :at_work, at: nil}}
+
+  defp changed(%{notices: %{waits?: false} = notices} = run, {:now, :needs_input}),
+    do: %{run | notices: %{notices | waits?: true, next: :waits}}
+
+  defp changed(%{notices: %{waits?: true} = notices} = run, {:now, status})
+       when status not in [:needs_input, :running] do
+    %{run | notices: %{notices | waits?: false, next: nil}}
+  end
+
+  defp changed(run, _heard), do: run
+
+  defp noticed(%{notices: %{next: next} = notices, stop?: false} = run) when next != nil do
+    now = notices.clock.()
+
+    if is_nil(notices.at) or now - notices.at >= @notice_ms do
+      :ok = tell(notices.tell, "[run #{run.id}] #{SessionOutcome.stands(run.row, next)}")
+      %{run | notices: %{notices | at: now, next: nil}}
+    else
+      run
+    end
+  end
+
+  defp noticed(run), do: run
+
+  # In a process that nothing waits for and that takes nothing along, as any notice of a run is sent.
+  defp tell(tell, text) do
+    _pid = spawn(fn -> tell.(text) end)
+    :ok
   end
 
   # --- its end ------------------------------------------------------------------
@@ -346,15 +408,9 @@ defmodule FermixCore.Harness.SessionRun do
       result_text: report["reply"],
       vendor_session_id: record.native_id,
       usage: report["usage"],
-      diagnostics_tail: report["words"] || refused(record)
+      diagnostics_tail: report["words"] || SessionOutcome.never_began(record)
     }
   end
-
-  # A run that failed without a turn was refused one, and the word has a sentence.
-  defp refused(%{status: "failed", turn_id: nil, outcome: word}) when is_binary(word),
-    do: Protocol.refusal(word)
-
-  defp refused(_record), do: nil
 
   # A report that could not be kept stays where it is, and the outcome does not wait for it: the
   # next start of the engine brings it home (`Ledger.untaken/1`).

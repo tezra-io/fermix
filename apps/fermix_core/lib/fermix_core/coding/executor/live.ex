@@ -314,7 +314,7 @@ defmodule FermixCore.Coding.Executor.Live do
   defp folders(_scope, c), do: [c.folder_id | c[:extra_folders] || []]
 
   defp begin_turn(scope, c, registry) do
-    c = Map.put(c, :trace, Telemetry.metadata(c))
+    c = Map.put(c, :trace, Telemetry.metadata(c, scope[:run]))
 
     observation =
       Map.take(scope, [:executor_id, :home, :owner])

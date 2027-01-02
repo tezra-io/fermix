@@ -132,11 +132,13 @@ defmodule FermixCore.Coding.RunsTest do
 
     test "is this computer's, with nothing of an app's but the owner", ctx do
       run = run(ctx, "hr_pear", %{origin_kind: "scheduled", parent_job_id: "job-7"})
+      run = Map.put(run, :origin_session_id, "cron_job-7_3")
       assert {:ok, scope} = Runs.scope(run, ctx.s.opts)
       app = Map.take(ctx.s, [:home, :owner, :executor_id, :store, :repo, :binding_revision])
       assert Map.take(scope, Map.keys(app)) == app
       assert scope.actor == "job:job-7"
-      assert scope.run == %{id: "hr_pear", lineage: "job:job-7"}
+      origin = %{kind: "scheduled", session_id: "cron_job-7_3"}
+      assert scope.run == %{id: "hr_pear", lineage: "job:job-7", origin: origin}
 
       assert Enum.sort(Map.keys(scope) -- Map.keys(app)) == [:actor, :opts, :run]
     end
@@ -458,7 +460,9 @@ defmodule FermixCore.Coding.RunsTest do
         refute Atom.to_string(why) in Protocol.error_codes()
       end
 
-      assert Protocol.refusal(:resume_not_owned) == Protocol.error(nil, :resume_not_owned).message
+      # One that an app is sent too may say another thing there.
+      assert Protocol.refusal(:resume_not_owned) =~ "a run cannot go on in it"
+      assert Protocol.error(nil, :resume_not_owned).message =~ "Continue it where it started"
     end
 
     test "runs on the model and the effort it names, and on no others", ctx do

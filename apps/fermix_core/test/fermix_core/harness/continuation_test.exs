@@ -610,6 +610,7 @@ defmodule FermixCore.Harness.ContinuationTest do
       %{
         id: "hr_000000000001",
         vendor: "codex",
+        rail: "local",
         status: "completed",
         cwd: "/repo/apps/core",
         reason: nil,

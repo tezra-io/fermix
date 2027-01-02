@@ -6,6 +6,7 @@ defmodule FermixCore.Harness.ArtifactsTest do
   use ExUnit.Case, async: true
 
   import Bitwise, only: [{:&&&, 2}]
+  import ExUnit.CaptureLog, only: [capture_log: 1]
 
   alias FermixCore.Harness.Artifacts
 
@@ -58,6 +59,22 @@ defmodule FermixCore.Harness.ArtifactsTest do
       assert path == Artifacts.report_path(dir)
       assert path |> File.read!() |> Jason.decode!() == %{"reply" => "A folded crane."}
       assert mode(path) == 0o600
+    end
+
+    # Each reader goes on without one, whatever is the matter with the file.
+    test "read_report reads that back, and no report where there is none to read", %{dir: dir} do
+      assert Artifacts.read_report(nil) == nil
+      assert Artifacts.read_report(dir) == nil
+      report = %{"reply" => "A folded crane.", "limit_minutes" => 30}
+      assert {:ok, path} = Artifacts.write_report(dir, report)
+      assert Artifacts.read_report(dir) == report
+
+      for torn <- [~s({"reply":"A fol), ~s(["A folded crane."])] do
+        File.write!(path, torn)
+        log = capture_log(fn -> assert Artifacts.read_report(dir) == nil end)
+        assert log =~ path
+        refute log =~ "A fol"
+      end
     end
 
     test "the event spool opens 0600 and appends newline-terminated lines", %{dir: dir} do

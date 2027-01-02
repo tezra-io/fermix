@@ -25,6 +25,8 @@ defmodule FermixCore.Harness.SessionRunTest do
   alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
+  alias FermixCore.Tools.GetCodingRun
+  alias FermixCore.Tools.ListCodingRuns
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
@@ -43,6 +45,7 @@ defmodule FermixCore.Harness.SessionRunTest do
   @turn_ms 20_000
   @poll_max 500
   @poll_ms 20
+  @starts [:fermix, :harness, :run_start]
   @ends [[:fermix, :harness, :run_complete], [:fermix, :harness, :run_error]]
   @settings ~s({"hooks":{"SessionStart":[]}})
   # What a run can be from, with the job's ID.
@@ -93,7 +96,7 @@ defmodule FermixCore.Harness.SessionRunTest do
   describe "a run of a harness without an adapter" do
     test "is a session in Code, from its start to the answer its chat or its job gets", ctx do
       manager = manager!(ctx)
-      _ = TelemetryCapture.attach([[:fermix, :harness, :run_start] | @ends], origin(ctx))
+      _ = TelemetryCapture.attach([@starts | @ends], origin(ctx))
       tokens = %{type: "item", kind: "usage", scope: "turn", input: 900, output: 41}
 
       for {kind, job} <- @origins do
@@ -102,16 +105,24 @@ defmodule FermixCore.Harness.SessionRunTest do
         asked = asked(ctx, %{snapshot: snapshot(kind, job), params: %{model: "folder-3"}})
         assert {:ok, id} = Manager.start_run(asked, manager)
         trace = "harness_" <> id
-        assert_receive {:telemetry, [_, _, :run_start], _, %{session_id: ^trace, rail: "code"}}
+        assert_receive {:telemetry, @starts, _, %{session_id: ^trace, rail: "code"} = begun}
+        assert begun.origin_kind == kind
+        refute is_map_key(begun, :parent_session)
         at = at_work!(ctx)
 
         # The home says that it works, and in which session, from then on.
         row = await(fn -> with %{status: "running"} = row <- row!(ctx, id), do: row end)
         assert {row.rail, row.cwd, row.worktree_root} == {"code", ctx.dir, ctx.dir}
         assert %DateTime{} = row.started_at
+        assert %DateTime{} = row.first_event_at
         assert [%{"turn_id" => turn}] = turns(ctx, at.task)
         assert %{"task_id" => task, "turn_id" => ^turn} = route!(ctx, id)
         assert task == at.task
+
+        # The turn is traced as its run's work, and says whose that is.
+        works = "harness_code_" <> turn
+        assert_received {:telemetry, @starts, _, %{session_id: ^works, rail: "code"} = begun}
+        assert {begun.parent_session, begun.origin_kind} == {trace, kind}
 
         open = CodingDriver.open_gate(gate)
         %{row: row, text: text} = told!(ctx, manager, id)
@@ -129,6 +140,8 @@ defmodule FermixCore.Harness.SessionRunTest do
         assert kept["native_id"] == row.vendor_session_id
         assert %{status: "completed", report: nil} = machine!(ctx, id)
         assert_received {:telemetry, [_, _, :run_complete], _, %{session_id: ^trace}}
+        assert_received {:telemetry, [_, _, :run_complete], _, %{session_id: ^works} = over}
+        assert {over.parent_session, over.origin_kind} == {trace, kind}
         refute_received {:delivered, _}
       end
 
@@ -153,6 +166,27 @@ defmodule FermixCore.Harness.SessionRunTest do
       end
     end
 
+    # The list is Fermix's own fields, so a turn that read it has read nothing from outside.
+    test "is shown with what its turn left by the tool that reads one run, and not in the list",
+         ctx do
+      manager = manager!(ctx)
+      torn = %{type: "error", code: "native_error", vendor_message: "The sheet is torn."}
+      says!(ctx, [print(torn)])
+      assert {:ok, id} = Manager.start_run(asked(ctx), manager)
+      _ = told!(ctx, manager, id)
+      attended = %{source_trust: :operator, reply_fn: fn _ -> :ok end, memory_repo: ctx.s.repo}
+
+      assert {:ok, %{success: true, output: read}} =
+               GetCodingRun.execute(%{"run_id" => id}, attended)
+
+      assert %{"rail" => "code", "model" => "folder-2", "outcome" => said} = Jason.decode!(read)
+      assert said =~ "Its session is in Code: Paper Harness, in the folder "
+      assert Jason.decode!(read)["diagnostics_tail"] =~ "The sheet is torn."
+      assert {:ok, %{success: true, output: listed}} = ListCodingRuns.execute(%{}, attended)
+      assert %{"runs" => [%{"id" => ^id, "rail" => "code"} = row]} = Jason.decode!(listed)
+      for part <- ~w(model limits limit_minutes plan_unread outcome), do: refute(row[part])
+    end
+
     test "is stopped when its time is over", ctx do
       manager = manager!(ctx)
       says!(ctx, stopped())
@@ -164,7 +198,8 @@ defmodule FermixCore.Harness.SessionRunTest do
         send(at.pid, {:timeout, :sys.get_state(at.pid).clock, :time_over})
         %{row: row, text: text} = told!(ctx, manager, id)
         assert {row.status, row.reason} == {"failed", "timeout"}
-        assert text =~ "timeout"
+        assert text =~ "\nIt was stopped after 7 minutes, its time limit."
+        assert text =~ "\nIts session is in Code: Paper Harness, in the folder "
         assert report!(row)["limit_minutes"] == 7
       end
     end
@@ -278,9 +313,9 @@ defmodule FermixCore.Harness.SessionRunTest do
         send(worker!(ctx), :too_long)
       end
 
-      %{row: row} = told!(ctx, manager, id)
+      %{row: row, text: text} = told!(ctx, manager, id)
       assert {row.status, row.reason} == {"failed", "outcome_unknown"}
-      assert row.diagnostics_tail == Protocol.refusal(:outcome_unknown)
+      assert text =~ "\nCode did not answer when this run was to begin. Nothing was started."
       assert rows(ctx, "coding_turns") == []
       refute_received {:preparing, _}
     end
@@ -341,8 +376,9 @@ defmodule FermixCore.Harness.SessionRunTest do
       ref = WatchedProcess.monitor!(pid)
       assert :ok = Manager.cancel(id, :owner, manager)
       assert_receive {:DOWN, ^ref, :process, _, _}, @turn_ms
-      %{row: row} = told!(ctx, manager, id)
-      assert {row.status, row.reason} == {"cancelled", nil}
+      %{row: row, text: text} = told!(ctx, manager, id)
+      assert {row.status, row.reason, row.first_event_at} == {"cancelled", nil, nil}
+      assert String.ends_with?(text, "\nIt was stopped before it began. Nothing was started.")
       assert rows(ctx, "coding_turns") == []
       assert Manager.cancel(id, :owner, manager) == {:error, :already_terminal}
     end
@@ -373,6 +409,7 @@ defmodule FermixCore.Harness.SessionRunTest do
         %{row: row, text: text} = told!(ctx, manager, id)
         assert {row.status, row.reason} == {"cancelled", "owner_stop"}
         assert text =~ "cancelled"
+        assert text =~ "\nIt was stopped before it finished."
         assert machine!(ctx, id).status == "cancelled"
 
         send(manager, {:harness_report_terminal, id, "completed", %{result_text: "A crane."}})
@@ -494,8 +531,9 @@ defmodule FermixCore.Harness.SessionRunTest do
         assert_receive {:DOWN, ^ref, :process, _, _}, @turn_ms
       end
 
-      %{row: row} = told!(ctx, manager, id)
+      %{row: row, text: text} = told!(ctx, manager, id)
       assert {row.status, row.reason} == {"failed", "run_crashed"}
+      assert text =~ "\nFermix lost track of it, and cannot tell how it ended."
       assert rows(ctx, "coding_turns") == []
       refute_received {:preparing, _}
     end
@@ -506,7 +544,8 @@ defmodule FermixCore.Harness.SessionRunTest do
       %{id: id} = admitted!(ctx)
       ctx = engine_again!(ctx)
       manager = manager!(ctx)
-      assert %{row: %{status: "interrupted", reason: nil}} = told!(ctx, manager, id)
+      assert %{row: %{status: "interrupted", reason: nil}, text: text} = told!(ctx, manager, id)
+      assert text =~ "\nFermix stopped before it began. Nothing was started."
       refute_received {:delivered, _}
     end
 
@@ -533,9 +572,11 @@ defmodule FermixCore.Harness.SessionRunTest do
       :ok = stop_supervised(manager)
       ctx = engine_again!(ctx)
       manager = manager!(ctx)
-      %{row: row} = told!(ctx, manager, id)
+      %{row: row, text: text} = told!(ctx, manager, id)
       assert row.status == "interrupted"
       assert report!(row) == nil
+      assert text =~ " while it worked. It may have finished."
+      assert text =~ "\nIts session is in Code: Paper Harness, in the folder "
       refute_received {:delivered, _}
     end
 
@@ -685,6 +726,92 @@ defmodule FermixCore.Harness.SessionRunTest do
       %{row: %{vendor_session_id: session}} = told!(ctx, manager, id)
       asked = asked(ctx, %{params: %{continue: true}, elsewhere: %{session => :quiet}})
       assert Manager.start_run(asked, manager) == {:error, :held_elsewhere}
+    end
+  end
+
+  describe "the notices of a run" do
+    test "come to its chat from the run manager, where it was asked with milestones", ctx do
+      manager = manager!(ctx)
+      gate = gate(ctx, "gate")
+      says!(ctx, [waits("gate"), reply("A folded crane."), done()])
+      assert {:ok, id} = Manager.start_run(asked(ctx, %{progress: :milestones}), manager)
+      assert_receive {:delivered, notice}, @turn_ms
+      place = "Paper Harness, in the folder #{Path.basename(ctx.dir)}"
+      assert notice == "[run #{id}] at work in Code: #{place}"
+      open = CodingDriver.open_gate(gate)
+      assert %{row: %{status: "completed"}} = told!(ctx, manager, id)
+      File.close(open)
+      refute_received {:delivered, _}
+    end
+
+    # Its first look at the clock after a change shows that the change was heard.
+    test "say that it waits for an answer, and none comes within a minute of another", ctx do
+      %{clock: clock, place: place} = ctx = noticed!(ctx, %{progress: :milestones})
+      assert_receive {:notice, at_work}, @turn_ms
+      assert at_work =~ "at work in Code: #{place}"
+
+      moved!(clock, 59_999)
+      signal!(ctx, :needs_input)
+      assert_receive {:clock_read, 59_999}, @turn_ms
+      signal!(ctx, :running)
+      assert_receive {:clock_read, 59_999}, @turn_ms
+      refute_received {:notice, _}
+
+      moved!(clock, 60_000)
+      signal!(ctx, :running)
+      assert_receive {:notice, waits}, @turn_ms
+      assert waits == "[run #{ctx.id}] waits for an answer in Code: #{place}"
+
+      # It waits for a second one beside the first, which is no change.
+      moved!(clock, 200_000)
+      signal!(ctx, :needs_input)
+      # One that is answered within the minute is nothing to act on any more.
+      moved!(clock, 200_001)
+      signal!(ctx, :resolved)
+      signal!(ctx, :needs_input)
+      assert_receive {:notice, ^waits}, @turn_ms
+      moved!(clock, 200_002)
+      signal!(ctx, :resolved)
+      signal!(ctx, :needs_input)
+      assert_receive {:clock_read, 200_002}, @turn_ms
+      signal!(ctx, :resolved)
+      moved!(clock, 900_000)
+      ended!(ctx)
+      refute_received {:notice, _}
+      refute_received {:clock_read, 900_000}
+    end
+
+    test "are none where it was asked to be quiet", ctx do
+      for asked <- [%{}, %{progress: :quiet}] do
+        ctx = noticed!(ctx, asked)
+        signal!(ctx, :needs_input)
+        ended!(ctx)
+        refute_received {:notice, _}
+        refute_received {:clock_read, _}
+      end
+    end
+
+    # Nobody knows what the one before it said last, or when.
+    test "of a further process of the same run start a minute after it did, with a change", ctx do
+      row = admitted!(ctx)
+      gate = gate(ctx, "gate")
+      says!(ctx, [waits("gate"), reply("A folded crane."), done()])
+      assert {:ok, %{task_id: task}} = Runs.start(row, work(ctx), ctx.s.opts)
+      _ = at_work!(ctx)
+      ctx = Map.merge(ctx, %{task: task, gate: gate})
+      %{clock: clock} = ctx = noticed!(ctx, %{progress: :milestones}, row)
+      assert_receive {:clock_read, 0}, @turn_ms
+      # Two looks at the clock within the minute: the notice is there, and waits.
+      signal!(ctx, :needs_input)
+      assert_receive {:clock_read, 0}, @turn_ms
+      signal!(ctx, :running)
+      assert_receive {:clock_read, 0}, @turn_ms
+      moved!(clock, 60_000)
+      signal!(ctx, :running)
+      assert_receive {:notice, waits}, @turn_ms
+      assert waits =~ "waits for an answer in Code"
+      ended!(ctx)
+      refute_received {:notice, _}
     end
   end
 
@@ -955,6 +1082,54 @@ defmodule FermixCore.Harness.SessionRunTest do
     }
   end
 
+  # A run whose own process tells the test each notice, and each time it reads its clock. Without
+  # its `row` it is to start, and its turn is at work.
+  defp noticed!(ctx, asked, row \\ nil) do
+    test = self()
+    clock = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+    seams = %{
+      notice_fn: &send(test, {:notice, &1}),
+      clock: fn -> now(test, clock) end
+    }
+
+    {row, ctx} = if row, do: {row, ctx}, else: to_start(ctx)
+    args = ctx |> args(row, work(ctx)) |> Map.merge(seams) |> Map.merge(asked)
+    pid = start_supervised!({SessionRun, args})
+    ctx = if ctx[:task], do: ctx, else: Map.put(ctx, :task, at_work!(ctx).task)
+    place = "Paper Harness, in the folder #{Path.basename(ctx.dir)}"
+    Map.merge(ctx, %{pid: pid, clock: clock, id: row.id, place: place})
+  end
+
+  defp now(test, clock) do
+    now = Agent.get(clock, & &1)
+    send(test, {:clock_read, now})
+    now
+  end
+
+  defp to_start(ctx) do
+    name = "gate-#{System.unique_integer([:positive])}"
+    gate = gate(ctx, name)
+    says!(ctx, [waits(name), reply("A folded crane."), done()])
+    {admitted!(ctx), Map.put(ctx, :gate, gate)}
+  end
+
+  defp moved!(clock, now), do: Agent.update(clock, fn _ -> now end)
+
+  # What Code tells every app of the owner's as the turn changes so.
+  defp signal!(ctx, status) do
+    worker = :sys.get_state(ctx.pid).task.pid
+    send(worker, {:coding_activity, ctx.s.executor_id, ctx.task, status})
+  end
+
+  # Its turn goes on to its end, and so does the run.
+  defp ended!(ctx) do
+    id = ctx.id
+    open = CodingDriver.open_gate(ctx.gate)
+    assert_receive {:harness_report_terminal, ^id, "completed", _}, @turn_ms
+    File.close(open)
+  end
+
   # The run as its chat was told of it, by when the manager has done all there is to do for it.
   defp told!(ctx, manager, id) do
     assert_receive {:delivered, text}, @turn_ms
@@ -972,9 +1147,9 @@ defmodule FermixCore.Harness.SessionRunTest do
       asked = asked(ctx, Map.put(more, :snapshot, snapshot(kind, job)))
       assert {:ok, id} = Manager.start_run(asked, manager)
       %{row: row, text: text} = told!(ctx, manager, id)
-      assert {row.status, row.reason} == {"failed", reason}
-      assert row.diagnostics_tail == Protocol.refusal(reason)
-      assert text =~ Protocol.refusal(reason)
+      assert {row.status, row.reason, row.first_event_at} == {"failed", reason, nil}
+      assert row.diagnostics_tail == Protocol.refusal(reason) <> " Nothing was started."
+      assert String.ends_with?(text, "\n" <> row.diagnostics_tail)
       assert %{status: "failed", outcome: ^reason, turn_id: nil} = machine!(ctx, id)
     end
 

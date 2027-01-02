@@ -88,6 +88,32 @@ defmodule FermixCore.Harness.Artifacts do
 
   def read_result(nil), do: nil
 
+  @doc """
+  Reads back what a run's turn in Code left with the run (`write_report/2`), or `nil` where it
+  left none. Each part of it is from outside, so every reader checks those it uses. A file that
+  is no report is logged by its path and is none: a run's outcome is told with it or without.
+  """
+  @spec read_report(String.t() | nil) :: map() | nil
+  def read_report(nil), do: nil
+
+  def read_report(dir) when is_binary(dir) do
+    path = report_path(dir)
+
+    with {:ok, json} <- File.read(path), {:ok, %{} = report} <- Jason.decode(json) do
+      report
+    else
+      {:error, :enoent} -> nil
+      {:error, %Jason.DecodeError{}} -> unread(path, "it is no JSON")
+      {:error, reason} -> unread(path, inspect(reason))
+      {:ok, _other} -> unread(path, "it is no report")
+    end
+  end
+
+  defp unread(path, why) do
+    Logger.warning("harness run: the report at #{path} could not be read: #{why}")
+    nil
+  end
+
   @doc "Writes the prompt snapshot (`prompt.md`, `0600`)."
   @spec snapshot_prompt(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def snapshot_prompt(dir, prompt) when is_binary(dir) and is_binary(prompt) do

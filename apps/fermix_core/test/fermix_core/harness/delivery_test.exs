@@ -49,6 +49,7 @@ defmodule FermixCore.Harness.DeliveryTest do
         id: "hr_000000000001",
         status: "completed",
         vendor: "codex",
+        rail: "local",
         cwd: "/repo/apps/core",
         worktree_root: "/repo",
         resumable: true,

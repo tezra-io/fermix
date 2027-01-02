@@ -13,6 +13,7 @@ defmodule FermixCore.Tools.HarnessSupport do
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Consent
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.SessionOutcome
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
   alias FermixCore.Memory.Repo
@@ -310,11 +311,19 @@ defmodule FermixCore.Tools.HarnessSupport do
   still yield its diagnosis: a claude auth failure reaches the ledger as a bare
   `exit_1` with an empty diagnostics tail, and without this the polling path is the
   one surface where the vendor's own explanation stays invisible.
+
+  Of a run that went through Code, `report` is what its turn left (`read_run_report/1`):
+  the payload says how it ended in Fermix's words (`outcome`, `Harness.SessionOutcome`),
+  and its harness's own are framed in `diagnostics_tail` too. It adds what a model can use
+  of the report: the model it ran on, the minutes of a limit that passed, the limits of a
+  plan that is used up, and that the plan could not be read. The summary has none of that,
+  so the list of runs shows nothing that a harness said.
   """
-  @spec run_payload(map(), String.t() | nil) :: map()
-  def run_payload(row, vendor_text \\ nil) when is_map(row) do
+  @spec run_payload(map(), String.t() | nil, map() | nil) :: map()
+  def run_payload(row, vendor_text \\ nil, report \\ nil) when is_map(row) do
     row
     |> run_summary()
+    |> Map.merge(left(report))
     |> Map.put(:result_tail, frame_result_tail(bound_text(vendor_text)))
     |> Map.merge(%{
       exit_code: Map.get(row, :exit_code),
@@ -330,7 +339,45 @@ defmodule FermixCore.Tools.HarnessSupport do
       delivery_attempts: Map.get(row, :delivery_attempts),
       delivered_at: iso(Map.get(row, :delivered_at))
     })
+    |> Map.merge(session_outcome(row, vendor_text, report))
   end
+
+  # What the report adds, each part checked. A time in a result is ISO 8601, as each of the
+  # row's own is.
+  defp left(report) do
+    case SessionOutcome.parts(report) do
+      %{limits: limits} = parts -> %{parts | limits: Enum.map(limits, &dated_limit/1)}
+      parts -> parts
+    end
+  end
+
+  defp dated_limit(%{"opens_at" => at} = limit) do
+    case DateTime.from_unix(at) do
+      {:ok, time} -> %{limit | "opens_at" => iso(time)}
+      {:error, _no_time} -> Map.delete(limit, "opens_at")
+    end
+  end
+
+  defp dated_limit(limit), do: limit
+
+  # Fermix's sentence for why one never began is its outcome, and no words of its harness's.
+  defp session_outcome(row, text, report) do
+    if SessionOutcome.ended?(row) do
+      words = if SessionOutcome.began(row) == :yes, do: Map.get(row, :diagnostics_tail)
+      %{facts: facts} = SessionOutcome.told(row, text, report)
+      %{outcome: facts, diagnostics_tail: frame_result_tail(words)}
+    else
+      %{}
+    end
+  end
+
+  @doc """
+  Reads what the turn of `row`'s run left, for one that went through Code and ended, as
+  `read_run_text/1` reads its text.
+  """
+  @spec read_run_report(map()) :: map() | nil
+  def read_run_report(row) when is_map(row),
+    do: if(SessionOutcome.ended?(row), do: Artifacts.read_report(Map.get(row, :artifacts_dir)))
 
   @doc """
   Reads `row`'s harvested text off disk for the polling path. Separate from
