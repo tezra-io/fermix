@@ -747,34 +747,36 @@ defmodule FermixCore.Management.DetectClaudeCodeTest do
   allow dialog with it — stayed invisible to the suite. This case drives the
   default path, so the argv is the daemon's own.
 
-  `async: false` and both variables restored in `on_exit`: `PATH` and `HOME` are
-  host state, and a sync module has the VM to itself.
+  `async: false` and `PATH` restored in `on_exit`: `PATH` is host state, and a sync
+  module has the VM to itself.
+
+  The home is host state that no test can move: `System.user_home!/0` keeps the one
+  the VM started with, whatever `HOME` is set to later. So a case that reaches the
+  file half of the probe gives it a place of its own for the file, and leaves the
+  keychain half as the daemon runs it. Left to the real home, that case was red on
+  every computer where Claude Code keeps its sign-in in a file.
   """
 
   use ExUnit.Case, async: false
 
+  alias FermixCore.Auth.AnthropicLogin
   alias FermixCore.Management.Detect
   alias FermixTestSupport.SafeRm
 
   setup do
     path = System.get_env("PATH")
-    home = System.get_env("HOME")
     dir = SafeRm.make_tmp_dir!("detect_claude_code")
     bin = Path.join(dir, "bin")
-    fake_home = Path.join(dir, "home")
     File.mkdir_p!(bin)
-    File.mkdir_p!(fake_home)
 
     System.put_env("PATH", bin <> ":" <> path)
-    System.put_env("HOME", fake_home)
 
     on_exit(fn ->
       System.put_env("PATH", path)
-      restore_home(home)
       SafeRm.rm_rf!(dir)
     end)
 
-    %{bin: bin, log: Path.join(dir, "argv.log")}
+    %{bin: bin, log: Path.join(dir, "argv.log"), credentials: Path.join(dir, ".credentials.json")}
   end
 
   test "asks the keychain for presence, never for the value", %{bin: bin, log: log} do
@@ -789,12 +791,32 @@ defmodule FermixCore.Management.DetectClaudeCodeTest do
     refute "-w" in argv
   end
 
-  test "no keychain item and no credentials file is absent", %{bin: bin, log: log} do
+  test "no keychain item and no credentials file is absent", %{
+    bin: bin,
+    log: log,
+    credentials: file
+  } do
     write_security(bin, log, 44)
 
-    assert %{"results" => [row]} = Detect.run(["claude_code"])
+    assert %{"results" => [row]} = Detect.run(["claude_code"], probes: [claude_code: at(file)])
     assert row["present"] == false
+    assert File.read!(log) =~ "find-generic-password"
   end
+
+  test "a credentials file with no keychain item is present", %{
+    bin: bin,
+    log: log,
+    credentials: file
+  } do
+    write_security(bin, log, 44)
+    File.write!(file, "{}")
+
+    assert %{"results" => [row]} = Detect.run(["claude_code"], probes: [claude_code: at(file)])
+    assert row["present"] == true
+  end
+
+  # The daemon's own probe, with the file looked for at `file` and not in the home.
+  defp at(file), do: fn -> AnthropicLogin.claude_code_present?(credentials_path: file) end
 
   defp write_security(bin, log, exit_status) do
     path = Path.join(bin, "security")
@@ -811,7 +833,4 @@ defmodule FermixCore.Management.DetectClaudeCodeTest do
     # has no limit; without an argument it writes nothing to the log.
     assert {"", ^exit_status} = System.cmd(path, [])
   end
-
-  defp restore_home(nil), do: System.delete_env("HOME")
-  defp restore_home(value), do: System.put_env("HOME", value)
 end
