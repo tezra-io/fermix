@@ -21,6 +21,8 @@ defmodule FermixCore.Coding.Store.OneShot do
   @ended ~w(completed failed blocked cancelled interrupted)
   # How much a run may leave for the home, as JSON, in bytes.
   @report_limit 131_072
+  # How many runs with a report nobody took are named at once.
+  @untaken 128
 
   @spec lineage(map()) :: String.t()
   def lineage(%{origin_kind: "scheduled", parent_job_id: id}) when is_binary(id) and id != "",
@@ -56,6 +58,26 @@ defmodule FermixCore.Coding.Store.OneShot do
   end
 
   def execute(conn, {:resume, run, ref}) when is_map(run), do: resolve(conn, run, ref)
+
+  # The session in which the last run of `run`'s lineage was completed there, or the one by the
+  # harness's own ID `ref`. Whether a run may go on in it is asked as it starts (`:may_go_on`).
+  def execute(conn, {:session_of, run, ref})
+      when is_map(run) and (is_binary(ref) or ref == :latest) do
+    sql = """
+    SELECT task_id,native_id FROM coding_runs
+    WHERE lineage=? AND vendor=? AND worktree_root=? AND status='completed'
+      AND task_id IS NOT NULL AND (? IS NULL OR native_id=?)
+    ORDER BY created_at DESC,run_id DESC LIMIT 1
+    """
+
+    exact = if ref != :latest, do: ref
+
+    case DB.query_all(conn, sql, [lineage(run), run.vendor, run.worktree_root, exact, exact]) do
+      {:ok, [[task, native]]} -> {:ok, %{task_id: task, native_id: native}}
+      {:ok, []} -> {:error, :resume_not_owned}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   def execute(conn, {:transfer, vendor, native}) when is_binary(vendor) and is_binary(native) do
     sql = "UPDATE coding_runs SET transferred=1 WHERE vendor=? AND native_id=?"
@@ -116,6 +138,15 @@ defmodule FermixCore.Coding.Store.OneShot do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # The runs that ended and left something the home has not taken, the oldest first.
+  def execute(conn, :untaken) do
+    sql = """
+    SELECT run_id FROM coding_runs WHERE report IS NOT NULL ORDER BY created_at,run_id LIMIT ?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [@untaken]), do: {:ok, List.flatten(rows)}
   end
 
   # The home has what the run left for it, so this computer keeps it no longer.

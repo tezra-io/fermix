@@ -171,6 +171,18 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     with :ok <- DB.execute(conn, sql, [id]), do: {:ok, :rejected}
   end
 
+  # The session that run `id` is worked on in, and its turn there.
+  def execute(conn, {:run_turn, id, task, turn}, _file)
+      when is_binary(id) and is_binary(task) and is_binary(turn) do
+    sql = "UPDATE coding_routes SET task_id=?,turn_id=? WHERE origin='one_shot' AND run_id=?"
+
+    case DB.execute_changes(conn, sql, [task, turn, id]) do
+      {:ok, 1} -> {:ok, :recorded}
+      {:ok, 0} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(conn, :pending_run_count, _file) do
     sql = "SELECT COUNT(*) FROM coding_routes WHERE origin='one_shot' AND state='pending'"
     with {:ok, [[n]]} <- DB.query_all(conn, sql, []), do: {:ok, n}

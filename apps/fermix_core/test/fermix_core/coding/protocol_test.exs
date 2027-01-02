@@ -94,6 +94,21 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert log =~ "reason_with_no_sentence" and log =~ "linked_with_none"
   end
 
+  test "a run's record keeps one word for why Code refused it, which has the same sentence" do
+    for {reason, word} <- [
+          {:unattended_unavailable, "unattended_unavailable"},
+          {:binding_mismatch, "binding_mismatch"},
+          {{:stale_revision, 7}, "stale_revision"},
+          {{:store_unavailable, :not_running}, "store_unavailable"},
+          {{:store_unavailable, :timeout}, "outcome_unknown"}
+        ] do
+      assert Protocol.refusal_word(reason) == word
+      assert Protocol.refusal(word) == Protocol.refusal(reason)
+    end
+
+    assert Protocol.refusal("a word of another's") == nil
+  end
+
   test "a timed-out writer cannot be reported as a definite rejection or a sign-in problem" do
     assert Protocol.uncertain?({:store_unavailable, :timeout})
     assert Protocol.error("r", {:store_unavailable, :timeout}).code == "outcome_unknown"

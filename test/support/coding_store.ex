@@ -22,6 +22,9 @@ defmodule FermixTestSupport.CodingStore do
     %{path: path} = :sys.get_state(store)
     {:ok, tests} = ExUnit.fetch_test_supervisor()
     {id, _, _, _} = tests |> Supervisor.which_children() |> List.keyfind(store, 1)
+    # Between two requests: the state read here has its connection, which keeps the ledger
+    # locked where the store ends in the middle of a write.
+    :ok = :sys.suspend(store)
     :ok = stop_supervised(id)
     start(path, opts)
   end

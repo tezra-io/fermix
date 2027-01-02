@@ -1580,6 +1580,15 @@ The coding harness runs Codex (`Adapters.CodexExec`) and Claude Code
 the home route, reserves the machine and publishes the admitted run before
 the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
+A run of a harness that has no adapter goes through Code instead, and no
+harness is offered that way yet. Its process is a `SessionRun` where others
+have a `Run`: it asks `Coding.Home.Runs` for a session, or for the next turn
+of the one the same chat or job left, and brings the outcome home from
+`coding.db`'s record of the run, with the report kept beside the reply
+(`report.json`, `result.txt`). The work is not in that process. So the
+Manager starts one that is lost again, and after a restart ends no such run
+before one has read the record. It says that the report was taken once the
+home's own record of the end is kept.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 `machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5; a new home

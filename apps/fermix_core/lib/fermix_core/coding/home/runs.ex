@@ -37,6 +37,25 @@ defmodule FermixCore.Coding.Home.Runs do
   end
 
   @doc """
+  Tell the calling process from now on how the turns of the owner's sessions stand, as each of
+  their apps is told: `{:coding_activity, executor_id, task_id, status}`. It says when to read
+  how a run stands, and never how one ended.
+  """
+  @spec listen(run(), keyword()) :: :ok | {:error, term()}
+  def listen(run, opts \\ []) do
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+
+    with {:ok, scope} <- scope(run, opts),
+         true <- is_pid(Process.whereis(registry)),
+         {:ok, _owner} <- Registry.register(registry, {:index, scope.home, scope.owner}, :run) do
+      :ok
+    else
+      false -> {:error, {:store_unavailable, :not_running}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
   Start a session for `run` with a harness (`agent`) in `folder`, a path, which has to be the
   one the run was admitted on or in that, whether its owner approved it in Code or not. Asked
   again, as after an answer that got lost, it is the same start.

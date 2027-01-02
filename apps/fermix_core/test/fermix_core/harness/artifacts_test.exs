@@ -53,6 +53,13 @@ defmodule FermixCore.Harness.ArtifactsTest do
       assert mode(path) == 0o600
     end
 
+    test "write_report writes what a turn in Code left as report.json 0600", %{dir: dir} do
+      assert {:ok, path} = Artifacts.write_report(dir, %{"reply" => "A folded crane."})
+      assert path == Artifacts.report_path(dir)
+      assert path |> File.read!() |> Jason.decode!() == %{"reply" => "A folded crane."}
+      assert mode(path) == 0o600
+    end
+
     test "the event spool opens 0600 and appends newline-terminated lines", %{dir: dir} do
       assert {:ok, io} = Artifacts.open_spool(dir)
       assert :ok = Artifacts.append_spool(io, ~s({"type":"a"}))

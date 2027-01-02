@@ -908,7 +908,9 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:ok, _} = settle(ctx, r, ending(%{status: "blocked", outcome: "policy"}), "failed")
       ended = %{open | status: "blocked", outcome: "policy", report: %{"text" => "Done."}}
       for _ <- 1..2, do: assert(one_shot(ctx, {:read, "hr_pear"}) == {:ok, ended})
+      assert one_shot(ctx, :untaken) == {:ok, ["hr_pear"]}
       for _ <- 1..2, do: assert({:ok, :taken} = one_shot(ctx, {:report_taken, "hr_pear"}))
+      assert one_shot(ctx, :untaken) == {:ok, []}
       assert one_shot(ctx, {:read, "hr_pear"}) == {:ok, %{ended | report: nil}}
       assert run_row(ctx, "hr_pear")["report"] == nil
       assert {:error, :not_found} = one_shot(ctx, {:read, "hr_fig"})

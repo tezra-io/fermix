@@ -169,8 +169,96 @@ defmodule FermixCore.Harness.Ledger do
     with {:ok, context} <- Cutover.ensure(opts), do: machine(context, {:resume, attrs, ref})
   end
 
+  @doc """
+  The session in Code a follow-up run of `attrs` goes on in: the one in which its lineage's
+  last run there was completed, or the one by the harness's own ID `ref`. Whether the run may
+  go on there is Code's to say as it starts.
+  """
+  @spec session_of(map(), String.t() | :latest, keyword()) ::
+          {:ok, %{task_id: String.t(), native_id: String.t() | nil}} | {:error, term()}
+  def session_of(attrs, ref, opts \\ [])
+      when is_map(attrs) and (is_binary(ref) or ref == :latest) and is_list(opts) do
+    with {:ok, context} <- Cutover.ensure(opts), do: machine(context, {:session_of, attrs, ref})
+  end
+
   defp machine(context, op),
     do: MachineStore.operation({:one_shot, context.executor_id, op}, server: context.store)
+
+  @doc """
+  How run `id` stands or ended, by the record of the computer that works on it, with the
+  session and the turn that are its work in Code, if it has one, and what that turn left for
+  the home (`Coding.Store.OneShot`).
+  """
+  @spec record(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def record(id, opts \\ []) when is_binary(id) and is_list(opts) do
+    with {:ok, context} <- Cutover.for_run(id, opts), do: machine(context, {:read, id})
+  end
+
+  @doc "Turn `turn` of session `task` is the work of run `id`, which is at work from now on."
+  @spec began(String.t(), String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def began(id, task, turn, opts \\ [])
+      when is_binary(id) and is_binary(task) and is_binary(turn) and is_list(opts) do
+    with {:ok, _row} <- mark_running(id, opts),
+         {:ok, :recorded} <- Repo.coding({:run_turn, id, task, turn}, opts),
+         do: :ok
+  end
+
+  @doc """
+  Has the computer that works on run `id` end it, if it has not ended and no turn of its is at
+  work there, which is `{:error, :turn_open}`. Asked again, or for a run that ended, it is the
+  same end. `start` is what the run's startup files held at admission: where nobody has compared
+  them yet, what it changed waits for the owner from now on.
+  """
+  @spec settle(String.t(), {String.t(), String.t() | nil}, map() | nil, keyword()) ::
+          :ok | {:error, term()}
+  def settle(id, {status, reason}, start, opts \\ [])
+      when is_binary(id) and status in @terminal_statuses and is_list(opts) do
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, changes} <- uncompared(context, id, start || %{}),
+         {:ok, {:recorded, _how}} <- machine(context, {:finish, id, status, reason, changes}),
+         do: moved(context, changes)
+  end
+
+  # Nil where the run watches nothing, or what it changed is on the record.
+  defp uncompared(context, id, start) do
+    with {:ok, held} when held != %{} <- ConfigReview.held(context.store, id),
+         {:ok, known} <- known(start, held) do
+      changes = VendorConfig.changes(known)
+      {:ok, if(changes != %{}, do: changes)}
+    else
+      {:ok, _nothing} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  What run `id`, which the computer that worked on it has ended, changed in the startup files it
+  watched (`start`, its row's) and nobody has reviewed yet.
+  """
+  @spec left_changes(String.t(), map() | nil, keyword()) ::
+          {:ok, VendorConfig.changes()} | {:error, term()}
+  def left_changes(id, start, opts \\ []) when is_binary(id) and is_list(opts) do
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, left} <- config(context, {:left, id}),
+         {:ok, known} <- known(Map.new(start || %{}, fn {dir, _} -> {dir, %{}} end), left),
+         do: {:ok, Map.reject(known, fn {_dir, files} -> files == %{} end)}
+  end
+
+  @doc "The home has what run `id` left for it, so the computer that worked on it drops its copy."
+  @spec report_taken(String.t(), keyword()) :: :ok | {:error, term()}
+  def report_taken(id, opts \\ []) when is_binary(id) and is_list(opts) do
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, :taken} <- machine(context, {:report_taken, id}),
+         do: :ok
+  end
+
+  @doc "The runs of this computer that left something the home has not taken, at most 128."
+  @spec untaken(keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def untaken(opts \\ []) when is_list(opts) do
+    with {:ok, store} <- Repo.coding(:store, opts),
+         {:ok, id} <- MachineStore.operation(:executor_id, server: store),
+         do: machine(%{store: store, executor_id: id}, :untaken)
+  end
 
   @doc """
   Terminalizes a run, releasing its workspace locks. `fields` carries the

@@ -21,6 +21,16 @@ defmodule FermixCore.Harness.Manager do
       `vendor_config_changed`) are ledgered as
       `blocked` + delivered only for a scheduled origin (the owner must hear),
       while an attended chat gets the refusal inline (design §12.1 / spec D8).
+    * **A run without an adapter** goes through Code: its process is a
+      `Harness.SessionRun`, which asks Code for a session or for the next turn of
+      one, and brings the outcome home from this machine's record of the run. Its
+      row's `rail` is `code`, and all that is said here of admission, cancelling
+      and the terminal write holds for it too. The work is not in that process, so
+      one that is lost is started again (`@session_processes`), and after a restart
+      each such row that is active has one, which reads the record before anything
+      ends. Once the home's own record of the end is kept, this process tells the
+      machine that the run's report was taken; a report that was not, because the
+      engine stopped there, is taken as it starts again.
     * **Terminalization (`report_terminal`).** `Harness.Run` never writes the
       terminal ledger row — it reports to this process, which is the single
       terminal writer: `Ledger.terminalize` (the P0 `:already_terminal` guard is
@@ -69,6 +79,7 @@ defmodule FermixCore.Harness.Manager do
   require Logger
 
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Config
@@ -79,6 +90,7 @@ defmodule FermixCore.Harness.Manager do
   alias FermixCore.Harness.MemoryWriteback
   alias FermixCore.Harness.Run
   alias FermixCore.Harness.RunSupervisor
+  alias FermixCore.Harness.SessionRun
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Telemetry
   alias FermixCore.Harness.VendorConfig
@@ -106,6 +118,12 @@ defmodule FermixCore.Harness.Manager do
   # The repair's waits: about four minutes in all, past the coding tree's 60 s
   # restart cooldown (`Coding.Executor.RestartGuard`), then it gives up for this boot.
   @repair_waits [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]
+  # How many more processes a run that goes through Code has when its first is lost,
+  # or reported what could not be written. Then it ends as any run that crashed, which
+  # the machine's record still decides: while its turn is at work there the write is
+  # refused and repaired, and where the turn has ended by then the row takes that end
+  # without what the turn left, which the next start brings home (`follow_untaken/1`).
+  @session_processes 5
 
   # The statuses of a row that has not ended. A row an earlier engine wrote for
   # a Codex Cloud task holds one of the last two.
@@ -114,12 +132,13 @@ defmodule FermixCore.Harness.Manager do
   @type run_id :: String.t()
   @type request :: %{
           required(:vendor) => String.t(),
-          required(:adapter) => module(),
           required(:prompt) => String.t(),
           required(:cwd) => String.t(),
           required(:ctx) => map(),
           required(:snapshot) => map(),
           required(:origin_session_id) => String.t(),
+          # None for a harness whose runs go through Code.
+          optional(:adapter) => module(),
           optional(:params) => map(),
           optional(:timeout_minutes) => pos_integer(),
           optional(:progress) => atom() | String.t(),
@@ -144,7 +163,8 @@ defmodule FermixCore.Harness.Manager do
   (missing binary), `{:artifact_quota, detail}`, `{:vendor_config_changed,
   %{run_id, changes}}` (an earlier run's unresolved change to auto-executing
   vendor config in one of this run's roots, `Harness.VendorConfig`),
-  `:held_elsewhere` and `:external_writer` (the session it would go on in is
+  `{:unknown_harness, name, names}` (none Code knows here, for a request without
+  an adapter, with those it does: `Vendors.refusal/1` has the sentence), `:held_elsewhere` and `:external_writer` (the session it would go on in is
   open in another app, by `elsewhere`), or a plan/param error term.
   """
   @spec start_run(request(), GenServer.server()) :: {:ok, run_id()} | {:error, term()}
@@ -211,7 +231,8 @@ defmodule FermixCore.Harness.Manager do
   def handle_continue(:reconcile, %{timer_enabled?: false} = state), do: {:noreply, state}
 
   def handle_continue(:reconcile, state) do
-    {:noreply, state |> reconcile() |> run_gc() |> check_sign_ins() |> arm_gc_timer()}
+    {:noreply,
+     state |> reconcile() |> follow_untaken() |> run_gc() |> check_sign_ins() |> arm_gc_timer()}
   end
 
   @impl true
@@ -223,13 +244,13 @@ defmodule FermixCore.Harness.Manager do
   def handle_call({:cancel, run_id, :owner}, from, state) do
     case Map.get(state.runs, run_id) do
       nil -> cancel_untracked(run_id, from, state)
-      run_info -> {:reply, request_cancel(run_info), state}
+      run_info -> {:reply, :ok, request_cancel(state, run_id, run_info)}
     end
   end
 
   def handle_call(:stop_all, _from, state) do
-    Enum.each(state.runs, fn {_id, info} -> Run.cancel(info.pid, :owner) end)
-    {:reply, %{cancelled: map_size(state.runs)}, state}
+    stopping = Enum.reduce(state.runs, state, fn {id, info}, s -> request_cancel(s, id, info) end)
+    {:reply, %{cancelled: map_size(state.runs)}, stopping}
   end
 
   def handle_call({:block_scheduled, block}, _from, state) do
@@ -260,19 +281,24 @@ defmodule FermixCore.Harness.Manager do
   # --- Admission ----------------------------------------------------------
 
   defp admit_and_start(request, state) do
-    case plan_for(request) do
+    case plan_for(request, state) do
       {:ok, plan} -> admit_with_plan(request, plan, state)
       {:error, :cli_unavailable} -> block_or_error(request, :cli_unavailable, state)
       {:error, reason} -> {{:error, reason}, state}
     end
   end
 
-  defp plan_for(request) do
-    request.adapter.plan(request.params, request.ctx)
+  # A run that goes through Code has no plan. Whether its harness can work with
+  # nobody there is Code's to say as the run starts.
+  defp plan_for(%{rail: "code", vendor: vendor}, state) do
+    names = Harnesses.names(state.code_opts)
+    if vendor in names, do: {:ok, nil}, else: {:error, {:unknown_harness, vendor, names}}
   end
 
+  defp plan_for(request, _state), do: request.adapter.plan(request.params, request.ctx)
+
   defp admit_with_plan(request, plan, state) do
-    with {:ok, root} <- Workspace.lock_root(plan.cwd),
+    with {:ok, root} <- Workspace.lock_root(plan_cwd(plan, request)),
          {:ok, request, plan} <- bind_resume(request, plan, root, state) do
       admit_with_worktree(request, plan, root, state)
     else
@@ -290,21 +316,30 @@ defmodule FermixCore.Harness.Manager do
 
   defp bind_resume(request, plan, _root, _state), do: {:ok, request, plan}
 
+  # Code has the session it goes on in, and says whether it may as the run starts.
+  defp resolve_resume(%{rail: "code"} = request, plan, root, state, ref) do
+    with {:ok, session} <- Ledger.session_of(origin(request, root), ref, server: state.repo),
+         :ok <- not_elsewhere(request.elsewhere[session.native_id]),
+         do: {:ok, Map.put(request, :task_id, session.task_id), plan}
+  end
+
   defp resolve_resume(request, plan, root, state, ref) do
-    origin = %{
+    with {:ok, id} <- Ledger.resolve_resume(origin(request, root), ref, server: state.repo),
+         :ok <- not_elsewhere(request.elsewhere[id]) do
+      if id == ref,
+        do: {:ok, Map.put(request, :native_resume, ref), plan},
+        else: exact_resume(request, id, state)
+    end
+  end
+
+  defp origin(request, root) do
+    %{
       vendor: request.vendor,
       worktree_root: root,
       origin_kind: request.snapshot.origin_kind,
       origin_session_id: request.origin_session_id,
       parent_job_id: request.snapshot[:parent_job_id]
     }
-
-    with {:ok, id} <- Ledger.resolve_resume(origin, ref, server: state.repo),
-         :ok <- not_elsewhere(request.elsewhere[id]) do
-      if id == ref,
-        do: {:ok, Map.put(request, :native_resume, ref), plan},
-        else: exact_resume(request, id)
-    end
   end
 
   # A session another app has open takes no run, whether that app works in it or
@@ -313,10 +348,12 @@ defmodule FermixCore.Harness.Manager do
   defp not_elsewhere(:working), do: {:error, :external_writer}
   defp not_elsewhere(:quiet), do: {:error, :held_elsewhere}
 
-  defp exact_resume(request, id) do
+  defp exact_resume(request, id, state) do
     params = request.params |> Map.delete(:continue) |> Map.put(:resume, id)
     bound = %{request | params: params}
-    with {:ok, plan} <- plan_for(bound), do: {:ok, Map.put(bound, :native_resume, id), plan}
+
+    with {:ok, plan} <- plan_for(bound, state),
+         do: {:ok, Map.put(bound, :native_resume, id), plan}
   end
 
   defp admit_with_worktree(request, plan, worktree_root, state) do
@@ -331,7 +368,7 @@ defmodule FermixCore.Harness.Manager do
   # scheduled origin hears it. The tool layer turns the attended refusal into one
   # `/confirm` prompt. A ledger read error is not a block and returns as itself.
   defp admit_past_vendor_config(request, plan, worktree_root, state) do
-    lock_roots = Enum.uniq([worktree_root | plan.extra_lock_roots])
+    lock_roots = Enum.uniq([worktree_root | plan_extra_roots(plan)])
 
     case vendor_config_gate(lock_roots, state) do
       :ok ->
@@ -386,12 +423,19 @@ defmodule FermixCore.Harness.Manager do
     attrs =
       request
       |> admit_attrs(plan, run_id, worktree_root, lock_roots, state)
-      |> Map.put(:vendor_config, VendorConfig.fingerprint(lock_roots, plan.cwd))
+      |> Map.put(:vendor_config, VendorConfig.fingerprint(lock_roots, plan_cwd(plan, request)))
 
     case admit(attrs, state) do
       {{:ok, row}, state} -> launch(row, plan, request, state)
       {{:error, reason}, state} -> {{:error, reason}, state}
     end
+  end
+
+  defp launch(%{rail: "code"} = row, _plan, request, state) do
+    limit_ms = max_duration_ms(request)
+    Telemetry.run_start(row, request.prompt, limit_ms)
+    work = SessionRun.work_of(request, limit_ms)
+    {{:ok, row.id}, follow(state, row, session_args(row, work, state))}
   end
 
   defp launch(row, plan, request, state) do
@@ -406,15 +450,70 @@ defmodule FermixCore.Harness.Manager do
   end
 
   defp track_started(state, row, pid, request) do
-    ref = Process.monitor(pid)
     Telemetry.run_start(row, request.prompt, max_duration_ms(request))
+    monitored(state, row.id, pid, %{vendor_config: row.vendor_config})
+  end
 
-    run_info = %{pid: pid, ref: ref, vendor_config: row.vendor_config}
+  defp monitored(state, run_id, pid, run_info) do
+    ref = Process.monitor(pid)
+    run_info = Map.merge(run_info, %{pid: pid, ref: ref})
 
     %{
       state
-      | runs: Map.put(state.runs, row.id, run_info),
-        run_monitors: Map.put(state.run_monitors, ref, row.id)
+      | runs: Map.put(state.runs, run_id, run_info),
+        run_monitors: Map.put(state.run_monitors, ref, run_id)
+    }
+  end
+
+  # --- A run that goes through Code ----------------------------------------
+
+  # `session` is all its process needs, so another can take up where one was lost.
+  defp follow(state, row, session) do
+    run_info = %{
+      pid: nil,
+      ref: nil,
+      vendor_config: row.vendor_config,
+      session: session,
+      processes: @session_processes
+    }
+
+    follow(%{state | runs: Map.put(state.runs, row.id, run_info)}, row.id)
+  end
+
+  defp follow(state, run_id) do
+    run_info = Map.fetch!(state.runs, run_id)
+
+    case RunSupervisor.start_session_run(state.run_supervisor, run_info.session) do
+      {:ok, pid} -> monitored(state, run_id, pid, run_info)
+      {:error, reason} -> repair(state, %{run_id => {:follow, reason}})
+    end
+  end
+
+  # Its process is gone, or what it reported could not be written. The next one
+  # goes by the machine's record, as this one did, and the repair's wait is its.
+  defp follow_later(state, run_id, %{processes: 0} = run_info, _reason) do
+    outcome = with_vendor_config_changes(crash_outcome(), run_id, run_info, state)
+    terminalize_and_notify(state, run_id, outcome, run_info)
+  end
+
+  defp follow_later(state, run_id, run_info, reason) do
+    Logger.warning("harness run #{run_id} needs another process: #{inspect(reason)}")
+    state = drop_run(state, run_id, run_info)
+    left = %{run_info | pid: nil, ref: nil, processes: run_info.processes - 1}
+    state = %{state | runs: Map.put(state.runs, run_id, left)}
+    repair(state, %{run_id => {:follow, reason}})
+  end
+
+  defp session_args(row, work, state) do
+    %{
+      row: row,
+      work: work,
+      stop?: false,
+      manager: self(),
+      repo: state.repo,
+      runs_root: Keyword.get(state.artifacts_opts, :runs_root),
+      code: state.code_opts,
+      waits_ms: state.code_waits_ms
     }
   end
 
@@ -453,7 +552,8 @@ defmodule FermixCore.Harness.Manager do
     %{
       id: run_id,
       vendor: request.vendor,
-      rail: "local",
+      # A block the tool layer asks for (`block_scheduled/2`) names none.
+      rail: Map.get(request, :rail, "local"),
       status: "starting",
       cwd: plan_cwd(plan, request),
       worktree_root: worktree_root,
@@ -488,6 +588,9 @@ defmodule FermixCore.Harness.Manager do
 
   defp plan_cwd(nil, request), do: request.cwd
   defp plan_cwd(plan, _request), do: plan.cwd
+
+  defp plan_extra_roots(nil), do: []
+  defp plan_extra_roots(plan), do: plan.extra_lock_roots
 
   defp plan_resumable(nil), do: true
   defp plan_resumable(plan), do: plan.resumable
@@ -529,9 +632,19 @@ defmodule FermixCore.Harness.Manager do
 
   # --- Cancel -------------------------------------------------------------
 
-  defp request_cancel(run_info) do
-    Run.cancel(run_info.pid, :owner)
-    :ok
+  # A run that goes through Code is to be stopped by each process it still gets, and
+  # has one at once where it has none now.
+  defp request_cancel(state, run_id, %{session: session} = run_info) do
+    stopping = %{run_info | session: %{session | stop?: true}}
+    state = %{state | runs: Map.put(state.runs, run_id, stopping)}
+    if run_info.pid, do: cancel_process(state, run_info.pid), else: follow(state, run_id)
+  end
+
+  defp request_cancel(state, _run_id, run_info), do: cancel_process(state, run_info.pid)
+
+  defp cancel_process(state, pid) do
+    :ok = Run.cancel(pid, :owner)
+    state
   end
 
   # A run this process does not track. Its row is normally terminal, but a
@@ -548,8 +661,7 @@ defmodule FermixCore.Harness.Manager do
     case Ledger.get(run_id, server: state.repo) do
       {:ok, %{status: status} = row} when status in @active_statuses ->
         GenServer.reply(from, :ok)
-        outcome = with_vendor_config_changes(stranded_cancel_outcome(), run_id, row, state)
-        {:noreply, terminalize_and_notify(state, run_id, outcome, nil)}
+        {:noreply, cancel_stranded(row, state)}
 
       {:ok, _terminal_row} ->
         {:reply, {:error, :already_terminal}, state}
@@ -557,6 +669,15 @@ defmodule FermixCore.Harness.Manager do
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  # The turn of one that goes through Code may be at work all the same.
+  defp cancel_stranded(%{rail: "code"} = row, state),
+    do: follow(state, row, %{session_args(row, nil, state) | stop?: true})
+
+  defp cancel_stranded(row, state) do
+    outcome = with_vendor_config_changes(stranded_cancel_outcome(), row.id, row, state)
+    terminalize_and_notify(state, row.id, outcome, nil)
   end
 
   # --- Terminalization ----------------------------------------------------
@@ -567,9 +688,8 @@ defmodule FermixCore.Harness.Manager do
         log_unknown_report(run_id, state)
 
       run_info ->
-        outcome =
-          with_vendor_config_changes(reported_outcome(status, fields), run_id, run_info, state)
-
+        outcome = reported_outcome(status, fields)
+        outcome = with_reported_changes(outcome, fields, run_id, run_info, state)
         terminalize_and_notify(state, run_id, outcome, run_info)
     end
   end
@@ -585,8 +705,17 @@ defmodule FermixCore.Harness.Manager do
   defp handle_down(ref, reason, state) do
     case Map.pop(state.run_monitors, ref) do
       {nil, monitors} -> %{state | run_monitors: monitors}
-      {_run_id, monitors} when reason in [:normal, :shutdown] -> %{state | run_monitors: monitors}
-      {run_id, monitors} -> mark_run_crashed(run_id, %{state | run_monitors: monitors})
+      {run_id, monitors} -> process_ended(run_id, reason, %{state | run_monitors: monitors})
+    end
+  end
+
+  # One that goes through Code reported first and is dropped by now, or is lost,
+  # however its process ended: with the coding tree, that is `:shutdown`.
+  defp process_ended(run_id, reason, state) do
+    case Map.get(state.runs, run_id) do
+      %{session: _} = run_info -> follow_later(state, run_id, run_info, reason)
+      _an_adapters when reason in [:normal, :shutdown] -> state
+      _an_adapters -> mark_run_crashed(run_id, state)
     end
   end
 
@@ -618,15 +747,42 @@ defmodule FermixCore.Harness.Manager do
     fields = Map.put(outcome.ledger_fields, :next_delivery_at, handoff_lease_end(state))
 
     case Ledger.terminalize(run_id, outcome.status, fields, server: state.repo) do
-      {:ok, row} -> {:written, post_terminal(state, run_id, row, outcome, run_info)}
-      {:error, :already_terminal} -> {:written, resolve_after_race(state, run_id, run_info)}
-      {:error, reason} -> {:failed, reason}
+      {:ok, row} ->
+        next = post_terminal(state, run_id, row, outcome, run_info)
+        {:written, report_taken(next, run_id, outcome)}
+
+      {:error, :already_terminal} ->
+        next = resolve_after_race(state, run_id, run_info)
+        {:written, report_taken(next, run_id, outcome)}
+
+      {:error, reason} ->
+        {:failed, reason}
     end
   end
+
+  # The home has the end of the run and, with its artifacts, what its turn in Code
+  # left, so the machine's copy goes. One that stays is taken at the next start.
+  defp report_taken(state, run_id, %{report_kept: true}) do
+    case Ledger.report_taken(run_id, server: state.repo) do
+      :ok ->
+        state
+
+      {:error, reason} ->
+        Logger.warning("harness run #{run_id}: its report was not dropped: #{inspect(reason)}")
+        state
+    end
+  end
+
+  defp report_taken(state, _run_id, _outcome), do: state
 
   defp handoff_lease_end(state) do
     DateTime.add(state.now_fn.(), @handoff_lease_ms, :millisecond)
   end
+
+  # The machine may say otherwise by then, as where the turn was at work still.
+  defp after_terminalize_error(state, run_id, reason, %{session: _} = run_info, _outcome)
+       when run_info.processes > 0,
+       do: follow_later(state, run_id, run_info, reason)
 
   # The run is dropped, and the repair writes its outcome again.
   defp after_terminalize_error(state, run_id, reason, run_info, outcome) do
@@ -827,7 +983,8 @@ defmodule FermixCore.Harness.Manager do
       status: status,
       ledger_fields: reported_ledger_fields(fields),
       result_text: Map.get(fields, :result_text),
-      error_class: reported_error_class(status, fields)
+      error_class: reported_error_class(status, fields),
+      report_kept: Map.get(fields, :report_kept, false)
     }
   end
 
@@ -883,12 +1040,23 @@ defmodule FermixCore.Harness.Manager do
           VendorConfig.changes(start)
       end
 
-    if changes == %{},
-      do: outcome,
-      else: put_in(outcome, [:ledger_fields, :vendor_config_changes], changes)
+    changed(outcome, changes)
   end
 
   defp with_vendor_config_changes(outcome, _id, _source, _state), do: outcome
+
+  # A run that went through Code was compared as its turn ended, and says what is
+  # on the machine's record of it.
+  defp with_reported_changes(outcome, %{vendor_config_changes: changes}, _id, _info, _state),
+    do: changed(outcome, changes)
+
+  defp with_reported_changes(outcome, _fields, id, run_info, state),
+    do: with_vendor_config_changes(outcome, id, run_info, state)
+
+  defp changed(outcome, changes) when changes == %{}, do: outcome
+
+  defp changed(outcome, changes),
+    do: put_in(outcome, [:ledger_fields, :vendor_config_changes], changes)
 
   # The owner's cancel of a row with no live Run records the owner's intent
   # (§12.1): `cancelled`, not reconciliation's `interrupted`, which a chat origin
@@ -955,7 +1123,8 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
-  # `unwritten` maps a run id to its outcome and the write's last error.
+  # `unwritten` maps a run id to its outcome and the write's last error, or to
+  # `:follow` and why a run that goes through Code has no process.
   defp repair(%{repair: nil} = state, unwritten),
     do: arm_repair(%{state | repair: %{attempt: 0, unwritten: unwritten}})
 
@@ -964,7 +1133,7 @@ defmodule FermixCore.Harness.Manager do
 
   defp arm_repair(%{repair: repair} = state) do
     token = make_ref()
-    wait = Enum.at(@repair_waits, repair.attempt)
+    wait = Enum.at(state.repair_waits_ms, repair.attempt)
 
     timer =
       if state.timer_enabled?, do: Process.send_after(self(), {:harness_repair, token}, wait)
@@ -980,6 +1149,13 @@ defmodule FermixCore.Harness.Manager do
     retrying = %{state | repair: %{repair | unwritten: %{}}}
     state = Enum.reduce(repair.unwritten, retrying, &write_again/2)
     repaired(state, pending)
+  end
+
+  defp write_again({run_id, {:follow, _reason}}, state) do
+    case Map.get(state.runs, run_id) do
+      %{pid: nil} -> follow(state, run_id)
+      _cancelled_meanwhile -> state
+    end
   end
 
   defp write_again({run_id, {outcome, _reason}}, state) do
@@ -1002,7 +1178,7 @@ defmodule FermixCore.Harness.Manager do
     }
 
     cond do
-      attempt == length(@repair_waits) ->
+      attempt == length(state.repair_waits_ms) ->
         Logger.error(
           "harness: gave up repairing after #{attempt} tries (#{inspect(left)}); " <>
             "the next start reconciles what is left"
@@ -1044,6 +1220,32 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
+  # The outcome of each of these is the home's already, and stays as it is. Only
+  # what its turn left may be missing here, and is dropped there once it is not.
+  defp follow_untaken(state) do
+    case Ledger.untaken(server: state.repo) do
+      {:ok, ids} -> Enum.reduce(ids, state, &follow_untaken/2)
+      # No coding agent can run on this computer.
+      {:error, :no_coding_agent} -> state
+      {:error, reason} -> log_reconcile_scan_error({:untaken, reason}, state)
+    end
+  end
+
+  defp follow_untaken(run_id, state) when is_map_key(state.runs, run_id), do: state
+
+  defp follow_untaken(run_id, state) do
+    case Ledger.get(run_id, server: state.repo) do
+      {:ok, row} -> follow(state, row, session_args(row, nil, state))
+      {:error, reason} -> log_reconcile_scan_error({:untaken, run_id, reason}, state)
+    end
+  end
+
+  # Nothing is known yet of how one that went through Code stands: its process
+  # asks the machine, whose record of a turn that was lost is made by then
+  # (`Harness.MachineStore`).
+  defp reconcile_row(%{rail: "code"} = row, state),
+    do: follow(state, row, session_args(row, nil, state))
+
   # No run of an earlier start is still tracked, so every active row ends here,
   # whichever tool and engine wrote it.
   defp reconcile_row(row, state) do
@@ -1080,7 +1282,9 @@ defmodule FermixCore.Harness.Manager do
   defp normalize_request(request) do
     %{
       vendor: Map.fetch!(request, :vendor),
-      adapter: Map.fetch!(request, :adapter),
+      adapter: Map.get(request, :adapter),
+      # The one place that asks which way a run goes.
+      rail: if(Map.get(request, :adapter), do: "local", else: "code"),
       prompt: Map.fetch!(request, :prompt),
       cwd: Map.fetch!(request, :cwd),
       ctx: Map.get(request, :ctx, %{}),
@@ -1110,6 +1314,10 @@ defmodule FermixCore.Harness.Manager do
       # injected per-instance by tests and resolved from app env otherwise (the
       # `Delivery.ChannelSend` adapter precedent).
       continuation_opts: [dispatcher: Keyword.get(opts, :continuation_dispatcher)],
+      # What Code is asked with (`Coding.Home.Runs`), and a test's own waits for it.
+      code_opts: Keyword.merge([repo: Keyword.get(opts, :repo, Repo)], opts[:code] || []),
+      code_waits_ms: Keyword.get(opts, :code_waits_ms),
+      repair_waits_ms: Keyword.get(opts, :repair_waits_ms, @repair_waits),
       timer_enabled?: Keyword.get(opts, :timer_enabled, true),
       gc_interval_ms: Keyword.get(opts, :gc_interval_ms, @default_gc_interval_ms),
       now_fn: Keyword.get(opts, :now_fn, &DateTime.utc_now/0),

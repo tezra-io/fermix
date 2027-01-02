@@ -4,7 +4,7 @@ defmodule FermixCore.Harness.Artifacts do
 
   Each run owns a directory under `<FERMIX_HOME>/harness/runs/<run_id>` created
   `0700`; every file inside (`prompt.md`, `events.jsonl` spool, `result.txt`,
-  `brief.md`) is `0600`. The Repo is never a streaming sink — raw events go to
+  `report.json`, `brief.md`) is `0600`. The Repo is never a streaming sink — raw events go to
   the file spool here, SQLite receives only session id, throttled progress, and
   terminal state.
 
@@ -98,6 +98,16 @@ defmodule FermixCore.Harness.Artifacts do
   @spec write_result(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def write_result(dir, text) when is_binary(dir) and is_binary(text) do
     write_file(result_path(dir), text)
+  end
+
+  @doc "The `report.json` path under the directory of a run that went through Code."
+  @spec report_path(String.t()) :: String.t()
+  def report_path(dir) when is_binary(dir), do: Path.join(dir, "report.json")
+
+  @doc "Writes all that a run's turn in Code left for the home (`report.json`, `0600`)."
+  @spec write_report(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
+  def write_report(dir, report) when is_binary(dir) and is_map(report) do
+    with {:ok, json} <- Jason.encode(report), do: write_file(report_path(dir), json)
   end
 
   @doc "Opens the `0600` event spool for append; caller owns close via `close_spool/1`."

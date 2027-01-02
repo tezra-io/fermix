@@ -325,6 +325,12 @@ credentials or native stream content, including when capture is on.
 The external CLI stream does not emit tool or provider calls, but for the
 two tools Fermix itself answers (below).
 
+A run that a chat or a job starts with a harness that has no adapter is such
+a turn (`Harness.SessionRun`), and has the bookends of any run beside the
+turn's: the session `harness_<run_id>`, its chat or job as `origin_kind` and
+`origin_session_id`, and `rail = "code"`, by which the exporter leaves out
+its task and its answer as it does those of a turn.
+
 The `[:fermix, :code, :recap]` event is a point for each time a session was
 asked for its recap (`Coding.Executor.Recaps`), recorded once the store has
 kept what came of it. `state` is the store's word for that: `told` (the recap

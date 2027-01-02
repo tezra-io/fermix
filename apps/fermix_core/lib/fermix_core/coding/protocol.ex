@@ -638,10 +638,25 @@ defmodule FermixCore.Coding.Protocol do
   @spec error_codes() :: [String.t()]
   def error_codes, do: Map.keys(@messages)
 
-  @doc "The sentence for the `reason` a run's request was refused with (`Coding.Home.Runs`)."
-  @spec refusal(term()) :: String.t()
+  # The same by the word a run's record keeps (`refusal_word/1`).
+  @refusals Map.merge(
+              @messages,
+              Map.new(@run_messages, fn {reason, said} -> {Atom.to_string(reason), said} end)
+            )
+
+  @doc """
+  The sentence for the `reason` a run's request was refused with (`Coding.Home.Runs`), or for
+  the word that a run's record keeps of it: nil for a word Code has no sentence for.
+  """
+  @spec refusal(term()) :: String.t() | nil
   def refusal(reason) when is_map_key(@run_messages, reason), do: @run_messages[reason]
+  def refusal(word) when is_binary(word), do: @refusals[word]
   def refusal(reason), do: error(nil, reason).message
+
+  @doc "The word for the `reason` a run's request was refused with, as the run's record keeps it."
+  @spec refusal_word(term()) :: String.t()
+  def refusal_word(reason) when is_map_key(@run_messages, reason), do: Atom.to_string(reason)
+  def refusal_word(reason), do: error(nil, reason).code
 
   @doc """
   A turn's outcome as the apps read it. The engine records a turn stopped by

@@ -348,6 +348,16 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     with {:ok, rows} <- DB.query_all(conn, sql, [id]), do: baselines(rows)
   end
 
+  # What run `id`, which is over, changed in each directory and nobody reviewed yet.
+  def execute(conn, {:left, id}) when is_binary(id) do
+    sql = """
+    SELECT directory,baseline FROM coding_config_reviews
+    WHERE source='one_shot' AND operation=? AND state='pending'
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [id]), do: baselines(rows)
+  end
+
   # Whether the check of the running turn `id` now holds exactly `files`: the
   # owner accepted them, or a rule confirmed in another session of the folder
   # moved it, while the turn went on with what it had read itself.
