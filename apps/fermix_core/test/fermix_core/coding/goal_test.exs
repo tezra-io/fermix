@@ -236,15 +236,15 @@ defmodule FermixCore.Coding.GoalTest do
             fi
             printf blocked > "$HOME/ending"; mv "$HOME/ending" "$HOME/end-1"; continue
           fi
+          if [ ! -d "$keep" ]; then answer '{"cleared":false}'; continue; fi
           rm -r "$keep"
           answer '{"cleared":true}'
           note thread/goal/cleared '"turnId":null' ;;
         thread/goal/set)
           text=$(printf '%s\n' "$line" | sed -n 's/^.*"objective":"\([^"]*\)".*$/\1/p')
           if [ -n "$text" ]; then
-            mkdir -p "$keep"
+            [ -d "$keep" ] || { mkdir "$keep"; printf 0 > "$keep/used"; }
             printf '%s' "$text" > "$keep/text"
-            printf 0 > "$keep/used"
             printf '%s\n' "$line" | sed 's/^.*"tokenBudget":\([0-9a-z]*\).*$/\1/' > "$keep/limit"
           fi
           if [ -e "$HOME/refuses" ]; then refuse "No such goal"; continue; fi
@@ -407,8 +407,12 @@ defmodule FermixCore.Coding.GoalTest do
       chosen = %{"model_id" => model, "effort_id" => high}
       id = going!(ctx.s, ctx.work, Map.merge(goal(5_000), chosen))
 
-      assert [{"thread/start", _}, {"thread/settings/update", settings}, {"thread/goal/set", set}] =
-               asked(ctx, "at-rest") ++ asked(ctx, "open")
+      assert [
+               {"thread/start", _},
+               {"thread/settings/update", settings},
+               {"thread/goal/clear", %{"origin" => "user"}},
+               {"thread/goal/set", set}
+             ] = asked(ctx, "at-rest") ++ asked(ctx, "open")
 
       # What a message of theirs would name for its turn, which a goal has no place for.
       assert %{"model" => "meadow", "effort" => "high"} = settings
@@ -498,6 +502,21 @@ defmodule FermixCore.Coding.GoalTest do
   end
 
   describe "a goal that is asked for" do
+    # Codex goes on with the numbers of a goal that is there, a done one's too.
+    test "after another has its own numbers, and all of its own limit", ctx do
+      id = going!(ctx.s, ctx.work, goal(5_000))
+      ends!(ctx, 1, "complete")
+      assert %{"goal" => %{"state" => "complete", "tokens_used" => 100}} = over!(ctx.s, id)
+
+      second = %{"text" => "Stack the crates", "goal" => %{"token_limit" => 90}}
+      assert {:ok, %{"task_id" => ^id}} = send_it(ctx.s, id, second)
+      ends!(ctx, 2, "complete")
+      assert %{"goal" => goal} = over!(ctx.s, id)
+
+      assert %{"objective" => "Stack the crates", "token_limit" => 90, "tokens_used" => 100} =
+               goal
+    end
+
     test "is refused before anything starts where it can be none", ctx do
       id = told!(ctx)
       long = %{goal() | "text" => String.duplicate("a", 4_001)}

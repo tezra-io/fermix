@@ -34,7 +34,9 @@ defmodule FermixCoding.Codex.Goal do
     * `said`: the last word on the goal, nil for none, `:unknown` until Codex said so of a
       session that had one turn or more before.
     * `told`: what the engine was told of it, and holds while the session is loaded.
-    * `asks`: what is asked of Codex as the turn begins, where that is its goal.
+    * `asks`: what is asked of Codex as the turn begins, where that is its goal: what its turns
+      run with, for `{:new, _, _}` or `:resume`, then the clear of the one of before, for
+      `{:clear, new}`, and then the goal itself, for `:set`.
     * `ahead`: a turn of the goal's began before the owner's message was there.
     * `unread`: the message may not be in the turn that runs: `:asked` until Codex named a turn
       for it, and then that turn.
@@ -46,10 +48,11 @@ defmodule FermixCoding.Codex.Goal do
     * `waits`: which wait for a next turn this is, so that an earlier one's end says nothing.
     * `held`: the program runs without Codex's goals, so no turn of this one's begins in it.
   """
+  @type new :: {:new, String.t(), pos_integer() | nil}
   @type t :: %{
           said: shown() | nil | :unknown,
           told: shown() | nil | :unknown,
-          asks: map() | :set | nil,
+          asks: new() | :resume | {:clear, new()} | :set | nil,
           ahead: boolean(),
           unread: String.t() | :asked | nil,
           began: boolean(),
@@ -117,7 +120,7 @@ defmodule FermixCoding.Codex.Goal do
   def noted(%{goal: goal} = s, answer) when is_map(answer) do
     now = shown(answer["goal"])
     spent = active?(s) and is_map(now) and now["state"] == "usage_limited"
-    due = goal.due and match?(%{"state" => "active"}, now)
+    due = goal.due and (changing?(s) or match?(%{"state" => "active"}, now))
     %{s | goal: %{goal | said: now, spent: goal.spent or spent, due: due}}
   end
 
@@ -134,6 +137,10 @@ defmodule FermixCoding.Codex.Goal do
   def active?(%{goal: %{said: %{"state" => "active"}}}), do: true
   def active?(s) when is_map(s), do: false
 
+  @doc "Whether Codex was asked to give the session another goal, and has yet to do it."
+  @spec changing?(map()) :: boolean()
+  def changing?(%{goal: %{asks: asks}}), do: asks == :set or match?({:clear, _goal}, asks)
+
   @doc "Whether a turn of Codex's can begin beside those Fermix asked for: the goal's, or a message's that went into none yet."
   @spec starts?(map()) :: boolean()
   def starts?(%{goal: %{said: said, unread: unread}} = s),
@@ -141,8 +148,8 @@ defmodule FermixCoding.Codex.Goal do
 
   @doc """
   Whether another turn of Codex's follows the one that ended: the goal's next, or that of a
-  message which went into none yet. In Plan mode Codex leaves a goal alone, and a goal that is
-  held back has no turn after it either. Once the owner
+  message which went into none yet, or the first of a goal that is being set. In Plan mode Codex
+  leaves a goal alone, and a goal that is held back has no turn after it either. Once the owner
   stopped the turn none does, as soon as Codex said that the goal is paused, or that it does not
   go on.
   """
@@ -150,8 +157,10 @@ defmodule FermixCoding.Codex.Goal do
   def follows?(%{stopping: true, goal: %{due: due}} = s),
     do: due or (active?(s) and "goal_stop" in Map.values(s.controls))
 
-  def follows?(%{goal: goal} = s),
-    do: (active?(s) and s.mode != "plan" and not goal.held) or not is_nil(goal.unread)
+  def follows?(%{goal: goal} = s) do
+    (active?(s) and s.mode != "plan" and not goal.held) or not is_nil(goal.unread) or
+      not is_nil(goal.asks)
+  end
 
   @doc "The state that waits for the goal's next turn, which its own clock bounds."
   @spec wait(map()) :: Driver.reply()
@@ -194,7 +203,7 @@ defmodule FermixCoding.Codex.Goal do
   What sets a goal on `thread`, or goes on with the one it has: the method and its parameters.
   A goal with no limit says so, or Codex keeps the limit of the one before.
   """
-  @spec set(String.t(), {:new, String.t(), pos_integer() | nil} | :resume) :: {String.t(), map()}
+  @spec set(String.t(), new() | :resume) :: {String.t(), map()}
   def set(thread, {:new, text, limit}) when is_binary(thread) and is_binary(text),
     do: change(thread, %{"status" => "active", "objective" => text, "tokenBudget" => limit})
 

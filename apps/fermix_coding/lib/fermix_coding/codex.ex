@@ -283,11 +283,12 @@ defmodule FermixCoding.Codex do
   end
 
   # No turn runs yet of a goal that is being set. Until Codex is asked for the goal itself there
-  # is nothing to take back. What it was asked for it pauses once it has it (`paused/1`), and
-  # the engine's own stop waits for nothing.
+  # is nothing to take back. What it was asked for it pauses once it has it (`paused/1`), one
+  # that only the clear of another was asked for is not set (`aimed/3`), and the engine's own
+  # stop waits for nothing.
   def control(%{stage: :sent, goal: %{asks: asked}} = s, %{"type" => "interrupt"} = cmd)
       when not is_nil(asked) do
-    if asked == :set and cmd["goal"] != "kept",
+    if Goal.changing?(s) and cmd["goal"] != "kept",
       do: {:ok, %{s | stopping: true, goal: %{s.goal | due: true}}, []},
       else: over(s, "interrupted")
   end
@@ -383,8 +384,10 @@ defmodule FermixCoding.Codex do
     goal_asked(next, writes)
   end
 
-  # A goal is asked for in two steps. What its turns run with is named first, since a goal
-  # takes none of it and no message names it for them. What the thread opened with holds too.
+  # A goal is asked for in steps. What its turns run with is named first, since a goal takes
+  # none of it and no message names it for them. What the thread opened with holds too. Then
+  # the goal of before is cleared: Codex changes one that is there, a done one too, and goes on
+  # with its numbers, so that a new one's limit would be used up in part before it began.
   defp aim(s, goal) do
     settings = %{
       "threadId" => s.thread,
@@ -401,19 +404,42 @@ defmodule FermixCoding.Codex do
   defp aimed(s, :set, %{"goal" => goal}) when is_map(goal) do
     {next, told} = Goal.heard(put_in(s.goal.asks, nil), %{"goal" => goal})
     {:ok, next, pause} = paused(next)
-    {:ok, next, after_it} = if next.stage == :sent, do: first_awaited(next), else: {:ok, next, []}
+    {:ok, next, after_it} = if next.stage == :sent, do: first_awaited(next), else: waited(next)
     {:ok, next, told ++ pause ++ after_it}
   end
 
   defp aimed(_s, :set, _nameless), do: {:error, :invalid_native_frame}
 
-  # A turn of the goal there ran already as it was stopped, and no other goal is set.
-  defp aimed(%{stopping: true} = s, _goal, _settled), do: {:ok, put_in(s.goal.asks, nil), []}
+  # The one of before is gone, so nothing of it is left to pause either.
+  defp aimed(s, {:clear, goal}, _cleared) do
+    {next, told} = Goal.heard(%{s | goal: %{s.goal | asks: nil, due: false}}, %{})
+    {:ok, next, more} = if s.stopping, do: unset(next), else: set(next, goal)
+    {:ok, next, told ++ more}
+  end
+
+  defp aimed(%{stopping: true} = s, _goal, _settled), do: unset(s)
+  defp aimed(s, :resume, _settled), do: set(s, :resume)
 
   defp aimed(s, goal, _settled) do
-    {method, params} = Goal.set(s.thread, goal)
+    {next, clear} = asked_for(s, {:clear, goal}, Goal.rest(s.thread, "clear"))
+    {:ok, next, [clear]}
+  end
+
+  defp set(s, goal) do
+    {next, set} = asked_for(s, :set, Goal.set(s.thread, goal))
+    named(next, [set])
+  end
+
+  # The owner stopped it before Codex was asked for the goal. A turn that runs ends by its own
+  # interrupt.
+  defp unset(s) do
+    next = put_in(s.goal.asks, nil)
+    if s.stage == :sent, do: over(next, "interrupted"), else: waited(next)
+  end
+
+  defp asked_for(s, asks, {method, params}) do
     next = %{s | starting: s.counter, counter: s.counter + 1}
-    named(put_in(next.goal.asks, :set), [request(next.starting, method, params)])
+    {put_in(next.goal.asks, asks), request(next.starting, method, params)}
   end
 
   defp first_awaited(s), do: if(Goal.active?(s), do: Goal.wait(s), else: unfollowed(s))
@@ -509,13 +535,17 @@ defmodule FermixCoding.Codex do
     stopped = %{s | goal: %{goal | due: true}}
 
     cond do
+      match?({:clear, _goal}, goal.asks) -> {:ok, stopped, []}
       Goal.active?(s) -> paused(stopped)
       goal.asks == :set or goal.said == :unknown -> goal_asked(stopped, [])
       true -> {:ok, s, []}
     end
   end
 
-  # The owner stopped the turn: its goal is paused as soon as it is known to go on.
+  # The owner stopped the turn: its goal is paused as soon as it is known to go on. One that is
+  # being cleared is not there to pause.
+  defp paused(%{goal: %{asks: {:clear, _goal}}} = s), do: {:ok, s, []}
+
   defp paused(%{goal: %{due: true} = goal} = s) do
     if Goal.active?(s) do
       {method, params} = Goal.rest(s.thread, "pause")
@@ -797,9 +827,9 @@ defmodule FermixCoding.Codex do
 
   defp waited(s), do: {:ok, s, []}
 
-  # A turn of Fermix's that no turn of Codex's began in did nothing.
-  defp unfollowed(%{goal: %{began: false, stop: false}} = s), do: Driver.failed(s, :timeout)
+  # A turn of Fermix's that no turn of Codex's began in did nothing, and nobody stopped it.
   defp unfollowed(%{stopping: true} = s), do: over(s, "interrupted")
+  defp unfollowed(%{goal: %{began: false, stop: false}} = s), do: Driver.failed(s, :timeout)
   defp unfollowed(s), do: over(s, "completed")
 
   # Codex goes on with a goal as it opens the thread, in the mode that carries out work, and a

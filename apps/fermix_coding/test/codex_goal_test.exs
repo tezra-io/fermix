@@ -457,7 +457,16 @@ defmodule FermixCoding.CodexGoalTest do
       assert [{:event, %{"type" => "result", "outcome" => "interrupted"}}] = told
       assert {:ok, %{stage: :done}, []} = Codex.native(over, %{"id" => 3, "result" => %{}})
 
-      {:ok, set, [{:write, %{"id" => id}}]} = Codex.native(asked, %{"id" => 3, "result" => %{}})
+      {:ok, clearing, [{:write, %{"id" => id}}]} =
+        Codex.native(asked, %{"id" => 3, "result" => %{}})
+
+      # The one before it is gone by then, and no other is set.
+      assert {:ok, s, []} = Codex.control(clearing, %{"type" => "interrupt"})
+      gone = %{"id" => id, "result" => %{"cleared" => true}}
+      assert {:ok, %{stage: :done}, [{:event, result}]} = Codex.native(s, gone)
+      assert %{"type" => "result", "outcome" => "interrupted"} = result
+
+      {:ok, set, [{:write, %{"id" => id}}]} = Codex.native(clearing, gone)
       assert {:ok, s, []} = Codex.control(set, %{"type" => "interrupt"})
       assert {:ok, s, told} = got(s, id, @goal)
       assert [_goal, {:write, %{"id" => pause, "params" => %{"status" => "paused"}}} | _] = told
@@ -466,8 +475,11 @@ defmodule FermixCoding.CodexGoalTest do
 
       # Nothing is paused for the engine's own stop.
       kept = %{"type" => "interrupt", "goal" => "kept"}
-      assert {:ok, %{stage: :done}, [{:event, result}]} = Codex.control(set, kept)
-      assert %{"type" => "result", "outcome" => "interrupted"} = result
+
+      for asked <- [clearing, set] do
+        assert {:ok, %{stage: :done}, [{:event, result}]} = Codex.control(asked, kept)
+        assert %{"type" => "result", "outcome" => "interrupted"} = result
+      end
     end
 
     # What a session of before has is asked beside its first turn.
@@ -585,7 +597,7 @@ defmodule FermixCoding.CodexGoalTest do
   end
 
   describe "setting a goal" do
-    test "names what its turns run with first, and then sets it in place of a message" do
+    test "names what its turns run with, clears the one before and then sets it, in place of a message" do
       for {limit, id} <- [{nil, nil}, {5_000, "thread-A"}] do
         s = opened(id)
         assert {:ok, s, [{:write, first}]} = Codex.control(s, aim(limit))
@@ -594,8 +606,17 @@ defmodule FermixCoding.CodexGoalTest do
         assert %{"serviceTier" => "priority", "collaborationMode" => mode} = settings
         assert %{"mode" => "default", "settings" => %{"reasoning_effort" => "high"}} = mode
 
+        # Codex goes on with the numbers of a goal that another takes the place of, a done one's
+        # too, so that one is cleared first.
         assert {:ok, s, [{:write, second}]} = Codex.native(s, %{"id" => 3, "result" => %{}})
-        assert %{"id" => 4, "method" => "thread/goal/set", "params" => params} = second
+        assert %{"id" => 4, "method" => "thread/goal/clear", "params" => params} = second
+        assert params == %{"threadId" => "thread-A", "origin" => "user"}
+
+        assert {:ok, s, told} =
+                 Codex.native(s, %{"id" => 4, "result" => %{"cleared" => false}})
+
+        assert {:write, third} = List.last(told)
+        assert %{"id" => 5, "method" => "thread/goal/set", "params" => params} = third
 
         # No limit is said too, since Codex keeps one that is not named.
         assert params == %{
@@ -607,7 +628,7 @@ defmodule FermixCoding.CodexGoalTest do
                }
 
         goal = %{@goal | "tokenBudget" => limit}
-        assert {:ok, s, [told, {:after, 30_000, _expiry}]} = got(s, 4, goal)
+        assert {:ok, s, [told, {:after, 30_000, _expiry}]} = got(s, 5, goal)
         assert {:event, %{"goal" => %{"token_limit" => ^limit}}} = told
         assert {s, [{:event, %{"native_turn" => "turn-1"}}]} = began(s, "turn-1")
         assert {_s, [{:after, 30_000, _expiry}]} = ended(s, "turn-1")
@@ -618,18 +639,36 @@ defmodule FermixCoding.CodexGoalTest do
       {idle, [_result]} = ended(running("turn-1"), "turn-1")
       assert {:ok, s, [{:write, %{"id" => 4}}]} = Codex.control(idle, aim(nil))
       assert {:ok, s, [{:write, %{"id" => 5}}]} = Codex.native(s, %{"id" => 4, "result" => %{}})
+      assert {:ok, s, [{:write, %{"id" => 6}}]} = Codex.native(s, %{"id" => 5, "result" => %{}})
       # Its first turn can begin before Codex answers.
       assert {s, [_started]} = began(s, "turn-2")
-      assert {:ok, s, [{:event, %{"type" => "goal"}}]} = got(s, 5, @goal)
+      assert {:ok, s, [{:event, %{"type" => "goal"}}]} = got(s, 6, @goal)
       assert {_s, [{:after, _ms, _expiry}]} = ended(s, "turn-2")
+    end
+
+    test "over one that is there tells its own numbers, and never the other's as its own" do
+      {s, _told} = said(running("turn-1"), "turn-1", %{"status" => "complete"})
+      {idle, [_result]} = ended(s, "turn-1")
+      {:ok, s, [_settings]} = Codex.control(idle, aim(200))
+      {:ok, s, [{:write, clear}]} = Codex.native(s, %{"id" => 4, "result" => %{}})
+      assert %{"id" => id, "method" => "thread/goal/clear"} = clear
+
+      assert {:ok, s, [{:event, %{"type" => "goal", "goal" => nil}}, {:write, %{"id" => set}}]} =
+               Codex.native(s, %{"id" => id, "result" => %{"cleared" => true}})
+
+      assert {:ok, s, []} = Codex.native(s, cleared())
+      fresh = %{"tokenBudget" => 200, "tokensUsed" => 0, "timeUsedSeconds" => 0}
+      assert {:ok, _s, [{:event, told}, _wait]} = got(s, set, Map.merge(@goal, fresh))
+      assert %{"goal" => %{"state" => "active", "tokens_used" => 0, "token_limit" => 200}} = told
     end
 
     test "gives a new session its name once Codex keeps the thread for its goal" do
       open = %{"title" => "Shelf labels"}
       assert {:ok, s, [_settings]} = nil |> opened(open: open) |> Codex.control(aim(nil))
+      assert {:ok, s, [_clear]} = Codex.native(s, %{"id" => 3, "result" => %{}})
 
       assert {:ok, _s, [{:write, %{"method" => "thread/goal/set"}}, {:write, name}]} =
-               Codex.native(s, %{"id" => 3, "result" => %{}})
+               Codex.native(s, %{"id" => 4, "result" => %{"cleared" => false}})
 
       assert %{"method" => "thread/name/set", "params" => %{"name" => "Shelf labels"}} = name
     end
@@ -638,24 +677,56 @@ defmodule FermixCoding.CodexGoalTest do
       {s, _started} = began(opened("thread-A"), "goal-1")
       assert {:ok, s, [{:write, %{"id" => 3}}]} = Codex.control(s, aim(nil))
       assert {:ok, s, [{:write, %{"id" => 4}}]} = Codex.native(s, %{"id" => 3, "result" => %{}})
-      assert {:ok, s, [{:event, %{"type" => "goal"}}]} = got(s, 4, @goal)
+      assert {:ok, set, [_none, {:write, _set}]} = Codex.native(s, %{"id" => 4, "result" => %{}})
+      assert {:ok, s, [{:event, %{"type" => "goal"}}]} = got(set, 5, @goal)
       assert {s, [{:after, _ms, _expiry}]} = ended(s, "goal-1")
       assert {_s, [{:event, %{"native_turn" => "goal-2"}}]} = began(s, "goal-2")
+
+      # That one's turn can end before Codex has the goal it was asked for.
+      assert {s, [{:after, _ms, _expiry}]} = ended(set, "goal-1")
+      assert {:ok, s, [{:event, %{"type" => "goal"}}]} = got(s, 5, @goal)
+      assert {_s, [{:event, %{"native_turn" => "goal-2"}}]} = began(s, "goal-2")
+    end
+
+    test "is stopped while the goal there makes way for it, whichever ends first" do
+      {s, _started} = began(opened("thread-A"), "goal-1")
+      {:ok, s, [_settings]} = Codex.control(s, aim(nil))
+      {:ok, s, [_clear]} = Codex.native(s, %{"id" => 3, "result" => %{}})
+      assert {:ok, s, [{:write, stop}]} = Codex.control(s, %{"type" => "interrupt"})
+      assert %{"method" => "turn/interrupt"} = stop
+      gone = %{"id" => 4, "result" => %{"cleared" => true}}
+
+      assert {:ok, answered, [{:event, %{"type" => "goal", "goal" => nil}}]} =
+               Codex.native(s, gone)
+
+      assert {%{stage: :done}, [{:event, %{"outcome" => "interrupted"}}]} =
+               ended(answered, "goal-1", %{"status" => "interrupted"})
+
+      assert {s, [{:after, _ms, _expiry}]} =
+               ended(s, "goal-1", %{"status" => "interrupted"})
+
+      # What is still said of the one that goes is not taken for the new one's.
+      assert {:ok, s, [{:event, %{"type" => "goal"}}]} = Codex.native(s, goal_note("goal-1", %{}))
+      assert {:ok, %{stage: :done}, told} = Codex.native(s, gone)
+      assert [{:event, %{"goal" => nil}}, {:event, %{"outcome" => "interrupted"}}] = told
     end
 
     test "ends the turn where Codex takes neither, or begins nothing" do
       refusal = %{"error" => %{"code" => -32_600, "message" => "No"}}
       {:ok, asked, _} = Codex.control(opened(nil), aim(nil))
       assert failed?(Codex.native(asked, Map.put(refusal, "id", 3)), "native_error")
-      {:ok, set, _} = Codex.native(asked, %{"id" => 3, "result" => %{}})
-      assert failed?(Codex.native(set, Map.put(refusal, "id", 4)), "native_error")
-      {:ok, waiting, [_told, {:after, _ms, expiry}]} = got(set, 4, @goal)
+      {:ok, clearing, _} = Codex.native(asked, %{"id" => 3, "result" => %{}})
+      assert failed?(Codex.native(clearing, Map.put(refusal, "id", 4)), "native_error")
+      {:ok, set, _} = Codex.native(clearing, %{"id" => 4, "result" => %{"cleared" => false}})
+      assert failed?(Codex.native(set, Map.put(refusal, "id", 5)), "native_error")
+      {:ok, waiting, [_told, {:after, _ms, expiry}]} = got(set, 5, @goal)
       assert failed?(Codex.control(waiting, expiry), "timeout")
     end
 
     test "ends the turn on an answer that names no goal" do
       {:ok, s, _first} = Codex.control(opened(nil), aim(nil))
-      {:ok, s, [{:write, %{"id" => id}}]} = Codex.native(s, %{"id" => 3, "result" => %{}})
+      {:ok, s, _clear} = Codex.native(s, %{"id" => 3, "result" => %{}})
+      {:ok, s, [{:write, %{"id" => id}}]} = Codex.native(s, %{"id" => 4, "result" => %{}})
 
       for answer <- [%{}, %{"goal" => nil}, %{"goal" => "set"}] do
         reply = %{"id" => id, "result" => answer}
