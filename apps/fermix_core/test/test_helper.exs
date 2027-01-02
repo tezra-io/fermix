@@ -16,6 +16,9 @@
 # touch `refute_receive` (499 uses, whose whole meaning is a window) and it does not
 # touch an explicit timeout anywhere.
 #
+# SlowTests names each test of ten seconds or more as the run ends, beside ExUnit's own
+# formatter.
+#
 # `mapkit_live` runs the real `fermix-maps` helper against Apple Maps over the
 # network: opt in on a Mac with `--only mapkit_live` (see
 # `Tools.PlaceSearch.HelperTest`).
@@ -34,7 +37,8 @@ System.delete_env("FERMIX_EVAL_FIXTURE_ORIGIN")
 ExUnit.start(
   capture_log: true,
   assert_receive_timeout: 2_000,
-  exclude: [:mapkit_live, :s3_end_to_end]
+  exclude: [:mapkit_live, :s3_end_to_end],
+  formatters: [ExUnit.CLIFormatter, FermixTestSupport.SlowTests]
 )
 
 # Every database a test opens on a new path starts as a copy of one migrated

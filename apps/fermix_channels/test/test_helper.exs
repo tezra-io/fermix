@@ -26,7 +26,13 @@ Code.require_file("support/phones_served_helper.exs", __DIR__)
 
 # `iroh_end_to_end` runs the real fermix-iroh helper and needs it built: opt in
 # with `--only iroh_end_to_end` (see `Mobile.Iroh.EndToEndTest`).
-ExUnit.start(capture_log: true, assert_receive_timeout: 2_000, exclude: [:iroh_end_to_end])
+# SlowTests: see fermix_core's test_helper.exs.
+ExUnit.start(
+  capture_log: true,
+  assert_receive_timeout: 2_000,
+  exclude: [:iroh_end_to_end],
+  formatters: [ExUnit.CLIFormatter, FermixTestSupport.SlowTests]
+)
 
 # Every database a test opens on a new path starts as a copy of one migrated
 # template: see FermixTestSupport.StoreTemplates.
