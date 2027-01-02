@@ -1156,6 +1156,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "names_all_three": 2, "antigravity_terminal_session": 3,
                       "codex_waits_at_home": 3, "question_left_on_the_screen": 3,
                       "claude_code_skills": 3, "a_projects_codex_skills": 2,
+                      "codex_plan_kept_on": 3, "one_command_left_running": 2,
                       "codex_on_my_server": 4, "claude_code_wants_an_update": 3,
                       "notes_with_no_harness_named": 4, "todo_list_with_no_harness_named": 4,
                       "changelog_by_codex": 2, "second_look_by_codex": 2,
