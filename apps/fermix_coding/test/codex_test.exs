@@ -209,6 +209,30 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, %{"id" => 2, "result" => %{@opened | "modelProvider" => "azure"}})
   end
 
+  # A terminal's `--add-dir` and the owner's own settings open folders of their own beside the
+  # session's. They change no answer Code asked for.
+  test "a thread that writes in folders beside its own opens with the access asked for" do
+    roots = ["/checkout", "/orchard/press", "/orchard/barn"]
+    wide = put_in(@opened, ["sandbox", "writableRoots"], roots)
+
+    for id <- [nil, "thread-A"] do
+      {s, _} = init(id)
+
+      assert {:ok, %{stage: :bound}, [{:event, %{"type" => "bound", "effective" => access}}]} =
+               Codex.native(s, %{"id" => 2, "result" => wide})
+
+      assert access == Map.put(@policy, "network", false)
+    end
+
+    {s, _} = init("thread-A")
+    read = %{wide | "sandbox" => %{"type" => "readOnly", "networkAccess" => false}}
+
+    for differs <- [read, %{wide | "approvalsReviewer" => "auto_review"}] do
+      assert {:error, {:incompatible, "permissions differ"}} =
+               Codex.native(s, %{"id" => 2, "result" => differs})
+    end
+  end
+
   test "only a terminal Codex error classifies a login, a policy block or a usage failure" do
     s = ready()
 

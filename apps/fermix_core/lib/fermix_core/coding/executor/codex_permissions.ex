@@ -233,15 +233,16 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
   defp made?(%{"active_permission_profile" => %{"id" => id}}), do: is_binary(id)
   defp made?(_said), do: false
 
-  # Whether Codex can write where the short name does not say: read only names no
-  # place, and a workspace the session's folder and the temporary ones. Full
-  # access is every place, and any other name is Codex's own word.
+  # Whether Codex can write where neither its short name nor a folder's says: read only
+  # names no place, and a workspace the temporary ones and each folder it is open to, which
+  # is more than the session's own where its owner added some. Full access is every place,
+  # and any other name is Codex's own word.
   defp wider?(said, %{"type" => "read-only"}),
     do: Enum.any?(written(said["permission_profile"]), &(&1 != nil))
 
   defp wider?(said, %{"type" => "workspace-write"} = sandbox) do
     roots = List.wrap(sandbox["writable_roots"])
-    Enum.any?(written(said["permission_profile"]) ++ roots, &(not usual?(&1, said["cwd"])))
+    Enum.any?(written(said["permission_profile"]) ++ roots, &(not (usual?(&1) or folder?(&1))))
   end
 
   defp wider?(_said, _sandbox), do: false
@@ -258,12 +259,13 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
 
   defp written(_unlisted), do: [:elsewhere]
 
-  defp usual?(place, _folder) when place in [nil, :slash_tmp, :tmpdir], do: true
+  defp usual?(place), do: place in [nil, :slash_tmp, :tmpdir]
 
-  defp usual?(place, folder) when is_binary(place) and is_binary(folder),
-    do: Path.expand(place) == place and List.starts_with?(Path.split(place), Path.split(folder))
+  # The top of the disk is every place, and no folder of someone's.
+  defp folder?("/"), do: false
 
-  defp usual?(_place, _folder), do: false
+  defp folder?(place),
+    do: is_binary(place) and Path.type(place) == :absolute and Path.expand(place) == place
 
   # Where an entry lets Codex write, nil for one that does not.
   defp writes(%{"access" => access}) when access in ["read", "deny"], do: nil

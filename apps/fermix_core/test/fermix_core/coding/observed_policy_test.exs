@@ -161,9 +161,8 @@ defmodule FermixCore.Coding.ObservedPolicyTest do
     usual = [place("write", "/orchard") | temporary ++ held]
     assert profiled(ctx, @writes, ":workspace", usual) == "workspace-write"
 
-    barn = [place("write", "/barn") | usual]
-    assert profiled(ctx, @writes, ":workspace", barn) == "custom"
-    assert profiled(ctx, @writes, ":workspace", [place("write", "root") | usual]) == "custom"
+    for everywhere <- [place("write", "root"), place("write", "/"), place("write", "barn")],
+        do: assert(profiled(ctx, @writes, ":workspace", [everywhere | usual]) == "custom")
 
     # Read only is no place at all, and full access is all of them.
     reads = %{"type" => "read-only"}
@@ -173,23 +172,25 @@ defmodule FermixCore.Coding.ObservedPolicyTest do
     assert profiled(ctx, full, nil, [place("write", "root")]) == "danger-full-access"
   end
 
-  # A folder the owner added, which Codex goes on calling a workspace.
-  test "a folder outside the session's own that Codex can write to makes it custom", ctx do
+  # Codex goes on calling an access a workspace with folders the owner added to it, and so does
+  # its own menu. A place that is no folder's name is not one of those.
+  test "a folder beside the session's own leaves the access what Codex calls it", ctx do
     access = fn roots, more ->
       beside(ctx, Map.put(@writes, "writable_roots", roots), more)["sandbox"]
     end
 
-    inside = [place("write", "/orchard"), place("write", "/orchard/rows")]
-    assert profiled(ctx, @writes, ":workspace", inside) == "workspace-write"
-    for roots <- [[], nil, ["/orchard", "/orchard/rows"]], do: assert_usual(access, roots)
-    outside = ["/", "/barn", "/orchards", "/orchard/../barn", "barn", 7]
-    for root <- outside, do: assert(access.(["/orchard", root], %{}) == "custom")
-    assert access.("/barn", %{}) == "custom"
-    # The folder itself is not said, so nothing is known to be inside it.
-    assert access.(["/orchard"], %{"cwd" => nil}) == "custom"
-  end
+    named = ["/orchard", "/orchard/rows", "/barn", "/orchards"]
+    listed = Enum.map(named, &place("write", &1))
+    assert profiled(ctx, @writes, ":workspace", listed) == "workspace-write"
+    for roots <- [[], nil, "/barn", named], do: assert(access.(roots, %{}) == "workspace-write")
+    assert access.(["/orchard"], %{"cwd" => nil}) == "workspace-write"
 
-  defp assert_usual(access, roots), do: assert(access.(roots, %{}) == "workspace-write")
+    for root <- ["/", "/orchard/../barn", "barn", 7],
+        do: assert(access.(["/orchard", root], %{}) == "custom")
+
+    ran = beside(ctx, Map.put(@writes, "writable_roots", ["/barn"]), %{})
+    assert Permissions.observed("codex", ran).label == "Workspace write · You"
+  end
 
   test "a profile that is no list of places is custom, but for full access", ctx do
     unlisted = [

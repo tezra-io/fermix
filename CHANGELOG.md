@@ -173,6 +173,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A Codex session that works in more folders than its own runs in Code.** One that
+  a terminal had given another folder with `--add-dir`, and every session of an owner
+  whose Codex settings name such folders, was refused. And its permissions showed as
+  Custom, so you had to choose them anew. They now show as what Codex itself calls
+  them, such as Workspace write.
 - **Codex's own marks no longer show as your words in Code.** An answer you gave to
   a question in Codex itself showed with the tags Codex puts around it. It now shows
   as you gave it. And a message that one Codex session sent another, which Code left

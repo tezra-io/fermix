@@ -608,6 +608,8 @@ defmodule FermixCoding.Codex do
   defp compatible?(value, value), do: true
   defp compatible?(_, _), do: false
 
+  # The folders it writes in besides its own (`writableRoots`) are no part of this: a terminal's
+  # `--add-dir` and the owner's settings name some too.
   defp verify(s, %{
          "sandbox" => %{"type" => kind} = sandbox,
          "approvalPolicy" => approval,
@@ -622,12 +624,9 @@ defmodule FermixCoding.Codex do
       "network" => sandbox["networkAccess"]
     }
 
-    extra = Map.get(sandbox, "writableRoots", [])
-
-    if Enum.all?(s.policy, fn {k, v} -> actual[k] == v end) and is_list(extra) and
-         Enum.all?(extra, &(&1 == s.cwd)),
-       do: {:ok, actual},
-       else: {:error, :permission_mismatch}
+    if Enum.all?(s.policy, fn {k, v} -> actual[k] == v end),
+      do: {:ok, actual},
+      else: {:error, :permission_mismatch}
   end
 
   defp verify(_, _), do: {:error, :permission_mismatch}
