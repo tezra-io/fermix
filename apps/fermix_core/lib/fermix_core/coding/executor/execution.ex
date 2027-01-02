@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Rewind
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
+  alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
@@ -456,7 +457,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp reuse(s, req, c, program, pid) do
     case Live.admit(pid, s, c, req, program) do
       {:ok, receipt} ->
-        {:ok, published(s, receipt)}
+        {:ok, taken(s, c, receipt)}
 
       {:error, :busy} ->
         discard(c, existing(s, req))
@@ -481,7 +482,7 @@ defmodule FermixCore.Coding.Executor.Execution do
     case DynamicSupervisor.start_child(sup, {Live, {s, c.task_id, self()}}) do
       {:ok, pid} ->
         case Live.admit(pid, s, c, req, program) do
-          {:ok, receipt} -> {:ok, published(s, receipt)}
+          {:ok, receipt} -> {:ok, taken(s, c, receipt)}
           # The store marked one kept session releasing, still counted, and
           # asked its owner to unload it: the Send waits for that owner.
           {:error, {:displace, owner}} -> discard(c, {:unload, owner, :code_capacity_full})
@@ -497,6 +498,14 @@ defmodule FermixCore.Coding.Executor.Execution do
   catch
     :exit, {_, {GenServer, :call, _}} -> discard(c, {:error, :outcome_unknown})
   end
+
+  # An app that follows the session can hold what this turn takes back from it.
+  defp taken(s, %{action: "continue", rewind: %{}, task_id: id}, receipt) do
+    :ok = Tail.taken_back(s, id)
+    published(s, receipt)
+  end
+
+  defp taken(s, _c, receipt), do: published(s, receipt)
 
   # The task's owner runs a turn, or keeps the session loaded with other
   # choices and must unload it first.

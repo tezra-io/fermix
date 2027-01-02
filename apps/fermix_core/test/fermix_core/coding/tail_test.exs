@@ -244,6 +244,24 @@ defmodule FermixCore.Coding.TailTest do
     assert Tail.kept?(ctx.scope, task)
   end
 
+  test "going back in a session ends every app's tail on it, and each is told", ctx do
+    desk = {ctx.scope, ctx.task}
+    phone = {%{ctx.scope | actor: "phone", client: :phone, stream: "conn-2"}, ctx.task}
+    apart = {ctx.scope, %{ctx.task | task_id: "t2"}}
+    for {scope, task} <- [desk, phone, apart], do: {:ok, _} = Tail.open(scope, task, ctx.opts)
+    File.write!(ctx.path, row("a1", reply("Taken back later")), [:append])
+    tick(tail(ctx))
+    assert {:ok, %{items: [_], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
+
+    assert :ok = Tail.taken_back(ctx.scope, "t1")
+    for stream <- ~w(conn-1 conn-2), do: assert_receive({:coding_tail, _, "t1", ^stream, :ended})
+    for {scope, task} <- [desk, phone], do: refute(Tail.kept?(scope, task))
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, %{items: [], seq: 0, resync: false}} = Tail.view(ctx.scope, "t1", 0)
+    assert Tail.kept?(ctx.scope, elem(apart, 1))
+    refute_received {:coding_tail, _, "t2", _, _}
+  end
+
   test "a session with no transcript to read has no tail", ctx do
     missing = %{ctx.task | source_path: Path.join(Path.dirname(ctx.path), "other.jsonl")}
     assert {:error, :history_unavailable} = Tail.open(ctx.scope, missing, ctx.opts)

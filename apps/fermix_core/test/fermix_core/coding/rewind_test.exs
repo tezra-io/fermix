@@ -258,14 +258,18 @@ defmodule FermixCore.Coding.RewindTest do
 
   # A refusal as an app gets it, which started nothing and left the session as it was.
   defp refused!(ctx, id, fields) do
-    {starts, before} = {starts(ctx), call(ctx.s, "open", %{"task_id" => id})}
+    {starts, before} = {starts(ctx), stands(ctx.s, id)}
     assert {:error, reason} = send_it(ctx.s, id, Map.put(fields, "text", "Burn them"))
-    assert {starts(ctx), call(ctx.s, "open", %{"task_id" => id})} == {starts, before}
+    assert {starts(ctx), stands(ctx.s, id)} == {starts, before}
     frame = Protocol.error("r1", reason) |> Jason.encode!() |> Jason.decode!()
     frame = Map.put(frame, "coding_v", 2)
     assert WireSchema.errors(frame, WireSchema.ref("coding_error"), @schema) == []
     frame["code"]
   end
+
+  # The session as an app opens it, without what the app's tail of it has read by then.
+  defp stands(s, id),
+    do: s |> call("open", %{"task_id" => id}) |> Map.drop(~w(items seq resync tail))
 
   defp starts(ctx) do
     ctx.host |> Path.join("starts") |> File.read!() |> String.split("\n", trim: true) |> length()
@@ -331,6 +335,38 @@ defmodule FermixCore.Coding.RewindTest do
 
   defp kept(ctx, native),
     do: File.read!(Path.join([ctx.host, "projects/work", native <> ".jsonl"]))
+
+  # An app that has the session open was sent what a terminal wrote there. It opens the session
+  # again as the turn that goes back ends.
+  test "what was taken back is in nothing that an opened session shows", ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates"])
+    unload!(ctx, id)
+    typed!(ctx, "Stack them")
+    assert_receive {:coding_tail, _, ^id, _, seq} when is_integer(seq), 15_000
+    shown = fn -> for i <- call(s, "live", %{"task_id" => id})["items"], do: i["text"] end
+    assert "Stack them" in shown.()
+
+    sent!(s, id, "Weigh them", back(s, id, "Stack them"))
+    refute "Stack them" in shown.()
+    opened = call(s, "open", %{"task_id" => id})
+    refute Enum.any?(opened["items"], &(&1["text"] =~ "Stack them"))
+    assert asked(s, id) == ["Count the crates", "Weigh them"]
+  end
+
+  # A message and its reply, as a terminal writes them under the last there.
+  defp typed!(ctx, text) do
+    native = ctx.host |> Path.join("session") |> File.read!()
+    rows = ctx |> kept(native) |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+    row = rows |> List.last() |> Map.take(~w(sessionId cwd))
+    [message, reply] = for name <- ~w(typed answered), do: "#{name}-#{length(rows)}"
+    user = %{type: "user", uuid: message, parentUuid: List.last(rows)["uuid"]}
+    user = Map.put(user, :message, %{content: text})
+    said = %{type: "assistant", uuid: reply, parentUuid: message}
+    said = Map.put(said, :message, %{content: [%{type: "text", text: "Done: " <> text}]})
+    lines = for r <- [user, said], do: Jason.encode!(Map.merge(row, r)) <> "\n"
+    File.write!(Path.join([ctx.host, "projects/work", native <> ".jsonl"]), lines, [:append])
+  end
 
   test "a copy goes on from before it, and the session stays whole", ctx do
     %{s: s} = ctx

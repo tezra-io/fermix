@@ -80,6 +80,18 @@ defmodule FermixCore.Coding.Executor.Tail do
   @spec close(map(), String.t()) :: :ok
   def close(scope, id) when is_binary(id), do: cast(scope, id, :close)
 
+  @doc """
+  A turn goes on from before an earlier message of session `id`. What a tail read can be of
+  what that takes back, so each app's tail there ends and tells its app.
+  """
+  @spec taken_back(map(), String.t()) :: :ok
+  def taken_back(%{home: h, executor_id: e, owner: o} = scope, id) when is_binary(id) do
+    every = {{:tail, h, e, o, :_, :_, id}, :"$1", :_}
+    tails = Registry.select(active(scope), [{every, [], [:"$1"]}])
+    Enum.each(tails, &GenServer.cast(&1, :taken_back))
+    :ok
+  end
+
   @doc "The app's tail view after `after_seq`; with no tail, an empty one."
   @spec view(map(), String.t(), non_neg_integer()) :: {:ok, map()}
   def view(scope, id, after_seq) when is_binary(id) and is_integer(after_seq) do
@@ -165,6 +177,7 @@ defmodule FermixCore.Coding.Executor.Tail do
   @impl true
   def handle_cast(:renew, state), do: {:noreply, %{state | until: state.now.() + @lease_ms}}
   def handle_cast(:close, state), do: {:stop, :normal, state}
+  def handle_cast(:taken_back, state), do: {:stop, :normal, gone(state)}
 
   @impl true
   def handle_call({:renew, path}, _from, %{named: named} = state)

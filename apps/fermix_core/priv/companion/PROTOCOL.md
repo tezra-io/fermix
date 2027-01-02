@@ -2493,8 +2493,8 @@ read history again on `resync` or when a Fermix turn starts or ends, after
 which the tail starts again after that turn. Every `coding_live` answer
 carries `tail`, true while this app's tail runs, also while it waits on a
 Fermix turn. A tail that ends other than by `coding_close`, at its lease, on
-a read the computer cannot make or where another app took back part of what
-it shows, sends a row change for the session
+a read the computer cannot make or where part of what it can show was taken
+back, in another app or by a Send with `before_item_id`, sends a row change for the session
 (`coding_changed` with `status` `tail_ended`) once it is gone, so the pull
 answers `tail: false`: open the session again, which starts a new tail.
 A tail belongs to one connection: two apps, or two connections of one app,
