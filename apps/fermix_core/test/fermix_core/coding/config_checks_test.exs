@@ -18,10 +18,31 @@ defmodule FermixCore.Coding.ConfigChecksTest do
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.ListApp
   alias FermixTestSupport.SafeRm
 
   @rule "Bash(make check)"
   @local ".claude/settings.local.json"
+
+  # A store that keeps nothing of the kinds `refused`, and is the machine's in all else.
+  defmodule Refusing do
+    use GenServer
+
+    def start_link(arg), do: GenServer.start_link(__MODULE__, arg)
+
+    @impl true
+    def init({store, refused}), do: {:ok, {store, refused}}
+
+    @impl true
+    def handle_call(request, _from, {store, refused} = s) do
+      if refused?(request, refused),
+        do: {:reply, {:error, :disk_full}, s},
+        else: {:reply, GenServer.call(store, request, 30_000), s}
+    end
+
+    defp refused?({:sql, :operation, [{:config_review, op}]}, refused), do: elem(op, 0) in refused
+    defp refused?(_request, _refused), do: false
+  end
 
   setup do
     dir = SafeRm.make_tmp_dir!("code-checks")
@@ -834,6 +855,129 @@ defmodule FermixCore.Coding.ConfigChecksTest do
     end
   end
 
+  # A row says that the startup files of its folder wait for the owner, whoever's it is. The
+  # one who acts has no session in the folder but for the turn that got lost.
+  describe "whoever lists a session where startup files began to wait, or wait no more," do
+    setup ctx do
+      registry = :"code_checks_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      cellar = Path.join(Path.dirname(ctx.root), "cellar")
+      File.mkdir_p!(cellar)
+      home = ctx.s.home
+
+      apps = %{
+        acting: ListApp.start!(registry, {home, "owner"}),
+        guest: ListApp.start!(registry, {home, "guest"}, ctx.store, ctx.root),
+        press: ListApp.start!(registry, {"press", "owner"}, ctx.store, ctx.root),
+        cellar: ListApp.start!(registry, {"cellar", "owner"}, ctx.store, cellar)
+      }
+
+      Map.merge(ctx, %{s: %{ctx.s | opts: [registry: registry, protected: []]}, apps: apps})
+    end
+
+    test "is told once as a launch finds what a lost turn left", ctx do
+      lost!(ctx, "one")
+      plant(ctx)
+      assert told(ctx) == nobody()
+      assert {:error, :vendor_config_changed} = launch(ctx)
+      assert told(ctx) == everybody()
+      # It was found then.
+      assert {:error, :vendor_config_changed} = launch(ctx)
+      assert told(ctx) == nobody()
+    end
+
+    test "is told of no lost turn that left the files as they were", ctx do
+      lost!(ctx, "one")
+      assert :ok = launch(ctx)
+      assert told(ctx) == nobody()
+    end
+
+    # The launch is free to go on: of its main checkout only the personal settings are its own.
+    test "is told where the launch was in a worktree, and the change in its main checkout",
+         ctx do
+      tree = tree(ctx, "tree")
+      lost!(ctx, "one")
+      plant(ctx)
+      assert :ok = launch(tree)
+      assert told(ctx) == everybody()
+    end
+
+    test "is told once as the owner takes a run's change, and so are they", ctx do
+      assert {:ok, run} = run(ctx)
+      plant(ctx)
+      refute run_ended(ctx, run) == %{}
+      listed = {:config_review, {:lists, [ctx.root]}}
+      assert {:ok, lists} = machine(ctx, listed)
+      assert Enum.sort(lists) == Enum.sort([{ctx.s.home, "guest"}, {"press", "owner"}])
+
+      read = view(ctx)
+      assert {:error, :stale_config} = accept(ctx, %{read | digest: "another"})
+      assert told(ctx) == nobody()
+      assert {:ok, %{accepted: true}} = accept(ctx, read)
+      assert told(ctx) == everybody()
+    end
+
+    test "is told once as a look finds a run's change undone, and so is who looked", ctx do
+      assert {:ok, run} = run(ctx)
+      plant(ctx)
+      refute run_ended(ctx, run) == %{}
+      assert %{pending: true} = view(ctx)
+      SafeRm.rm!(Path.join(ctx.root, ".mcp.json"))
+      assert told(ctx) == nobody()
+      assert %{pending: false, changes: []} = view(ctx)
+      assert told(ctx) == everybody()
+      assert %{pending: false} = view(ctx)
+      assert told(ctx) == nobody()
+    end
+
+    test "is told of nothing the store did not keep", ctx do
+      lost!(ctx, "one")
+      plant(ctx)
+      assert {:error, :disk_full} = ctx |> refusing(:compared) |> launch()
+      assert {:error, :vendor_config_changed} = launch(ctx)
+      assert told(ctx) == everybody()
+      assert {:error, :disk_full} = ctx |> refusing(:accept) |> accept(view(ctx))
+      assert told(ctx) == nobody()
+    end
+
+    test "is not told where the store can't say who that is, and who acted still is", ctx do
+      lost!(ctx, "one")
+      plant(ctx)
+
+      log =
+        capture_log(fn ->
+          assert {:error, :vendor_config_changed} = ctx |> refusing(:lists) |> launch()
+        end)
+
+      assert log =~ "disk_full"
+      assert told(ctx) == %{nobody() | acting: 1}
+    end
+  end
+
+  # A Code turn in the folder that ended with nobody there to compare its files.
+  defp lost!(ctx, name) do
+    lost = Map.put(turn(ctx, name), :failure, "worker_lost")
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, lost, "unknown", :release}})
+  end
+
+  defp refusing(ctx, op) do
+    store = start_supervised!({Refusing, {ctx.store, [op]}}, id: {Refusing, op})
+    %{ctx | s: %{ctx.s | store: store}}
+  end
+
+  defp nobody, do: %{acting: 0, guest: 0, press: 0, cellar: 0}
+  defp everybody, do: %{acting: 1, guest: 1, press: 1, cellar: 0}
+
+  # How often each app was told to read its list again since this was last asked. All that
+  # tells them here is the test itself.
+  defp told(ctx) do
+    index = {:coding_index, ctx.s.executor_id}
+
+    for {name, app} <- ctx.apps,
+        into: %{},
+        do: {name, Enum.count(ListApp.told(app), &(&1 == index))}
+  end
+
   # What a process still there may yet write is not compared, whoever else's is.
   test "a lost turn is compared once its own process is gone, with another's still there", ctx do
     [a, b] = for name <- ~w(a b), do: turn(ctx, name)
@@ -849,7 +993,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
     assert {:ok, %{released: 1}} = machine(ctx, :recheck_fences)
     assert {:ok, [[turn, _, _]]} = machine(ctx, {:config_review, {:lost, ctx.root}})
     assert turn == a.turn_id
-    assert {:ok, :clear, 1} = ConfigReview.check(ctx.store, ctx.root)
+    assert {:ok, :clear, []} = ConfigReview.check(ctx.store, ctx.root)
     assert [%{"operation" => left}] = checks(ctx)
     assert left == b.turn_id
   end

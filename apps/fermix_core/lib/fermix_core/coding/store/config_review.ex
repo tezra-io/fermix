@@ -62,6 +62,12 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   def uncompared(name) when is_binary(name),
     do: "(#{name}.source='code' AND #{name}.state='pending' AND #{name}.observed IS NULL)"
 
+  # SQL: the sessions whose folder is or holds one of the directories `?1`.
+  @in_reach """
+  FROM coding_tasks t JOIN json_each(?1) d ON d.value=t.worktree_root
+    OR substr(d.value,1,length(t.worktree_root)+1)=t.worktree_root||'/'
+  """
+
   # SQL: whether nobody has compared check `name`: its work goes on, or got lost.
   defp open(name), do: "(#{name}.state='watching' OR #{uncompared(name)})"
 
@@ -145,6 +151,24 @@ defmodule FermixCore.Coding.Store.ConfigReview do
          do: DB.execute(conn, sql, [Atom.to_string(source), id, state, data])
   end
 
+  @doc """
+  The directories in which the work `id`, a turn or a run that is over, left a change that
+  waits, and the folder a turn ran in. They are those whose rows moved as its end was recorded
+  (`held_rows/2`). What a lost turn left nobody knows yet, and no row shows.
+  """
+  @spec found(term(), String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def found(conn, id) when is_binary(id), do: found(conn, "c.operation=?", [id])
+
+  defp found(conn, these, args) do
+    sql = """
+    SELECT c.directory,#{@ran_in} FROM coding_config_reviews c
+    WHERE c.state='pending' AND NOT #{uncompared("c")} AND #{these}
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, args),
+         do: {:ok, rows |> List.flatten() |> Enum.uniq()}
+  end
+
   @spec finish(term(), map()) :: :ok | {:error, term()}
   def finish(conn, %{turn_id: id} = r) when is_binary(id),
     do: finish(conn, r, "c.source='code' AND c.state='watching' AND c.operation=?", [id])
@@ -213,10 +237,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   # says that its settings wait for a review, so it moves as one begins to
   # wait or stops. A turn's own folder is one of them, whatever it changed.
   defp held_rows(conn, dirs) do
-    sql = """
-    SELECT DISTINCT t.task_id FROM coding_tasks t JOIN json_each(?) d ON d.value=t.worktree_root
-      OR substr(d.value,1,length(t.worktree_root)+1)=t.worktree_root||'/'
-    """
+    sql = "SELECT DISTINCT t.task_id #{@in_reach}"
 
     with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!(dirs)]),
          {:ok, _} <- Pages.touch(conn, List.flatten(rows)),
@@ -272,10 +293,16 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   end
 
   # The comparison lost turns never made: each check `:lost` named against
-  # what its directory holds now.
+  # what its directory holds now. Answers what moved by it (`found/2`).
   def execute(conn, {:compared, lost, files}) when is_list(lost) do
+    these = """
+    EXISTS (SELECT 1 FROM json_each(?) l WHERE json_extract(l.value,'$[0]')=c.operation
+      AND json_extract(l.value,'$[1]')=c.directory)
+    """
+
     DB.in_transaction(conn, fn ->
-      Enum.reduce_while(lost, {:ok, :compared}, &compared(conn, &1, files, &2))
+      with :ok <- Enum.reduce_while(lost, :ok, &compared(conn, &1, files, &2)),
+           do: found(conn, these, [Jason.encode!(lost)])
     end)
   end
 
@@ -355,6 +382,14 @@ defmodule FermixCore.Coding.Store.ConfigReview do
            :ok <- held_rows(conn, Map.keys(changes)),
            do: {:ok, length(rows)}
     end)
+  end
+
+  # The home and the owner of each list with a row that `held_rows/2` moves for `dirs`.
+  def execute(conn, {:lists, dirs}) when is_list(dirs) do
+    sql = "SELECT DISTINCT t.home,t.owner #{@in_reach}"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!(dirs)]),
+         do: {:ok, Enum.map(rows, &List.to_tuple/1)}
   end
 
   def execute(conn, {:resolved_runs, ids}) when is_list(ids) do

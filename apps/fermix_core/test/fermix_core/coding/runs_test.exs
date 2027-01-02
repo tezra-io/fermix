@@ -24,9 +24,11 @@ defmodule FermixCore.Coding.RunsTest do
   alias FermixTestSupport.ChalkHarness
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.ListApp
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.PencilHarness
   alias FermixTestSupport.ThirdHarness
+  alias FermixTestSupport.WatchedProcess
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
@@ -1044,6 +1046,37 @@ defmodule FermixCore.Coding.RunsTest do
       # So Code starts nothing there until the owner has looked, as after any run.
       next = request(ctx.s, "options", %{"agent" => "pencil", "folder_id" => ctx.folder})
       assert Service.call(ctx.s, next) == {:error, :vendor_config_changed}
+    end
+
+    # An app of its owner's hears of the turn besides. One of another home, whose session in the
+    # folder waits too, hears of no turn of this one's.
+    test "with its changed startup files told once to each list with a session there", ctx do
+      :ok = CodeProjects.observe(ctx.c, 1)
+      [own] = for %{"native_id" => "cli-1"} = h <- rows(ctx, "coding_threads"), do: h["task_id"]
+      registry = ctx.s.opts[:registry]
+      mine = ListApp.start!(registry, {ctx.s.home, ctx.s.owner})
+      other = ListApp.start!(registry, {"elsewhere", "owner"}, ctx.store, ctx.dir)
+      gate = gate(ctx, "gate")
+      File.mkdir_p!(Path.join(ctx.dir, ".pencil"))
+      plants = ~s(printf '%s' '{"lamp":"off"}' > .pencil/desk.json)
+      ctx = pencils(ctx, nil, "IFS= read -r passed < gate; " <> plants)
+
+      run = started(ctx, "hr_pear", %{vendor: "pencil"})
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx, %{agent: "pencil"}), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      at = {ctx.s.home, ctx.s.executor_id, ctx.s.owner, id}
+      assert [{pid, _}] = Registry.lookup(ctx.s.opts[:active], at)
+      ref = WatchedProcess.monitor!(pid)
+      index = {:coding_index, ctx.s.executor_id}
+      _so_far = ListApp.told(mine)
+      assert ListApp.told(other) == []
+
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:DOWN, ^ref, :process, _, _}, @turn_ms
+      File.close(open)
+      assert row!(ctx, own)["restriction"] == "vendor_config_changed"
+      assert ListApp.told(other) == [index]
+      assert Enum.count(ListApp.told(mine), &(&1 == index)) == 1
     end
   end
 

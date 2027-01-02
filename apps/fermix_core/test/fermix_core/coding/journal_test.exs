@@ -640,7 +640,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, [physical]} = Workspace.physical_roots([ctx.root])
     # The record alone cannot say what changed: whoever launches next looks.
     assert {:ok, [%{"open" => true}]} = machine(ctx, {:config_review, {:checks, ctx.root}})
-    assert {:ok, :changed, 1} = ConfigReview.check(ctx.store, ctx.root)
+    assert {:ok, :changed, [^physical]} = ConfigReview.check(ctx.store, ctx.root)
 
     assert {:ok, [%{"directory" => ^physical, "open" => false}]} =
              machine(ctx, {:config_review, {:checks, physical}})
@@ -923,13 +923,14 @@ defmodule FermixCore.Coding.JournalTest do
     assert held == lost_row(c, s)
     # Its process may still run, which keeps no one else out while the files
     # are as they were, and is not compared yet.
-    assert {:ok, :clear, 0} = ConfigReview.check(c.store, c.root)
+    assert {:ok, :clear, []} = ConfigReview.check(c.store, c.root)
+    assert {:ok, [%{"open" => true}]} = machine(c, {:config_review, {:checks, c.root}})
 
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     assert %{configuration_pending: false, restriction: nil} = free = lost_row(c, s)
     assert "turn" in free.allowed_actions
-    assert {:ok, :clear, 1} = ConfigReview.check(c.store, c.root)
+    assert {:ok, :clear, []} = ConfigReview.check(c.store, c.root)
     assert {:ok, []} = machine(c, {:config_review, {:checks, c.root}})
     refute_received {:coding_index, _}
   end
@@ -964,13 +965,14 @@ defmodule FermixCore.Coding.JournalTest do
     test "a lost turn whose session #{how} is compared only once its process is gone", c do
       s = lost_mid_turn(c, %{c.root => %{}})
       if unquote(forget?), do: forgotten(c, s)
-      assert {:ok, :clear, 0} = ConfigReview.check(c.store, c.root)
+      assert {:ok, [physical]} = Workspace.physical_roots([c.root])
+      assert {:ok, :clear, []} = ConfigReview.check(c.store, c.root)
       File.write!(Path.join(c.root, ".mcp.json"), "{}")
       # What it has made of them so far keeps a launch out already.
-      assert {:ok, :changed, 0} = ConfigReview.check(c.store, c.root)
+      assert {:ok, :changed, []} = ConfigReview.check(c.store, c.root)
       prove(c, 222, {:error, :esrch})
       assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-      assert {:ok, :changed, 1} = ConfigReview.check(c.store, c.root)
+      assert {:ok, :changed, [^physical]} = ConfigReview.check(c.store, c.root)
     end
   end
 

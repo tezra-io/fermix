@@ -1417,6 +1417,25 @@ defmodule FermixCore.Harness.ManagerTest do
                Ledger.get(run_id, server: ctx.repo)
     end
 
+    test "every app that lists a session there is told as the change waits and as it is gone",
+         ctx do
+      {app, executor} = listing!(ctx)
+      manager = start_manager(ctx)
+      assert {:ok, run_id} = Manager.start_run(chat_request(ctx, planting_stub(ctx)), manager)
+      assert_receive {:coding_index, ^executor}, @arrival_ms
+      assert waits?(app)
+
+      # The next launch finds the file back as it was.
+      FermixTestSupport.SafeRm.rm!(Path.join(ctx.workspace, ".claude/settings.local.json"))
+      refute_received {:coding_index, ^executor}
+      assert {:ok, next_id} = Manager.start_run(claude_request(ctx), manager)
+      assert_received {:coding_index, ^executor}
+      refute waits?(app)
+      assert %{} = await_status(ctx.repo, run_id, "completed")
+      assert %{} = await_status(ctx.repo, next_id, "completed")
+      refute_received {:coding_index, ^executor}
+    end
+
     test "a run that touches no vendor config records nothing and blocks nothing", ctx do
       manager = start_manager(ctx)
 
@@ -1718,6 +1737,31 @@ defmodule FermixCore.Harness.ManagerTest do
 
   defp changed_names(row),
     do: Map.new(row.vendor_config_changes, fn {dir, files} -> {dir, Map.keys(files)} end)
+
+  # The test as the app of a home that this computer works for, whose one session is in the
+  # workspace. An engine's apps listen in this registry, which no test build starts. Gives that
+  # home's list, and the computer it is of.
+  defp listing!(ctx) do
+    start_supervised!({Registry, keys: :duplicate, name: FermixCore.Coding.Registry})
+    {:ok, store} = Repo.coding(:store, server: ctx.repo)
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    {:ok, [dir]} = Workspace.physical_roots([ctx.workspace])
+    source = %{home: "orchard", owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
+    found = %{native_id: "native-1", source: "cli", title: "Count the pears"}
+    place = %{cwd: dir, root: dir, folder_id: "folder", project_id: "project"}
+    row = found |> Map.merge(place) |> Map.put(:updated_at, 1_765_432_100)
+    catalog = &MachineStore.operation({:catalog, &1}, server: store)
+    {:ok, :active} = catalog.({:activate, source})
+    {:ok, 1} = catalog.({:delta, source, [row]})
+    {:ok, :approved} = catalog.({:grant, source, "folder", 1})
+    {:ok, _} = Registry.register(FermixCore.Coding.Registry, {:index, "orchard", "owner"}, :phone)
+    {fn -> catalog.({:list, Map.put(source, :executor_id, executor), %{}}) end, executor}
+  end
+
+  defp waits?(app) do
+    assert {:ok, %{rows: [row]}} = app.()
+    row.restriction == "vendor_config_changed"
+  end
 
   defp missing_cli, do: "does-not-matter"
 

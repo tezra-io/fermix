@@ -1857,6 +1857,7 @@ defmodule FermixCore.Coding.Executor.Live do
         :ok = forget_facts(s, record.failure)
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
+        :ok = ConfigReview.moved(s.scope, change[:config_found] || [])
         _asked = read_git(s)
         :ok = find_limits(s, outcome, record.failure)
 

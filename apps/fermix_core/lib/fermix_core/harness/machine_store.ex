@@ -188,6 +188,11 @@ defmodule FermixCore.Harness.MachineStore do
          do: call({:sql, :operation, [{:config_review, {:confirm, physical, rule}}]}, opts)
   end
 
+  def operation({:config_review, {:lists, dirs}}, opts) when is_list(dirs) and is_list(opts) do
+    with {:ok, physical} <- Workspace.physical_roots(dirs),
+         do: call({:sql, :operation, [{:config_review, {:lists, physical}}]}, opts)
+  end
+
   def operation({:config_review, {:holds, turn, files}}, opts)
       when is_map(files) and is_list(opts) do
     with {:ok, entries} <- ConfigReview.physical(files),

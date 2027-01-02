@@ -27,6 +27,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CatalogStub
@@ -35,8 +36,10 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.LaunchRecord
+  alias FermixTestSupport.ListApp
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
@@ -3535,6 +3538,38 @@ defmodule FermixCore.Coding.ExecutionTest do
     id = ctx.phone.executor_id
     assert_received {:coding_index, ^id}
     assert %{"configuration_pending" => false} = detail(ctx.phone, r["task_id"])
+  end
+
+  # The turn itself is news to its owner's apps alone. What it left of the files is news to all.
+  test "a turn's end that leaves a change is told once to each list with a session there", ctx do
+    config = Path.join(ctx.project, ".mcp.json")
+    assert told_by_end(ctx, fn -> File.write!(config, ~s({"mcpServers":{}})) end) == [1, 1, 1]
+  end
+
+  test "a turn's end that leaves the files as they were is told to no list", ctx do
+    assert told_by_end(ctx, fn -> :ok end) == [0, 0, 0]
+  end
+
+  # How often the end of a turn at work, after `changes`, has the lists of its owner, of another
+  # owner in that home and of another home read again. Those two have a session there as well.
+  defp told_by_end(ctx, changes) do
+    {:ok, [dir]} = Workspace.physical_roots([ctx.project])
+    %{home: home, owner: owner, executor_id: executor} = ctx.phone
+    registry = ctx.opts[:registry]
+    others = [{home, "guest"}, {"elsewhere", owner}]
+    others = for whose <- others, do: ListApp.start!(registry, whose, ctx.store, dir)
+    apps = [ListApp.start!(registry, {home, owner}) | others]
+
+    {_, r} = launch(ctx.phone)
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {home, executor, owner, r["task_id"]})
+    ref = WatchedProcess.monitor!(pid)
+    :ok = changes.()
+    rev = detail(ctx.phone, r["task_id"])["revision"]
+    for app <- apps, do: ListApp.told(app)
+    stop = r |> Map.take(~w(turn_id task_id)) |> Map.put("expected_rev", rev)
+    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "cancel", stop))
+    assert_receive {:DOWN, ^ref, :process, _, _}, 15_000
+    for app <- apps, do: Enum.count(ListApp.told(app), &(&1 == {:coding_index, executor}))
   end
 
   defp index_heard do

@@ -39,33 +39,34 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
           optional(atom()) => term()
         }
 
-  @doc "Whether a turn, a rename or a session's copy may start in `root` (`check/2`)."
+  @doc """
+  Whether a turn, a run, a rename or a session's copy may start in `root` (`check/2`). What the
+  look finds there first is news to the lists it is in (`moved/2`).
+  """
   @spec before_launch(map(), String.t()) :: :ok | {:error, term()}
   def before_launch(s, root) when is_map(s) and is_binary(root) do
-    case check(s.store, root) do
-      {:ok, :clear, _compared} -> :ok
-      {:ok, :changed, compared} -> told(s, compared, {:error, :vendor_config_changed})
-      {:error, reason} -> {:error, reason}
-    end
+    with {:ok, found, dirs} <- check(s.store, root),
+         :ok <- moved(s, dirs),
+         do: if(found == :clear, do: :ok, else: {:error, :vendor_config_changed})
   end
 
   @doc """
   Whether the startup files under `root` hold a change the owner does not know
-  of, with how many checks of lost turns were compared for it. A turn or a run
-  that is over may have left one, and one still at work, or lost with its
-  process not yet proven gone, may have made one so far, which nobody compares
-  before it ends. Whatever launches there, a Code turn or a chat's run, asks
-  first.
+  of, with the directories whose rows moved as lost turns were compared for it.
+  A turn or a run that is over may have left one, and one still at work, or lost
+  with its process not yet proven gone, may have made one so far, which nobody
+  compares before it ends. Whatever launches there, a Code turn or a chat's run,
+  asks first.
   """
   @spec check(GenServer.server(), String.t()) ::
-          {:ok, :clear | :changed, non_neg_integer()} | {:error, term()}
+          {:ok, :clear | :changed, [String.t()]} | {:error, term()}
   def check(store, root) when is_binary(root) do
     with :ok <- settle(store, root),
-         {:ok, compared} <- compare(store, root),
+         {:ok, dirs} <- compare(store, root),
          {:ok, checks} <- command(%{store: store}, {:checks, root}) do
       if Enum.all?(checks, &clear?/1),
-        do: {:ok, :clear, compared},
-        else: {:ok, :changed, compared}
+        do: {:ok, :clear, dirs},
+        else: {:ok, :changed, dirs}
     end
   end
 
@@ -203,26 +204,55 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     end)
   end
 
-  # A change just found is news to the rows of every session in the folder.
-  defp told(s, n, refusal) when n > 0 do
-    :ok = Activity.announce(s, {:coding_index, s.executor_id})
-    refusal
+  @doc """
+  Has the apps read their lists again once the startup files in `dirs` began to wait for the
+  owner, or wait no more, which the row of every session there says, whoever's it is. Asked as
+  the write that moved those rows is kept, with no directory where it moved none.
+
+  Told is each list with a session in one of `dirs`, and the list of who acted, where `s` names
+  them: they may have no session there, and that list has the folder's own row. It is a hint, so
+  a store that cannot say whose the others are is logged.
+  """
+  @spec moved(map(), [String.t()]) :: :ok
+  def moved(_s, []), do: :ok
+
+  def moved(%{executor_id: id, opts: opts} = s, dirs) when is_list(dirs) do
+    for {home, owner} <- Enum.uniq(acting(s) ++ lists(s, dirs)),
+        do: :ok = Activity.signal(opts, {:index, home, owner}, {:coding_index, id})
+
+    :ok
   end
 
-  defp told(_s, _none, refusal), do: refusal
+  # A chat's or a job's run is admitted and ends with no owner of a list named.
+  defp acting(%{home: home, owner: owner}), do: [{home, owner}]
+  defp acting(_ledger), do: []
+
+  defp lists(s, dirs) do
+    case command(s, {:lists, Enum.uniq(dirs)}) do
+      {:ok, lists} ->
+        lists
+
+      {:error, reason} ->
+        Logger.warning(
+          "Code could not tell the apps that a settings review moved their rows: #{inspect(reason)}"
+        )
+
+        []
+    end
+  end
 
   # A turn that got lost (its engine or worker died under it) ended with
   # nobody there to compare its startup files. Whatever launches next in
   # `root` compares them first, once the lost process is gone: left alone they
   # ask the owner nothing, and a change waits for a review as after any turn.
-  # Answers how many checks it made.
+  # Answers the directories whose rows moved by it.
   defp compare(store, root) do
     s = %{store: store}
 
     with {:ok, lost} <- command(s, {:lost, root}) do
       lost
       |> Enum.group_by(&List.last/1)
-      |> Enum.reduce_while({:ok, 0}, &compare_in(s, &1, &2))
+      |> Enum.reduce_while({:ok, []}, &compare_in(s, &1, &2))
     end
   end
 
@@ -230,13 +260,13 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   # link that leads out of that folder is no more verified from one around it. The
   # main checkout beside it, and a further folder its session had, are read by
   # themselves, whatever became of that one, and each by what its check saw there.
-  defp compare_in(s, {root, lost}, {:ok, n}) do
+  defp compare_in(s, {root, lost}, {:ok, moved}) do
     directories = for [_turn, directory, _root] <- lost, uniq: true, do: directory
     {inside, beside} = Enum.split_with(directories, &VendorConfig.inside?(&1, root))
     files = Map.merge(files(root, inside), Map.new(beside, &{&1, VendorConfig.files(&1)}))
 
     case command(s, {:compared, lost, files}) do
-      {:ok, :compared} -> {:cont, {:ok, n + length(lost)}}
+      {:ok, dirs} -> {:cont, {:ok, dirs ++ moved}}
       {:error, reason} -> {:halt, {:error, reason}}
     end
   end
@@ -322,11 +352,7 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   defp decide(s, %{view: %{pending: true, changes: []} = view} = review, %{
          "type" => "coding_configuration"
        }) do
-    # The folder is free again, which is news to the rows of every session in it.
-    with {:ok, %{accepted: true}} <- accept(s, review) do
-      :ok = Activity.announce(s, {:coding_index, s.executor_id})
-      {:ok, %{view | pending: false}}
-    end
+    with {:ok, %{accepted: true}} <- accept(s, review), do: {:ok, %{view | pending: false}}
   end
 
   defp decide(_, review, %{"type" => "coding_configuration"}), do: {:ok, review.view}
@@ -339,6 +365,8 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     end
   end
 
+  # A folder that is free again is news to the rows of every session in it: where a change
+  # waited, and the folder that a turn which left one ran in.
   defp accept(s, %{root: root, rows: rows} = review) do
     left =
       for %{"directory" => dir} = row <- rows,
@@ -346,7 +374,11 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
           row["own"] or Checks.changed(row, now) != [],
           do: {row, left(row, now)}
 
-    command(s, {:accept, s, root, rows, left, review.view})
+    free = for {row, nil} <- left, dir <- [row["directory"], row["root"]], do: dir
+
+    with {:ok, accepted} <- command(s, {:accept, s, root, rows, left, review.view}),
+         :ok <- moved(s, [root | free]),
+         do: {:ok, accepted}
   end
 
   # What is left of a check once the owner takes the files as they are `now`: what

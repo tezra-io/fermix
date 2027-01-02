@@ -4,11 +4,14 @@ defmodule FermixCore.Harness.LedgerTest do
   # env, and restores it on exit (hermetic-config discipline).
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Executor.Preset
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
 
   setup do
     prev_harness = Application.get_env(:fermix_core, :harness)
@@ -403,6 +406,133 @@ defmodule FermixCore.Harness.LedgerTest do
     assert %DateTime{} = cleared.vendor_config_cleared_at
     assert {:ok, []} = Ledger.unresolved_vendor_config(server: repo)
     assert {:ok, []} = MachineStore.operation(pending, server: store)
+  end
+
+  describe "a change to the startup files moves the row of each session there" do
+    setup ctx do
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+      # Where the apps of an engine listen, which no test build starts.
+      start_supervised!({Registry, keys: :duplicate, name: FermixCore.Coding.Registry})
+      assert {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+      Map.merge(ctx, %{store: store, executor: executor})
+    end
+
+    test "which every app that lists one is told as it waits and as it stops, and no other",
+         ctx do
+      for {home, dir, told} <- [
+            {"orchard", "/repo", 1},
+            {"press", "/repo", 1},
+            {"cellar", "/repo-2", 0}
+          ] do
+        app = listing!(ctx, home, dir)
+        assert {home, heard(ctx)} == {home, 0}
+        id = ended_with!(ctx, changes("/repo"))
+        assert {home, heard(ctx), waits?(ctx, app)} == {home, told, told == 1}
+
+        # The owner's confirm, and once more, which moves nothing.
+        assert {:ok, _} = Ledger.clear_vendor_config(id, server: ctx.repo)
+        assert {home, heard(ctx), waits?(ctx, app)} == {home, told, false}
+        assert {:ok, _} = Ledger.clear_vendor_config(id, server: ctx.repo)
+        assert {home, heard(ctx)} == {home, 0}
+        :ok = Registry.unregister(FermixCore.Coding.Registry, {:index, home, "owner"})
+      end
+    end
+
+    test "which nobody is told where nothing changed, or where the run's end was not kept",
+         ctx do
+      app = listing!(ctx, "orchard", "/repo")
+      ended_with!(ctx, nil)
+      assert {:ok, run} = Ledger.admit(base_attrs(), server: ctx.repo)
+      # One folder by two names, each with a change of its own.
+      two = Map.put(changes("/repo"), "/repo/../repo", %{".mcp.json" => %{}})
+      fields = %{vendor_config_changes: two}
+
+      assert {:error, :ambiguous_config} =
+               Ledger.terminalize(run.id, "completed", fields, server: ctx.repo)
+
+      assert {heard(ctx), waits?(ctx, app)} == {0, false}
+    end
+
+    # Nobody had looked at what it left. Its folder is inside the one that the run is to work
+    # in, and the list has no session in that one.
+    test "which they are told once as a run's admission finds what a lost Code turn left",
+         ctx do
+      {dir, app} = left_by_lost_turn!(ctx)
+      attrs = base_attrs(%{cwd: dir, worktree_root: dir, lock_roots: [dir]})
+      assert {heard(ctx), waits?(ctx, app)} == {0, false}
+      assert {:error, :vendor_config_changed} = Ledger.admit(attrs, server: ctx.repo)
+      assert {heard(ctx), waits?(ctx, app)} == {1, true}
+      assert {:error, :vendor_config_changed} = Ledger.admit(attrs, server: ctx.repo)
+      assert heard(ctx) == 0
+    end
+
+    test "which they are told as a preset's start finds that", ctx do
+      {dir, app} = left_by_lost_turn!(ctx)
+      Application.put_env(:fermix_core, :harness, approved: true, enabled: true)
+      preset = %{name: "codex", timeout_ms: 30_000}
+      asked = %{coding_repo: ctx.repo}
+
+      assert {:error, :vendor_config_changed} =
+               Preset.run(preset, "/bin/echo", ["hello"], dir, [], asked)
+
+      assert {heard(ctx), waits?(ctx, app)} == {1, true}
+    end
+  end
+
+  # A Code turn of another home got lost in `web`, where it changed what a harness starts from
+  # and an app's list has a session. Gives the folder around it, and that app.
+  defp left_by_lost_turn!(ctx) do
+    dir = SafeRm.make_tmp_dir!("harness-ledger-lost")
+    on_exit(fn -> SafeRm.rm_rf!(dir) end)
+    File.mkdir_p!(Path.join(dir, "web"))
+    {:ok, [dir, web]} = Workspace.physical_roots([dir, Path.join(dir, "web")])
+    app = listing!(ctx, "press", web)
+    :ok = CodingStore.lose_turn!(ctx.store, "orchard", web)
+    File.write!(Path.join(web, ".mcp.json"), "{}")
+    {dir, app}
+  end
+
+  defp changes(dir) do
+    change = %{"before" => nil, "after" => "sha256:bb", "commit_clears" => true}
+    %{dir => %{".claude/settings.local.json" => change}}
+  end
+
+  # A run in `/repo` to its end, which leaves `changes`.
+  defp ended_with!(ctx, changes) do
+    assert {:ok, run} = Ledger.admit(base_attrs(), server: ctx.repo)
+    fields = %{vendor_config_changes: changes}
+    assert {:ok, _} = Ledger.terminalize(run.id, "completed", fields, server: ctx.repo)
+    run.id
+  end
+
+  # The app of another home that this computer works for, whose one session is in `dir`.
+  defp listing!(ctx, home, dir) do
+    source = %{home: home, owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
+    source = Map.put(source, :executor_id, ctx.executor)
+    found = %{native_id: "native-" <> home, source: "cli", title: "Count the pears"}
+    place = %{cwd: dir, root: dir, folder_id: "folder", project_id: "project"}
+    row = found |> Map.merge(place) |> Map.put(:updated_at, 1_765_432_100)
+    assert {:ok, :active} = catalog(ctx, {:activate, source})
+    assert {:ok, 1} = catalog(ctx, {:delta, source, [row]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, source, "folder", 1})
+    {:ok, _} = Registry.register(FermixCore.Coding.Registry, {:index, home, "owner"}, :phone)
+    source
+  end
+
+  defp waits?(ctx, app) do
+    assert {:ok, %{rows: [row]}} = catalog(ctx, {:list, app, %{}})
+    row.restriction == "vendor_config_changed"
+  end
+
+  defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
+
+  # How often the list of the test's app was told to be read again.
+  defp heard(%{executor: id} = ctx) do
+    receive do
+      {:coding_index, ^id} -> 1 + heard(ctx)
+    after
+      0 -> 0
+    end
   end
 
   test "clearing an unknown run is not_found", %{repo: repo} do

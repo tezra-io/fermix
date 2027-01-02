@@ -440,8 +440,9 @@ defmodule FermixCore.Coding.Store.Turn do
          {:ok, change} <- change(conn, r, result),
          :ok <- recap_owed(conn, run, r, change.at, result),
          {:ok, messages} <- Messages.settled(conn, r, result),
-         {:ok, event} <- Journal.outcome(conn, change, r) do
-      {:ok, delivered(event, messages)}
+         {:ok, event} <- Journal.outcome(conn, change, r),
+         {:ok, dirs} <- ConfigReview.found(conn, run || r.turn_id) do
+      {:ok, event |> beside(:messages, messages) |> beside(:config_found, dirs)}
     end
   end
 
@@ -466,9 +467,10 @@ defmodule FermixCore.Coding.Store.Turn do
   end
 
   # What the end did to messages between sessions, for the trace and the
-  # delivery: no part of the change the home is told.
-  defp delivered(event, []), do: event
-  defp delivered(event, messages), do: Map.put(event, :messages, messages)
+  # delivery, and where it left a change of the startup files, for the apps:
+  # no part of the change the home is told.
+  defp beside(event, _key, []), do: event
+  defp beside(event, key, done), do: Map.put(event, key, done)
 
   defp finish(conn, r, result) do
     sql = """

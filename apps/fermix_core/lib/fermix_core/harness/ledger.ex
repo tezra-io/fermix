@@ -63,7 +63,7 @@ defmodule FermixCore.Harness.Ledger do
          :ok <- ensure_admit_status(attrs),
          {:ok, roots} <- Workspace.physical_roots(attrs.lock_roots),
          {:ok, context} <- Cutover.ensure(opts),
-         :ok <- reviewed(roots, context.store) do
+         :ok <- reviewed(roots, scope(context)) do
       run = Map.put_new_lazy(attrs, :id, &generate_id/0)
       claim = OneShot.claim(run, context.home, Config.max_active())
       reserve(context, run, %{claim | roots: roots}, opts)
@@ -72,11 +72,10 @@ defmodule FermixCore.Harness.Ledger do
 
   # A changed startup file nobody reviewed refuses the run: what a turn left in
   # one of the roots, or what a Code turn at work there has made of it so far.
-  defp reviewed(roots, store) do
+  defp reviewed(roots, s) do
     Enum.reduce_while(roots, :ok, fn root, :ok ->
-      case ConfigReview.check(store, root) do
-        {:ok, :clear, _compared} -> {:cont, :ok}
-        {:ok, :changed, _compared} -> {:halt, {:error, :vendor_config_changed}}
+      case ConfigReview.before_launch(s, root) do
+        :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
@@ -193,7 +192,8 @@ defmodule FermixCore.Harness.Ledger do
              machine(
                context,
                {:finish, id, status, fields[:reason], fields[:vendor_config_changes]}
-             ) do
+             ),
+           :ok <- moved(context, fields[:vendor_config_changes]) do
         recorded = outcome_fields(status, actual, fields)
         Repo.terminalize_harness_run(id, actual, recorded, opts)
       end
@@ -285,14 +285,21 @@ defmodule FermixCore.Harness.Ledger do
   def clear_vendor_config(id, opts \\ []) when is_binary(id) and is_list(opts) do
     decision = Keyword.get(opts, :resolution, :accepted)
 
-    with {:ok, _run} <- get(id, opts),
+    with {:ok, run} <- get(id, opts),
          {:ok, ctx} <- Cutover.ensure(opts),
-         {:ok, _} <- config(ctx, {:resolve_run, id, decision}) do
+         {:ok, resolved} <- config(ctx, {:resolve_run, id, decision}),
+         :ok <- if(resolved > 0, do: moved(ctx, run.vendor_config_changes), else: :ok) do
       Repo.update_harness_run(id, %{vendor_config_cleared_at: DateTime.utc_now()}, opts)
     end
   end
 
   defp config(ctx, op), do: MachineStore.operation({:config_review, op}, server: ctx.store)
+
+  # Code's list of every session there says whether a run's change waits for the owner.
+  defp moved(ctx, changes), do: ConfigReview.moved(scope(ctx), Map.keys(changes || %{}))
+
+  # The home's own work on its computer, as Code there takes it. It names no owner.
+  defp scope(ctx), do: Map.put(ctx, :opts, [])
 
   @doc """
   Records the vendor session id once the harness reports it (resume handle).

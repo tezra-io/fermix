@@ -79,14 +79,13 @@ defmodule FermixCore.Coding.Executor.Preset do
       digest: Protocol.digest(Map.take(cmd, [:vendor, :cwd, :argv]))
     }
 
-    with {:ok, :clear, _compared} <- ConfigReview.check(home.store, root),
+    with :ok <- ConfigReview.before_launch(Map.put(home, :opts, []), root),
          {:ok, {:new, ^id}} <- MachineStore.operation({:reserve, claim}, server: home.store) do
       result = Native.run(Map.put(cmd, :lease, lease), worker: worker)
 
       with {:ok, _} <- MachineStore.operation({:finish_preset, id, id}, server: home.store),
            do: result
     else
-      {:ok, :changed, _compared} -> {:error, :vendor_config_changed}
       {:error, reason} -> {:error, reason}
     end
   end

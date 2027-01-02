@@ -314,6 +314,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code leaves that mode as it carries the plan out, and Code did not say
   so: the session still read **Plan**, and your next message could start there
   again. It now keeps the mode Claude Code went on in.
+- **The Code list shows at once that a folder's startup files wait for you.**
+  When a coding run from a chat or a job changed the files a coding harness
+  starts from, the sessions in that folder went on looking ready in an open app
+  until something else moved the list. They now say that the files wait as the
+  run ends, and stop saying so as you confirm the change in the chat or put the
+  files back.
 
 ## [0.23.0] - 2026-12-30
 
