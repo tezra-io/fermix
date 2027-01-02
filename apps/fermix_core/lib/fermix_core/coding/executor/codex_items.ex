@@ -34,6 +34,7 @@ defmodule FermixCore.Coding.Executor.CodexItems do
   @type step :: %{items: [{place(), map()}], older: cursor()}
   @type thread :: %{
           id: String.t(),
+          kept: String.t() | nil,
           paged?: boolean(),
           ask: (String.t(), map() -> {:ok, term()} | {:error, term()})
         }
@@ -46,7 +47,8 @@ defmodule FermixCore.Coding.Executor.CodexItems do
     with {:ok, exe} <- Vendors.binary("codex", opts),
          ask = &CodexReader.call(exe, &1, &2, opts),
          {:ok, thread} <- thread(ask, task) do
-      {:ok, %{id: thread["id"], paged?: thread["historyMode"] == "paginated", ask: ask}}
+      kept = thread["historyMode"]
+      {:ok, %{id: thread["id"], kept: kept, paged?: kept == "paginated", ask: ask}}
     end
   end
 

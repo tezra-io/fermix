@@ -787,6 +787,57 @@ defmodule FermixCore.Coding.ProtocolTest do
         do: assert(Protocol.validate(%{stop | "item_id" => odd}) == {:error, :invalid_field})
   end
 
+  test "an app's word that it can go back to an earlier message is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_rewind.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code, hello | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"rewind_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "rewind_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "rewind_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "rewind_v"], 2)) == [])
+
+    # Each harness's entry says what the engine's own module does.
+    assert %{"targets" => [%{"agents" => agents}]} = hello
+
+    for %{"vendor" => name} = agent <- agents,
+        name != "paper",
+        do: assert(agent["rewind"] == json(Harnesses.rewind(name)))
+
+    refute is_map_key(List.last(agents), "rewind")
+
+    for %{"executor_id" => _, "binding_revision" => _} = ask <- exchange,
+        do: assert(:ok = Protocol.validate(ask))
+
+    # The message that took one back takes its place, so the same one is gone for the next.
+    named =
+      for %{"before_item_id" => item} = turn <- exchange, do: {turn["intent"], item}
+
+    assert [
+             {"continue", first},
+             {"continue", far},
+             {"fork", far},
+             {"continue", first},
+             {"continue", _paper}
+           ] = named
+
+    refused = for %{"type" => "coding_error"} = said <- exchange, do: Map.delete(said, "coding_v")
+
+    assert refused == [
+             json(Protocol.error("far", :rewind_copy_only)),
+             json(Protocol.error("gone", :rewind_unavailable)),
+             json(Protocol.error("paper", :unsupported_operation))
+           ]
+  end
+
   test "an app's word that it shows a session's further folders is offered, echoed and repeated" do
     dir = Application.app_dir(:fermix_core, "priv/companion")
     schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -978,6 +1029,27 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     assert {:error, :unknown_field} =
              Protocol.validate(Map.put(compact, "extra_folders", ["folder_01"]))
+  end
+
+  test "a message to a session or a copy of it can name the one it goes back to, and no other" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
+    requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
+
+    for {intent, turn} <- turns, named = Map.put(turn, "before_item_id", "item_31") do
+      if intent in ~w(continue fork) do
+        assert :ok = Protocol.validate(named)
+        refute Protocol.digest(named) == Protocol.digest(turn)
+
+        for bad <- [nil, "", "two words", %{}, String.duplicate("a", 129)],
+            do:
+              assert(
+                {:error, :invalid_field} = Protocol.validate(%{named | "before_item_id" => bad})
+              )
+      else
+        assert {:error, :unknown_field} = Protocol.validate(named), intent
+      end
+    end
   end
 
   test "every message can name the command it was written with, and a compress cannot" do

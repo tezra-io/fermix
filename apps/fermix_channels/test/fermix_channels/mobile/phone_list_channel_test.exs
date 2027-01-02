@@ -184,7 +184,8 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
   # That it can start a session of any harness, and what it draws: what is left of a plan, fast
   # mode, a session that is compressed, a harness's commands and skills, a no that says why, a
-  # stop of one step, and the folders a session works in beside its own.
+  # stop of one step, the folders a session works in beside its own, and a way back to an
+  # earlier message.
   test "what a phone says it can do in Code is told back, and nothing of what it does not say",
        ctx do
     code_ready!(ctx)
@@ -201,6 +202,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
           {%{"reason_v" => 1}, %{"reason_v" => 1}},
           {%{"stop_step_v" => 1}, %{"stop_step_v" => 1}},
           {%{"folders_v" => 1}, %{"folders_v" => 1}},
+          {%{"rewind_v" => 1}, %{"rewind_v" => 1}},
           {%{}, %{}}
         ] do
       asked = Map.put(more, "version", 2)

@@ -425,6 +425,11 @@ defmodule FermixCoding.Claude do
   def native(%{stage: :opening}, %{"type" => "control_response"}),
     do: Driver.refused(:unexpected_turn, "control response other than initialize's success")
 
+  # One that can't open the session as it was told says why, and ends.
+  def native(%{stage: :opening} = s, %{"type" => "result", "errors" => [words | _]})
+      when is_binary(words),
+      do: failed(s, :native_error, words)
+
   # Claude Code can be at work on a compaction, and done with it, before it says that
   # a turn began. So the first it says of one begins the turn, which its init, if it
   # comes behind, begins again with the model it names.

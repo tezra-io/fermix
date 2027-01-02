@@ -437,6 +437,29 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert [nil, nil] = listing.(json(List.last(targets).agents))
     end
 
+    test "says whose sessions there can go back to an earlier message, where that computer can",
+         ctx do
+      {s, hello} = opened(ctx, every_harness: true, draws_rewind: true)
+      listing = fn agents -> Enum.map(agents, & &1["rewind"]) end
+
+      assert [%{"files" => _}, %{"files" => _}, nil] =
+               listing.(json(List.last(hello.targets).agents))
+
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert [%{"files" => _}, %{"files" => _}, nil] = listing.(checked)
+      {_s, %{targets: targets}} = opened(ctx, every_harness: true)
+      assert [nil, nil, nil] = listing.(json(List.last(targets).agents))
+
+      # A computer of an older engine would refuse a message that names one.
+      older =
+        ctx
+        |> Map.put(:older, true)
+        |> put_in([:coding, :harnesses], [Harness.Codex, Harness.Claude])
+
+      {_s, %{targets: targets}} = opened(older, every_harness: true, draws_rewind: true)
+      assert [nil, nil] = listing.(json(List.last(targets).agents))
+    end
+
     # The words of one request are its own app's, so another's brings nothing here.
     test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
       ctx = ctx |> choices() |> unanswered()

@@ -346,6 +346,8 @@ defmodule FermixCore.Coding.Protocol do
     "folders_unconfirmed" =>
       "The CLI did not open every folder this session works in, so nothing was sent. Update " <>
         "it, or take the folders out of the session's list.",
+    "not_rewound" =>
+      "The session did not go back to that message, so yours was not sent. The session is as it was.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
     "confirmation_required" =>
       "Review the exact rule and its scope before confirming it on this device.",
@@ -528,6 +530,10 @@ defmodule FermixCore.Coding.Protocol do
     "folders_unavailable" => "A session of this harness works in its own folder only.",
     "folder_kept" =>
       "This harness cannot take a folder away from a session once it has it. Keep it on the list.",
+    "rewind_unavailable" =>
+      "You cannot go back to this message. It did not start a turn, or the session cannot go on from before it.",
+    "rewind_copy_only" =>
+      "This session itself cannot go back that far. Fork it from that message instead.",
     "command_unavailable" => "This command is no longer there. Choose it again.",
     "invalid_permission" => "This permission is not one this session offers. Review the choices.",
     "model_limit" =>

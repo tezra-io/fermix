@@ -19,7 +19,7 @@ defmodule FermixCoding.Wire do
                quota context_full sandbox_unavailable model_unavailable provider_busy
                incompatible binding_mismatch unexpected_turn unsupported_decision
                resume_unconfirmed input_failed invalid_event timeout not_compacted
-               folders_unconfirmed native_error)
+               not_rewound folders_unconfirmed native_error)
 
   # The word `reason/1` gives a turn or a run the worker ended without the
   # provider's own outcome, from the worker's exit.

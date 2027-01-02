@@ -54,6 +54,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:tools/0`: a session can call the tools Fermix gives it.
     * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
     * `c:compact/0`: the owner can ask for a session's history to be shortened.
+    * `c:rewind/0` and `c:rewind_point/3`: the owner can go back to one of their messages, and
+      the session goes on from before it.
     * `c:extra_folders/0`: a session can work in more folders than its own. `c:kept_folders/2`
       goes with it where the program keeps such a list with the session itself.
     * `c:command/2`, with the `commands` of its `c:facts/3`: a message can be written from the
@@ -418,6 +420,25 @@ defmodule FermixCore.Coding.Harness do
         }
 
   @typedoc """
+  The place before one of the owner's messages that opened a turn, for a session to go on from:
+
+    * `message`: the harness's own name of that message.
+    * `to`: its name of the place, nil where it has none.
+    * `by`: what is told it, the plan of a program started for the turn (`:launch`), which a
+      program that is running can't be, or the driver beside the message (`:driver`), as
+      `rewind_to`.
+    * `itself`: whether the session can go back there, and not only a copy of it.
+    * `turns`: how many of the owner's turns that takes back, the one of the message with them.
+  """
+  @type point :: %{
+          message: String.t(),
+          to: String.t() | nil,
+          by: :launch | :driver,
+          itself: boolean(),
+          turns: pos_integer()
+        }
+
+  @typedoc """
   Asks a copy of a session one question, by the harness's program. The answer has its
   `text`, the `model` it came from and the `tokens` it took.
   """
@@ -702,6 +723,24 @@ defmodule FermixCore.Coding.Harness do
   @callback compact() :: %{words: boolean()}
 
   @doc """
+  What can be taken back when the owner goes back to one of their messages? The conversation
+  always can: the next message goes in where that one stood, and what came after it is no part
+  of the session any more. `files` is whether the files the session changed since can be given
+  back as well.
+  """
+  @callback rewind() :: %{files: boolean()}
+
+  @doc """
+  Where does this session go on from, for its next message to stand where the owner's message
+  `item` does? `item` is the ID that an app was given for it. It is `:rewind_unavailable` where
+  the session holds no such message, or where that one opened no turn of the owner's. `c:plan/4`
+  and `c:fork/4` find the answer in the session, as its `rewind`, nil where the owner goes back
+  nowhere.
+  """
+  @callback rewind_point(session(), item :: String.t(), opts :: keyword()) ::
+              {:ok, point()} | {:error, term()}
+
+  @doc """
   How can the owner have a session work in more folders than its own? `remove` is whether one
   can be taken away again. Its driver is given the whole list with each turn, as `extra_folders`
   of its plan: the folders' paths. The program works in those and in no other that it kept with
@@ -841,6 +880,8 @@ defmodule FermixCore.Coding.Harness do
                       rename_opens?: 0,
                       image_limits: 0,
                       compact: 0,
+                      rewind: 0,
+                      rewind_point: 3,
                       extra_folders: 0,
                       kept_folders: 2,
                       command: 2,

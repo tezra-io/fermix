@@ -619,12 +619,16 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   # A fork copies the source's history into a new session of its own ID
   # and leaves the source as it was, even while another app holds it.
-  defp session(%{native_id: id}, id) when is_binary(id), do: ["--resume", id]
+  defp session(%{native_id: id} = task, id) when is_binary(id), do: ["--resume", id | back(task)]
 
-  defp session(%{fork_of: source}, id) when is_binary(source),
-    do: ["--resume", source, "--fork-session", "--session-id", id]
+  defp session(%{fork_of: source} = task, id) when is_binary(source),
+    do: ["--resume", source, "--fork-session", "--session-id", id | back(task)]
 
   defp session(_, id), do: ["--session-id", id]
+
+  # The last reply that either one keeps, where its owner goes back to an earlier message.
+  defp back(%{rewind: %{to: reply}}), do: ["--resume-session-at", reply]
+  defp back(_task), do: []
 
   # What a launch states for its session, so the CLI's own settings never
   # decide it: that the session takes messages from the owner's other Claude

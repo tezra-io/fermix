@@ -1971,6 +1971,7 @@ computer's record; a phone sends none of it.
 | `reason_v?` | that a request may say its app can send the owner's words on why with a no (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `stop_step_v?` | that a request may say its app can stop what one step left running (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `folders_v?` | that a request may say its app shows the folders a session works in beside its own (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `rewind_v?` | that a request may say its app can go back to an earlier message of the owner's (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2691,6 +2692,10 @@ The word of an app that shows the folders a session works in beside its own,
 with a message, and its home says `folders` of its harnesses to such an app. Where a
 request has none, no answer has `extra_folders`.
 
+The word of an app that can go back to an earlier message of the owner's, `rewind_v: 1`, goes
+the same way. A computer whose offer has it takes `before_item_id` with a message, and its
+home says `rewind` of its harnesses to such an app.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2748,6 +2753,10 @@ repeats it in the same way (companion `PROTOCOL.md`, *Stop what one step left ru
 A phone that shows the folders a session works in beside its own, and can change them,
 includes `folders_v = 1` in the same place, and repeats it in the same way (companion
 `PROTOCOL.md`, *More folders*).
+
+A phone that can go back to an earlier message of the owner's includes `rewind_v = 1` in the
+same place too, and repeats it in the same way (companion `PROTOCOL.md`, *Go back to an
+earlier message*).
 
 ### Code alerts
 

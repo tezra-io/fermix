@@ -165,6 +165,16 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert Enum.filter(names, &Harnesses.can?(&1, :kept_folders)) == ~w(codex)
     end
 
+    test "is told whether a session can go back to an earlier message, and its files with it" do
+      names = ~w(codex claude antigravity paper pencil chalk)
+      said = for name <- names, do: Harnesses.rewind(name)
+      assert said == [%{files: false}, %{files: false}, nil, nil, nil, nil]
+      assert_raise ArgumentError, fn -> Harnesses.rewind("cursor") end
+      # One that says it can is asked for the place.
+      for name <- names,
+          do: assert(Harnesses.can?(name, :rewind) == Harnesses.can?(name, :rewind_point))
+    end
+
     test "is told of the commands and skills its program lists" do
       can = &Harnesses.can?(&1, :command)
       assert Enum.filter(~w(codex claude antigravity paper pencil), can) == ~w(codex claude)

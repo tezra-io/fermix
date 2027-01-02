@@ -10,9 +10,9 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   whichever computer it is on. A linked computer sends no word of it, so an older home is sent
   none that it does not know. So does how it is asked to shorten a session, for an app that
   draws that (`AppWords`). Whether one session can be asked now is its row's to say, and no row of
-  a computer from before it does. No row says anything of the commands it lists, or of whether a
-  session can work in more folders than its own, so those two are told only of a computer that
-  takes the question too.
+  a computer from before it does. No row says anything of the commands it lists, of whether a
+  session can work in more folders than its own or of whether it can go back to an earlier
+  message, so those are told only of a computer that takes the question too.
   """
   alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Harnesses
@@ -70,7 +70,8 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
     compact = AppWords.draws?(scope, :compact) and Harnesses.compact(name)
     commands = AppWords.takes?(scope, :commands) and Harnesses.can?(name, :command)
     folders = AppWords.takes?(scope, :folders) and Harnesses.extra_folders(name)
-    some = [compact: compact, commands: commands, folders: folders]
+    rewind = AppWords.takes?(scope, :rewind) and Harnesses.rewind(name)
+    some = [compact: compact, commands: commands, folders: folders, rewind: rewind]
     for {word, said} <- some, said, into: takes_none(name), do: {word, said}
   end
 

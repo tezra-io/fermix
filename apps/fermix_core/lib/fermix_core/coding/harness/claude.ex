@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Harness.Claude do
   alias FermixCore.Coding.Executor.ClaudeHistory
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.ClaudePermissions
+  alias FermixCore.Coding.Executor.ClaudeRewind
   alias FermixCore.Coding.Executor.ClaudeSource
   alias FermixCore.Coding.Executor.ClaudeTerminalSupervisor
   alias FermixCore.Coding.Executor.ClaudeTranscript
@@ -211,6 +212,12 @@ defmodule FermixCore.Coding.Harness.Claude do
 
   @impl true
   def compact, do: %{words: true}
+
+  @impl true
+  def rewind, do: %{files: false}
+
+  @impl true
+  def rewind_point(session, item, opts), do: ClaudeRewind.point(session, item, opts)
 
   # It is given the list each time it starts and keeps none of it with the session.
   @impl true

@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Harness.Codex do
   alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.CodexLogin
   alias FermixCore.Coding.Executor.CodexPermissions
+  alias FermixCore.Coding.Executor.CodexRewind
   alias FermixCore.Coding.Executor.CodexServer
   alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.CodexUsage
@@ -194,6 +195,13 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   @impl true
   def compact, do: %{words: false}
+
+  # It leaves the files as they are.
+  @impl true
+  def rewind, do: %{files: false}
+
+  @impl true
+  def rewind_point(session, item, opts), do: CodexRewind.point(session, item, opts)
 
   @impl true
   def extra_folders, do: %{remove: true}

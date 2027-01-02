@@ -155,6 +155,8 @@ defmodule FermixCoding.Codex do
       provider: spec["model_provider"],
       requested: nil,
       fork_of: nil,
+      back_to: nil,
+      reverting: nil,
       name: nil,
       thread: nil,
       turn: nil,
@@ -207,8 +209,10 @@ defmodule FermixCoding.Codex do
   def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
       when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])),
-         {:ok, skill} <- skill(cmd["skill"]) do
-      start(%{s | carries_out: false}, images ++ input(text) ++ skill)
+         {:ok, skill} <- skill(cmd["skill"]),
+         {:ok, turn} <- back_to(cmd) do
+      input = images ++ input(text) ++ skill
+      if turn, do: revert(s, turn, input), else: start(%{s | carries_out: false}, input)
     end
   end
 
@@ -283,6 +287,19 @@ defmodule FermixCoding.Codex do
   def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
   def control(_, _), do: {:error, :invalid_control}
 
+  # The turn that the message stands in the place of, which Codex takes back with all that
+  # came after it. The message goes in once Codex has (`native/2`).
+  defp back_to(%{"rewind_to" => turn}) when is_binary(turn) and turn != "", do: {:ok, turn}
+  defp back_to(cmd) when is_map_key(cmd, "rewind_to"), do: {:error, :invalid_control}
+  defp back_to(_cmd), do: {:ok, nil}
+
+  defp revert(s, turn, input) do
+    asked = %{id: s.counter, input: input, stage: s.stage}
+    next = %{s | stage: :reverting, reverting: asked, counter: s.counter + 1}
+    params = %{"threadId" => s.thread, "beforeTurnId" => turn}
+    {:ok, next, [rpc(asked.id, "thread/revert", params)]}
+  end
+
   defp start(s, input) do
     args = %{
       "threadId" => s.thread,
@@ -338,14 +355,15 @@ defmodule FermixCoding.Codex do
   end
 
   defp initialize(s, open, source) do
-    with {:ok, door} <- Door.offer(open) do
+    with {:ok, door} <- Door.offer(open), {:ok, turn} <- back_to(open) do
       call =
         rpc(1, "initialize", %{
           "clientInfo" => @client,
           "capabilities" => %{"experimentalApi" => true}
         })
 
-      asked = %{requested: open["native_id"], fork_of: source, name: open["title"], door: door}
+      asked = %{requested: open["native_id"], fork_of: source, back_to: turn}
+      asked = Map.merge(asked, %{name: open["title"], door: door})
       {:ok, Map.merge(%{s | stage: :init}, asked), [call]}
     end
   end
@@ -442,6 +460,16 @@ defmodule FermixCoding.Codex do
       {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
       {:error, _word_of_its_own} = refused -> refused
     end
+  end
+
+  # The thread is as it was before that turn, so the message goes in. Where Codex takes
+  # nothing back, it is not sent.
+  def native(%{reverting: %{id: id} = asked} = s, %{"id" => id, "result" => _}),
+    do: start(%{s | reverting: nil, stage: asked.stage, carries_out: false}, asked.input)
+
+  def native(%{reverting: %{id: id}} = s, %{"id" => id, "error" => error}) do
+    words = if is_map(error), do: error["message"]
+    Driver.failed(%{s | reverting: nil}, :not_rewound, Door.words(s.door, words))
   end
 
   def native(%{starting: start} = s, %{"id" => start, "result" => %{"turn" => %{"id" => id}}})
@@ -548,7 +576,11 @@ defmodule FermixCoding.Codex do
         rpc(
           2,
           "thread/fork",
-          Map.merge(params, %{"threadId" => s.fork_of, "excludeTurns" => true})
+          Map.merge(params, %{
+            "threadId" => s.fork_of,
+            "beforeTurnId" => s.back_to,
+            "excludeTurns" => true
+          })
         )
 
       true ->

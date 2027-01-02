@@ -31,6 +31,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CatalogStub
   alias FermixTestSupport.ClaudeRequests
+  alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.LaunchRecord
@@ -1825,8 +1826,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     if [ "$1" = --version ]; then echo 'codex-cli 0.177.4'; exit 0; fi
     [ "$1" = app-server ]
     printf 'started\n' >> "$HOME/app-servers"
+    thread=codex-thread
     completed() {
-      printf '{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$1"
+      printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s","status":"completed"}}}\n' "$thread" "$1"
     }
     item() {
       printf '{"method":"item/completed","params":{"threadId":"codex-thread","turnId":"turn-%s","item":%s}}\n' "$1" "$2"
@@ -1860,11 +1862,24 @@ defmodule FermixCore.Coding.ExecutionTest do
         *'"method":"thread/list"'*)
           printf '{"id":%s,"result":{"data":[{"id":"codex-thread","cwd":"%s","modelProvider":"openai"}]}}\n' "$id" "$(cat "$HOME/thread-cwd")" ;;
         *'"method":"thread/read"'*)
-          printf '{"id":%s,"result":{"thread":{"id":"codex-thread","status":{"type":"notLoaded"}}}}\n' "$id" ;;
-        *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
-          case "$line" in *'"method":"thread/start"'*) fresh=1 ;; *) fresh= ;; esac
+          printf '{"id":%s,"result":{"thread":{"id":"codex-thread","historyMode":"paginated","status":{"type":"notLoaded"}}}}\n' "$id" ;;
+        *'"method":"thread/items/list"'*)
+          printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$HOME/items")" ;;
+        *'"method":"thread/revert"'*)
+          printf '%s\n' "$line" >> "$PWD/sent"
+          if [ -e "$HOME/refuses" ]; then
+            printf '{"id":%s,"error":{"code":-32600,"message":"That turn is gone."}}\n' "$id"
+          else
+            printf '{"id":%s,"result":{"thread":{"id":"codex-thread"}}}\n' "$id"
+          fi ;;
+        *'"method":"thread/start"'*|*'"method":"thread/resume"'*|*'"method":"thread/fork"'*)
+          case "$line" in
+            *'"method":"thread/start"'*) fresh=1 ;;
+            *'"method":"thread/fork"'*) fresh=; thread=codex-copy; printf '%s\n' "$line" >> "$PWD/sent" ;;
+            *) fresh= ;;
+          esac
           printf '%s' "$PWD" > "$HOME/thread-cwd"
-          printf '{"id":%s,"result":{"thread":{"id":"codex-thread"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$id" "$PWD" ;;
+          printf '{"id":%s,"result":{"thread":{"id":"'"$thread"'","forkedFromId":"codex-thread"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$id" "$PWD" ;;
         *'"method":"thread/name/set"'*)
           printf '%s\n' "$line" >> "$HOME/names"
           printf '{"id":%s,"result":{}}\n' "$id"
@@ -2054,6 +2069,95 @@ defmodule FermixCore.Coding.ExecutionTest do
            ] = read_requests(ctx.project, "sent")
 
     refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  # A Codex session with one turn behind it, and the turns that Codex then says it holds.
+  defp codex_told(ctx, messages) do
+    s = codex_client(ctx)
+    s = update_in(s.opts[:vendor_opts], &Keyword.merge(&1, CodexReaders.start!()))
+    {start, grant} = draft(s)
+    send!(s, grant)
+    view = send!(s, request(s, "options", Map.take(start, ~w(agent folder_id))))
+    choice = Map.take(view, ["policy_revision"])
+    choice = Map.merge(choice, permission(view, "Read-only · You"))
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    items =
+      for {turn, item} <- Enum.reverse(messages) do
+        content = [%{type: "text", text: "Count the crates"}]
+        %{turnId: turn, item: %{type: "userMessage", id: item, content: content}}
+      end
+
+    page = %{data: items, nextCursor: nil, backwardsCursor: "newest"}
+    File.write!(Path.join(ctx.opts[:home], "items"), Jason.encode!(page))
+    {s, id, Map.take(start, ["folder_id"])}
+  end
+
+  # A Send of that session which goes back to the message `item`, with what its menu has.
+  defp codex_back(s, {id, folder}, intent, item) do
+    fields = Map.merge(folder, %{"task_id" => id, "agent" => "codex"})
+    view = send!(s, request(s, "options", fields))
+
+    turn = %{
+      "intent" => intent,
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "text" => "Next step",
+      "before_item_id" => item,
+      "policy_revision" => view["policy_revision"]
+    }
+
+    Service.call(s, request(s, "turn", turn))
+  end
+
+  # Codex takes a thread back at any time, so the process that is at rest in it does.
+  test "a Codex session goes back in the process that is kept, and then takes the message", ctx do
+    {s, id, folder} = codex_told(ctx, [{"turn-7", "item-1"}, {"turn-8", "item-2"}])
+    pid = loaded_owner(ctx, s, id)
+
+    for {item, turn} <- [{"item-2", "turn-8"}, {"item-1", "turn-7"}] do
+      SafeRm.rm!(Path.join(ctx.project, "sent"))
+      assert {:ok, %{"task_id" => ^id}} = codex_back(s, {id, folder}, "continue", item)
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      assert loaded_owner(ctx, s, id) == pid
+      assert [back, sent] = read_requests(ctx.project, "sent")
+      place = %{"threadId" => "codex-thread", "beforeTurnId" => turn}
+      assert %{"method" => "thread/revert", "params" => ^place} = back
+      assert %{"method" => "turn/start", "params" => %{"input" => [said]}} = sent
+      assert %{"text" => "Next step"} = said
+    end
+
+    assert {:error, :rewind_unavailable} = codex_back(s, {id, folder}, "continue", "item-9")
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  test "a Codex session that does not go back is sent nothing, and says why", ctx do
+    {s, id, folder} = codex_told(ctx, [{"turn-7", "item-1"}])
+    SafeRm.rm!(Path.join(ctx.project, "sent"))
+    File.write!(Path.join(ctx.opts[:home], "refuses"), "")
+    assert {:ok, _} = codex_back(s, {id, folder}, "continue", "item-1")
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert [%{"method" => "thread/revert"}] = read_requests(ctx.project, "sent")
+    view = detail(s, id)
+    assert WireSchema.errors(view, WireSchema.ref("coding_open_result"), @schema) == []
+    assert %{"failure" => "not_rewound", "vendor_message" => "That turn is gone."} = view
+
+    assert view["failure_message"] ==
+             "The session did not go back to that message, so yours was not sent. The session is as it was."
+  end
+
+  test "a copy of a Codex session is made from before the message, and then takes it", ctx do
+    {s, id, folder} = codex_told(ctx, [{"turn-7", "item-1"}, {"turn-8", "item-2"}])
+    SafeRm.rm!(Path.join(ctx.project, "sent"))
+    assert {:ok, %{"task_id" => fork}} = codex_back(s, {id, folder}, "fork", "item-2")
+    refute fork == id
+    assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
+    assert [copied, sent] = read_requests(ctx.project, "sent")
+    place = %{"threadId" => "codex-thread", "beforeTurnId" => "turn-8"}
+    assert %{"method" => "thread/fork", "params" => asked} = copied
+    assert Map.take(asked, Map.keys(place)) == place
+    assert %{"method" => "turn/start", "params" => %{"threadId" => "codex-copy"}} = sent
   end
 
   # In Codex's own screen a skill is written `$name`, and what Codex is sent is the skill.

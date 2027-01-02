@@ -84,6 +84,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it yet, you are told so, with the agent's own words for why. Antigravity has
   no way to be asked. The apps show it once they are updated; this is the
   engine's half.
+- **Go back to an earlier message in Code.** In a session of Codex or Claude Code
+  you can go back to one of your earlier messages and send another in its place.
+  The session goes on from there, without what came after it. Or fork from that
+  message, and the session stays whole. Claude Code takes a session back no
+  further than the last time it was compressed, and a fork goes further. Your
+  files stay as they are. The apps show it once they are updated; this is the
+  engine's half.
 - **Commands and skills in Code.** Codex and Claude Code each have commands and
   skills that a message can start with, your own and your project's among them.
   Fermix now gives its apps the list that the program itself has in a folder, each

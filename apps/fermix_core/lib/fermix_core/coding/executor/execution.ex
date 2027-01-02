@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Rewind
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
@@ -90,6 +91,7 @@ defmodule FermixCore.Coding.Executor.Execution do
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, as_shown(task, before)),
+         {:ok, task} <- Rewind.take(s, task, req),
          {:ok, task} <- ExtraFolders.take(s, task, req),
          :ok <- ConfigReview.before_launch(s, task.root),
          :ok <- ExtraFolders.before_launch(s, task),
@@ -435,10 +437,14 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
-    c.action in ~w(continue compact) and rules(c) == [] and
+    c.action in ~w(continue compact) and not launched_back?(c) and rules(c) == [] and
       (is_nil(c.model) or c.model in loaded.models) and
       Enum.all?(@loaded_with, &(Map.fetch!(c, &1) == Map.fetch!(loaded, &1)))
   end
+
+  # A program that is told where to go back to as it starts can't be told while it runs.
+  defp launched_back?(%{rewind: %{by: :launch}}), do: true
+  defp launched_back?(_c), do: false
 
   defp reuse(s, req, c, program, pid) do
     case Live.admit(pid, s, c, req, program) do

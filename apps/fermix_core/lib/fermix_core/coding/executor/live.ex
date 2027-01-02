@@ -518,11 +518,20 @@ defmodule FermixCore.Coding.Executor.Live do
       mode: s.c.mode
     }
 
+    open = Map.merge(open, back_to(s, "fork"))
+
     case input(s, open |> Map.merge(cli_name(s.c, s.prompt)) |> Map.merge(tools(s))) do
       :ok -> {:noreply, s}
       {:error, _} -> halt(s, "failed", "open_failed")
     end
   end
+
+  # Where the conversation goes on from, for a driver that is told it: with the message, or
+  # as the copy is opened that the message goes into.
+  defp back_to(%{c: %{action: action, rewind: %{by: :driver, to: place}}}, action),
+    do: %{rewind_to: place}
+
+  defp back_to(_s, _action), do: %{}
 
   # How the session's CLI reaches the tools Fermix gives it (`SessionTools`), as its
   # harness says: through its driver, or at the engine's own listener, with a key
@@ -1125,7 +1134,7 @@ defmodule FermixCore.Coding.Executor.Live do
       {:ok, code} ->
         :ok = logged(s, code, Wire.failure_detail(ev))
         said = Wire.failure_words(ev) || shown(Wire.failure_line(ev))
-        {:end_turn, %{s | said: said, reported: true}, "failed", code}
+        {:end_turn, %{s | said: said, reported: true}, "failed", unopened(s, code)}
 
       :error ->
         {:error, :unexpected_event}
@@ -1133,6 +1142,11 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp event(_, _), do: {:error, :unexpected_event}
+
+  # A program that was told where to go back to as it started, and ended before it opened the
+  # session, found no such place. It had no message yet.
+  defp unopened(%{bound: false, c: %{rewind: %{by: :launch}}}, "native_error"), do: "not_rewound"
+  defp unopened(_s, code), do: code
 
   defp begins(s, id, model) do
     with {:ok, :observed} <- transition(s, {:observed, id, model}) do
@@ -1494,7 +1508,8 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp sent(s) do
     with {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
-         :ok <- input(s, text |> Attachments.send(s.c[:attached]) |> Map.merge(s.beside)),
+         message = text |> Attachments.send(s.c[:attached]) |> Map.merge(s.beside),
+         :ok <- input(s, Map.merge(message, back_to(s, "continue"))),
          do: {:ok, text}
   end
 

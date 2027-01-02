@@ -94,6 +94,7 @@
         "model_unavailable",
         "native_error",
         "not_compacted",
+        "not_rewound",
         "open_failed",
         "operation_failed",
         "output_limit",
@@ -241,6 +242,7 @@
         "models_unavailable",
         "native_error",
         "not_compacted",
+        "not_rewound",
         "never_started",
         "no_coding_agent",
         "no_commit",
@@ -275,6 +277,8 @@
         "restart_pending",
         "resume_not_owned",
         "resume_unconfirmed",
+        "rewind_copy_only",
+        "rewind_unavailable",
         "route_changed",
         "sandbox_unavailable",
         "signed_out",
@@ -3920,6 +3924,9 @@
         },
         "folders": {
           "$ref": "#/$defs/coding_agent_folders"
+        },
+        "rewind": {
+          "$ref": "#/$defs/coding_agent_rewind"
         }
       }
     },
@@ -6576,6 +6583,25 @@
         }
       }
     },
+    "coding_before_item": {
+      "description": "One of the owner's messages that opened a turn, by its `item_id`. A `continue` with it goes in where that one stood, and the session goes on without what came after. A `fork` with it copies what stood before that one. Left out, both start from where the session stands.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "coding_agent_rewind": {
+      "description": "On a harness whose sessions can go back to an earlier message of the owner's (`before_item_id`), to an app whose hello has `rewind_v`. Left out where they cannot.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files"
+      ],
+      "properties": {
+        "files": {
+          "description": "Whether the files that a session changed since can be given back too.",
+          "type": "boolean"
+        }
+      }
+    },
     "coding_agent_status": {
       "type": "object",
       "additionalProperties": false,
@@ -6657,6 +6683,9 @@
         },
         "folders": {
           "$ref": "#/$defs/coding_agent_folders"
+        },
+        "rewind": {
+          "$ref": "#/$defs/coding_agent_rewind"
         }
       }
     },
@@ -7853,6 +7882,9 @@
         "command_id": {
           "$ref": "#/$defs/id"
         },
+        "before_item_id": {
+          "$ref": "#/$defs/coding_before_item"
+        },
         "model_id": {
           "$ref": "#/$defs/id"
         },
@@ -7927,6 +7959,9 @@
         },
         "command_id": {
           "$ref": "#/$defs/id"
+        },
+        "before_item_id": {
+          "$ref": "#/$defs/coding_before_item"
         },
         "model_id": {
           "$ref": "#/$defs/id"

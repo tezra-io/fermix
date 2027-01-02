@@ -1972,8 +1972,9 @@ app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
 (*Agent choices and login*), `caps.coding.compact_v = 1` (*Compress a
 session*), `caps.coding.commands_v = 1` (*Commands and skills*),
 `caps.coding.reason_v = 1` (*A plan, and a no that says why*),
-`caps.coding.stop_step_v = 1` (*Stop what one step left running*), and
-`caps.coding.folders_v = 1` (*More folders*). A
+`caps.coding.stop_step_v = 1` (*Stop what one step left running*),
+`caps.coding.folders_v = 1` (*More folders*), and `caps.coding.rewind_v = 1`
+(*Go back to an earlier message*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2573,6 +2574,10 @@ beside their own: `folders: {"remove": true}`, or `false` where a folder that a 
 stays with it (*More folders*). No harness of a linked computer whose engine cannot do that
 has it.
 
+An app that said `rewind_v = 1` is told of a harness whose sessions can go back to an earlier
+message of the owner's: `rewind: {"files": false}` (*Go back to an earlier message*). No
+harness of a linked computer whose engine cannot do that has it.
+
 They come wherever the harness is told of: in the `agents` of `coding_hello` and
 `coding_targets`, in those of `coding_continue_result` and
 `coding_refresh_result`, and on the one agent a `coding_check` or a finished
@@ -2617,6 +2622,10 @@ See `fixtures/coding_stop_step.jsonl`.
 `folders_v = 1` says that this app shows the folders a session works in beside its own, and
 lets the owner choose them (*More folders*). It too is offered, echoed and repeated in the
 same way, and stands by itself. See `fixtures/coding_folders.jsonl`.
+
+`rewind_v = 1` says that this app can go back to an earlier message of the owner's (*Go back to
+an earlier message*). It too is offered, echoed and repeated in the same way, and stands by
+itself. See `fixtures/coding_rewind.jsonl`.
 
 ### List changes
 
@@ -2982,6 +2991,49 @@ Claude Code's history has no turn of its own for it. So its live item carries no
 turn before it. Codex has a turn for it, and its item carries that.
 
 See `fixtures/coding_compact.jsonl`.
+
+### Go back to an earlier message
+
+A session can go on from before one of the owner's earlier messages. Their next one goes in
+where that one stood, and what came after it is no part of the session any more. An app that
+said `rewind_v = 1` can offer that on a session whose harness has `rewind` on its entry (*The
+harnesses an app is told of*).
+
+There is no request for it, since nothing is lost until the owner sends. An app shows less, puts
+the words of the message back in the box, and sends what the owner makes of them with
+`before_item_id`, the `item_id` that history gives the message, in a `coding_turn` of:
+
+- `continue`: the session itself goes on from there.
+- `fork`: a copy goes on from there, and the session stays whole. A session that takes no
+  continue, such as one open in a terminal, still takes this.
+
+All else of the Send is as it is without one. The message named is one of the owner's that opened
+a turn: not one sent into a turn while it ran, and not another session's. The session goes on
+from the last reply before that one. So in a Claude Code session a message right before it that
+got no reply goes too, and `turns` of `coding_rewind` counts it. A Send that cannot go back is
+refused, and nothing starts:
+
+| `code` | `message` | When |
+|---|---|---|
+| `rewind_unavailable` | You cannot go back to this message. It did not start a turn, or the session cannot go on from before it. | Also where it was taken back already, and for the first message of a Claude Code session: a new session is the same. |
+| `rewind_copy_only` | This session itself cannot go back that far. Fork it from that message instead. | A `continue` to before the last time that a Claude Code session was compressed, or of a Codex session from before Codex kept each item by itself. |
+| `unsupported_operation` | This session cannot do that on that computer. Refresh it to see what it offers. | The harness has no `rewind`. |
+
+Where the harness itself goes back to no such place, the turn is `failed` with `not_rewound`,
+the message was not sent, and the harness's words are the `vendor_message`.
+
+Codex takes the thread back first and is sent the message next. Where that second step fails, the
+turn is `failed` with its own word, the message was not sent, and the session already goes on
+from the earlier place, as its history then shows. So an app that sends the message again does so
+without `before_item_id`, once the history no longer has the one it named.
+
+The app that sent it shows the message and all that came after it no more, as the Send is
+accepted. Any other reads the history again as that turn starts and as it ends, which it does
+for every turn. What was taken back is in no page then, and a cursor to a place in it is
+`stale_page`. `coding_details` still has the turns that were taken back, since they ran and
+were paid for. Only the conversation goes back: the files stay as the agent left them.
+
+See `fixtures/coding_rewind.jsonl`.
 
 ### Commands and skills
 
@@ -3784,6 +3836,7 @@ one of an older engine names none, and a home of an older engine passes them on.
 | `native_error` | The harness reported an error. Check its history on the execution computer. |  |
 | `not_compacted` | The session was not compressed. It is as it was, and you can go on with it. |  |
 | `folders_unconfirmed` | The CLI did not open every folder this session works in, so nothing was sent. Update it, or take the folders out of the session's list. |  |
+| `not_rewound` | The session did not go back to that message, so yours was not sent. The session is as it was. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
 | `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |

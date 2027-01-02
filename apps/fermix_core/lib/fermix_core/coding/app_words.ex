@@ -19,7 +19,8 @@ defmodule FermixCore.Coding.AppWords do
     {:commands_v, :draws_commands, :commands},
     {:reason_v, :draws_reason, :reason},
     {:stop_step_v, :draws_stop_step, :stop_step},
-    {:folders_v, :draws_folders, :folders}
+    {:folders_v, :draws_folders, :folders},
+    {:rewind_v, :draws_rewind, :rewind}
   ]
 
   @type scope :: %{required(:opts) => keyword(), optional(atom()) => term()}

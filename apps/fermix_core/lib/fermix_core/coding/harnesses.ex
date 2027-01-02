@@ -191,6 +191,13 @@ defmodule FermixCore.Coding.Harnesses do
   def extra_folders(name),
     do: if(can?(name, :extra_folders), do: fetch!(name).extra_folders())
 
+  @doc """
+  What a session of the harness of that name takes back when its owner goes back to an earlier
+  message (`c:FermixCore.Coding.Harness.rewind/0`), nil where it can't. Any other name raises.
+  """
+  @spec rewind(term()) :: %{files: boolean()} | nil
+  def rewind(name), do: if(can?(name, :rewind), do: fetch!(name).rewind())
+
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()
   def label(name), do: fetch!(name).label()

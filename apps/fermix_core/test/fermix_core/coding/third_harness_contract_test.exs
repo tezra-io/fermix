@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
 
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
+  alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixTestSupport.ChalkHarness
@@ -177,6 +178,38 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
           assert errors(agent, "coding_check_result") == []
           assert agent["folders"] == answer
         end
+      end
+    end
+
+    # Its module says that its sessions can go back to an earlier message, where they can.
+    test "is told whose sessions can go back, where it said that it offers that", ctx do
+      how = Map.new(~w(codex claude), &{&1, Protocol.wire(Harnesses.rewind(&1))})
+      how = Map.put(how, "paper", nil)
+
+      for {word, said} <- [{[draws_rewind: true], how}, {[], Map.new(how, &{elem(&1, 0), nil})}] do
+        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        told = fn agents -> Map.new(agents, &{&1["vendor"], &1["rewind"]}) end
+        assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
+        assert told.(agents) == said
+
+        for {name, answer} <- said do
+          check = request(s, "check", %{"agent" => name})
+          assert {:ok, %{"vendor" => ^name} = agent} = Service.call(s, check)
+          assert errors(agent, "coding_check_result") == []
+          assert agent["rewind"] == answer
+        end
+      end
+    end
+
+    test "cannot go back in a session whose harness has no way to, nor copy it from there", ctx do
+      {s, _hello} = opened(ctx, every_harness: true, draws_rewind: true)
+      id = start!(ctx, s)
+      fields = %{"task_id" => id, "expected_rev" => row!(s, id)["revision"]}
+      fields = Map.merge(fields, %{"text" => "Fold it", "before_item_id" => "item_31"})
+
+      for intent <- ~w(continue fork) do
+        ask = request(s, "turn", Map.put(fields, "intent", intent))
+        assert {:error, :unsupported_operation} = Service.call(s, ask)
       end
     end
 

@@ -357,6 +357,10 @@
             "folders_v": {
               "const": 1,
               "description": "The app shows the folders a session works in beside its own, and can change them (PROTOCOL.md, More folders). Without it no harness has folders and no answer has extra_folders. Echoed by a server that takes it; repeated as client_hello.folders_v on the Code stream."
+            },
+            "rewind_v": {
+              "const": 1,
+              "description": "The app can go back to an earlier message of the owner's (PROTOCOL.md, Go back to an earlier message). Without it no harness has rewind. Echoed by a server that takes it; repeated as client_hello.rewind_v on the Code stream."
             }
           }
         }
@@ -378,6 +382,7 @@
         "reason_v": { "const": 1 },
         "stop_step_v": { "const": 1 },
         "folders_v": { "const": 1 },
+        "rewind_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {
