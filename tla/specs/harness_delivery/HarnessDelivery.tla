@@ -82,7 +82,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/one_shot.ex @ 502d39143fcc
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ 18db88c79875
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ 1d4f50c078cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/cutover.ex#for_run,published @ 6ff15aa3ab3a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_sql.ex#run_route,published_run @ a18af8f9c25e
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/memory_writeback.ex @ d85eb40385ad
@@ -312,7 +312,7 @@ RunCrashes ==
 Knows == tracked \/ ~IgnoresUntrackedRun
 
 \* terminalize_and_notify/4 (manager.ex:610-635) calls Ledger.terminalize
-\* (ledger.ex:166-181). A published run resolves the original executor
+\* (ledger.ex:188-203). A published run resolves the original executor
 \* (cutover.ex:31, coding_sql.ex:350). Only a confirmed machine outcome
 \* reaches project_terminal_run/4 in the home writer (repo.ex:10016).
 \* terminalize_harness_run_row/4 updates status, outcome fields, completed_at
@@ -401,7 +401,7 @@ MgrCrashDown ==
     /\ MgrKeeps
 
 \* handle_continue(:reconcile) calls reconcile/1 (manager.ex:214,1588).
-\* Ledger.active_runs/1 reads the home projection (ledger.ex:206,
+\* Ledger.active_runs/1 reads the home projection (ledger.ex:254,
 \* repo.ex:10143) even if pending claim recovery failed. An active scan
 \* failure is logged by log_reconcile_scan_error/2 (manager.ex:1054).
 MgrReconcileScan ==

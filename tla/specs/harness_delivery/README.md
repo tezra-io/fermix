@@ -685,3 +685,12 @@ how to go on with it (`resume_hint/1`, through `Vendors.adapter/1`), where it wr
 two it knew. A harness no adapter runs has no such line, as before. The text a message
 carries is the spec's one atomic send, so no step, variable or check changed; the line
 numbers into `delivery.ex` moved up by one.
+
+## Re-read for a table that takes any harness's name (2027-01-01)
+
+`ledger.ex`, pinned whole, refuses a run that names no known harness before it claims
+anything (`ensure_known_harness/1`). Admission and its refusals are outside this spec,
+whose row starts admitted. The table `harness_runs` was made again by migration 91, to take
+any name and a third rail; the columns this spec reads and their rules are as they were,
+and the migration runs before the Manager or the worker starts. So no step, variable or
+check changed; the two line numbers into `ledger.ex` are today's.
