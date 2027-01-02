@@ -2,7 +2,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   @moduledoc """
   Ask Claude Code which account model choices and native mode apply on
   the executor and what is left of the owner's plan, name a session in Claude
-  Code itself, and ask a copy of one a side question. None of them sends a
+  Code itself, ask a copy of one a side question, and ask which files of one it
+  would give back. None of them sends a
   user message. What it starts on a
   session, a turn's launch too, runs that session as it last ran, with telemetry
   off where the owner had it off (`ClaudeFlags`).
@@ -41,6 +42,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # The whole question of what is left of the plan: initialize and get_usage at
   # their reply wait, then the close.
   @usage_ms 2 * @reply_ms + 5_000
+  # The whole look at the files that would go back: initialize and rewind_files at
+  # their reply wait, then the close.
+  @files_ms 2 * @reply_ms + 5_000
+
+  # Claude Code keeps what a file was before it changed it, and gives files back, only in a
+  # process that is told so as it starts.
+  @file_history %{"CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING" => "1"}
 
   # Claude Code waits for the commands it left running only while its process
   # stays, and Fermix ends that with the turn.
@@ -132,6 +140,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
            --permission-prompt-tool stdio --permission-prompts host --permission-mode manual
            --fork-session --no-session-persistence --strict-mcp-config)
   @copied %{crossSessionInbound: "refuse", disableAllHooks: true}
+  # A Claude Code too old to only look at the files would give them back. It knows no mode of
+  # this name, and ends before it is asked.
+  @looks ~w(--permission-mode manual)
+  # A process that only answers about the plan or a session: it writes no session and runs
+  # nothing of the owner's.
+  @asked_alone ~w(--no-session-persistence --strict-mcp-config --settings) ++
+                 [Jason.encode!(@copied)]
 
   @doc """
   What Claude Code says is left of the owner's plan, whole, for `ClaudeUsage` to read: its
@@ -143,11 +158,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   def usage(exe, opts) when is_binary(exe) and is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
 
-    argv =
-      @argv ++
-        ~w(--no-session-persistence --strict-mcp-config --settings) ++ [Jason.encode!(@copied)]
-
-    with {:ok, spec} <- opened(Native.setup("claude", exe, argv, opts)),
+    with {:ok, spec} <- opened(Native.setup("claude", exe, @argv ++ @asked_alone, opts)),
          limits = %{max_output_bytes: 8_388_608, timeout_ms: @usage_ms},
          asking = Map.merge(spec, Map.put(limits, :mode, "account")),
          {:ok, stream} <- opened(WorkerManager.start(asking, worker)) do
@@ -160,6 +171,60 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       end
     end
   end
+
+  @doc """
+  The files of a session that Claude Code would give back as they were before the message
+  `message`, and the lines that would add and take away. It says so in a process of its own beside
+  any that has the session open, which writes nothing in the session, keeps none, and runs none
+  of the owner's hooks and servers. `:unavailable` where it keeps none for that message: one from
+  before the session's last compaction, or from a time when it was told to keep none. A failed
+  step comes back named for the caller's log.
+  """
+  @spec rewind_files(map(), Path.t(), String.t(), keyword()) ::
+          {:ok, %{changed: [Path.t()], insertions: integer(), deletions: integer()}}
+          | {:error, :unavailable | {String.t(), term()}}
+  def rewind_files(%{native_id: id, cwd: cwd} = session, exe, message, opts)
+      when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_binary(message) and
+             is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+    argv = @argv ++ @looks ++ ["--resume", id | @asked_alone]
+
+    with {:ok, spec} <- opened(Native.setup("claude", exe, argv, kept(session, opts))),
+         limits = %{max_output_bytes: 8_388_608, timeout_ms: @files_ms},
+         looking = Map.merge(spec, Map.merge(limits, %{cwd: cwd, mode: "account"})),
+         {:ok, stream} <- opened(WorkerManager.start(with_file_history(looking), worker)) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        files(%{stream: stream, monitor: mon, rest: ""}, message)
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  defp files(conn, message) do
+    fields = %{user_message_id: message, dry_run: true}
+
+    with {:ok, _, next} <- step("initialize", request(conn, "initialize")),
+         {:ok, answer, _} <- step("rewind_files", request(next, "rewind_files", fields)),
+         do: given_back(answer)
+  end
+
+  defp given_back(%{"canRewind" => true, "filesChanged" => paths} = answer) when is_list(paths) do
+    counts = %{insertions: answer["insertions"], deletions: answer["deletions"]}
+
+    if Enum.all?(paths, &(is_binary(&1) and &1 != "")) and
+         Enum.all?(Map.values(counts), &(is_integer(&1) and &1 >= 0)),
+       do: {:ok, Map.put(counts, :changed, paths)},
+       else: {:error, {"rewind_files", :unexpected_answer}}
+  end
+
+  defp given_back(%{"canRewind" => false}), do: {:error, :unavailable}
+  defp given_back(_other), do: {:error, {"rewind_files", :unexpected_answer}}
+
+  defp with_file_history(%{env: env} = started),
+    do: %{started | env: Map.merge(env, @file_history)}
 
   # Without what it makes of the owner's habits, which it would read their sessions for.
   defp plan_usage(conn) do
@@ -585,7 +650,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         modes_after_plan: ClaudePermissions.after_plan(host, selected.model)
       }
 
-      {:ok, Native.spec(cli, attrs)}
+      {:ok, cli |> with_file_history() |> Native.spec(attrs)}
     end
   end
 
@@ -627,7 +692,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp session(_, id), do: ["--session-id", id]
 
   # The last reply that either one keeps, where its owner goes back to an earlier message.
-  defp back(%{rewind: %{to: reply}}), do: ["--resume-session-at", reply]
+  defp back(%{rewind: %{by: :launch, to: reply}}), do: ["--resume-session-at", reply]
   defp back(_task), do: []
 
   # What a launch states for its session, so the CLI's own settings never

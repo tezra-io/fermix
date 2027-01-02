@@ -14,10 +14,10 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   @fields ~w(home actor stream client device peer_id project_grant request)
   @most_known 32
-  # The requests that may ask the coding CLI for its account and settings.
+  # The requests that may ask the coding CLI for its account and settings, or of a session.
   @asking Protocol.subset!(
             ~w(coding_continue coding_check coding_refresh coding_options coding_commands
-               coding_permission coding_turn)
+               coding_rewind coding_permission coding_turn)
           )
   # What a page of the inbox calls its sessions is asked while an app waits
   # for that page, so a computer that is slow to say goes without.

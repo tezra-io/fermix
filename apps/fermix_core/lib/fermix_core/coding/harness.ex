@@ -55,7 +55,7 @@ defmodule FermixCore.Coding.Harness do
     * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
     * `c:compact/0`: the owner can ask for a session's history to be shortened.
     * `c:rewind/0` and `c:rewind_point/3`: the owner can go back to one of their messages, and
-      the session goes on from before it.
+      the session goes on from before it. `c:rewind_files/4`, for one that keeps the files too.
     * `c:extra_folders/0`: a session can work in more folders than its own. `c:kept_folders/2`
       goes with it where the program keeps such a list with the session itself.
     * `c:command/2`, with the `commands` of its `c:facts/3`: a message can be written from the
@@ -741,6 +741,28 @@ defmodule FermixCore.Coding.Harness do
               {:ok, point()} | {:error, term()}
 
   @doc """
+  Which files would its program give back as they were before the owner's message `message` (the
+  `message` of a `t:point/0`), and how many lines would that add and take away? It changes
+  nothing, and runs nothing of the owner's. It is `:unavailable` where the program keeps none for
+  that message. Only for a program whose driver is told `restore_files` in place of a message, in
+  a turn of its own as `c:compact/0` has it (`FermixCoding.Driver`). A step of the program's that
+  failed comes back named, for the log.
+  """
+  @callback rewind_files(
+              session(),
+              program :: Path.t(),
+              message :: String.t(),
+              opts :: keyword()
+            ) ::
+              {:ok,
+               %{
+                 changed: [Path.t()],
+                 insertions: non_neg_integer(),
+                 deletions: non_neg_integer()
+               }}
+              | {:error, :unavailable | {step :: String.t(), term()}}
+
+  @doc """
   How can the owner have a session work in more folders than its own? `remove` is whether one
   can be taken away again. Its driver is given the whole list with each turn, as `extra_folders`
   of its plan: the folders' paths. The program works in those and in no other that it kept with
@@ -882,6 +904,7 @@ defmodule FermixCore.Coding.Harness do
                       compact: 0,
                       rewind: 0,
                       rewind_point: 3,
+                      rewind_files: 4,
                       extra_folders: 0,
                       kept_folders: 2,
                       command: 2,

@@ -168,12 +168,18 @@ defmodule FermixCore.Coding.HarnessesTest do
     test "is told whether a session can go back to an earlier message, and its files with it" do
       names = ~w(codex claude antigravity paper pencil chalk)
       said = for name <- names, do: Harnesses.rewind(name)
-      assert said == [%{files: false}, %{files: false}, nil, nil, nil, nil]
+      assert said == [%{files: false}, %{files: true}, nil, nil, nil, nil]
       assert_raise ArgumentError, fn -> Harnesses.rewind("cursor") end
       # One that says it can is asked for the place.
       for name <- names,
           do: assert(Harnesses.can?(name, :rewind) == Harnesses.can?(name, :rewind_point))
+
+      # One that says so of the files is asked which.
+      for name <- names,
+          do: assert(said_of(name) == true == Harnesses.can?(name, :rewind_files))
     end
+
+    defp said_of(name), do: Harnesses.rewind(name)[:files]
 
     test "is told of the commands and skills its program lists" do
       can = &Harnesses.can?(&1, :command)
@@ -232,6 +238,7 @@ defmodule FermixCore.Coding.HarnessesTest do
 
       assert asked.("fork") == ~w(codex claude pencil)
       assert asked.("compact") == ~w(codex claude)
+      assert asked.("restore_files") == ~w(claude)
       # What any harness's session can do is no question of its harness's.
       for action <- ~w(open turn update forget),
           do: assert(asked.(action) == ~w(codex claude paper pencil))

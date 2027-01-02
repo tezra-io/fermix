@@ -28,6 +28,8 @@ defmodule FermixCore.Harness.StartedMarkTest do
   @claude "5a1d2c3b-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
   @codex "019b2c3d-4e5f-7a6b-8c9d-0e1f2a3b4c5d"
   @app_server "app-server --listen stdio://"
+  # What makes Claude Code keep the files it changes, and give them back.
+  @keeps "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 
   # Every control request is answered the same way, with what each reader needs.
   @claude_cli ~S"""
@@ -95,10 +97,12 @@ defmodule FermixCore.Harness.StartedMarkTest do
   end
 
   # What was started since the test began, each of it marked by the name and
-  # value the hook script of a terminal's plugin reads.
-  defp started(ctx) do
+  # value the hook script of a terminal's plugin reads. Only what is asked of
+  # files is told to keep them: none of these runs a turn that changes any.
+  defp started(ctx, files \\ nil) do
     launches = LaunchRecord.launches(ctx.log)
     for launch <- launches, do: assert(launch.env["FERMIX_STARTED_CLI"] == "1", launch.args)
+    for launch <- launches, do: assert(launch.env[@keeps] == files, launch.args)
     Enum.map(launches, & &1.args)
   end
 
@@ -152,6 +156,24 @@ defmodule FermixCore.Harness.StartedMarkTest do
     assert :ok = Rename.cli(task(ctx, "codex"), "Pears", ctx.opts)
     assert ["-p " <> resumed, "agents --json --all", @app_server] = started(ctx)
     assert resumed =~ "--resume #{@claude}"
+  end
+
+  # The stand-in has no files to name, so what is asked here is only how it was started.
+  test "a look at the files a session would give back", ctx do
+    message = "9b1c0c52-5a0e-4f53-9f0a-7d1f0a6f2c11"
+    session = task(ctx, "claude")
+
+    assert {:error, {"rewind_files", _}} =
+             ClaudeHost.rewind_files(session, ctx.claude, message, ctx.opts)
+
+    assert ["-p " <> looked] = started(ctx, "1")
+    assert looked =~ "--resume #{@claude} --no-session-persistence --strict-mcp-config"
+  end
+
+  test "what is left of a plan", ctx do
+    assert {:ok, _} = ClaudeHost.usage(ctx.claude, ctx.opts)
+    assert ["-p " <> asked] = started(ctx)
+    refute asked =~ "--resume"
   end
 
   test "a list of a harness's sessions", ctx do

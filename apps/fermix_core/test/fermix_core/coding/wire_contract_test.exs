@@ -105,7 +105,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r95" => "coding_options_result",
     "r96" => "coding_commands_result",
     "r97" => "coding_stop_step_result",
-    "r98" => "coding_details_result"
+    "r98" => "coding_details_result",
+    "r99" => "coding_rewind_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -192,7 +193,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 99
+    assert length(replies) == 100
 
     for frame <- replies do
       case frame do
@@ -1634,6 +1635,91 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     many = %{"commands" => List.duplicate(own, 501)}
     refute errors(many, "coding_commands_result") == []
+  end
+
+  # Claude Code names a file outside the session's folder by its whole path, and Code by its
+  # name alone.
+  test "a look at what going back would take holds to its schema and golden", ctx do
+    changed = [Path.join(ctx.project, "rows/north.txt"), "/elsewhere/keys/labels.txt"]
+    said = %{canRewind: true, filesChanged: changed, insertions: 12, deletions: 31}
+    s = asked_of_files(ctx, said)
+    id = spoken(ctx, s, ["Count the crates", "Stack them", "Label them"])
+    asked = for %{"kind" => "user"} = item <- history(s, id), do: item["item_id"]
+    look = %{"task_id" => id, "item_id" => Enum.at(asked, 1)}
+    found = held(call(s, "rewind", look), "coding_rewind_result", "r99")
+    strict(found, "coding_rewind_result", [])
+
+    for shape <- [
+          %{found | "files" => nil},
+          %{found | "files" => %{"unavailable" => true}},
+          %{found | "conversation" => "copy"},
+          %{found | "conversation" => nil}
+        ],
+        do: assert(errors(shape, "coding_rewind_result") == [])
+
+    for odd <- [
+          %{found | "conversation" => "both"},
+          %{found | "turns" => 0},
+          %{found | "files" => %{"unavailable" => false}},
+          %{found | "files" => Map.put(found["files"], "unavailable", true)},
+          put_in(found, ["files", "changed"], List.duplicate("labels.txt", 201)),
+          put_in(found, ["files", "changed"], [""])
+        ],
+        do: refute(errors(odd, "coding_rewind_result") == [], inspect(odd))
+  end
+
+  defp history(s, id), do: call(s, "history", %{"task_id" => id})["items"]
+
+  # Claude Code as the computer finds it, a program of this test's own that answers whatever it
+  # is asked with `said`.
+  defp asked_of_files(ctx, said) do
+    home = SafeRm.make_tmp_dir!("coding-wire-files")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    program = Path.join(home, "claude")
+    File.write!(Path.join(home, "said"), Jason.encode!(said))
+
+    File.write!(program, ~S"""
+    #!/bin/sh
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$(cat "$HOME/said")"
+    done
+    """)
+
+    File.chmod!(program, 0o700)
+
+    vendor = [
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "claude", do: program end,
+      claude_config_dir: home
+    ]
+
+    %{ctx.s | opts: Keyword.put(ctx.s.opts, :vendor_opts, vendor)}
+  end
+
+  # A session of a terminal's with these messages of its owner's, each answered.
+  defp spoken(ctx, s, texts) do
+    {folder, _page, _grant} = granted(s)
+    session = CodingDriver.claude_session()
+    dir = Path.join([s.opts[:vendor_opts][:home], "projects", "orchard"])
+    File.mkdir_p!(dir)
+    path = Path.join(dir, session <> ".jsonl")
+    base = %{sessionId: session, cwd: ctx.project}
+
+    for {text, n} <- Enum.with_index(texts, 1),
+        row <- [
+          %{type: "user", uuid: "prompt-#{n}", message: %{content: text}},
+          %{type: "assistant", uuid: "reply-#{n}", message: %{content: "Done: #{text}"}}
+        ],
+        do: File.write!(path, Jason.encode!(Map.merge(base, row)) <> "\n", [:append])
+
+    row = %{native_id: session, source_path: path, holder: "idle", title: "Label the crates"}
+    row = Map.merge(row, %{native_turn: "prompt-3", updated_at: 1_797_400_100})
+    assert {:ok, 1} = seen(ctx, folder, "claude", [row])
+    assert [%{"task_id" => id}] = call(s, "list", %{})["rows"]
+    id
   end
 
   test "the options of a harness with no menus hold to their schema and golden", ctx do

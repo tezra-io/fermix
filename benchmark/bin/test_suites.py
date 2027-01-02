@@ -1160,6 +1160,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "claude_code_skills": 3, "a_projects_codex_skills": 2,
                       "codex_plan_kept_on": 3, "one_command_left_running": 2,
                       "a_library_beside_the_project": 2, "a_folder_that_was_deleted": 2,
+                      "claude_code_took_a_wrong_turn": 3, "codex_rewrote_the_catalogue": 2,
                       "codex_on_my_server": 4, "claude_code_wants_an_update": 3,
                       "notes_with_no_harness_named": 4, "todo_list_with_no_harness_named": 4,
                       "changelog_by_codex": 2, "second_look_by_codex": 2,

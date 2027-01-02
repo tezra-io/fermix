@@ -2575,8 +2575,9 @@ stays with it (*More folders*). No harness of a linked computer whose engine can
 has it.
 
 An app that said `rewind_v = 1` is told of a harness whose sessions can go back to an earlier
-message of the owner's: `rewind: {"files": false}` (*Go back to an earlier message*). No
-harness of a linked computer whose engine cannot do that has it.
+message of the owner's: `rewind: {"files": true}`, or `false` where only the conversation goes
+back and never the files (*Go back to an earlier message*). No harness of a linked computer whose
+engine cannot do that has it.
 
 They come wherever the harness is told of: in the `agents` of `coding_hello` and
 `coding_targets`, in those of `coding_continue_result` and
@@ -2999,9 +3000,9 @@ where that one stood, and what came after it is no part of the session any more.
 said `rewind_v = 1` can offer that on a session whose harness has `rewind` on its entry (*The
 harnesses an app is told of*).
 
-There is no request for it, since nothing is lost until the owner sends. An app shows less, puts
-the words of the message back in the box, and sends what the owner makes of them with
-`before_item_id`, the `item_id` that history gives the message, in a `coding_turn` of:
+Going back is no request of its own, since nothing is lost until the owner sends. An app shows
+less, puts the words of the message back in the box, and sends what the owner makes of them
+with `before_item_id`, the `item_id` that history gives the message, in a `coding_turn` of:
 
 - `continue`: the session itself goes on from there.
 - `fork`: a copy goes on from there, and the session stays whole. A session that takes no
@@ -3031,7 +3032,45 @@ The app that sent it shows the message and all that came after it no more, as th
 accepted. Any other reads the history again as that turn starts and as it ends, which it does
 for every turn. What was taken back is in no page then, and a cursor to a place in it is
 `stale_page`. `coding_details` still has the turns that were taken back, since they ran and
-were paid for. Only the conversation goes back: the files stay as the agent left them.
+were paid for. The files stay as the agent left them.
+
+Where the harness's `rewind` has `files: true`, its program keeps what a file was before the
+agent changed it, and can give the files back as they were before such a message. That is a turn
+of its own, which leaves the conversation as it is. Ask with `coding_turn`,
+`intent: "restore_files"` and the message as `before_item_id`; it has the `task_id`,
+`expected_rev`, `policy_revision` and `permission_id` that a `compact` has (*Compress a session*)
+and nothing else. A session has `restore_files` in its `allowed_actions` exactly while it takes
+that turn. Offer it there and nowhere else. An app that does not say `rewind_v = 1` is told of no
+such action. For an owner who wants both, send this first, and the next message once it has
+ended.
+
+It too is a turn like any other, which counts, can be stopped and ends with an outcome, and
+while it runs the session takes no other turn and no steer. It takes back no message, so the
+first one of a Claude Code session can be named too. It has no item, in the live view or in
+history, gives the session no title and asks for no recap. It is `completed` only where the
+program gave the files back. Otherwise the turn is `failed` with `files_not_restored` or with
+the provider's own failure, and the program's words are the `vendor_message`. Claude Code writes
+through no link: where a file is one by now, it stays as it is, the others go back, and the turn
+is `failed` with `files_partly_restored`. Nothing tells afterwards which files went back, so an
+app shows the look (`coding_rewind`) before the owner decides. Claude Code gives
+back what its own editing tools changed and nothing that a command changed. Once its process has
+ended, it has none for a message from before the session was last compressed.
+
+`coding_rewind` tells what going back to a message would take, before the owner decides. It
+names the `task_id` and the message as `item_id`, changes nothing, and is asked of the program
+each time, so ask when the owner looks and not for every message. The answer has:
+
+- `conversation`: `itself` where the session itself can go on from before the message, `copy`
+  where only a fork can, and null where neither can.
+- `turns`: how many of the owner's turns that takes back, the message's own with them.
+- `files`: null where the harness gives none back. Else the files that would change as
+  `changed`, at most 200, and `more`, how many are left out, with the lines that would come and
+  go as `insertions` and `deletions`. A file in the session's folder is named from there, and
+  any other by its own name alone. An empty `changed` says that no file would change. It is
+  `{"unavailable": true}` where the program keeps none for that message.
+
+A message that opened no turn is refused `rewind_unavailable`, a session whose harness has no
+`rewind` `unsupported_operation`, and a look that the program did not answer `request_failed`.
 
 See `fixtures/coding_rewind.jsonl`.
 
@@ -3063,8 +3102,8 @@ that the owner turned off in Codex. A harness that has no list, and a program to
 one, is refused `unsupported_operation`.
 
 The owner writes on behind `insert`. Send the message as it then stands, with the entry's `id`
-as `command_id`, in a `coding_turn` of any intent but `compact`. `text` stays what the owner
-wrote, and is shown as that. Claude Code runs the command its text starts with. Codex is given
+as `command_id`, in a `coding_turn` of any intent but `compact` and `restore_files`. `text`
+stays what the owner wrote, and is shown as that. Claude Code runs the command its text starts with. Codex is given
 the skill beside the text while the text still has its `$name`; where the owner took that out,
 the message goes as words alone. An entry that is on the list no more, or whose skill's file is
 gone, is refused `command_unavailable`, and nothing starts. Keep the owner's words, read the list
@@ -3643,9 +3682,9 @@ safe: the next request brings the same.
 When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
-`coding_options`, `coding_commands`, `coding_permission`, `coding_turn`) can take up to 330
-seconds on a linked computer. A rename there can take up to 60 (*Projects*)
-and any other request 30. The home waits two seconds beyond each, so keep a
+`coding_options`, `coding_commands`, `coding_rewind`, `coding_permission`,
+`coding_turn`) can take up to 330 seconds on a linked computer. A rename there can
+take up to 60 (*Projects*) and any other request 30. The home waits two seconds beyond each, so keep a
 request pending that long before calling it lost. One takes longer:
 `coding_dictation_finish`, up to 15 minutes for the transcript.
 
@@ -3837,6 +3876,8 @@ one of an older engine names none, and a home of an older engine passes them on.
 | `not_compacted` | The session was not compressed. It is as it was, and you can go on with it. |  |
 | `folders_unconfirmed` | The CLI did not open every folder this session works in, so nothing was sent. Update it, or take the folders out of the session's list. |  |
 | `not_rewound` | The session did not go back to that message, so yours was not sent. The session is as it was. |  |
+| `files_not_restored` | The files were not given back. The conversation is as it was, and you can go on with it. |  |
+| `files_partly_restored` | Some files were not given back, because each is a link now. The others were, and the conversation is as it was. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
 | `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |

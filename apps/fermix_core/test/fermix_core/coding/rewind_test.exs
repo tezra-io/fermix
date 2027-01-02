@@ -1,7 +1,8 @@
 defmodule FermixCore.Coding.RewindTest do
   @moduledoc """
   Going back to an earlier message of the owner's: the next one goes in where that one stood,
-  in the session or in a copy of it, and the history an app reads follows.
+  in the session or in a copy of it, and the history an app reads follows. And what stands
+  beside that: the files given back, and a look at what either would take.
   """
   use ExUnit.Case, async: true
 
@@ -99,6 +100,9 @@ defmodule FermixCore.Coding.RewindTest do
   # `starts`. It writes each message and its reply in the session's history, each row under the
   # one before it, and the first of a start under the reply that it was told to go back to. A
   # copy is the session's rows to there, under an ID of its own. It ends each turn at once.
+  # It knows the files of any message (`changed`), unless there is a `no-files`, and says so only
+  # in a process that was told to keep them. One that is only asked leaves `looked` and nothing
+  # else, and what each was asked of files is in `files-asked`.
   defp claude(host) do
     cli = Path.join(host, "claude")
 
@@ -109,16 +113,20 @@ defmodule FermixCore.Coding.RewindTest do
       printf '[{"sessionId":"%s","status":"idle","pid":%s}]\n' "$(cat "$HOME/session")" "$(cat "$HOME/child")"
       exit 0
     fi
-    printf '%s\n' "$@" > "$HOME/launched"
-    echo start >> "$HOME/starts"
+    started=launched
+    for word; do [ "$word" != --no-session-persistence ] || started=looked; done
+    printf '%s\n' "$@" > "$HOME/$started"
     id= from= at= last=
     for word; do
       case "$last" in --session-id) id=$word ;; --resume) from=$word ;; --resume-session-at) at=$word ;; esac
       last=$word
     done
     id=${id:-$from}
-    printf '%s' "$id" > "$HOME/session"
-    printf '%s' "$$" > "$HOME/child"
+    if [ "$started" = launched ]; then
+      echo start >> "$HOME/starts"
+      printf '%s' "$id" > "$HOME/session"
+      printf '%s' "$$" > "$HOME/child"
+    fi
     mkdir -p "$HOME/projects/work"
     history="$HOME/projects/work/$id.jsonl"
     if [ -n "$from" ]; then
@@ -139,8 +147,22 @@ defmodule FermixCore.Coding.RewindTest do
       printf '{"type":"%s","uuid":"%s","parentUuid":%s,"sessionId":"%s","cwd":"%s"%s}\n' "$1" "$2" "$parent" "$id" "$PWD" "$3" >> "$history"
       at=$2
     }
+    files() {
+      [ "${CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING:-}" = 1 ] || exit 9
+      if [ -e "$HOME/no-files" ]; then
+        printf '{"canRewind":false,"error":"No file checkpoint found for this message."}'
+      elif [ "$started" = looked ]; then
+        printf '{"canRewind":true,"filesChanged":%s,"insertions":12,"deletions":3}' "$(cat "$HOME/changed")"
+      else
+        printf '{"canRewind":true,"skippedLinks":%s}' "$(cat "$HOME/links" 2>/dev/null || echo 0)"
+      fi
+    }
     while IFS= read -r line; do
       case "$line" in
+        *'"rewind_files"'*)
+          printf '%s\n' "$line" >> "$HOME/files-asked"
+          req=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$req" "$(files)" ;;
         *'"type":"control_request"'*)
           req=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.358"}}}\n' "$req" ;;
@@ -299,12 +321,16 @@ defmodule FermixCore.Coding.RewindTest do
     assert asked(s, id) == ["Count the crates", "Weigh them", "Carry them in"]
   end
 
-  defp reply_to(ctx, native, text) do
-    path = Path.join([ctx.host, "projects/work", native <> ".jsonl"])
-    rows = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
-    said = Enum.find(rows, &(&1["message"]["content"] == text))
-    "reply-" <> said["uuid"]
+  defp reply_to(ctx, native, text), do: "reply-" <> uuid(ctx, native, text)
+
+  # What Claude Code calls the message of that text.
+  defp uuid(ctx, native, text) do
+    rows = ctx |> kept(native) |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+    Enum.find(rows, &(&1["message"]["content"] == text))["uuid"]
   end
+
+  defp kept(ctx, native),
+    do: File.read!(Path.join([ctx.host, "projects/work", native <> ".jsonl"]))
 
   test "a copy goes on from before it, and the session stays whole", ctx do
     %{s: s} = ctx
@@ -373,15 +399,198 @@ defmodule FermixCore.Coding.RewindTest do
   test "a session that another app has open takes the copy alone", ctx do
     %{s: s} = ctx
     id = told!(ctx, ["Count the crates", "Stack them"])
+    unload!(ctx, id)
+    back = back(s, id, "Stack them")
+    assert "restore_files" in call(s, "open", %{"task_id" => id})["allowed_actions"]
+    opened_elsewhere(ctx)
+    assert refused!(ctx, id, back) in ~w(external_writer held_elsewhere)
+    refute "restore_files" in call(s, "open", %{"task_id" => id})["allowed_actions"]
+    assert {:error, reason} = send_it(s, id, files_of(back))
+    assert Protocol.error("r1", reason).code in ~w(external_writer held_elsewhere)
+    assert file_requests(ctx) == []
+    fork = sent!(s, id, "Weigh them", Map.put(back, "intent", "fork"))
+    assert asked(s, fork) == ["Count the crates", "Weigh them"]
+  end
+
+  defp unload!(ctx, id) do
     pid = loaded(ctx, id)
     ref = Process.monitor(pid)
     send(pid, :release)
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
-    back = back(s, id, "Stack them")
-    opened_elsewhere(ctx)
-    assert refused!(ctx, id, back) in ~w(external_writer held_elsewhere)
-    fork = sent!(s, id, "Weigh them", Map.put(back, "intent", "fork"))
-    assert asked(s, fork) == ["Count the crates", "Weigh them"]
+  end
+
+  defp files_of(back), do: Map.put(back, "intent", "restore_files")
+
+  # What Claude Code was asked of files, in its order: which message, and whether only to look.
+  defp file_requests(ctx) do
+    case File.read(Path.join(ctx.host, "files-asked")) do
+      {:ok, lines} ->
+        for line <- String.split(lines, "\n", trim: true) do
+          assert %{"request" => %{"subtype" => "rewind_files"} = asked} = Jason.decode!(line)
+          {asked["user_message_id"], asked["dry_run"]}
+        end
+
+      {:error, :enoent} ->
+        []
+    end
+  end
+
+  test "the files go back in the process at rest, and the conversation stays", ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates", "Stack them", "Label them"])
+    {native, open} = {File.read!(Path.join(ctx.host, "session")), loaded(ctx, id)}
+    before = {history(s, id), kept(ctx, native)}
+    assert {:ok, %{"task_id" => ^id}} = send_it(s, id, files_of(back(s, id, "Stack them")))
+    over!(s, id)
+    assert file_requests(ctx) == [{uuid(ctx, native, "Stack them"), false}]
+    assert {history(s, id), kept(ctx, native)} == before
+    assert {loaded(ctx, id), starts(ctx)} == {open, 1}
+    # Claude Code reads no message as it does so, and its turn takes none.
+    refute :sys.get_state(open).steer
+
+    # The next message runs on where the session stands, in the same process.
+    sent!(s, id, "Weigh them")
+    assert {loaded(ctx, id), starts(ctx)} == {open, 1}
+    assert :sys.get_state(open).steer
+    assert asked(s, id) == ["Count the crates", "Stack them", "Label them", "Weigh them"]
+
+    # Going back in the conversation too is the next message's, and starts one that is told where.
+    sent!(s, id, "Carry them in", back(s, id, "Stack them"))
+    assert asked(s, id) == ["Count the crates", "Carry them in"]
+    assert [{"--resume", ^native}, {"--resume-session-at", _}] = launched(ctx)
+  end
+
+  # The conversation has no place before the first message of a session. Its files have.
+  test "a session that is not loaded is opened for its files, also those of its first message",
+       ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates", "Stack them"])
+    native = File.read!(Path.join(ctx.host, "session"))
+    unload!(ctx, id)
+    assert {:ok, _} = send_it(s, id, files_of(back(s, id, "Count the crates")))
+    over!(s, id)
+    assert file_requests(ctx) == [{uuid(ctx, native, "Count the crates"), false}]
+    assert {launched(ctx), starts(ctx)} == {[{"--resume", native}], 2}
+    open = loaded(ctx, id)
+    sent!(s, id, "Weigh them")
+    assert {loaded(ctx, id), starts(ctx)} == {open, 2}
+  end
+
+  test "files that Claude Code kept none of fail the turn, and the session goes on", ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates", "Stack them"])
+    File.write!(Path.join(ctx.host, "no-files"), "")
+    assert {:ok, _} = send_it(s, id, files_of(back(s, id, "Stack them")))
+    assert_receive {:coding_activity, _, ^id, status} when status in [:completed, :failed], 15_000
+    row = call(s, "open", %{"task_id" => id})
+    assert row["failure"] == "files_not_restored"
+    assert row["vendor_message"] == "No file checkpoint found for this message."
+    sent!(s, id, "Weigh them")
+    assert asked(s, id) == ["Count the crates", "Stack them", "Weigh them"]
+  end
+
+  # Claude Code writes through no link, and calls it a success all the same.
+  test "files that are links now stay as they are, and the turn says so", ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates", "Stack them"])
+    File.write!(Path.join(ctx.host, "links"), "2")
+    assert {:ok, _} = send_it(s, id, files_of(back(s, id, "Stack them")))
+    assert_receive {:coding_activity, _, ^id, status} when status in [:completed, :failed], 15_000
+    assert call(s, "open", %{"task_id" => id})["failure"] == "files_partly_restored"
+    sent!(s, id, "Weigh them")
+  end
+
+  test "files of what is no message of the owner's are asked of nobody", ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates"])
+    [_asked, reply] = history(s, id)
+
+    for item <- [reply["item_id"], "item_77"] do
+      assert {:error, :rewind_unavailable} = send_it(s, id, files_of(%{"before_item_id" => item}))
+      look = request(s, "rewind", %{"task_id" => id, "item_id" => item})
+      assert {:error, :rewind_unavailable} = Service.call(s, look)
+    end
+
+    assert {file_requests(ctx), starts(ctx)} == {[], 1}
+  end
+
+  test "a look says what going back would take, and leaves everything as it is", ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates", "Stack them", "Label them"])
+    {native, open} = {File.read!(Path.join(ctx.host, "session")), loaded(ctx, id)}
+    work = ctx.work.cwd
+    changed!(ctx, [Path.join(work, "rows/north.txt"), "/elsewhere/keys/shelf.txt"])
+    was = {kept(ctx, native), call(s, "open", %{"task_id" => id})}
+
+    assert look(s, id, "Stack them") == %{
+             "conversation" => "itself",
+             "turns" => 2,
+             "files" => %{
+               "changed" => ["rows/north.txt", "shelf.txt"],
+               "more" => 0,
+               "insertions" => 12,
+               "deletions" => 3
+             }
+           }
+
+    # The process that looks is another one, which keeps no session and runs nothing of theirs.
+    assert file_requests(ctx) == [{uuid(ctx, native, "Stack them"), true}]
+    argv = ctx.host |> Path.join("looked") |> File.read!() |> String.split("\n", trim: true)
+    for word <- [native, "--resume", "--strict-mcp-config"], do: assert(word in argv)
+    # One too old to only look would give the files back. It does not know this mode, and ends.
+    assert argv |> Enum.drop_while(&(&1 != "--permission-mode")) |> Enum.at(1) == "manual"
+    settings = argv |> Enum.drop_while(&(&1 != "--settings")) |> Enum.at(1) |> Jason.decode!()
+    assert settings == %{"crossSessionInbound" => "refuse", "disableAllHooks" => true}
+    assert {kept(ctx, native), call(s, "open", %{"task_id" => id})} == was
+    assert {loaded(ctx, id), starts(ctx)} == {open, 1}
+  end
+
+  defp look(s, id, text),
+    do: call(s, "rewind", %{"task_id" => id, "item_id" => item(s, id, text)})
+
+  defp changed!(ctx, paths), do: File.write!(Path.join(ctx.host, "changed"), Jason.encode!(paths))
+
+  test "a look names two hundred files and counts the others", ctx do
+    id = told!(ctx, ["Count the crates"])
+    names = for n <- 1..203, do: "crate-#{n}.txt"
+    changed!(ctx, Enum.map(names, &Path.join(ctx.work.cwd, &1)))
+    assert %{"files" => %{"changed" => shown, "more" => 3}} = look(ctx.s, id, "Count the crates")
+    assert shown == Enum.take(names, 200)
+  end
+
+  # Claude Code itself goes back no further than its last compaction, and a copy to any reply.
+  test "a look says where only a copy goes back, where nothing does, and where files are gone",
+       ctx do
+    %{s: s} = ctx
+    id = told!(ctx, ["Count the crates", "Stack them"])
+    assert {:ok, %{"task_id" => ^id}} = send_it(s, id, %{"intent" => "compact"})
+    over!(s, id)
+    for text <- ["Label them", "Weigh them"], do: sent!(s, id, text)
+    File.write!(Path.join(ctx.host, "no-files"), "")
+
+    for {text, conversation, turns} <- [
+          {"Weigh them", "itself", 1},
+          {"Label them", "copy", 2},
+          {"Stack them", "copy", 3},
+          {"Count the crates", nil, 4}
+        ] do
+      files = %{"unavailable" => true}
+      whole = %{"conversation" => conversation, "turns" => turns, "files" => files}
+      assert look(s, id, text) == whole
+    end
+  end
+
+  test "a look that Claude Code does not answer as Fermix knows it is refused, and logged", ctx do
+    id = told!(ctx, ["Count the crates"])
+    changed!(ctx, %{"north" => 1})
+    fields = %{"task_id" => id, "item_id" => item(ctx.s, id, "Count the crates")}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :request_failed} = Service.call(ctx.s, request(ctx.s, "rewind", fields))
+      end)
+
+    assert log =~ "Claude Code did not say which files would go back, at rewind_files"
   end
 
   # What a look at Claude Code's sessions says once a terminal has opened this one.

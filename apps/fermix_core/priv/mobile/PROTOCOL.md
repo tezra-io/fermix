@@ -2693,8 +2693,9 @@ with a message, and its home says `folders` of its harnesses to such an app. Whe
 request has none, no answer has `extra_folders`.
 
 The word of an app that can go back to an earlier message of the owner's, `rewind_v: 1`, goes
-the same way. A computer whose offer has it takes `before_item_id` with a message, and its
-home says `rewind` of its harnesses to such an app.
+the same way. A computer whose offer has it takes `before_item_id` with a message, and
+`coding_rewind`, and its home says `rewind` of its harnesses to such an app. Where a request
+has none, no session's `allowed_actions` in its answer have `restore_files`.
 
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,

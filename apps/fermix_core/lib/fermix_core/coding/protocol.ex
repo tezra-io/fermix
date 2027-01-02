@@ -50,6 +50,13 @@ defmodule FermixCore.Coding.Protocol do
     end
   end
 
+  @doc """
+  Whether a turn of that intent is a service to the session: it is shortened, or its files are
+  given back. Such a turn gives the agent no message and takes none as it runs, can have no
+  name in the session's history, and leaves nothing a recap could tell of.
+  """
+  defguard is_service(intent) when intent in ["compact", "restore_files"]
+
   # The outcomes a turn settles with; `Coding.Store.Turn` records one.
   @outcomes ~w(completed failed interrupted unknown)a
 
@@ -348,6 +355,11 @@ defmodule FermixCore.Coding.Protocol do
         "it, or take the folders out of the session's list.",
     "not_rewound" =>
       "The session did not go back to that message, so yours was not sent. The session is as it was.",
+    "files_not_restored" =>
+      "The files were not given back. The conversation is as it was, and you can go on with it.",
+    "files_partly_restored" =>
+      "Some files were not given back, because each is a link now. The others were, and the " <>
+        "conversation is as it was.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
     "confirmation_required" =>
       "Review the exact rule and its scope before confirming it on this device.",

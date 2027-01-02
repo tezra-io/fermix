@@ -6,6 +6,8 @@ defmodule FermixCore.Coding.Executor.Execution do
   """
   require Logger
 
+  import FermixCore.Coding.Protocol, only: [is_service: 1]
+
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.ConfigReview
@@ -158,12 +160,13 @@ defmodule FermixCore.Coding.Executor.Execution do
   # on from its own conversation.
   defp target(s, %{"intent" => "continue", "task_id" => id}), do: standing(s, id)
 
-  # A session is shortened in a turn of its own, which starts where a continue does.
-  # Only some harnesses can, and only some of those take words on what to keep.
-  defp target(s, %{"intent" => "compact", "task_id" => id} = req) do
+  # A session is shortened, or has its files given back, in a turn of its own, which starts
+  # where a continue does. Only some harnesses can, and only some of those that shorten one
+  # take words on what to keep.
+  defp target(s, %{"intent" => intent, "task_id" => id} = req) when is_service(intent) do
     with {:ok, task} <- standing(s, id) do
       cond do
-        not Harnesses.offers?(task.agent, "compact", task.abilities) ->
+        not Harnesses.offers?(task.agent, intent, task.abilities) ->
           {:error, :unsupported_operation}
 
         is_map_key(req, "text") and not Harnesses.compact(task.agent).words ->
@@ -320,8 +323,11 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
-  # The program hears nothing more of the owner's while it shortens a session.
-  defp heard(program, %{"intent" => "compact"}), do: Map.put(program, :steer, false)
+  # The program hears nothing more of the owner's while it shortens a session or gives files
+  # back.
+  defp heard(program, %{"intent" => intent}) when is_service(intent),
+    do: Map.put(program, :steer, false)
+
   defp heard(program, _req), do: program
 
   # A message that is part of its launch is words alone.
@@ -410,9 +416,9 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
-  # A turn that shortens its session may have no name in the history, and a process that is
-  # opened for one has had no other. So it is kept at the turn the history then ends in.
-  defp before(s, %{"intent" => "compact"}, task, nil) do
+  # A turn that gives the agent no message may have no name in the history, and a process that
+  # is opened for one has had no other. So it is kept at the turn the history then ends in.
+  defp before(s, %{"intent" => intent}, task, nil) when is_service(intent) do
     with true <- Harnesses.can?(task.agent, :claim),
          {:ok, ref} <- newest(s, task) do
       ref
@@ -437,7 +443,8 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
-    c.action in ~w(continue compact) and not launched_back?(c) and rules(c) == [] and
+    (c.action == "continue" or is_service(c.action)) and not launched_back?(c) and
+      rules(c) == [] and
       (is_nil(c.model) or c.model in loaded.models) and
       Enum.all?(@loaded_with, &(Map.fetch!(c, &1) == Map.fetch!(loaded, &1)))
   end

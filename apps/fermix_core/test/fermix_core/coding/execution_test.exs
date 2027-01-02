@@ -1273,9 +1273,11 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert [_, %{"name" => "shelf"}] = commands(s, id)
   end
 
-  test "only an app that can ask for it is offered to have a session shortened", ctx do
+  test "only an app that can ask for it is offered to have a session shortened, or its files back",
+       ctx do
     {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, %{}, %{holder: "idle"}, @shortens)
     asks = %{s | opts: Keyword.put(s.opts, :draws_compact, true)}
+    takes_back = %{s | opts: Keyword.put(s.opts, :draws_rewind, true)}
 
     # Each look finds a write long after the one before it, and after its listing at 1.
     rows = fn s, at ->
@@ -1289,10 +1291,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     free = ~w(open history options turn fork compact update forget)
     assert rows.(asks, 1_000) == [free, free, free]
     assert rows.(s, 2_000) == List.duplicate(free -- ["compact"], 3)
+    files = ~w(open history options turn fork restore_files update forget)
+    assert rows.(takes_back, 2_500) == [files, files, files]
 
     # While a terminal has it there is no turn to start, and none that shortens it.
     list_thread(ctx, %{holder: "external", updated_at: 3_000})
     refute "compact" in detail(asks, id)["allowed_actions"]
+    refute "restore_files" in detail(takes_back, id)["allowed_actions"]
     assert {:error, refusal} = shorten(asks, id)
     assert refusal in [:external_writer, :held_elsewhere]
     refute File.exists?(Path.join(ctx.project, "sent"))
@@ -1706,7 +1711,10 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   # What an owner installs in a CLI for the sessions they run by hand stays out
   # of the ones Fermix runs, whose CLI says who started it (`Harness.Env.mark/0`).
-  test "a turn tells Claude Code that Fermix started it", ctx do
+  # Claude Code keeps what a file was before a turn changed it only where it is told to as it
+  # starts (`ClaudeHost`).
+  test "a turn tells Claude Code that Fermix started it, and to keep the files it changes",
+       ctx do
     {s, %{"task_id" => id} = row} = claude_listed(ctx, "sole", claude_script())
     log = Path.join(ctx.opts[:home], "launches")
     LaunchRecord.install!(Path.join(ctx.opts[:home], "claude"), log)
@@ -1714,8 +1722,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
 
     launches = LaunchRecord.launches(log)
-    assert Enum.any?(launches, &(&1.args =~ "--replay-user-messages"))
+    {turns, others} = Enum.split_with(launches, &(&1.args =~ "--replay-user-messages"))
+    assert [_ | _] = turns
     assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
+    keeps = & &1.env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"]
+    assert Enum.all?(turns, &(keeps.(&1) == "1"))
+    assert Enum.all?(others, &is_nil(keeps.(&1)))
   end
 
   # A terminal's turn is in the session's file and not in the process Fermix

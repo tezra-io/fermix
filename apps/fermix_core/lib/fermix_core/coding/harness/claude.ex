@@ -214,10 +214,14 @@ defmodule FermixCore.Coding.Harness.Claude do
   def compact, do: %{words: true}
 
   @impl true
-  def rewind, do: %{files: false}
+  def rewind, do: %{files: true}
 
   @impl true
   def rewind_point(session, item, opts), do: ClaudeRewind.point(session, item, opts)
+
+  @impl true
+  def rewind_files(session, program, message, opts),
+    do: ClaudeHost.rewind_files(session, program, message, opts)
 
   # It is given the list each time it starts and keeps none of it with the session.
   @impl true

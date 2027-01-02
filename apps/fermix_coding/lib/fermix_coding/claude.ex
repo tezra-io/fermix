@@ -117,6 +117,7 @@ defmodule FermixCoding.Claude do
       openers: [],
       pictured: false,
       compact: nil,
+      restoring: nil,
       tools: nil,
       calls: %{}
     }
@@ -160,6 +161,12 @@ defmodule FermixCoding.Claude do
       sent(next, message(next.turn, [%{"type" => "text", "text" => command}]))
     end
   end
+
+  # The files go back to what they were before a message at a request of Claude Code's
+  # own, which the agent hears nothing of (`restored/2`).
+  def control(%{stage: stage, prompt: nil} = s, %{"type" => "restore_files", "message" => id})
+      when stage in [:bound, :idle] and is_binary(id),
+      do: restore(next_turn(s), id)
 
   # A steer is a message of its own, which Claude Code reads after the step it
   # is on and says so (`heard/4`), several after one step in the order they
@@ -287,6 +294,16 @@ defmodule FermixCoding.Claude do
     request(key, "apply_flag_settings", settings)
   end
 
+  # A turn Claude started on its own can still write files, so it ends first.
+  defp restore(%{own_turn: :running} = s, id), do: {:ok, %{s | prompt: {:files, id}}, []}
+
+  defp restore(s, id) do
+    key = Driver.token()
+    asked = request(key, "rewind_files", %{"user_message_id" => id, "dry_run" => false})
+    began = {:event, %{"type" => "started"}}
+    {:ok, %{s | stage: :restoring, restoring: key}, [began, asked]}
+  end
+
   # A name the engine gives (`title`) becomes the session's own. Words to
   # title it from (`title_from`) ask Claude Code to make a title and keep it
   # with the session, which it does unasked only in its own terminal. Each is
@@ -400,6 +417,21 @@ defmodule FermixCoding.Claude do
         "response" => %{"request_id" => key}
       }),
       do: if(left > 0, do: refuse(s, left - 1), else: rest(s))
+
+  def native(%{stage: :restoring, restoring: key} = s, %{
+        "type" => "control_response",
+        "response" => %{"request_id" => key} = answer
+      }),
+      do: restored(%{s | restoring: nil}, answer)
+
+  # A turn Claude starts on its own while the files go back is not Fermix's. It shows
+  # nothing, and ends with the process, which does not rest behind it (`quiet?/1`).
+  def native(%{stage: :restoring} = s, %{"type" => "system", "subtype" => "init"}),
+    do: {:ok, %{s | own_turn: :running}, []}
+
+  def native(%{stage: :restoring} = s, %{"type" => type})
+      when type in ~w(assistant user result stream_event),
+      do: {:ok, %{s | own_turn: :running}, []}
 
   # A retained session waits for its next send. A turn it starts on its
   # own is not Fermix's, and the engine unloads it. One that starts as the
@@ -705,6 +737,21 @@ defmodule FermixCoding.Claude do
 
   defp compressed(s, _shown), do: s
 
+  # Whether the files are as they were before the message. Claude Code calls it a success
+  # too where it kept none of them for that message, and says so in its own words. It writes
+  # through no link, and only counts the files that are one now.
+  defp restored(s, %{"response" => %{"canRewind" => true, "skippedLinks" => links}})
+       when is_integer(links) and links > 0,
+       do: failed(s, :files_partly_restored, nil)
+
+  defp restored(s, %{"subtype" => "success", "response" => %{"canRewind" => true}}),
+    do: if(quiet?(s), do: refuse(s, 1), else: finish(s, "completed", nil))
+
+  defp restored(s, %{"response" => %{"error" => words}}),
+    do: failed(s, :files_not_restored, words)
+
+  defp restored(s, answer), do: failed(s, :files_not_restored, answer["error"])
+
   # What Claude Code says of steer `id`: it holds it until the step it is on
   # ends, the agent has it, or it never will. One it puts back when it is
   # asked to stop is held already.
@@ -879,15 +926,19 @@ defmodule FermixCoding.Claude do
   end
 
   defp prompt_in(%{prompt: nil} = s), do: {:ok, s, []}
+  defp prompt_in(%{prompt: {:files, id}} = s), do: restore(%{s | prompt: nil}, id)
   defp prompt_in(s), do: named(%{s | stage: :sent, prompt: nil}, [{:write, s.prompt}])
 
-  # Nothing of the turn runs on: no task, question, stop or unanswered name.
+  # Nothing of the turn runs on: no task, question, stop, unanswered name or turn of
+  # Claude's own.
   # The session can take the next send as it is, so the result says it may
   # stay loaded. A title Claude Code is still making takes a model call of
   # its own that can outlast a short turn and holds up no send, so the
   # session rests while it is made.
   defp quiet?(s),
-    do: s.tasks == %{} and s.pending == %{} and not s.stopped and not unnamed?(s)
+    do:
+      s.tasks == %{} and s.pending == %{} and s.own_turn != :running and not s.stopped and
+        not unnamed?(s)
 
   defp rest(s) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
@@ -909,6 +960,7 @@ defmodule FermixCoding.Claude do
         failure: nil,
         unopened: false,
         compact: nil,
+        restoring: nil,
         steers: %{},
         openers: []
     }

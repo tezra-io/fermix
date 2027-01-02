@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.RewindPointTest do
   alias FermixCore.Coding.Executor.ClaudeRewind
   alias FermixCore.Coding.Executor.CodexRewind
   alias FermixCore.Coding.Executor.History
+  alias FermixCore.Coding.Executor.Rewind
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.PagedCodex
@@ -278,6 +279,15 @@ defmodule FermixCore.Coding.RewindPointTest do
     test "a Codex from before it could go back gives no place", ctx do
       earlier!(ctx.home, [{"turn-1", [asked("u1")]}, {"turn-2", [asked("u2")]}], %{})
       assert thread_point(ctx, "u2") == @gone
+    end
+
+    # Codex gives no files back, so a look asks it for none.
+    test "a look tells of the conversation alone", ctx do
+      scope = %{opts: [vendor_opts: ctx.opts, home: ctx.home]}
+      PagedCodex.write!(ctx.home, [{"turn-1", asked("u1")}, {"turn-2", asked("u2")}])
+
+      assert Rewind.look(scope, ctx.task, "u1") ==
+               {:ok, %{conversation: "itself", turns: 2, files: nil}}
     end
   end
 

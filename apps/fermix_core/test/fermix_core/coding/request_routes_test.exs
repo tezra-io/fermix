@@ -109,6 +109,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_read" => {:home, [:home, :repeat]},
     "coding_refresh" => {:executor, [:offer]},
     "coding_release" => {:executor, []},
+    "coding_rewind" => {:executor, []},
     "coding_rule_preview" => {:executor, [:repeat]},
     "coding_spec_files" => {:executor, []},
     "coding_spec_read" => {:executor, []},

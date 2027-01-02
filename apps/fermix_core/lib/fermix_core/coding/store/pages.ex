@@ -941,7 +941,8 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{holder: "unknown"}, _),
     do: {"verification_required", ~w(open history options update forget)}
 
-  defp actions(_, _), do: {nil, ~w(open history options turn fork compact update forget)}
+  defp actions(_, _),
+    do: {nil, ~w(open history options turn fork compact restore_files update forget)}
 
   @spec children(term(), map(), String.t(), String.t() | nil, pos_integer(), integer()) ::
           {:ok, map()} | {:error, term()}

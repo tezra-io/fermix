@@ -213,6 +213,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     for {type, op} <- [
           {"coding_options", "read"},
           {"coding_commands", "read"},
+          {"coding_rewind", "read"},
           {"coding_turn", "start"},
           {"coding_continue", "change"},
           {"coding_check", "change"},
@@ -817,6 +818,11 @@ defmodule FermixCore.Coding.ProtocolTest do
     for %{"executor_id" => _, "binding_revision" => _} = ask <- exchange,
         do: assert(:ok = Protocol.validate(ask))
 
+    # A session's files can be given back where its harness's entry says so.
+    assert [_list, %{"result" => %{"rows" => rows}} | _turns] = exchange
+    offered = for row <- rows, "restore_files" in row["allowed_actions"], do: row["agent"]
+    assert offered == for(%{"rewind" => %{"files" => true}} = a <- agents, do: a["vendor"])
+
     # The message that took one back takes its place, so the same one is gone for the next.
     named =
       for %{"before_item_id" => item} = turn <- exchange, do: {turn["intent"], item}
@@ -826,8 +832,22 @@ defmodule FermixCore.Coding.ProtocolTest do
              {"continue", far},
              {"fork", far},
              {"continue", first},
-             {"continue", _paper}
+             {"continue", _paper},
+             {"restore_files", later},
+             {"restore_files", far}
            ] = named
+
+    # Each was looked at before, and what a look found none of is not given back.
+    looks = for %{"type" => "coding_rewind", "item_id" => item} <- exchange, do: item
+    assert [^later, ^far, _codex] = looks
+    found = for %{"result" => %{"conversation" => _, "files" => files}} <- exchange, do: files
+    assert [%{"changed" => [_ | _]}, %{"unavailable" => true}, nil] = found
+    assert %{"result" => %{"turns" => [none, given]}} = List.last(exchange)
+    assert %{"status" => "failed", "failure" => "files_not_restored" = why} = none
+    assert none["failure_message"] == Protocol.failure_message(why)
+    assert is_binary(none["vendor_message"])
+    assert %{"status" => "completed", "failure" => nil} = given
+    for turn <- [none, given], do: assert(turn["intent"] == "restore_files")
 
     refused = for %{"type" => "coding_error"} = said <- exchange, do: Map.delete(said, "coding_v")
 
@@ -922,6 +942,31 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert :ok = Protocol.validate(Map.put(message, "text", longest <> "e"))
   end
 
+  # It is asked of the session as it is, and says nothing to the agent.
+  test "a turn that gives files back names the message they are taken from, and nothing more" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
+    requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    assert [turn] = for(%{"intent" => "restore_files"} = turn <- requests, do: turn)
+    assert :ok = Protocol.validate(Map.put(turn, "permission_id", "p1"))
+
+    for field <- ~w(task_id expected_rev before_item_id),
+        do: assert({:error, _} = Protocol.validate(Map.delete(turn, field)))
+
+    for {field, value} <- [
+          {"text", "And the labels"},
+          {"model_id", "m1"},
+          {"effort_id", "e1"},
+          {"ultracode", true},
+          {"fast", true},
+          {"attach_ids", ["a1"]},
+          {"command_id", "c1"},
+          {"extra_folders", []},
+          {"agent", "claude"},
+          {"folder_id", "f1"}
+        ],
+        do: assert({:error, :unknown_field} = Protocol.validate(Map.put(turn, field, value)))
+  end
+
   defp json(value), do: value |> Jason.encode!() |> Jason.decode!()
 
   test "local and linked errors agree and never include a raw path or a vendor diagnostic" do
@@ -985,7 +1030,7 @@ defmodule FermixCore.Coding.ProtocolTest do
   end
 
   test "every turn that says what it runs with can name Ultracode and fast mode, on or off" do
-    [start, build, continue, fork, compact] =
+    [start, build, continue, fork, compact, _files] =
       :fermix_core
       |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
       |> File.read!()
@@ -1007,14 +1052,17 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  # The turns that send the agent a message. The others are a service to the session.
+  @messages ~w(start build continue fork)
+
   test "every message can name the folders its session has beside its own, and a compress cannot" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
     requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
     turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
-    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact] = turns
+    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact, _files] = turns
     most = for n <- 1..32, do: "folder_#{n}"
 
-    for {intent, turn} <- turns, intent != "compact", list <- [[], ["folder_01"], most] do
+    for {intent, turn} <- turns, intent in @messages, list <- [[], ["folder_01"], most] do
       assert :ok = Protocol.validate(Map.put(turn, "extra_folders", list))
       refute Protocol.digest(Map.put(turn, "extra_folders", list)) == Protocol.digest(turn)
     end
@@ -1037,7 +1085,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
 
     for {intent, turn} <- turns, named = Map.put(turn, "before_item_id", "item_31") do
-      if intent in ~w(continue fork) do
+      if intent in ~w(continue fork restore_files) do
         assert :ok = Protocol.validate(named)
         refute Protocol.digest(named) == Protocol.digest(turn)
 
@@ -1056,9 +1104,9 @@ defmodule FermixCore.Coding.ProtocolTest do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
     requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
     turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
-    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact] = turns
+    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact, _files] = turns
 
-    for {intent, turn} <- turns, intent != "compact" do
+    for {intent, turn} <- turns, intent in @messages do
       assert :ok = Protocol.validate(Map.put(turn, "command_id", "command_01"))
       refute Protocol.digest(Map.put(turn, "command_id", "command_01")) == Protocol.digest(turn)
     end

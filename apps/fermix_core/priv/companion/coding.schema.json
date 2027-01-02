@@ -46,6 +46,7 @@
         "turn",
         "fork",
         "compact",
+        "restore_files",
         "update",
         "forget",
         "grant",
@@ -95,6 +96,8 @@
         "native_error",
         "not_compacted",
         "not_rewound",
+        "files_not_restored",
+        "files_partly_restored",
         "open_failed",
         "operation_failed",
         "output_limit",
@@ -243,6 +246,8 @@
         "native_error",
         "not_compacted",
         "not_rewound",
+        "files_not_restored",
+        "files_partly_restored",
         "never_started",
         "no_coding_agent",
         "no_commit",
@@ -4881,6 +4886,91 @@
         }
       }
     },
+    "coding_rewind_result": {
+      "description": "What going back to one of the owner's messages would take, as it stands now. Nothing is taken back.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conversation",
+        "turns",
+        "files"
+      ],
+      "properties": {
+        "conversation": {
+          "description": "What of it can go on from before the message: the session `itself`, and a copy too, or a `copy` alone. null where neither can.",
+          "enum": [
+            "itself",
+            "copy",
+            null
+          ]
+        },
+        "turns": {
+          "description": "How many of the owner's turns that takes back, the message's own with them.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "files": {
+          "description": "What the harness's program says of the files. null where its harness gives none back.",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "changed",
+                "more",
+                "insertions",
+                "deletions"
+              ],
+              "properties": {
+                "changed": {
+                  "description": "The files that would change, as an edit's row names them: one in the session's folder from there, any other by its own name alone.",
+                  "type": "array",
+                  "maxItems": 200,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "x-max-bytes": 1024
+                  }
+                },
+                "more": {
+                  "description": "How many more files there are than `changed` names.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "insertions": {
+                  "description": "Lines that would be added.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "deletions": {
+                  "description": "Lines that would be taken away.",
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "unavailable"
+              ],
+              "properties": {
+                "unavailable": {
+                  "description": "The program keeps none for this message.",
+                  "const": true
+                }
+              }
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
     "coding_options_changed": {
       "type": "object",
       "additionalProperties": false,
@@ -6584,7 +6674,7 @@
       }
     },
     "coding_before_item": {
-      "description": "One of the owner's messages that opened a turn, by its `item_id`. A `continue` with it goes in where that one stood, and the session goes on without what came after. A `fork` with it copies what stood before that one. Left out, both start from where the session stands.",
+      "description": "One of the owner's messages that opened a turn, by its `item_id`. A `continue` with it goes in where that one stood, and the session goes on without what came after. A `fork` with it copies what stood before that one. Left out, both start from where the session stands. With `restore_files` it is the message whose files are given back: what they were before it.",
       "type": "string",
       "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$"
     },
@@ -8060,6 +8150,60 @@
       "additionalProperties": false,
       "properties": {
         "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "restore_files"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "before_item_id": {
+          "$ref": "#/$defs/coding_before_item"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "task_id",
+        "before_item_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
           "const": "coding_status"
         },
         "coding_v": {
@@ -8974,6 +9118,42 @@
         "binding_revision",
         "agent",
         "folder_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_rewind"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "item_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "task_id",
+        "item_id"
       ]
     },
     {

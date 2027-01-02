@@ -216,16 +216,19 @@ defmodule FermixCore.Coding.RecapStoreTest do
   end
 
   # It did no work, so what the session was asked last still says all there is.
-  test "a turn that only shortened its session owes no recap, and the home hears of none", c do
+  test "a turn that only shortened its session or gave its files back owes no recap, and the home hears of none",
+       c do
     job = asked_long_ago(c)
     assert {:ok, :told} = recaps(c, {:answered, job, @answer})
     before = told(c)
     later = 1_000_000_000
     settle = &MachineStore.operation({:turn, {:settle, &1, &2, :release}}, server: c.store)
 
-    assert {:ok, _change} = c |> next_turn(job, "compact") |> settle.("completed")
-    assert told(c) == before
-    assert jobs(c, later) == []
+    for intent <- ["compact", "restore_files"] do
+      assert {:ok, _change} = c |> next_turn(job, intent) |> settle.("completed")
+      assert {intent, told(c)} == {intent, before}
+      assert {intent, jobs(c, later)} == {intent, []}
+    end
 
     assert {:ok, _change} = c |> next_turn(job) |> settle.("completed")
     assert length(told(c)) > length(before)

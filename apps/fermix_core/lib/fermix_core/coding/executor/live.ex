@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor.Live do
   """
   use GenServer, restart: :temporary
   require Logger
+  import FermixCore.Coding.Protocol, only: [is_service: 1]
   alias FermixCoding.Items
   alias FermixCoding.Wire
   alias FermixCore.Coding.Executor.AccountCheck
@@ -1040,10 +1041,10 @@ defmodule FermixCore.Coding.Executor.Live do
        when is_binary(id),
        do: begins(s, id, ev["model"])
 
-  # Claude Code's history has no turn of its own for a session that was shortened,
-  # so neither has the live view: what it shows stands beside the turns.
-  defp event(%{bound: true, c: %{action: "compact"}} = s, %{"type" => "started"} = ev)
-       when not is_map_key(ev, "native_turn"),
+  # Claude Code's history has no turn of its own for a session that was shortened or got
+  # its files back, so neither has the live view: what it shows stands beside the turns.
+  defp event(%{bound: true, c: %{action: action}} = s, %{"type" => "started"} = ev)
+       when is_service(action) and not is_map_key(ev, "native_turn"),
        do: begins(s, nil, ev["model"])
 
   # An item can come before the session is bound: Claude Code may start a
@@ -1500,6 +1501,11 @@ defmodule FermixCore.Coding.Executor.Live do
   defp told(%{c: %{action: "compact"}} = s) do
     words = if is_binary(s.prompt), do: %{text: s.prompt}, else: %{}
     with :ok <- input(s, Map.put(words, :type, "compact")), do: {:ok, nil}
+  end
+
+  # Neither is one that only has its files back. Its driver is told from which message.
+  defp told(%{c: %{action: "restore_files", rewind: %{message: id}}} = s) do
+    with :ok <- input(s, %{type: "restore_files", message: id}), do: {:ok, nil}
   end
 
   defp told(s) do

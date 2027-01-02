@@ -67,7 +67,10 @@ defmodule FermixCoding.Change do
     do:
       is_binary(line) and String.starts_with?(line, @marks) and not String.contains?(line, <<0>>)
 
-  defp named(path, dir), do: path |> FileName.named(dir) |> Text.cut(@name_bytes)
+  @doc "What a change calls the file at `path`, in a session in the folder `dir`."
+  @spec named(String.t(), String.t() | nil) :: String.t()
+  def named(path, dir) when is_binary(path) and path != "",
+    do: path |> FileName.named(dir) |> Text.cut(@name_bytes)
 
   defp count(hunks, mark),
     do: hunks |> Enum.flat_map(& &1.lines) |> Enum.count(&String.starts_with?(&1, mark))

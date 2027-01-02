@@ -8,6 +8,8 @@ defmodule FermixCore.Coding.Store.Turn do
   """
   require Logger
 
+  import FermixCore.Coding.Protocol, only: [is_service: 1]
+
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.ConfigReview
@@ -24,7 +26,7 @@ defmodule FermixCore.Coding.Store.Turn do
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
-      when action in ~w(start build continue fork compact) and is_binary(root) do
+      when (action in ~w(start build continue fork) or is_service(action)) and is_binary(root) do
     fields = ~w(home owner actor request_id generation holder digest task_id turn_id
                 folder_id cwd profile agent)a
 
@@ -269,8 +271,7 @@ defmodule FermixCore.Coding.Store.Turn do
     end
   end
 
-  # A turn that only shortened its session says nothing a recap could tell of.
-  defp recap_waits(_conn, %{action: "compact"}), do: :ok
+  defp recap_waits(_conn, %{action: action}) when is_service(action), do: :ok
   defp recap_waits(conn, c), do: Recaps.began(conn, c.task_id)
 
   defp check_task(_conn, %{action: action, expected_rev: 0})
@@ -407,7 +408,7 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp recap_owed(conn, r, at, result) do
     case DB.query_all(conn, "SELECT intent FROM coding_turns WHERE turn_id=?", [r.turn_id]) do
-      {:ok, [["compact"]]} -> :ok
+      {:ok, [[intent]]} when is_service(intent) -> :ok
       {:ok, [_other]} -> Recaps.ended(conn, r.task_id, at, result)
       {:ok, []} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}

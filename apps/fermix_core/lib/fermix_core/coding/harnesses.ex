@@ -19,7 +19,7 @@ defmodule FermixCore.Coding.Harnesses do
 
   # The actions of a session's row that only some harnesses can take, each with the callback
   # that takes it. Every other is Fermix's own to do, whatever the harness.
-  @some_can %{"fork" => :fork, "compact" => :compact}
+  @some_can %{"fork" => :fork, "compact" => :compact, "restore_files" => :rewind_files}
 
   # All there were when the first app, the first home and the first linked computer shipped.
   @first ~w(codex claude)

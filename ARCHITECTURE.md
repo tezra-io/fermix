@@ -1732,6 +1732,14 @@ access, its place and its startup files, which one review holds for them all. Ev
 such a list, if an empty one: a session that Code has yet to run starts with the folders its
 own record tells. What names them to the program is the harness's driver or its launch plan, and
 Codex's driver ends a turn whose thread opened with another list.
+A session can go on from before one of its owner's messages where its harness says so
+(`c:Harness.rewind/0`). Nothing is taken back by itself: the next message names the earlier one,
+the harness finds the place before that in the session's history (`c:Harness.rewind_point/3`),
+and `Executor.Rewind` refuses a place that the turn cannot start from. Claude Code is told the
+place as it starts, and Codex by its driver. A harness that keeps the files too
+(`c:Harness.rewind_files/4`) gives them back in a turn of its own, as it shortens a session in
+one. What was taken back stays in Claude Code's file, so all that reads the conversation there
+follows its live branch alone (`Executor.ClaudeBranch`).
 Which settings of `[fermix_core.harness]` are its own it says too
 (`c:Harness.settings/0`), and `Harness.Config`, `Setup.MachineFile` and a save read them
 from there.

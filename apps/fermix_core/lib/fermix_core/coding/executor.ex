@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Preview
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Coding.Executor.Rename
+  alias FermixCore.Coding.Executor.Rewind
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
@@ -262,6 +263,10 @@ defmodule FermixCore.Coding.Executor do
          do: {:ok, answerable(card, scope)}
   end
 
+  def call(scope, %{"type" => "coding_rewind", "task_id" => id, "item_id" => item}) do
+    with {:ok, task} <- task(scope, id), do: Rewind.look(scope, task, item)
+  end
+
   # `tail` says whether this app's tail runs, paused or not, so an app whose
   # tail ended opens the session again. An open warns of a file it cannot read,
   # and so does a tail as it ends.
@@ -363,11 +368,15 @@ defmodule FermixCore.Coding.Executor do
     })
   end
 
-  # An app that says nothing of shortening a session is told of no such action.
+  # An app that says nothing of shortening a session, or of going back in one, is told of no
+  # such action.
   defp askable(row, scope) do
-    if AppWords.draws?(scope, :compact),
-      do: row,
-      else: Map.update!(row, :allowed_actions, &List.delete(&1, "compact"))
+    untold =
+      for {word, action} <- [compact: "compact", rewind: "restore_files"],
+          not AppWords.draws?(scope, word),
+          do: action
+
+    Map.update!(row, :allowed_actions, &(&1 -- untold))
   end
 
   # What the other app runs the session with, where that app ran its newest turn.
