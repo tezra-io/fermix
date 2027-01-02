@@ -528,6 +528,28 @@ defmodule FermixCore.Coding.GoalTest do
     end
   end
 
+  test "a session in Plan mode goes on with its goal in the mode that is named for it", ctx do
+    id = told!(ctx)
+    plan = "Plan · Read-only · You"
+    assert {:ok, _} = send_it(ctx.s, id, %{"text" => "Plan the shelf"}, plan)
+    for _said <- 1..2, do: begun!(id)
+    ends!(ctx, 2)
+    over!(ctx.s, id)
+    kept!(ctx, "paused")
+    %{"permissions" => rows, "selected_permission_id" => own} = menu = menu(ctx.s, id)
+    assert %{"label" => ^plan} = Enum.find(rows, &(&1["id"] == own))
+
+    # Its own is Plan, which no goal goes on in.
+    {_asked, turn} = placed(ctx.s, id)
+    alone = Map.merge(turn, Map.put(resume(), "policy_revision", menu["policy_revision"]))
+    assert {:error, :invalid_permission} = Service.call(ctx.s, request(ctx.s, "turn", alone))
+    assert {:ok, _} = send_it(ctx.s, id, resume(), "Default · Read-only · You")
+    for _said <- 1..2, do: begun!(id)
+    assert %{"goal" => %{"state" => "active"}} = open(ctx.s, id)
+    ends!(ctx, 3, "complete")
+    over!(ctx.s, id)
+  end
+
   # The goal is its owner's: what another session writes is answered, and sets nothing going.
   test "another session's message has a turn of its own, and the goal waits", ctx do
     id = told!(ctx)

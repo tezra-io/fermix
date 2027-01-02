@@ -3146,11 +3146,14 @@ session's own. No other reply does. Offer each exactly where it is there:
   there beside a turn of Fermix's too. That turn goes on to the end of the harness's own, and none
   follows. To end it now as well, use Stop. The answer has `accepted` and the `goal` as it is
   then. A repeat of the request is answered `accepted` alone.
-- `resume_goal`, for one that is not done and not at its limit. Ask with a `coding_turn` of
-  `intent: "resume_goal"`, which has the `task_id`, `expected_rev`, `policy_revision` and
-  `permission_id` that a `compact` has (*Compress a session*) and nothing else. It is a turn as the
-  one that set the goal, with no `user` item. It is there for an active goal too, which nothing
-  goes on with while the session is at rest. A goal at its limit would stop at once: set a new one.
+- `resume_goal`, for one that is not done and not at its limit. Ask with a `coding_turn` of `intent:
+  "resume_goal"`, which has the `task_id`, `expected_rev` and `policy_revision` that a `compact` has
+  (*Compress a session*), can name a `permission_id` as a continue does, also where the options
+  select one, and has nothing else. Name the one its owner picked: a session in Codex's Plan mode
+  goes on with no goal there, and is refused `invalid_permission` where the turn names no other. It
+  is a turn as the one that set the goal, with no `user` item. It is there for an active goal too,
+  which nothing goes on with while the session is at rest. A goal at its limit would stop at once:
+  set a new one.
 
 An action that the goal as it is now does not take is refused `goal_unavailable`, one that the
 harness does not do `request_failed`, and a session that another app has open `held_elsewhere`, as
