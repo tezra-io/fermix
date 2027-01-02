@@ -76,7 +76,10 @@
 (*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2),     *)
 (*    and any unload ends it with the process. Nor does the word that the  *)
 (*    CLI lost the tools to message other sessions wake it, or what it     *)
-(*    says of the owner's plan: its idle time runs on;                     *)
+(*    says of the owner's plan or of its commands: its idle time runs on.  *)
+(*    A list of commands may come in parts, and the part that is there is  *)
+(*    kept until the rest is in (live.ex aside/1) or goes along with the   *)
+(*    session into its next turn;                                          *)
 (*  - the engine's own stop (live.ex engine_stopping/1): it ends a turn as *)
 (*    the owner's Stop does and unloads a kept session as a revoke does,   *)
 (*    after which the store admits nothing until the next start;           *)
@@ -109,7 +112,7 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ c7c77c9af69b
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 0ba17cf4e1f7
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 7345383492fe
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 7d7fab7ab2bb
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
