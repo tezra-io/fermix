@@ -2925,6 +2925,11 @@ in Plan. Stop ends it as it ends any turn that waits. What Codex is sent to carr
 is a `user` item with `from`, titled `Plan approved` (*Messages between sessions*): no owner
 typed it.
 
+Antigravity in its Plan mode ends a turn with a plan too, and there is no card for it: its
+program asks nothing then, over the protocol or on its own screen. The plan is its `plan`
+item (*Reading a session at work*), and the owner's next message says what to change in it, or
+to go ahead.
+
 A plan too long for a card, past about 31,000 bytes, can be refused alone, as any action that
 is (`action_too_large`, above). Its own step still shows it. The way on for the owner is then
 the session's mode: a refusal, and the next message sent in another one than Plan.
@@ -4210,7 +4215,10 @@ A command the owner typed in Claude Code is a `user` item as it was typed,
 printed, and what Claude Code itself puts before the owner's words, are not
 shown. Nor is `/compact`, whoever asked for it: its `compaction` item stands for it
 (*Compress a session*). In an Antigravity session that item stands for a `/compact` that got no
-answer, and one the program answered is the `user` item it was typed as.
+answer, and one the program answered is the `user` item it was typed as. A message of an
+Antigravity session that begins with `/plan` and words is read back as the words alone: that
+is how its program keeps a message sent in its Plan mode. It keeps one the owner typed with
+the command in the same way, so history does not tell the two apart.
 A command Claude answers opens a turn as any message does. One it does
 not answer, such as `/model`, is in no turn: it carries no `turn_ref`, and neither does the
 `reply` item with what Claude Code printed for it. A skill of either agent
@@ -4421,7 +4429,10 @@ tail keeping each turn's own, and in
 at the place of the first. A Claude checklist follows the todo call,
 whose `category` is `plan`, in history and live. Codex keeps no copy of
 its checklist, so it appears only on `coding_live`. Both apps receive
-it. `plan` stays Codex's written plan, with `text`. The call by which
+it. `plan` stays Codex's written plan, with `text`. Antigravity's is one
+too: it writes its plan as a file of its own outside the session's folder,
+and the call that wrote it is the `plan` item with the file's text, once it
+is written, in place of a `files` step. The call by which
 Claude asks to start its plan (`ExitPlanMode`) also has `category` `plan`,
 and on the desktop the `summary` "Proposed a plan"; the call by which it
 asks the owner something (`AskUserQuestion`) has `category` `other` and the

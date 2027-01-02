@@ -391,6 +391,20 @@ defmodule FermixTestSupport.FakeAgy do
     )
   end
 
+  @doc """
+  All it says of a file that it writes for the owner to read, in a folder of its own: as
+  `writes/4`, with a note that says whether it asks for the owner's word, as its plan does.
+  """
+  @spec notes(String.t(), String.t(), String.t(), boolean(), map()) :: map()
+  def notes(id, path, text, asks?, more \\ %{}) do
+    about = %{"RequestFeedback" => asks?, "Summary" => "For the owner", "UserFacing" => true}
+    call = writes(id, path, text, more)
+
+    call
+    |> put_in(["args", "ArtifactMetadata"], about)
+    |> put_in(["rawInput", "ArtifactMetadata"], about)
+  end
+
   @doc "What it adds to that as it asks for the write, and once the file is there."
   @spec wrote(String.t(), String.t()) :: map()
   def wrote(path, text),

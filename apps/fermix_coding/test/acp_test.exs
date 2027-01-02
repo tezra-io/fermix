@@ -1154,6 +1154,48 @@ defmodule FermixCoding.AcpTest do
                items(events(said))
     end
 
+    # In its Plan mode the program writes the plan as a file of its own, outside the session's
+    # folder, and marks it as one that asks for the owner's word.
+    test "show the plan that it wrote as a file for the owner as the plan, once it is written" do
+      folder = "/Users/someone/.program/brain/#{@session}/"
+      plan = "## Goal\nSow the north bed.\n"
+      done = fn path, text -> Map.merge(%{"status" => "completed"}, FakeAgy.wrote(path, text)) end
+      says = fn kind, call -> FakeAgy.update(@session, kind, call) end
+
+      path = folder <> "implementation_plan.md"
+
+      {state, said} =
+        hear(running(), says.("tool_call", FakeAgy.notes("call_p", path, plan, true)))
+
+      assert items(events(said)) == []
+
+      written = FakeAgy.notes("call_p", path, plan, true, done.(path, plan))
+      {state, said} = hear(state, says.("tool_call_update", written))
+
+      assert items(events(said)) == [
+               %{"kind" => "plan", "text" => plan, "item_id" => "call_p", "phase" => "final"}
+             ]
+
+      # A file for the owner that asks for no word of theirs is a file that it wrote, as one
+      # that it could not write is.
+      path = folder <> "walkthrough.md"
+      walk = FakeAgy.notes("call_w", path, "Done.\n", false, done.(path, "Done.\n"))
+      {state, said} = hear(state, says.("tool_call", walk))
+
+      assert [%{"kind" => "files", "item_id" => "call_w", "status" => "completed"}] =
+               items(events(said))
+
+      failed =
+        FakeAgy.notes("call_f", folder <> "implementation_plan.md", plan, true, %{
+          "status" => "failed"
+        })
+
+      {_state, said} = hear(state, says.("tool_call", failed))
+
+      assert [%{"kind" => "files", "item_id" => "call_f", "status" => "failed"}] =
+               items(events(said))
+    end
+
     test "say a message whole again where it goes on after a call" do
       steps = [
         FakeAgy.reply(@session, "step-1", "One"),
@@ -2121,6 +2163,52 @@ defmodule FermixCoding.AcpTest do
                %{"text" => "Water it", "pictures" => 0},
                %{"text" => "Dig", "pictures" => 1}
              ]
+    end
+
+    # The program keeps a message that was sent in its Plan mode as its command for a plan and
+    # the words. Its own screen shows the words alone, as the owner wrote them.
+    test "shows a message of the program's Plan mode as the words that the owner wrote" do
+      shown = fn pieces ->
+        {state, _ask, _late} = reading(@replay)
+        {state, said} = hear(state, for(text <- pieces, do: FakeAgy.asked(@session, text)))
+        {_state, last} = answered(state, 2, %{})
+
+        for %{"record" => record} <- events(said ++ last),
+            item <- Acp.items(record, :desktop, %{}),
+            do: {item.kind, item.text}
+      end
+
+      assert shown.(["/plan", " Water the mint"]) == [{"user", "Water the mint"}]
+      assert shown.(["/plan"]) == [{"user", "/plan"}]
+      assert shown.(["/planner Water"]) == [{"user", "/planner Water"}]
+      assert shown.(["/sow", " the mint"]) == [{"user", "/sow the mint"}]
+    end
+
+    # The file of a plan is outside the session's folder. Read back, it is the plan as it was live.
+    test "shows the plan that the program wrote as a file, and no step of it" do
+      path = "/Users/someone/.program/brain/#{@session}/implementation_plan.md"
+      plan = "## Goal\nSow the north bed.\n"
+      done = Map.merge(%{"status" => "completed"}, FakeAgy.wrote(path, plan))
+
+      call =
+        FakeAgy.update(@session, "tool_call", FakeAgy.notes("call_p", path, plan, true, done))
+
+      {state, _ask, _late} = reading(@replay)
+      {state, said} = hear(state, [FakeAgy.asked(@session, "Plan the bed"), call])
+      {_state, last} = answered(state, 2, %{})
+
+      assert [_asked, %{"id" => "call_p"} = record] =
+               for(%{"record" => r} <- events(said ++ last), do: r)
+
+      refute is_map_key(record, "input")
+
+      for audience <- [:desktop, :phone],
+          do:
+            assert(
+              Acp.items(record, audience, %{}) == [%{kind: "plan", text: plan, item_id: "call_p"}]
+            )
+
+      assert Acp.step(record, "/garden") == nil
     end
 
     test "has one record of a thought that goes on" do

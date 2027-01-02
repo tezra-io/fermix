@@ -173,7 +173,8 @@ defmodule FermixCoding.Acp.Records do
       "name" => text(said["name"]),
       "content" => if(is_list(said["content"]), do: said["content"]),
       "locations" => if(is_list(said["locations"]), do: said["locations"]),
-      "input" => said["rawInput"]
+      "input" => said["rawInput"],
+      "asks" => if(asks?(said["rawInput"]), do: true)
     }
 
     Map.reject(given, fn {_key, value} -> is_nil(value) end)
@@ -181,6 +182,11 @@ defmodule FermixCoding.Acp.Records do
 
   defp text(text) when is_binary(text) and text != "", do: text
   defp text(_other), do: nil
+
+  # A file that the program writes for the owner to read and to answer, which its plan is: it
+  # says so of the file as it writes it.
+  defp asks?(%{"ArtifactMetadata" => %{"RequestFeedback" => true}}), do: true
+  defp asks?(_input), do: false
 
   # What a call was given is for the card that asks for it. No item shows it, and it can
   # be as long as the file an edit wrote.

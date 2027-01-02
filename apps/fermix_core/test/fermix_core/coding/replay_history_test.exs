@@ -141,7 +141,7 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
     # No record of this program's shows more than one, and Paper's driver has one that does.
     # Its program keeps a message that nothing answered, such as one that was stopped, and says
     # the next one right after it.
-    test "has a message that got no answer in a turn of its own, and a command with its words",
+    test "has a message that got no answer in a turn of its own, and one of Plan mode as it was written",
          ctx do
       says(ctx, [
         FakeAgy.asked(@session, "Water the mint"),
@@ -154,7 +154,7 @@ defmodule FermixCore.Coding.ReplayHistoryTest do
 
       assert Enum.map(page.items, &{&1.kind, &1.text, &1.item_id, &1.turn_ref}) == [
                {"user", "Water the mint", "message-0", ref("message-0")},
-               {"user", "/plan Water the sage", "message-1", ref("said-1")},
+               {"user", "Water the sage", "message-1", ref("said-1")},
                {"reply", "Wet.", "said-1", ref("said-1")}
              ]
     end

@@ -6,6 +6,9 @@ defmodule FermixCoding.Acp.Items do
 
   The program says nothing of a compaction. In a session read back, its command for one
   (`compact/0`) stands for it where nothing answered the command (`unanswered/1`).
+
+  Its plan is a file that it writes outside the session's folder and marks as one that asks
+  for the owner's word. That call shows as the plan, with the file's text, once it is written.
   """
   alias FermixCoding.Calls
   alias FermixCoding.Change
@@ -35,6 +38,9 @@ defmodule FermixCoding.Acp.Items do
   @name_bytes 128
   @files 32
   @compact "/compact"
+  # How the program keeps a message that was sent in its Plan mode: its command for a plan, and
+  # the owner's words after it.
+  @planned "/plan "
 
   @doc "The program's command that shortens a session, which a message runs that says it alone."
   @spec compact() :: String.t()
@@ -63,9 +69,19 @@ defmodule FermixCoding.Acp.Items do
     do: Items.text("reply", text)
 
   defp shown(%{"type" => "message", "role" => "user", "text" => text} = message, place) do
+    text = written(text)
     words = if text == "", do: [], else: [text]
     pictures = List.duplicate(%{"type" => "image"}, message["pictures"])
     Items.owner(words ++ pictures, place[:copies], fn _other -> [] end)
+  end
+
+  defp shown(%{"type" => "call", "asks" => true, "status" => status} = call, place)
+       when status != "failed" do
+    case {status, diffs(call)} do
+      {"completed", [%{new: plan}]} -> Items.text("plan", plan)
+      {"completed", _other} -> shown(Map.delete(call, "asks"), place)
+      {_under_way, _diffs} -> []
+    end
   end
 
   defp shown(%{"type" => "call", "kind" => "execute"} = call, place) do
@@ -105,6 +121,10 @@ defmodule FermixCoding.Acp.Items do
 
   defp shown(%{"type" => "gap", "at" => at}, _place),
     do: [%{kind: "gap", reason: "item_too_large", item_id: "gap-#{at}"}]
+
+  # The words as the owner wrote them, which is what the program's own screen shows of them.
+  defp written(@planned <> words) when words != "", do: words
+  defp written(text), do: text
 
   # A message gives one item, as every other record does.
   defp named(items, %{"id" => id}) when is_binary(id),
@@ -148,6 +168,14 @@ defmodule FermixCoding.Acp.Items do
   (`c:FermixCoding.Driver.step/2`).
   """
   @spec step(map(), String.t() | nil) :: Driver.step() | nil
+  # The plan shows its text itself.
+  def step(%{"type" => "call", "asks" => true, "status" => "completed"} = call, dir) do
+    case diffs(call) do
+      [_plan] -> nil
+      _other -> step(Map.delete(call, "asks"), dir)
+    end
+  end
+
   def step(%{"type" => "call", "kind" => "execute", "id" => id} = call, _dir),
     do: %{id: id, output: printed(call), changes: []}
 
