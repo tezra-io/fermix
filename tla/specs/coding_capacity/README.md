@@ -135,7 +135,9 @@ holder back to idle (`admission.ex` `unfenced/2`) and announces its row
 (`machine_store.ex` `tell_freed/2`), which no slot, lease or owner reads
 either. A Send that may not reuse a kept session, for other choices, another
 account or a turn another app ran in it (`execution.ex` `current/3`), unloads
-it as a revoke does and is then an `Admit` like any other. A Send to a session
+it as a revoke does and is then an `Admit` like any other. A request to compress a
+session is a turn as any other here, admitted, rested and reused the same way, and
+one that shortened nothing ends failed, so its process is not kept. A Send to a session
 another app has open, at work in it or at its prompt, is refused before any of
 this (`execution.ex` `target/2`): it is no `Admit`,
 counts nothing and displaces nobody. One sent just as that app took the session

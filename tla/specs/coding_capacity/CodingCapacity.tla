@@ -80,15 +80,15 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 89a97060c257
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ aca38538ae22
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 43b7f81fad41
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 7a8298a16075
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 9378af4c3170
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ e56c34f54658
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ f443457111d6
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ c97a3982f6a3
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 069e6c9cf8d4
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ c0069e88eb03
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
