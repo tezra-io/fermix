@@ -30,7 +30,8 @@ defmodule FermixCore.Coding.Store.Turn do
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
-      when (action in ~w(start build continue fork) or is_service(action)) and is_binary(root) do
+      when (action in ~w(start build continue fork resume_goal) or is_service(action)) and
+             is_binary(root) do
     with {:ok, claim} <- whole(claim) do
       conn
       |> DB.in_transaction(fn -> begin_turn(conn, claim) end)

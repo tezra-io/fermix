@@ -214,6 +214,7 @@ defmodule FermixCore.Coding.ProtocolTest do
           {"coding_options", "read"},
           {"coding_commands", "read"},
           {"coding_rewind", "read"},
+          {"coding_goal", "change"},
           {"coding_turn", "start"},
           {"coding_continue", "change"},
           {"coding_check", "change"},
@@ -858,6 +859,61 @@ defmodule FermixCore.Coding.ProtocolTest do
            ]
   end
 
+  test "an app's word that it can give a session a goal is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_goal.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code, hello | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"goal_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "goal_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "goal_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "goal_v"], 2)) == [])
+
+    # Each harness's entry says what the engine's own module does, and a session is offered what
+    # its harness's entry has.
+    assert %{"targets" => [%{"agents" => agents}]} = hello
+
+    for %{"vendor" => name} = agent <- agents,
+        name != "paper",
+        do: assert(is_map_key(agent, "goal") == is_map(Harnesses.goal(name)))
+
+    takes = for %{"goal" => true} = agent <- agents, do: agent["vendor"]
+    assert [_list, %{"result" => %{"rows" => rows}} | _turns] = exchange
+    assert for(row <- rows, "goal" in row["allowed_actions"], do: row["agent"]) == takes
+
+    for %{"executor_id" => _, "binding_revision" => _} = ask <- exchange,
+        do: assert(:ok = Protocol.validate(ask))
+
+    # It is one turn over two of the harness's, and then stands at rest until its owner goes on.
+    assert ["active", "active", "paused", "paused", "usage_limited", nil, nil] ==
+             for(%{"result" => %{"goal" => goal}} <- exchange, do: goal && goal["state"])
+
+    live = for %{"result" => %{"items" => [_ | _] = items}} <- exchange, item <- items, do: item
+    assert [asked | replies] = live
+    assert asked["kind"] == "user" and length(Enum.uniq_by(replies, & &1["turn_ref"])) == 2
+
+    opened = for %{"result" => %{"goal" => %{}, "task_id" => _} = row} <- exchange, do: row
+    for row <- opened, do: assert(["resume_goal", "clear_goal"] -- row["allowed_actions"] == [])
+    assert [_paused, %{"failure" => "quota" = why, "failure_message" => said}] = opened
+    assert said == Protocol.failure_message(why)
+    refused = for %{"type" => "coding_error"} = said <- exchange, do: Map.delete(said, "coding_v")
+
+    assert refused == [
+             json(Protocol.error("plan", :invalid_permission)),
+             json(Protocol.error("again", :goal_unavailable)),
+             json(Protocol.error("none", :goal_unavailable)),
+             json(Protocol.error("paper", :unsupported_operation))
+           ]
+  end
+
   test "an app's word that it shows a session's further folders is offered, echoed and repeated" do
     dir = Application.app_dir(:fermix_core, "priv/companion")
     schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -1030,7 +1086,7 @@ defmodule FermixCore.Coding.ProtocolTest do
   end
 
   test "every turn that says what it runs with can name Ultracode and fast mode, on or off" do
-    [start, build, continue, fork, compact, _files] =
+    [start, build, continue, fork, compact | _] =
       :fermix_core
       |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
       |> File.read!()
@@ -1059,7 +1115,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
     requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
     turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
-    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact, _files] = turns
+    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact | _] = turns
     most = for n <- 1..32, do: "folder_#{n}"
 
     for {intent, turn} <- turns, intent in @messages, list <- [[], ["folder_01"], most] do
@@ -1100,11 +1156,68 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  # A copy is a session's own first turn and a build has its specification, so neither is one.
+  test "a goal is the words of a new session's first message or of one's next, and nothing more" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
+    requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    longest = String.duplicate("é", 2_000)
+
+    for %{"type" => "coding_turn", "intent" => intent} = turn <- requests do
+      goal = turn |> Map.put("goal", %{"token_limit" => nil}) |> Map.replace("text", longest)
+
+      if intent in ~w(start continue) do
+        assert :ok = Protocol.validate(goal)
+        assert :ok = Protocol.validate(%{goal | "goal" => %{"token_limit" => 1}})
+        assert :ok = Protocol.validate(Map.delete(%{goal | "text" => longest <> "e"}, "goal"))
+
+        for odd <- [
+              %{goal | "text" => longest <> "e"},
+              %{goal | "goal" => %{"token_limit" => 0}},
+              %{goal | "goal" => %{"token_limit" => "9"}},
+              %{goal | "goal" => %{}},
+              %{goal | "goal" => %{"token_limit" => 1, "origin" => "user"}},
+              %{goal | "goal" => nil},
+              Map.put(goal, "command_id", "command_01")
+            ],
+            do: assert({:error, :invalid_field} = Protocol.validate(odd), inspect(odd["goal"]))
+      else
+        assert {:error, :unknown_field} = Protocol.validate(goal), intent
+      end
+    end
+  end
+
+  test "a turn that goes on with a goal says nothing of its own, and a change of one what to do" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
+    requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    assert [turn] = for(%{"intent" => "resume_goal"} = turn <- requests, do: turn)
+    assert :ok = Protocol.validate(Map.put(turn, "permission_id", "p1"))
+
+    for {field, value} <- [
+          {"text", "And the labels"},
+          {"model_id", "m1"},
+          {"effort_id", "e1"},
+          {"fast", true},
+          {"attach_ids", ["a1"]},
+          {"before_item_id", "item_31"},
+          {"extra_folders", []}
+        ],
+        do: assert({:error, :unknown_field} = Protocol.validate(Map.put(turn, field, value)))
+
+    assert [change] = for(%{"type" => "coding_goal"} = change <- requests, do: change)
+    assert :ok = Protocol.validate(%{change | "action" => "clear"})
+
+    for bad <- ["resume", nil, ""],
+        do: assert({:error, :invalid_field} = Protocol.validate(%{change | "action" => bad}))
+
+    for field <- ~w(task_id expected_rev action),
+        do: assert({:error, _} = Protocol.validate(Map.delete(change, field)))
+  end
+
   test "every message can name the command it was written with, and a compress cannot" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
     requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
     turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
-    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact, _files] = turns
+    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact | _] = turns
 
     for {intent, turn} <- turns, intent in @messages do
       assert :ok = Protocol.validate(Map.put(turn, "command_id", "command_01"))

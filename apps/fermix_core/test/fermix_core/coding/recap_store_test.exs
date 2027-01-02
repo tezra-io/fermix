@@ -235,6 +235,15 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert [%{outcome: "completed"}] = jobs(c, later)
   end
 
+  # It did the work that its owner asked for before.
+  test "a turn that went on with its session's goal owes a recap", c do
+    job = asked_long_ago(c)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    settle = {:turn, {:settle, next_turn(c, job, "resume_goal"), "completed", :release}}
+    assert {:ok, _change} = MachineStore.operation(settle, server: c.store)
+    assert [%{outcome: "completed"}] = jobs(c, 1_000_000_000)
+  end
+
   test "an answer that comes once the next turn runs says nothing of how that one stands", c do
     job = asked_long_ago(c)
     next_turn(c, job)

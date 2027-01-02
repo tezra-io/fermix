@@ -138,7 +138,7 @@ defmodule FermixCore.Coding.Store.Segments do
   @doc """
   Keep the native turn that `turn_id` ran until now, as native turn `next`
   takes its place: a steer its agent read only once its turn was over opened
-  one. Both stay the one turn Fermix ran.
+  one, or the session went on with its goal. Both stay the one turn Fermix ran.
   """
   @spec part(term(), String.t(), String.t()) :: :ok | {:error, term()}
   def part(conn, turn_id, next) when is_binary(turn_id) and is_binary(next) do

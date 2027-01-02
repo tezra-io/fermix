@@ -83,6 +83,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_files" => {:executor, []},
     "coding_folders" => {:executor, []},
     "coding_forget" => {:executor, [:index]},
+    "coding_goal" => {:executor, []},
     "coding_grant" => {:home, [:refresh, :project, :offer, :keep]},
     "coding_history" => {:executor, []},
     "coding_inbox" => {:home, [:home]},

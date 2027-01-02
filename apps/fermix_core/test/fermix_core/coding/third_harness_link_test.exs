@@ -460,6 +460,25 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert [nil, nil] = listing.(json(List.last(targets).agents))
     end
 
+    test "says whose sessions there can be given a goal, where that computer can", ctx do
+      {s, hello} = opened(ctx, every_harness: true, draws_goal: true)
+      listing = fn agents -> for %{"goal" => true} = agent <- agents, do: agent["vendor"] end
+      assert ["codex"] = listing.(json(List.last(hello.targets).agents))
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert ["codex"] = listing.(checked)
+      {_s, %{targets: targets}} = opened(ctx, every_harness: true)
+      assert [] = listing.(json(List.last(targets).agents))
+
+      # A computer of an older engine would refuse a message that is one.
+      older =
+        ctx
+        |> Map.put(:older, true)
+        |> put_in([:coding, :harnesses], [Harness.Codex, Harness.Claude])
+
+      {_s, %{targets: targets}} = opened(older, every_harness: true, draws_goal: true)
+      assert [] = listing.(json(List.last(targets).agents))
+    end
+
     # The words of one request are its own app's, so another's brings nothing here.
     test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
       ctx = ctx |> choices() |> unanswered()

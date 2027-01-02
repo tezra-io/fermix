@@ -24,6 +24,7 @@ defmodule FermixCore.Coding.AppWordsTest do
     assert AppWords.draws?(%{opts: AppWords.options(%{"stop_step_v" => 1})}, :stop_step)
     assert AppWords.draws?(%{opts: AppWords.options(%{"folders_v" => 1})}, :folders)
     assert AppWords.draws?(%{opts: AppWords.options(%{"rewind_v" => 1})}, :rewind)
+    assert AppWords.draws?(%{opts: AppWords.options(%{"goal_v" => 1})}, :goal)
     refute AppWords.draws?(%{opts: []}, :fast)
   end
 

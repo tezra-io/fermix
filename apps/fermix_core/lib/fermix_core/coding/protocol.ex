@@ -18,6 +18,7 @@ defmodule FermixCore.Coding.Protocol do
   @item_bytes 700_000
   # The longest word of the owner's on what a compressed session's summary is to keep.
   @compact_bytes 4_000
+  @goal_bytes 4_000
   @reason_bytes 4_000
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
@@ -547,6 +548,8 @@ defmodule FermixCore.Coding.Protocol do
     "rewind_copy_only" =>
       "This session itself cannot go back that far. Fork it from that message instead.",
     "command_unavailable" => "This command is no longer there. Choose it again.",
+    "goal_unavailable" =>
+      "This session has no goal that can take this now. Refresh it to see how its goal stands.",
     "invalid_permission" => "This permission is not one this session offers. Review the choices.",
     "model_limit" =>
       "The provider's limit for this model was reached. Choose another model or wait.",
@@ -831,6 +834,14 @@ defmodule FermixCore.Coding.Protocol do
        when byte_size(text) > @compact_bytes,
        do: {:error, :invalid_field}
 
+  # A goal is a sentence alone, and in a turn of its own.
+  defp validate_revision(%{"goal" => _, "text" => text}) when byte_size(text) > @goal_bytes,
+    do: {:error, :invalid_field}
+
+  defp validate_revision(%{"goal" => _} = request)
+       when is_map_key(request, "command_id") or is_map_key(request, "before_item_id"),
+       do: {:error, :invalid_field}
+
   defp validate_revision(%{"type" => "coding_presented", "expected_rev" => 0}),
     do: {:error, :invalid_revision}
 
@@ -871,6 +882,12 @@ defmodule FermixCore.Coding.Protocol do
     do: n in 0..9_007_199_254_740_991
 
   defp valid?({"before_seq", n}), do: n in 1..9_007_199_254_740_991
+
+  defp valid?({"goal", %{"token_limit" => n} = goal}) when map_size(goal) == 1,
+    do: is_nil(n) or n in 1..9_007_199_254_740_991
+
+  defp valid?({"goal", _}), do: false
+  defp valid?({"action", action}), do: action in ["pause", "clear"]
   defp valid?({"history", value}), do: is_boolean(value)
 
   defp valid?({"answers", answers}) when is_list(answers) and length(answers) in 1..12 do

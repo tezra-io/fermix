@@ -942,7 +942,7 @@ defmodule FermixCore.Coding.Store.Pages do
     do: {"verification_required", ~w(open history options update forget)}
 
   defp actions(_, _),
-    do: {nil, ~w(open history options turn fork compact restore_files update forget)}
+    do: {nil, ~w(open history options turn fork compact restore_files goal update forget)}
 
   @spec children(term(), map(), String.t(), String.t() | nil, pos_integer(), integer()) ::
           {:ok, map()} | {:error, term()}

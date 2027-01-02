@@ -201,6 +201,54 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       end
     end
 
+    # Its module says that a session of it can work toward a goal.
+    test "is told whose sessions can be given a goal, where it said that it offers that", ctx do
+      all = Map.new(~w(codex claude paper), &{&1, if(Harnesses.can?(&1, :goal), do: true)})
+      assert true in Map.values(all)
+
+      for {word, said} <- [
+            {[draws_goal: true], all},
+            {[], Map.new(all, &{elem(&1, 0), nil})}
+          ] do
+        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        told = fn agents -> Map.new(agents, &{&1["vendor"], &1["goal"]}) end
+        assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
+        assert told.(agents) == said
+
+        for {name, answer} <- said do
+          check = request(s, "check", %{"agent" => name})
+          assert {:ok, %{"vendor" => ^name} = agent} = Service.call(s, check)
+          assert errors(agent, "coding_check_result") == []
+          assert agent["goal"] == answer
+        end
+      end
+    end
+
+    test "gives no goal to a session whose harness has none, nor goes on with one there", ctx do
+      {s, _hello} = opened(ctx, every_harness: true, draws_goal: true)
+      id = start!(ctx, s)
+      row = row!(s, id)
+      refute "goal" in row["allowed_actions"]
+      fields = %{"task_id" => id, "expected_rev" => row["revision"]}
+
+      aim = %{
+        "intent" => "continue",
+        "text" => "Sort the shelf",
+        "goal" => %{"token_limit" => nil}
+      }
+
+      for {type, more} <- [
+            {"turn", aim},
+            {"turn", %{"intent" => "resume_goal"}},
+            {"goal", %{"action" => "pause"}}
+          ] do
+        ask = request(s, type, Map.merge(fields, more))
+        assert {:error, :unsupported_operation} = Service.call(s, ask)
+      end
+
+      refute is_map_key(row!(s, id), "goal")
+    end
+
     test "cannot go back in a session whose harness has no way to, nor copy it from there", ctx do
       {s, _hello} = opened(ctx, every_harness: true, draws_rewind: true)
       id = start!(ctx, s)

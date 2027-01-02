@@ -47,6 +47,10 @@
         "fork",
         "compact",
         "restore_files",
+        "goal",
+        "resume_goal",
+        "pause_goal",
+        "clear_goal",
         "update",
         "forget",
         "grant",
@@ -189,6 +193,7 @@
         "forbidden",
         "frame_too_large",
         "git_unavailable",
+        "goal_unavailable",
         "handshake_timeout",
         "held_elsewhere",
         "history_too_large",
@@ -2943,6 +2948,18 @@
         "stoppable": {
           "$ref": "#/$defs/coding_stoppable"
         },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_goal"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
         "seq": {
           "type": "integer"
         },
@@ -3005,6 +3022,18 @@
         },
         "extra_folders": {
           "$ref": "#/$defs/coding_extra_folders"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_goal"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
         }
       }
     },
@@ -3723,6 +3752,18 @@
         "extra_folders": {
           "$ref": "#/$defs/coding_extra_folders"
         },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_goal"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
         "git": {
           "$ref": "#/$defs/coding_git"
         },
@@ -3932,6 +3973,10 @@
         },
         "rewind": {
           "$ref": "#/$defs/coding_agent_rewind"
+        },
+        "goal": {
+          "description": "On a harness whose sessions can be given a goal (`goal` of a `coding_turn`), to an app whose hello has `goal_v`. Left out where they cannot.",
+          "const": true
         }
       }
     },
@@ -4961,6 +5006,108 @@
                   "const": true
                 }
               }
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "coding_goal": {
+      "description": "What a session works toward by itself, turn after turn of its harness's. Only to an app whose hello has `goal_v`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "objective",
+        "state",
+        "tokens_used",
+        "token_limit",
+        "seconds_used"
+      ],
+      "properties": {
+        "objective": {
+          "description": "The goal in its owner's words.",
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "description": "Only an `active` goal makes the session go on by itself.",
+          "enum": [
+            "active",
+            "paused",
+            "blocked",
+            "usage_limited",
+            "budget_limited",
+            "complete"
+          ]
+        },
+        "tokens_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "token_limit": {
+          "description": "The most tokens it may use, null where it has no such limit.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "seconds_used": {
+          "description": "How long the harness worked on it.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "coding_goal_asked": {
+      "description": "The message is no message but a goal: its text is what the session then works toward by itself. Only on a harness whose entry has `goal`. The text has at most 4,000 bytes, and nothing goes with it: no file, no command and no earlier message to go back to.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "token_limit"
+      ],
+      "properties": {
+        "token_limit": {
+          "description": "The most tokens the goal may use, null for no limit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rev"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "coding_goal_result": {
+      "description": "The goal was paused, or cleared. `goal` is what the session has of it now.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted",
+        "goal"
+      ],
+      "properties": {
+        "accepted": {
+          "const": true
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_goal"
             },
             {
               "enum": [
@@ -6776,6 +6923,10 @@
         },
         "rewind": {
           "$ref": "#/$defs/coding_agent_rewind"
+        },
+        "goal": {
+          "description": "On a harness whose sessions can be given a goal (`goal` of a `coding_turn`), to an app whose hello has `goal_v`. Left out where they cannot.",
+          "const": true
         }
       }
     },
@@ -7791,6 +7942,9 @@
         "command_id": {
           "$ref": "#/$defs/id"
         },
+        "goal": {
+          "$ref": "#/$defs/coding_goal_asked"
+        },
         "project_id": {
           "$ref": "#/$defs/id"
         },
@@ -7971,6 +8125,9 @@
         },
         "command_id": {
           "$ref": "#/$defs/id"
+        },
+        "goal": {
+          "$ref": "#/$defs/coding_goal_asked"
         },
         "before_item_id": {
           "$ref": "#/$defs/coding_before_item"
@@ -8197,6 +8354,56 @@
         "intent",
         "task_id",
         "before_item_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "resume_goal"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "task_id"
       ]
     },
     {
@@ -8491,6 +8698,54 @@
         "task_id",
         "turn_id",
         "item_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_goal"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "action": {
+          "description": "What to do with the session's goal. A turn that runs for it goes on to its own end.",
+          "enum": [
+            "pause",
+            "clear"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "task_id",
+        "action"
       ]
     },
     {

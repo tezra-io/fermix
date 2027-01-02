@@ -56,6 +56,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:compact/0`: the owner can ask for a session's history to be shortened.
     * `c:rewind/0` and `c:rewind_point/3`: the owner can go back to one of their messages, and
       the session goes on from before it. `c:rewind_files/4`, for one that keeps the files too.
+    * `c:goal/0`, `c:goal_now/3` and `c:change_goal/4`: a session can be given a goal, which it
+      then works toward by itself.
     * `c:extra_folders/0`: a session can work in more folders than its own. `c:kept_folders/2`
       goes with it where the program keeps such a list with the session itself.
     * `c:command/2`, with the `commands` of its `c:facts/3`: a message can be written from the
@@ -439,6 +441,12 @@ defmodule FermixCore.Coding.Harness do
         }
 
   @typedoc """
+  What a session works toward by itself, as every app is told it: `coding_goal` of
+  coding.schema.json. Its driver says it so too (`FermixCoding.Driver`).
+  """
+  @type goal :: %{String.t() => String.t() | non_neg_integer() | nil}
+
+  @typedoc """
   Asks a copy of a session one question, by the harness's program. The answer has its
   `text`, the `model` it came from and the `tokens` it took.
   """
@@ -763,6 +771,37 @@ defmodule FermixCore.Coding.Harness do
               | {:error, :unavailable | {step :: String.t(), term()}}
 
   @doc """
+  How can the owner give a session a goal? It is a sentence the session then works toward by
+  itself: as one turn of the program's ends the program starts the next, until the goal is done
+  or something stops it. That is one turn of Fermix's, whose driver is told `goal` with a message
+  that is the sentence, or `resume_goal` in place of one, to go on with the goal there is
+  (`FermixCoding.Driver`). `not_with` is the permissions under which the program leaves a goal
+  alone, so a turn with all of those takes none.
+
+  A turn of another session's message opens the session with `goal` as `held`: the goal there is
+  its owner's, so the driver sees to it that none goes on, or is set, in that program.
+  """
+  @callback goal() :: %{not_with: permissions()}
+
+  @doc """
+  What is the goal of this session, in which no turn of Fermix's runs, and nil where it has none?
+  To look changes nothing and opens no session, so nothing goes on with the goal.
+  """
+  @callback goal_now(session(), program :: Path.t(), opts :: keyword()) ::
+              {:ok, goal() | nil} | {:error, term()}
+
+  @doc """
+  What is that goal once its program paused it (`"pause"`) or cleared it (`"clear"`)? That opens
+  no session either.
+  """
+  @callback change_goal(
+              session(),
+              program :: Path.t(),
+              action :: String.t(),
+              opts :: keyword()
+            ) :: {:ok, goal() | nil} | {:error, term()}
+
+  @doc """
   How can the owner have a session work in more folders than its own? `remove` is whether one
   can be taken away again. Its driver is given the whole list with each turn, as `extra_folders`
   of its plan: the folders' paths. The program works in those and in no other that it kept with
@@ -905,6 +944,9 @@ defmodule FermixCore.Coding.Harness do
                       rewind: 0,
                       rewind_point: 3,
                       rewind_files: 4,
+                      goal: 0,
+                      goal_now: 3,
+                      change_goal: 4,
                       extra_folders: 0,
                       kept_folders: 2,
                       command: 2,

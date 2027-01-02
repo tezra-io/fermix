@@ -12,7 +12,8 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   draws that (`AppWords`). Whether one session can be asked now is its row's to say, and no row of
   a computer from before it does. No row says anything of the commands it lists, of whether a
   session can work in more folders than its own or of whether it can go back to an earlier
-  message, so those are told only of a computer that takes the question too.
+  message, so those are told only of a computer that takes the question too. So is whether a
+  session can be given a goal, which a new one is asked for with no row at all.
   """
   alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Harnesses
@@ -71,7 +72,8 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
     commands = AppWords.takes?(scope, :commands) and Harnesses.can?(name, :command)
     folders = AppWords.takes?(scope, :folders) and Harnesses.extra_folders(name)
     rewind = AppWords.takes?(scope, :rewind) and Harnesses.rewind(name)
-    some = [compact: compact, commands: commands, folders: folders, rewind: rewind]
+    goal = AppWords.takes?(scope, :goal) and Harnesses.can?(name, :goal)
+    some = [compact: compact, commands: commands, folders: folders, rewind: rewind, goal: goal]
     for {word, said} <- some, said, into: takes_none(name), do: {word, said}
   end
 

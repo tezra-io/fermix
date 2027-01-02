@@ -641,7 +641,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {"it can say why with a no", %{reason_v: 1}, %{"reason_v" => 1}},
         {"it can stop what one step left running", %{stop_step_v: 1}, %{"stop_step_v" => 1}},
         {"it shows a session's further folders", %{folders_v: 1}, %{"folders_v" => 1}},
-        {"it can go back to an earlier message", %{rewind_v: 1}, %{"rewind_v" => 1}}
+        {"it can go back to an earlier message", %{rewind_v: 1}, %{"rewind_v" => 1}},
+        {"it can give a session a goal", %{goal_v: 1}, %{"goal_v" => 1}}
       ] do
     test "an app that says #{said} is told what was taken of it", ctx do
       caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
@@ -659,12 +660,13 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {%{stop_step_v: 1}, [:stop_step]},
         {%{folders_v: 1}, [:folders]},
         {%{rewind_v: 1}, [:rewind]},
+        {%{goal_v: 1}, [:goal]},
         {%{usage_v: 1, fast_v: 1, compact_v: 1}, [:usage, :fast, :compact]},
         {%{fast_v: 2, compact_v: 2}, []}
       ] do
     test "a Code stream of an app that says #{inspect(said)} draws #{inspect(things)}", ctx do
       %{scope: scope} = continued(ctx, unquote(Macro.escape(said)))
-      every = [:usage, :fast, :compact, :commands, :reason, :stop_step, :folders, :rewind]
+      every = [:usage, :fast, :compact, :commands, :reason, :stop_step, :folders, :rewind, :goal]
       assert Enum.filter(every, &AppWords.draws?(scope, &1)) == unquote(things)
     end
   end

@@ -399,6 +399,16 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, _, [{:event, %{"code" => "native_error"}}]} = Codex.native(s, wrong_code)
   end
 
+  # Codex goes on with a goal as the thread opens, which no message has named an effort for yet.
+  test "a thread that is resumed opens with the effort that its message names" do
+    {_s, r} = init("thread-A", Map.put(@specimen, "effort", "low"))
+    assert r["params"]["config"] == %{"model_reasoning_effort" => "low"}
+    {_s, r} = init("thread-A", Map.put(@specimen, "effort", nil))
+    refute Map.has_key?(r["params"], "config")
+    {_s, r} = init(nil, Map.put(@specimen, "effort", "low"))
+    refute Map.has_key?(r["params"], "config")
+  end
+
   test "exact native resume and effective policy are verified before any paid input" do
     {s, r} = init("thread-A")
     assert r["method"] == "thread/resume"
@@ -1112,14 +1122,17 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, %{stage: :idle}, _} = completed(refused)
   end
 
-  test "a thread opened with no name, or a resumed one, sends its first turn alone" do
-    for open <- [
-          %{"native_id" => nil},
-          %{"native_id" => nil, "title" => nil},
-          %{"native_id" => "thread-A"}
-        ] do
-      assert {_, []} = named(open)
-    end
+  test "a new thread opened with no name sends its first turn alone" do
+    for open <- [%{"native_id" => nil}, %{"native_id" => nil, "title" => nil}],
+        do: assert({_, []} = named(open))
+  end
+
+  # It can have a goal by then, which its owner may have set in a terminal.
+  test "a thread that had turns before is asked for its goal beside its next one" do
+    {_s, writes} = named(%{"native_id" => "thread-A"})
+
+    assert [%{"id" => 4, "method" => "thread/goal/get", "params" => %{"threadId" => "thread-A"}}] =
+             writes
   end
 
   test "a command that may still run, a helper or a stop leaves the thread unloaded" do

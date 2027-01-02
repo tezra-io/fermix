@@ -361,6 +361,10 @@
             "rewind_v": {
               "const": 1,
               "description": "The app can go back to an earlier message of the owner's (PROTOCOL.md, Go back to an earlier message). Without it no harness has rewind. Echoed by a server that takes it; repeated as client_hello.rewind_v on the Code stream."
+            },
+            "goal_v": {
+              "const": 1,
+              "description": "The app can give a session a goal, and shows the one it has (PROTOCOL.md, A goal). Without it no harness has goal and no answer has one. Echoed by a server that takes it; repeated as client_hello.goal_v on the Code stream."
             }
           }
         }
@@ -383,6 +387,7 @@
         "stop_step_v": { "const": 1 },
         "folders_v": { "const": 1 },
         "rewind_v": { "const": 1 },
+        "goal_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

@@ -13,6 +13,9 @@ defmodule FermixCore.Coding.Executor.CodexReader do
   it never had is asked of the next reader. So is a read that finds changed
   what an app-server takes in only at its start: the CLI, its sign-in or its
   settings.
+
+  A thread's goal is read here too, and paused or cleared (`CodexGoal`). Like a read, that opens
+  no thread.
   """
   use GenServer, restart: :temporary
   require Logger
@@ -24,7 +27,8 @@ defmodule FermixCore.Coding.Executor.CodexReader do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.Vendors
 
-  @methods ~w(thread/list thread/read thread/turns/list thread/items/list)
+  @methods ~w(thread/list thread/read thread/turns/list thread/items/list
+              thread/goal/get thread/goal/set thread/goal/clear)
   @reply_ms 10_000
   # The launch within WorkerManager's own bounds, initialize, then the reply.
   @call_ms 30_000 + 2 * @reply_ms + 5_000
@@ -39,8 +43,10 @@ defmodule FermixCore.Coding.Executor.CodexReader do
 
   @doc """
   One read. An error is `{:start, reason}` when no app-server came up for it,
-  `:rpc_rejected` when Codex refused it, else what ended its reader. A test may
-  shorten or stretch the wait for each reply (`:reply_ms`).
+  `:rpc_rejected` when Codex refused it, else what ended its reader. Who cannot wait
+  for the reads before its own, or for a Codex to start, says how long it does each time it
+  asks (`:call_ms`), and is told `:rpc_timeout` then. A test may shorten or stretch the wait for
+  each reply (`:reply_ms`).
   """
   @spec call(String.t(), String.t(), map(), keyword()) :: {:ok, term()} | {:error, term()}
   def call(exe, method, params, opts)
@@ -61,7 +67,8 @@ defmodule FermixCore.Coding.Executor.CodexReader do
       spec: Map.put(spec, :max_backlog_bytes, @max_line),
       registry: Keyword.get(opts, :active, FermixCore.Coding.Active),
       key: {:codex_reader, id},
-      reply_ms: Keyword.get(opts, :reply_ms, @reply_ms)
+      reply_ms: Keyword.get(opts, :reply_ms, @reply_ms),
+      call_ms: Keyword.get(opts, :call_ms, @call_ms)
     }
   end
 
@@ -99,7 +106,7 @@ defmodule FermixCore.Coding.Executor.CodexReader do
   defp asked(home, stamps, request) do
     case running(home) do
       nil -> :gone
-      reader -> GenServer.call(reader, {:read, stamps, request}, @call_ms)
+      reader -> GenServer.call(reader, {:read, stamps, request}, home.call_ms)
     end
   catch
     :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal] -> :gone

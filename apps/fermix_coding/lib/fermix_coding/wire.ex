@@ -44,20 +44,23 @@ defmodule FermixCoding.Wire do
   # runs on: an answer to a request already resolved or withdrawn, a steer
   # or an interrupt while no native turn runs that would take it, the name a
   # new session sent its CLI, which the CLI refused, the title it asked its
-  # CLI for, which the CLI did not make, or the stop of one step's task, which
-  # the CLI did not stop.
+  # CLI for, which the CLI did not make, the stop of one step's task, which
+  # the CLI did not stop, a change of the session's goal, which the CLI did
+  # not make, or the pause of that goal which goes with a Stop.
   @rejections %{
     "answer" => "already_resolved",
     "steer" => "not_steerable",
     "interrupt" => "not_running",
     "rename" => "rename_refused",
     "title" => "title_refused",
-    "stop_step" => "not_stopped"
+    "stop_step" => "not_stopped",
+    "goal" => "goal_unchanged",
+    "goal_stop" => "goal_not_paused"
   }
 
   # Several of these can be on their way at once, so what is said of one names
   # it by the `ref` the engine gave it.
-  @named ~w(steer stop_step)
+  @named ~w(steer stop_step goal)
 
   # How the worker opens a CLI: an interactive Code session, a one-shot
   # run, or one of the two setup reads, a version probe and an account check.
@@ -249,8 +252,8 @@ defmodule FermixCoding.Wire do
 
   @doc """
   The event saying the provider no longer takes `control`; the turn runs on.
-  What is said of a steer, or of the stop of one step, names which one it is
-  (`rejection/3`).
+  What is said of a steer, of the stop of one step or of a change of the goal
+  names which one it is (`rejection/3`).
   """
   @spec rejection(String.t()) :: map()
   def rejection(control) when is_map_key(@rejections, control) and control not in @named,
@@ -278,8 +281,9 @@ defmodule FermixCoding.Wire do
 
   @doc """
   The event saying the provider took the control `ref` of its kind. A steer
-  waits for it, as until then its words are not the agent's to read, and so does
-  the stop of one step, which only the provider can say it made.
+  waits for it, as until then its words are not the agent's to read, and so do
+  the stop of one step and a change of the goal, which only the provider can
+  say it made.
   """
   @spec acceptance(String.t(), String.t()) :: map()
   def acceptance(control, ref) when control in @named and is_binary(ref),

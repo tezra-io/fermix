@@ -318,6 +318,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       steers: [],
       stoppable: [],
       stops: %{},
+      goals: %{},
       calls: %{},
       replies: Replies.new(),
       unread: [],

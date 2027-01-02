@@ -93,6 +93,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   what its own edits changed since that message, in a step of its own. Before you
   decide, Fermix can say how many turns would go and which files would change.
   The apps show it once they are updated; this is the engine's half.
+- **A goal for a Codex session in Code.** Codex can work toward a goal by itself:
+  you say it once, and Codex starts one turn after another until the goal is done
+  or something stops it. You can now set one in Code, with a limit on the tokens
+  it may use if you like. All of it is one turn there, with one **Stop** that
+  pauses the goal too, and you are told once, when it is over. You can also pause
+  the goal, clear it, or go on with it later, and see how far it has come. A goal
+  that you set in a terminal goes on in Code in the same way: before, Code took
+  such a session for finished after Codex's first turn. Where your plan is used up
+  the turn says so and the goal waits. It does not go with Codex's Plan mode, and
+  sessions of Claude Code and Antigravity take none. The apps show it once they
+  are updated; this is the engine's half.
 - **Commands and skills in Code.** Codex and Claude Code each have commands and
   skills that a message can start with, your own and your project's among them.
   Fermix now gives its apps the list that the program itself has in a folder, each

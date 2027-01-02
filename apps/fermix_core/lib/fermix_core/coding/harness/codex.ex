@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   alias FermixCore.Coding.Executor.CodexAccount
   alias FermixCore.Coding.Executor.CodexEvidence
+  alias FermixCore.Coding.Executor.CodexGoal
   alias FermixCore.Coding.Executor.CodexHistory
   alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.CodexLogin
@@ -202,6 +203,17 @@ defmodule FermixCore.Coding.Harness.Codex do
 
   @impl true
   def rewind_point(session, item, opts), do: CodexRewind.point(session, item, opts)
+
+  # A turn in Plan mode plans, and Codex goes on with no goal from it.
+  @impl true
+  def goal, do: %{not_with: %{"mode" => "plan"}}
+
+  @impl true
+  def goal_now(session, program, opts), do: CodexGoal.now(session, program, opts)
+
+  @impl true
+  def change_goal(session, program, action, opts),
+    do: CodexGoal.change(session, program, action, opts)
 
   @impl true
   def extra_folders, do: %{remove: true}

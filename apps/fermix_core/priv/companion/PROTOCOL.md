@@ -1973,8 +1973,8 @@ app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
 session*), `caps.coding.commands_v = 1` (*Commands and skills*),
 `caps.coding.reason_v = 1` (*A plan, and a no that says why*),
 `caps.coding.stop_step_v = 1` (*Stop what one step left running*),
-`caps.coding.folders_v = 1` (*More folders*), and `caps.coding.rewind_v = 1`
-(*Go back to an earlier message*). A
+`caps.coding.folders_v = 1` (*More folders*), `caps.coding.rewind_v = 1`
+(*Go back to an earlier message*), and `caps.coding.goal_v = 1` (*A goal*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2294,7 +2294,8 @@ intent that started it (`start`, `build` or `fork`); and the live view's
 runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
 runs, and, while one does, `observed_at`, when it last reported, in Unix
 seconds. Either reply carries `unconfirmed` where the owner's answer to a request of
-a terminal is not confirmed yet (*Requests that wait in a terminal*).
+a terminal is not confirmed yet (*Requests that wait in a terminal*), and `goal` for an app that
+said `goal_v = 1` (*A goal*).
 `observed_policy`, on a `coding_open` and a `coding_live` reply, is what
 another app, such as a terminal, runs the session with, as the session's own
 file says: what its newest turn there began with. A Codex access is `Custom`
@@ -2579,6 +2580,9 @@ message of the owner's: `rewind: {"files": true}`, or `false` where only the con
 back and never the files (*Go back to an earlier message*). No harness of a linked computer whose
 engine cannot do that has it.
 
+An app that said `goal_v = 1` is told of a harness whose sessions can be given a goal:
+`goal: true` (*A goal*). No harness of a linked computer whose engine cannot do that has it.
+
 They come wherever the harness is told of: in the `agents` of `coding_hello` and
 `coding_targets`, in those of `coding_continue_result` and
 `coding_refresh_result`, and on the one agent a `coding_check` or a finished
@@ -2627,6 +2631,10 @@ same way, and stands by itself. See `fixtures/coding_folders.jsonl`.
 `rewind_v = 1` says that this app can go back to an earlier message of the owner's (*Go back to
 an earlier message*). It too is offered, echoed and repeated in the same way, and stands by
 itself. See `fixtures/coding_rewind.jsonl`.
+
+`goal_v = 1` says that this app can give a session a goal, and shows the one it has (*A goal*).
+It too is offered, echoed and repeated in the same way, and stands by itself. See
+`fixtures/coding_goal.jsonl`.
 
 ### List changes
 
@@ -3074,6 +3082,85 @@ A message that opened no turn is refused `rewind_unavailable`, a session whose h
 
 See `fixtures/coding_rewind.jsonl`.
 
+### A goal
+
+A session can work toward a goal by itself, a sentence of its owner's. As one turn of the
+harness's ends the harness starts the next, until the goal is done or something stops it. An app
+that said `goal_v = 1` can set one in a session whose harness has `goal` on its entry (*The
+harnesses an app is told of*), and is told of the one a session has, whoever set it and wherever.
+
+Set it with a `coding_turn` of `start` or `continue` that has
+`goal: {"token_limit": n}`: `text` is the goal, and `token_limit` is the most tokens it may use,
+null for no limit. The session has `goal` in its `allowed_actions` exactly while it takes that
+Send. All else of the Send is as it is without one, and the goal's turns run with the model, the
+effort, the switches, the permissions and the folders that it names. A goal takes the place of the
+one before it. The Send is refused, and nothing starts:
+
+| `code` | When |
+|---|---|
+| `invalid_field` | `text` has more than 4,000 bytes, the limit is no whole number of 1 or more, or the Send has a `command_id` or a `before_item_id`. |
+| `attachments_unsupported` | It has files. |
+| `invalid_permission` | It is for Codex's Plan mode, in which Codex leaves a goal alone. |
+| `unsupported_operation` | The harness has no `goal`. |
+
+It is one turn for as long as the harness goes on by itself: one receipt, one place among the
+turns that can run at once, one Stop, one outcome, one notice and one recap. Each of the harness's
+own turns has its own `turn_ref`, live and in history, and its usage counts for the one turn. An
+app that does not say the word sees the same turn and is told of no goal. A turn that began with a
+message, or compressed the session, goes on over the goal's turns in the same way. One in Plan mode
+does not: the goal waits and stays `active`, also where its plan is carried out, and the session's
+next turn in another mode goes on with it. Nor does one that began with another session's message:
+that is answered, and the goal waits for its owner's next turn. A session forked from one that has a
+goal has none.
+
+A steer goes into the harness's turn that runs, and one that comes between two of them into the
+next. Stop pauses the goal first, and then stops the turn: none follows, and the turn is
+`interrupted`. It leaves the goal as it is where that waits beside the turn, and where the harness
+has not taken the Send yet. The turn ends too once the goal goes on no more, and is then
+`completed`: the goal is paused, blocked, at its limit or done. Where the owner's plan is used up
+the turn is `failed` with `quota`, as any turn is that it stops. A turn that ends in another way
+leaves the goal as the harness has it: one that failed, one that ended because the engine stopped,
+or one whose harness began no next turn in 30 seconds. An `active` goal goes on only in a turn of
+Fermix's then, or in an app that opens the session.
+
+`goal` is what the session has now, in `coding_open` and `coding_details`, and in `coding_live`
+while a turn of Fermix's runs. It is null where the session has none, and else has:
+
+- `objective`: the goal in its owner's words.
+- `state`: `active` goes on by itself. `paused`, `blocked`, `usage_limited` and `budget_limited`
+  do not, and `complete` is done. `blocked` is the agent's own word that it cannot go on.
+- `tokens_used`, and `token_limit`, null for no limit.
+- `seconds_used`: how long the harness worked on it.
+
+It is left out for an app that did not say the word, for a harness that has no goals, and where
+the harness did not say how the goal stands, or not within a few seconds: show nothing of it
+then. In a live view it moves `seq` even when `items` is empty, at most once a second, so a number
+can be that much behind. Read `coding_open` again once the turn is over. No row of a list has any
+of it.
+
+`coding_open` also says what can be done with the goal now, in `allowed_actions` after the
+session's own. No other reply does. Offer each exactly where it is there:
+
+- `pause_goal`, for an active one, and `clear_goal`, for any. Ask with `coding_goal`, the
+  `task_id`, the row's revision as `expected_rev`, and `action`: `pause` or `clear`. Both are
+  there beside a turn of Fermix's too. That turn goes on to the end of the harness's own, and none
+  follows. To end it now as well, use Stop. The answer has `accepted` and the `goal` as it is
+  then. A repeat of the request is answered `accepted` alone.
+- `resume_goal`, for one that is not done and not at its limit. Ask with a `coding_turn` of
+  `intent: "resume_goal"`, which has the `task_id`, `expected_rev`, `policy_revision` and
+  `permission_id` that a `compact` has (*Compress a session*) and nothing else. It is a turn as the
+  one that set the goal, with no `user` item. It is there for an active goal too, which nothing
+  goes on with while the session is at rest. A goal at its limit would stop at once: set a new one.
+
+An action that the goal as it is now does not take is refused `goal_unavailable`, one that the
+harness does not do `request_failed`, and a session that another app has open `held_elsewhere`, as
+a Send is.
+
+The goal stands in history as no message: the harness has none for it. Say from `goal` what the
+session works toward. The live view has it as the `user` item that the turn began with.
+
+See `fixtures/coding_goal.jsonl`.
+
 ### Commands and skills
 
 Codex and Claude Code each have commands and skills that the owner can start a message with:
@@ -3102,7 +3189,8 @@ that the owner turned off in Codex. A harness that has no list, and a program to
 one, is refused `unsupported_operation`.
 
 The owner writes on behind `insert`. Send the message as it then stands, with the entry's `id`
-as `command_id`, in a `coding_turn` of any intent but `compact` and `restore_files`. `text`
+as `command_id`, in a `coding_turn` of any intent but `compact`, `restore_files` and
+`resume_goal`, and without a `goal`. `text`
 stays what the owner wrote, and is shown as that. Claude Code runs the command its text starts with. Codex is given
 the skill beside the text while the text still has its `$name`; where the owner took that out,
 the message goes as words alone. An entry that is on the list no more, or whose skill's file is
@@ -3682,8 +3770,8 @@ safe: the next request brings the same.
 When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
-`coding_options`, `coding_commands`, `coding_rewind`, `coding_permission`,
-`coding_turn`) can take up to 330 seconds on a linked computer. A rename there can
+`coding_options`, `coding_commands`, `coding_rewind`, `coding_goal`,
+`coding_permission`, `coding_turn`) can take up to 330 seconds on a linked computer. A rename there can
 take up to 60 (*Projects*) and any other request 30. The home waits two seconds beyond each, so keep a
 request pending that long before calling it lost. One takes longer:
 `coding_dictation_finish`, up to 15 minutes for the transcript.

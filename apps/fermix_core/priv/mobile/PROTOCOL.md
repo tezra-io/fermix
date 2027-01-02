@@ -1972,6 +1972,7 @@ computer's record; a phone sends none of it.
 | `stop_step_v?` | that a request may say its app can stop what one step left running (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `folders_v?` | that a request may say its app shows the folders a session works in beside its own (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `rewind_v?` | that a request may say its app can go back to an earlier message of the owner's (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `goal_v?` | that a request may say its app can give a session a goal (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2697,6 +2698,11 @@ the same way. A computer whose offer has it takes `before_item_id` with a messag
 `coding_rewind`, and its home says `rewind` of its harnesses to such an app. Where a request
 has none, no session's `allowed_actions` in its answer have `restore_files`.
 
+The word of an app that can give a session a goal, `goal_v: 1`, goes the same way too. A computer
+whose offer has it takes `goal` with a message, `resume_goal` as a turn and `coding_goal`, and its
+home says `goal` of its harnesses to such an app. Where a request has none, no answer has `goal`,
+and no session's `allowed_actions` have any of its actions.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2758,6 +2764,9 @@ includes `folders_v = 1` in the same place, and repeats it in the same way (comp
 A phone that can go back to an earlier message of the owner's includes `rewind_v = 1` in the
 same place too, and repeats it in the same way (companion `PROTOCOL.md`, *Go back to an
 earlier message*).
+
+A phone that can give a session a goal includes `goal_v = 1` with them, and repeats it in the same
+way (companion `PROTOCOL.md`, *A goal*).
 
 ### Code alerts
 

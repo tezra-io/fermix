@@ -27,6 +27,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Goal
   alias FermixCore.Coding.Executor.LimitsReached
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.ProgramOffers
@@ -37,6 +38,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
@@ -57,6 +59,8 @@ defmodule FermixCore.Coding.Executor.Live do
   @engine_stop_ms 2_000
   # How long a session stays loaded after its turn, with nothing running.
   @retain_ms 600_000
+  # A view shows a goal's numbers as they move, this often at most.
+  @goal_moves_ms 1_000
   # Linux starts no program with an argument longer than this.
   @argument_bytes 131_071
   @outcomes Protocol.outcome_statuses()
@@ -88,7 +92,8 @@ defmodule FermixCore.Coding.Executor.Live do
   Asks every turn, loaded session and sign-in of `registry` to end because
   the engine is stopping (`FermixCore.EngineStop`), and returns their
   processes. A turn ends as the owner's Stop ends it, and says so in its own
-  word. `stopping?/1` tells a later caller it was done.
+  word. Only a goal is not paused then. `stopping?/1` tells a later caller it
+  was done.
   """
   @spec engine_stopping(atom()) :: [pid()]
   def engine_stopping(registry) when is_atom(registry) do
@@ -231,6 +236,24 @@ defmodule FermixCore.Coding.Executor.Live do
       do: call(s, task, {:message, %{id: id, text: text}})
 
   @doc """
+  The goal of session `task_id` as its program last said it to the turn that runs on it, nil for
+  none. Before it did that is `:goal_unavailable`, and `:inactive` where no turn runs.
+  """
+  @spec goal(map(), String.t()) :: {:ok, Harness.goal() | nil} | {:error, term()}
+  def goal(s, task) when is_map(s) and is_binary(task), do: call(s, task, :goal)
+
+  @doc """
+  Have the program of the turn that runs on session `task_id` pause its goal or clear it, and
+  what the goal is then. `rev` is the session's revision as its owner saw it. It is `:inactive`
+  where no turn runs, and `:turn_over` where the turn took it and ended before the program did it.
+  """
+  @spec change_goal(map(), String.t(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def change_goal(s, task, action, rev)
+      when is_map(s) and is_binary(task) and is_binary(action) and is_integer(rev),
+      do: call(s, task, {:goal, action, rev})
+
+  @doc """
   The turn a tool call of session owner `pid` belongs to (`SessionTools`), for a
   CLI that calls the engine's own listener (`SessionDoor`). A session kept
   loaded runs none, so its last turn's is over.
@@ -253,7 +276,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # An owner that ended by itself answered every control it took first. One that
-  # died may have handed it to the CLI.
+  # died may have handed it to the CLI. What was asked of a goal can as well be asked twice.
   defp gone({:control, _, _, _}, why) when why not in [:noproc, :normal], do: :outcome_unknown
   defp gone(_op, _why), do: :inactive
 
@@ -343,6 +366,14 @@ defmodule FermixCore.Coding.Executor.Live do
       # the callers whose stop of one the CLI has yet to answer, by its `ref`.
       stoppable: [],
       stops: %{},
+      # What the session works toward by itself (`Goal`): nil for nothing, and `:unknown` until
+      # its program said so of a session it had before. The callers whose change of it the
+      # program has yet to answer, by their `ref`.
+      goal: goal_before(c),
+      goals: %{},
+      # Since a view last moved for the goal: nil once its time is over, else whether the goal
+      # moved meanwhile.
+      goal_moved: nil,
       stopping: false,
       # When the processes of a CLI that was asked to end its turn are ended.
       stop_timer: nil,
@@ -378,13 +409,19 @@ defmodule FermixCore.Coding.Executor.Live do
     }
   end
 
+  defp goal_before(%{agent: agent, native_id: nil} = c) do
+    if Harnesses.can?(agent, :goal) and is_nil(c[:fork_of]), do: nil, else: :unknown
+  end
+
+  defp goal_before(_c), do: :unknown
+
   @impl true
   # A native interrupt gives the provider a chance to commit its own
   # interrupted turn, and to end what it started. The time it has for that
   # only starts on explicit Stop and as the engine stops; `reason` says which
   # of the two it is.
   def handle_continue(:stop, %{interrupt: true, bound: true} = s) do
-    case input(s, %{type: "interrupt"}) do
+    case input(s, interrupt(s)) do
       :ok ->
         {:noreply, %{s | stop_timer: Process.send_after(self(), :stop_group, stop_ms(s))}}
 
@@ -520,6 +557,7 @@ defmodule FermixCore.Coding.Executor.Live do
     }
 
     open = Map.merge(open, back_to(s, "fork"))
+    open = if Goal.waits?(s.c), do: Map.put(open, :goal, "held"), else: open
 
     case input(s, open |> Map.merge(cli_name(s.c, s.prompt)) |> Map.merge(tools(s))) do
       :ok -> {:noreply, s}
@@ -611,6 +649,30 @@ defmodule FermixCore.Coding.Executor.Live do
       %{answered: true} -> {:reply, {:error, :already_resolved}, s}
       %{view: card} -> {:reply, {:ok, card}, s}
       nil -> {:reply, {:error, :expired_decision}, s}
+    end
+  end
+
+  def handle_call(:goal, _, %{goal: :unknown} = s),
+    do: {:reply, {:error, :goal_unavailable}, s}
+
+  def handle_call(:goal, _, s), do: {:reply, {:ok, s.goal}, s}
+
+  def handle_call({:goal, _, _}, _, %{stopping: true} = s), do: {:reply, {:error, :stopping}, s}
+
+  def handle_call({:goal, _, _}, _, %{outcome: result} = s) when not is_nil(result),
+    do: {:reply, {:error, :already_terminal}, s}
+
+  # Its caller is answered once the program did it. The turn goes on to its own end.
+  def handle_call({:goal, action, rev}, from, s) do
+    ref = Protocol.id()
+
+    with true <- Goal.takes?(s.goal, action),
+         {:ok, :current} <- transition(s, {:goal, rev}),
+         :ok <- input(s, %{type: "goal", ref: ref, action: action}) do
+      {:noreply, %{s | goals: Map.put(s.goals, ref, from)}}
+    else
+      false -> {:reply, {:error, :goal_unavailable}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
     end
   end
 
@@ -807,6 +869,13 @@ defmodule FermixCore.Coding.Executor.Live do
     {:noreply, %{s | activity_tick: nil, positions: %{}}}
   end
 
+  def handle_info(:goal_moves, %{goal_moved: true, outcome: nil} = s) do
+    {:ok, s} = goal_shown(s)
+    {:noreply, s}
+  end
+
+  def handle_info(:goal_moves, s), do: {:noreply, %{s | goal_moved: nil}}
+
   def handle_info(:stop_group, %{stopping: true, outcome: nil} = s) do
     Logger.warning(
       "Coding turn #{s.r.turn_id}: its CLI did not end the turn in the time it had, so its processes were ended; a command it started may still run"
@@ -885,9 +954,27 @@ defmodule FermixCore.Coding.Executor.Live do
   # The CLI stops the step's task, and says itself when that has ended.
   defp event(s, %{"type" => "accepted", "control" => "stop_step"} = ev) do
     case Wire.accepted(ev) do
-      {:ok, _control, ref} -> stop_answered(s, ref, {:ok, %{accepted: true}})
+      {:ok, _control, ref} -> control_answered(s, :stops, ref, {:ok, %{accepted: true}})
       :error -> {:error, :unexpected_event}
     end
+  end
+
+  # The program did what the owner asked for with the goal, and said before what it is now.
+  defp event(s, %{"type" => "accepted", "control" => "goal"} = ev) do
+    case Wire.accepted(ev) do
+      {:ok, _control, ref} ->
+        control_answered(s, :goals, ref, {:ok, %{accepted: true, goal: s.goal}})
+
+      :error ->
+        {:error, :unexpected_event}
+    end
+  end
+
+  # What the session works toward by itself, or that it has no such thing, in a turn that is
+  # being stopped too.
+  defp event(s, %{"type" => "goal", "goal" => goal}) when is_map(goal) or is_nil(goal) do
+    s = %{s | goal: goal}
+    if is_nil(s.goal_moved), do: goal_shown(s), else: {:ok, %{s | goal_moved: true}}
   end
 
   # The agent has a steer: only now are they the owner's words, or a session's,
@@ -923,7 +1010,14 @@ defmodule FermixCore.Coding.Executor.Live do
       {:ok, "stop_step", reason, ref} ->
         words = Wire.rejection_words(ev) || reason
         Logger.warning("Coding turn #{s.r.turn_id}: #{s.c.agent} did not stop a step (#{words})")
-        stop_answered(s, ref, {:error, :step_not_stopped})
+        control_answered(s, :stops, ref, {:error, :step_not_stopped})
+
+      {:ok, "goal", reason, ref} ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id}: #{s.c.agent} did not change its goal (#{reason})"
+        )
+
+        control_answered(s, :goals, ref, {:error, :request_failed})
 
       {:ok, control, reason, ref} ->
         Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
@@ -1212,15 +1306,27 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  defp stop_answered(s, ref, answer) do
-    case Map.pop(s.stops, ref) do
-      {nil, _stops} ->
+  # The caller who waits for what came of this control, among those of its kind.
+  defp control_answered(s, waiting, ref, answer) do
+    case Map.pop(Map.fetch!(s, waiting), ref) do
+      {nil, _others} ->
         {:error, :unexpected_event}
 
-      {from, stops} ->
+      {from, others} ->
         GenServer.reply(from, answer)
-        {:ok, %{s | stops: stops}}
+        {:ok, Map.put(s, waiting, others)}
     end
+  end
+
+  # A view moves for the goal at once, and then again once its time is over.
+  defp goal_shown(s) do
+    Process.send_after(
+      self(),
+      :goal_moves,
+      Keyword.get(s.scope.opts, :goal_moves_ms, @goal_moves_ms)
+    )
+
+    item(%{s | goal_moved: false}, %{}, fn s, _none -> Activity.moved(s) end)
   end
 
   # The agent never reads this steer of the owner's. An owner told that the CLI
@@ -1508,6 +1614,10 @@ defmodule FermixCore.Coding.Executor.Live do
     with :ok <- input(s, %{type: "restore_files", message: id}), do: {:ok, nil}
   end
 
+  # Or one that goes on with the goal it has.
+  defp told(%{c: %{action: "resume_goal"}} = s),
+    do: with(:ok <- input(s, %{type: "resume_goal"}), do: {:ok, nil})
+
   defp told(s) do
     if had?(s), do: {:ok, s.prompt}, else: sent(s)
   end
@@ -1528,6 +1638,10 @@ defmodule FermixCore.Coding.Executor.Live do
   # The first to stop a turn is what ends it: a Stop already under way when
   # the engine stops stays the owner's.
   defp stopping(s, reason), do: %{s | stopping: true, reason: reason, cards: %{}}
+
+  # The owner gave up no goal as the engine stops, so its program keeps it as it is.
+  defp interrupt(%{reason: "engine_stopped"}), do: %{type: "interrupt", goal: "kept"}
+  defp interrupt(_s), do: %{type: "interrupt"}
 
   defp stop_ms(%{reason: "engine_stopped", launched_as: %{stop_ms: ms}}),
     do: min(ms, @engine_stop_ms)
@@ -1674,7 +1788,19 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp settle(s, outcome, reason, release \\ :release) do
     s = record(s, outcome, reason, release)
+    :ok = resting(s, :unloading)
     {:stop, :normal, Map.drop(s, [:cards, :prompt, :phone, :desktop])}
+  end
+
+  # The session runs no turn from here on, which its entry says. What a caller still waits for
+  # its goal to have is done with the session at rest (`Goal.change/3`). An owner that ends with
+  # nobody waiting takes its entry along.
+  defp resting(%{goals: none}, :unloading) when none == %{}, do: :ok
+
+  defp resting(s, as) do
+    {_, _} = Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ -> as end)
+    for {_ref, from} <- s.goals, do: GenServer.reply(from, {:error, :turn_over})
+    :ok
   end
 
   defp record(s, outcome, reason, release) do
@@ -1786,11 +1912,7 @@ defmodule FermixCore.Coding.Executor.Live do
     # and asks it to unload (`Harness.MachineStore`).
     {:ok, _} = Registry.register(streams(s.scope), :retained, {profile, own})
 
-    {_, _} =
-      Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ ->
-        {:idle, loaded}
-      end)
-
+    :ok = resting(s, {:idle, loaded})
     token = make_ref()
     Process.send_after(self(), {:expire, token}, @retain_ms)
 
@@ -1874,7 +1996,7 @@ defmodule FermixCore.Coding.Executor.Live do
     # Its process is there already, so the message is sent to it, however it was launched.
     state = put_in(state.launched_as.message, :sent)
 
-    {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded])),
+    {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded, :goal])),
      {:continue, :resume}}
   end
 

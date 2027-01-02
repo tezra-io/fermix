@@ -19,7 +19,12 @@ defmodule FermixCore.Coding.Harnesses do
 
   # The actions of a session's row that only some harnesses can take, each with the callback
   # that takes it. Every other is Fermix's own to do, whatever the harness.
-  @some_can %{"fork" => :fork, "compact" => :compact, "restore_files" => :rewind_files}
+  @some_can %{
+    "fork" => :fork,
+    "compact" => :compact,
+    "restore_files" => :rewind_files,
+    "goal" => :goal
+  }
 
   # All there were when the first app, the first home and the first linked computer shipped.
   @first ~w(codex claude)
@@ -197,6 +202,13 @@ defmodule FermixCore.Coding.Harnesses do
   """
   @spec rewind(term()) :: %{files: boolean()} | nil
   def rewind(name), do: if(can?(name, :rewind), do: fetch!(name).rewind())
+
+  @doc """
+  How a session of the harness of that name can be given a goal
+  (`c:FermixCore.Coding.Harness.goal/0`), nil where it can't. Any other name raises.
+  """
+  @spec goal(term()) :: %{not_with: Harness.permissions()} | nil
+  def goal(name), do: if(can?(name, :goal), do: fetch!(name).goal())
 
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()

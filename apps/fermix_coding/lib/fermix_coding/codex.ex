@@ -3,6 +3,7 @@ defmodule FermixCoding.Codex do
   @behaviour FermixCoding.Driver
   alias FermixCoding.Codex.Approvals
   alias FermixCoding.Codex.Door
+  alias FermixCoding.Codex.Goal
   alias FermixCoding.Codex.Items
   alias FermixCoding.Codex.Plan
   alias FermixCoding.Driver
@@ -145,6 +146,7 @@ defmodule FermixCoding.Codex do
       effective: nil,
       own: %{},
       plan: nil,
+      goal: Goal.new(),
       carries_out: false,
       reason: nil,
       model: spec["model"],
@@ -191,6 +193,13 @@ defmodule FermixCoding.Codex do
   defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
   defp home(_spec), do: nil
 
+  # A thread at rest takes a message, and so does one that goes on with its goal before the
+  # first is there.
+  defguardp takes_message(s)
+            when :erlang.map_get(:stage, s) in [:bound, :idle] or
+                   (:erlang.map_get(:stage, s) == :running and
+                      :erlang.map_get(:ahead, :erlang.map_get(:goal, s)))
+
   @impl true
   # A fork names the thread it copies and opens no thread of its own. A new
   # thread's name, if the engine gives one, goes with its first turn.
@@ -206,8 +215,28 @@ defmodule FermixCoding.Codex do
              (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
       do: initialize(s, open, nil)
 
-  def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
-      when stage in [:bound, :idle] and is_binary(text) do
+  # A goal is no message to Codex. Its sentence stands alone, and Codex starts the turns.
+  def control(s, %{"type" => "send", "text" => text, "goal" => goal} = cmd)
+      when takes_message(s) and is_binary(text) do
+    alone? = Map.get(cmd, "images", []) == [] and is_nil(cmd["skill"])
+
+    case goal do
+      %{"token_limit" => limit}
+      when alone? and not is_map_key(cmd, "rewind_to") and
+             (is_nil(limit) or (is_integer(limit) and limit > 0)) ->
+        aim(s, {:new, text, limit})
+
+      _odd ->
+        {:error, :invalid_control}
+    end
+  end
+
+  def control(s, %{"type" => "resume_goal"} = cmd)
+      when takes_message(s) and not is_map_key(cmd, "text"),
+      do: aim(s, :resume)
+
+  def control(s, %{"type" => "send", "text" => text} = cmd)
+      when takes_message(s) and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])),
          {:ok, skill} <- skill(cmd["skill"]),
          {:ok, turn} <- back_to(cmd) do
@@ -219,16 +248,17 @@ defmodule FermixCoding.Codex do
   # Codex shortens a thread at a request of its own, which takes no words. It answers
   # at once, and what it then does is a turn like any other, whose ID comes with its
   # start. The turn is `:asked` until it has what it was asked for (`compressed/2`).
-  def control(%{stage: stage} = s, %{"type" => "compact"} = cmd)
-      when stage in [:bound, :idle] and not is_map_key(cmd, "text") do
+  def control(s, %{"type" => "compact"} = cmd)
+      when takes_message(s) and not is_map_key(cmd, "text") do
     next = %{next_turn(s) | compact: :asked}
-    {:ok, next, [rpc(next.starting, "thread/compact/start", %{"threadId" => s.thread})]}
+    goal_asked(next, [rpc(next.starting, "thread/compact/start", %{"threadId" => s.thread})])
   end
 
   # Codex answers a steer at once, so one goes at a time, and the agent reads
-  # them in the order they came.
-  def control(%{stage: :running} = s, %{"type" => "steer", "ref" => ref, "text" => text})
-      when is_binary(ref) and is_binary(text) and length(s.steers) < @steers do
+  # them in the order they came. Between two turns of a goal's they wait for the next.
+  def control(%{stage: stage} = s, %{"type" => "steer", "ref" => ref, "text" => text})
+      when stage in [:running, :waiting] and is_binary(ref) and is_binary(text) and
+             length(s.steers) < @steers do
     next = %{s | steers: s.steers ++ [{ref, text}]}
     if s.steers == [], do: steered(next), else: {:ok, next, []}
   end
@@ -243,13 +273,23 @@ defmodule FermixCoding.Codex do
 
   # A turn asked to stop reads nothing more: a steer Codex was not asked to
   # take yet is refused.
-  def control(%{stage: :running} = s, %{"type" => "interrupt"}) when map_size(s.controls) < 16 do
-    {asked, unasked} = Enum.split(s.steers, 1)
-    params = %{"threadId" => s.thread, "turnId" => s.turn}
-    asked = %{s | steers: asked, stopping: true}
-    {:ok, next, stop} = sent(asked, "interrupt", "turn/interrupt", params)
+  def control(%{stage: stage} = s, %{"type" => "interrupt"} = cmd)
+      when stage in [:running, :waiting] and map_size(s.controls) < 16 do
+    {asked, unasked} = Enum.split(s.steers, if(steering?(s), do: 1, else: 0))
     refused = for {ref, _text} <- unasked, do: {:event, Wire.rejection("steer", ref)}
-    {:ok, next, stop ++ refused}
+    {:ok, next, paused} = goal_stopped(%{s | steers: asked, stopping: true}, cmd)
+    {:ok, next, stop} = if stage == :running, do: interrupt(next), else: waited(next)
+    {:ok, next, paused ++ stop ++ refused}
+  end
+
+  # No turn runs yet of a goal that is being set. Until Codex is asked for the goal itself there
+  # is nothing to take back. What it was asked for it pauses once it has it (`paused/1`), and
+  # the engine's own stop waits for nothing.
+  def control(%{stage: :sent, goal: %{asks: asked}} = s, %{"type" => "interrupt"} = cmd)
+      when not is_nil(asked) do
+    if asked == :set and cmd["goal"] != "kept",
+      do: {:ok, %{s | stopping: true, goal: %{s.goal | due: true}}, []},
+      else: over(s, "interrupted")
   end
 
   # The owner's answer to the plan that a turn of Codex's ended with. A yes starts the next
@@ -272,9 +312,11 @@ defmodule FermixCoding.Codex do
     end
   end
 
-  # What a helper asked can still wait as the turn that carries a plan out is sent.
-  def control(%{stage: stage} = s, %{"type" => "answer"} = cmd) when stage in [:sent, :running],
-    do: Approvals.answer(s, cmd)
+  # What a helper asked can still wait as the turn that carries a plan out is sent, and between
+  # two turns of a goal's.
+  def control(%{stage: stage} = s, %{"type" => "answer"} = cmd)
+      when stage in [:sent, :running, :waiting],
+      do: Approvals.answer(s, cmd)
 
   # Codex has ended its own turn by then, so there is nothing of it to stop.
   def control(%{stage: :planned} = s, %{"type" => "interrupt"}), do: over(s, "interrupted")
@@ -282,6 +324,30 @@ defmodule FermixCoding.Codex do
   # An interrupt takes only a running native turn, as a steer does: one not
   # yet started, already ended, or with too many unanswered controls refuses it.
   def control(s, %{"type" => "interrupt"}), do: Driver.rejected(s, "interrupt")
+
+  # The owner pauses the goal or clears it, and the turn of Codex's that runs goes on to its
+  # end. Once the turn is over the engine asks Codex another way.
+  def control(%{stage: stage} = s, %{"type" => "goal", "ref" => ref, "action" => action})
+      when is_binary(ref) and action in ["pause", "clear"] do
+    cond do
+      stage in [:idle, :done] ->
+        {:ok, s, []}
+
+      stage in [:sent, :running, :waiting, :planned] ->
+        {method, params} = Goal.rest(s.thread, action)
+        sent(s, {"goal", ref}, method, params)
+
+      true ->
+        Driver.rejected(s, "goal", ref)
+    end
+  end
+
+  # The time the goal's next turn had to begin is over, and none did. One that began
+  # meanwhile made this the end of an earlier wait.
+  def control(%{stage: :waiting, goal: %{waits: n}} = s, %{"type" => "goal_turn", "wait" => n}),
+    do: unfollowed(s)
+
+  def control(s, %{"type" => "goal_turn"}), do: {:ok, s, []}
 
   # Once the turn ends no request waits on an answer.
   def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
@@ -312,16 +378,88 @@ defmodule FermixCoding.Codex do
     }
 
     next = next_turn(s)
-    named(next, [rpc(next.starting, "turn/start", args)])
+    next = if s.goal.ahead, do: put_in(next.goal.unread, :asked), else: next
+    {:ok, next, writes} = named(next, [rpc(next.starting, "turn/start", args)])
+    goal_asked(next, writes)
   end
 
-  # The first turn starts with the request ID the opening leaves free; any
-  # other of the thread's takes the next free ID.
-  defp next_turn(%{stage: stage} = s) do
-    {id, counter} = if stage == :bound, do: {3, s.counter}, else: {s.counter, s.counter + 1}
-    next = %{s | stage: :sent, starting: id, counter: counter}
-    %{next | compact: nil, plan: nil, stopping: false}
+  # A goal is asked for in two steps. What its turns run with is named first, since a goal
+  # takes none of it and no message names it for them. What the thread opened with holds too.
+  defp aim(s, goal) do
+    settings = %{
+      "threadId" => s.thread,
+      "model" => s.model,
+      "effort" => s.effort,
+      "serviceTier" => s.tier,
+      "collaborationMode" => Plan.named(s)
+    }
+
+    next = put_in(next_turn(s).goal.asks, goal)
+    {:ok, next, [rpc(next.starting, "thread/settings/update", settings)]}
   end
+
+  defp aimed(s, :set, %{"goal" => goal}) when is_map(goal) do
+    {next, told} = Goal.heard(put_in(s.goal.asks, nil), %{"goal" => goal})
+    {:ok, next, pause} = paused(next)
+    {:ok, next, after_it} = if next.stage == :sent, do: first_awaited(next), else: {:ok, next, []}
+    {:ok, next, told ++ pause ++ after_it}
+  end
+
+  defp aimed(_s, :set, _nameless), do: {:error, :invalid_native_frame}
+
+  # A turn of the goal there ran already as it was stopped, and no other goal is set.
+  defp aimed(%{stopping: true} = s, _goal, _settled), do: {:ok, put_in(s.goal.asks, nil), []}
+
+  defp aimed(s, goal, _settled) do
+    {method, params} = Goal.set(s.thread, goal)
+    next = %{s | starting: s.counter, counter: s.counter + 1}
+    named(put_in(next.goal.asks, :set), [request(next.starting, method, params)])
+  end
+
+  defp first_awaited(s), do: if(Goal.active?(s), do: Goal.wait(s), else: unfollowed(s))
+
+  # A turn of Codex's ended by itself or was ended, and that of Fermix's with it where nothing of
+  # Codex's follows.
+  defp ended(%{stopping: true} = s, outcome),
+    do: if(Goal.follows?(s), do: Goal.wait(s), else: over(s, @status[outcome]))
+
+  defp ended(s, "completed") do
+    cond do
+      Plan.asks?(s) -> Plan.ask(s)
+      Goal.follows?(s) -> Goal.wait(s)
+      true -> over(s, "completed")
+    end
+  end
+
+  defp ended(s, outcome),
+    do: if(gives_way?(s), do: Goal.wait(s), else: over(s, @status[outcome]))
+
+  # Codex ends a turn of the goal's to shorten the thread, which is a turn of its own.
+  defp gives_way?(%{compact: asked} = s), do: asked == :asked and Goal.starts?(s)
+
+  # The first turn starts with the request ID the opening leaves free; any
+  # other of the thread's takes the next free ID. Where a turn of the goal's
+  # runs already, what is asked goes into that.
+  defp next_turn(%{stage: stage, goal: %{ahead: ahead} = goal} = s) do
+    first? = stage == :bound or ahead
+    {id, counter} = if first?, do: {3, s.counter}, else: {s.counter, s.counter + 1}
+    next = %{s | stage: if(ahead, do: :running, else: :sent), starting: id, counter: counter}
+    %{next | compact: nil, plan: nil, stopping: false, goal: Goal.next(goal)}
+  end
+
+  # A thread that had turns before may have a goal, which its owner may have set elsewhere.
+  # Codex is asked beside the first turn, which does not wait for the answer.
+  defp goal_asked(%{goal: %{said: :unknown}} = s, writes) do
+    if "goal_read" in Map.values(s.controls) do
+      {:ok, s, writes}
+    else
+      {method, params} = Goal.read_call(s.thread)
+      {:ok, next, asked} = sent(s, "goal_read", method, params)
+      {:ok, next, writes ++ asked}
+    end
+  end
+
+  defp goal_asked(s, writes), do: {:ok, s, writes}
 
   # Codex answers each control by its ID; an error answers only that control.
   defp sent(s, control, method, params) do
@@ -331,17 +469,63 @@ defmodule FermixCoding.Codex do
 
   # The oldest steer Codex has yet to be asked to take, if any.
   defp steered(%{steers: []} = s), do: {:ok, s, []}
+  defp steered(%{stage: :waiting} = s), do: {:ok, s, []}
 
   defp steered(%{steers: [{_ref, text} | _]} = s) do
     params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text)}
-    sent(s, "steer", "turn/steer", params)
+    sent(s, {"steer", s.turn}, "turn/steer", params)
   end
+
+  # Whether Codex was asked to take one and has yet to answer.
+  defp steering?(s), do: Enum.any?(s.controls, &match?({_id, {"steer", _turn}}, &1))
 
   # Codex answered the steer it was asked to take, so the next one goes.
   defp steer_answered(%{steers: [{ref, _text} | left]} = s, said) do
     {:ok, next, asked} = steered(%{s | steers: left})
     {:ok, next, [{:event, said.("steer", ref)} | asked]}
   end
+
+  # The turn a steer was for had ended, and the goal goes on: it is the next one's.
+  defp steer_refused(s, turn) do
+    if turn != s.turn or s.stage == :waiting,
+      do: steered(s),
+      else: steer_answered(s, &Wire.rejection/2)
+  end
+
+  defp interrupt(s) do
+    params = %{"threadId" => s.thread, "turnId" => s.turn}
+    sent(s, "interrupt", "turn/interrupt", params)
+  end
+
+  # An interrupt alone leaves a goal active, and Codex goes on with it behind the owner's
+  # back, so it is paused before that. It is kept as it is where the process ends with its
+  # engine: nobody gave it up, and nothing goes on with it there. So is one that is held.
+  defp goal_stopped(%{goal: %{held: true}} = s, _cmd), do: {:ok, s, []}
+
+  defp goal_stopped(%{goal: goal} = s, %{"goal" => "kept"}),
+    do: {:ok, %{s | goal: %{goal | stop: goal.stop or Goal.active?(s)}}, []}
+
+  defp goal_stopped(%{goal: goal} = s, _cmd) do
+    stopped = %{s | goal: %{goal | due: true}}
+
+    cond do
+      Goal.active?(s) -> paused(stopped)
+      goal.asks == :set or goal.said == :unknown -> goal_asked(stopped, [])
+      true -> {:ok, s, []}
+    end
+  end
+
+  # The owner stopped the turn: its goal is paused as soon as it is known to go on.
+  defp paused(%{goal: %{due: true} = goal} = s) do
+    if Goal.active?(s) do
+      {method, params} = Goal.rest(s.thread, "pause")
+      sent(%{s | goal: %{goal | due: false, stop: true}}, "goal_stop", method, params)
+    else
+      {:ok, s, []}
+    end
+  end
+
+  defp paused(s), do: {:ok, s, []}
 
   # A new thread's name follows its first turn's start, as Codex keeps a new
   # thread only from its first message on. It is a control of its own: the
@@ -364,6 +548,7 @@ defmodule FermixCoding.Codex do
 
       asked = %{requested: open["native_id"], fork_of: source, back_to: turn}
       asked = Map.merge(asked, %{name: open["title"], door: door})
+      asked = if open["goal"] == "held", do: Map.put(asked, :goal, Goal.held(s.goal)), else: asked
       {:ok, Map.merge(%{s | stage: :init}, asked), [call]}
     end
   end
@@ -393,14 +578,12 @@ defmodule FermixCoding.Codex do
 
   defp skill(_), do: {:error, :invalid_control}
 
+  # What has no value is left out, as Codex then keeps its own.
   defp rpc(id, method, params),
-    do:
-      {:write,
-       %{
-         "id" => id,
-         "method" => method,
-         "params" => Map.reject(params, fn {_, v} -> is_nil(v) end)
-       }}
+    do: request(id, method, Map.reject(params, fn {_, v} -> is_nil(v) end))
+
+  defp request(id, method, params),
+    do: {:write, %{"id" => id, "method" => method, "params" => params}}
 
   @impl true
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
@@ -408,6 +591,12 @@ defmodule FermixCoding.Codex do
   # A retained thread waits for its next send. A request or a turn it
   # starts on its own is not Fermix's, and the engine unloads it.
   def native(%{stage: :idle}, %{"id" => _, "method" => _}), do: {:error, :unsupported_decision}
+
+  def native(%{stage: :idle, thread: thread} = s, %{
+        "method" => "thread/goal/" <> _,
+        "params" => %{"threadId" => thread} = note
+      }),
+      do: {:ok, Goal.noted(s, note), []}
 
   def native(%{stage: :idle}, %{"method" => "turn/started"}),
     do: Driver.refused(:unexpected_turn, "turn started in stage idle")
@@ -432,7 +621,7 @@ defmodule FermixCoding.Codex do
     # own. A frame this driver cannot take ends the turn on the word for the
     # check it failed (`Driver.refused/2`).
     if String.starts_with?(agent, "fermix/"),
-      do: {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]},
+      do: greeted(%{s | stage: :opening}, {:write, %{"method" => "initialized"}}),
       else: Driver.refused(:unexpected_turn, "user agent names another client")
   end
 
@@ -455,6 +644,7 @@ defmodule FermixCoding.Codex do
 
       own = Map.take(result, ~w(model reasoningEffort))
       open = %{s | stage: :bound, thread: id, ran: result["model"], door: Door.opened(s.door)}
+      open = if s.requested || s.fork_of, do: %{open | goal: Goal.unknown(s.goal)}, else: open
       {:ok, %{open | own: own, effective: policy}, [{:event, bound}]}
     else
       {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
@@ -472,30 +662,28 @@ defmodule FermixCoding.Codex do
     Driver.failed(%{s | reverting: nil}, :not_rewound, Door.words(s.door, words))
   end
 
+  def native(%{starting: id, goal: %{asks: asked}} = s, %{"id" => id, "result" => result})
+      when not is_nil(asked),
+      do: aimed(s, asked, result)
+
   def native(%{starting: start} = s, %{"id" => start, "result" => %{"turn" => %{"id" => id}}})
       when is_binary(id),
-      do: started(s, id)
+      do: turn_named(s, id)
 
   def native(%{starting: start, compact: asked} = s, %{"id" => start, "result" => _})
       when not is_nil(asked),
       do: {:ok, s, []}
 
-  # A steer the native turn took is the one control the engine waits on.
-  def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id) do
+  def native(s, %{"id" => id, "result" => result}) when is_map_key(s.controls, id) do
     {control, controls} = Map.pop(s.controls, id)
-    next = %{s | controls: controls}
-    if control == "steer", do: steer_answered(next, &Wire.acceptance/2), else: {:ok, next, []}
+    taken(%{s | controls: controls}, control, result)
   end
 
   # A steer or an interrupt the native turn refused, for one that has just
   # ended for instance. Errors answering the opening requests end the turn.
-  def native(s, %{"id" => id, "error" => _}) when is_map_key(s.controls, id) do
+  def native(s, %{"id" => id, "error" => error}) when is_map_key(s.controls, id) do
     {control, controls} = Map.pop(s.controls, id)
-    next = %{s | controls: controls}
-
-    if control == "steer",
-      do: steer_answered(next, &Wire.rejection/2),
-      else: Driver.rejected(next, control)
+    refused(%{s | controls: controls}, control, error)
   end
 
   # A different app-server reports notLoaded even when an external
@@ -517,6 +705,13 @@ defmodule FermixCoding.Codex do
   # or a helper's, which may have ended by the time its request resolves.
   def native(s, %{"method" => "serverRequest/resolved", "params" => %{"requestId" => id}}),
     do: Approvals.resolve(s, id)
+
+  # The goal is the thread's, and the word on it can name no turn, or one that is over.
+  def native(%{thread: thread} = s, %{
+        "method" => "thread/goal/" <> _,
+        "params" => %{"threadId" => thread} = note
+      }),
+      do: goal_heard(s, note)
 
   # The servers of a thread start as it opens, before its ID is known.
   def native(s, %{"method" => "mcpServer/startupStatus/updated", "params" => params})
@@ -552,6 +747,72 @@ defmodule FermixCoding.Codex do
   def native(s, %{"method" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
 
+  # The controls the engine waits on: a steer, and a change of the goal.
+  defp taken(s, {"steer", _turn}, _result), do: steer_answered(s, &Wire.acceptance/2)
+
+  # The engine has what the goal is now as it answers its caller.
+  defp taken(s, {"goal", ref}, result) when is_map(result) do
+    {next, told} = Goal.heard(s, result)
+    {:ok, next, over} = waited(next)
+    {:ok, next, told ++ [{:event, Wire.acceptance("goal", ref)} | over]}
+  end
+
+  defp taken(s, "goal_first", result) when is_map(result) do
+    next = Goal.hold(s, result)
+    {:ok, next, [open(next)]}
+  end
+
+  defp taken(s, "goal_" <> _, result) when is_map(result), do: goal_heard(s, result)
+  defp taken(s, _control, _result), do: {:ok, s, []}
+
+  defp refused(s, {"steer", turn}, _error), do: steer_refused(s, turn)
+
+  defp refused(s, {"goal", ref}, error) do
+    words = if is_map(error), do: error["message"]
+    Driver.rejected(s, "goal", ref, Door.words(s.door, words))
+  end
+
+  # A Codex that has no goals says so of one it is asked for.
+  defp refused(s, "goal_first", _error), do: {:ok, s, [open(s)]}
+  defp refused(s, "goal_read", _error), do: goal_heard(s, %{})
+
+  defp refused(s, "goal_stop", _error) do
+    {:ok, next, said} = Driver.rejected(s, "goal_stop")
+    {:ok, next, over} = waited(next)
+    {:ok, next, said ++ over}
+  end
+
+  defp refused(s, control, _error), do: Driver.rejected(s, control)
+
+  defp goal_heard(s, answer) do
+    {next, told} = Goal.heard(s, answer)
+    {:ok, next, pause} = paused(next)
+    {:ok, next, over} = waited(next)
+    {:ok, next, told ++ pause ++ over}
+  end
+
+  # Between two turns of a goal's, what was heard can say that none follows.
+  defp waited(%{stage: :waiting} = s),
+    do: if(Goal.follows?(s), do: {:ok, s, []}, else: unfollowed(s))
+
+  defp waited(s), do: {:ok, s, []}
+
+  # A turn of Fermix's that no turn of Codex's began in did nothing.
+  defp unfollowed(%{goal: %{began: false, stop: false}} = s), do: Driver.failed(s, :timeout)
+  defp unfollowed(%{stopping: true} = s), do: over(s, "interrupted")
+  defp unfollowed(s), do: over(s, "completed")
+
+  # Codex goes on with a goal as it opens the thread, in the mode that carries out work, and a
+  # message sent then goes into that turn. So one in Plan mode asks for the goal first.
+  defp greeted(%{mode: "plan", requested: id, goal: %{held: false}} = s, hello)
+       when is_binary(id) do
+    {method, params} = Goal.read_call(id)
+    {:ok, next, asked} = sent(s, "goal_first", method, params)
+    {:ok, next, [hello | asked]}
+  end
+
+  defp greeted(s, hello), do: {:ok, s, [hello, open(s)]}
+
   defp open(s) do
     params =
       Map.merge(Door.opening(s.door), %{
@@ -569,7 +830,11 @@ defmodule FermixCoding.Codex do
         rpc(
           2,
           "thread/resume",
-          Map.merge(params, %{"threadId" => s.requested, "excludeTurns" => true})
+          Map.merge(params, %{
+            "threadId" => s.requested,
+            "excludeTurns" => true,
+            "config" => before_it(s, params["config"])
+          })
         )
 
       s.fork_of ->
@@ -586,6 +851,14 @@ defmodule FermixCoding.Codex do
       true ->
         rpc(2, "thread/start", params)
     end
+  end
+
+  # What a message says for its own turn and those after it holds from the opening of the thread
+  # on: Codex goes on with a goal there before any message is in.
+  defp before_it(s, config) do
+    said = %{"model_reasoning_effort" => s.effort, "features.goals" => if(s.goal.held, do: false)}
+    config = Map.merge(config || %{}, Map.reject(said, fn {_, v} -> is_nil(v) end))
+    if config != %{}, do: config
   end
 
   # The thread Codex opened is the one asked for, or which part is not.
@@ -681,15 +954,59 @@ defmodule FermixCoding.Codex do
 
   defp verify(_, _), do: {:error, :permission_mismatch}
 
-  defp started(%{stage: :sent} = s, id) do
-    {next, told} = Plan.told(%{s | stage: :running, turn: id})
-    {:ok, next, [{:event, %{"type" => "started", "native_turn" => id, "model" => s.ran}} | told]}
-  end
-
+  defp started(%{stage: :sent} = s, id), do: begins(s, id)
   defp started(%{turn: id} = s, id), do: {:ok, s, []}
 
-  defp started(%{stage: stage}, _id),
-    do: Driver.refused(:unexpected_turn, "turn started in stage #{stage}")
+  # Codex starts the turns of a goal by itself: the next one as one ended, and the first as it
+  # opens the thread, which can be before the message is there, or as that is on its way.
+  defp started(%{stage: stage} = s, id) do
+    cond do
+      not Goal.starts?(s) or stage == :planned ->
+        Driver.refused(:unexpected_turn, "turn started in stage #{stage}")
+
+      stage in [:bound, :reverting] ->
+        ahead(s, id)
+
+      true ->
+        begins(s, id)
+    end
+  end
+
+  defp begins(s, id) do
+    {s, heard} = s |> Goal.began(id) |> Goal.news()
+    {next, told} = Plan.told(%{s | stage: :running, turn: id})
+    {:ok, next, asked} = caught_up(next)
+    start = {:event, %{"type" => "started", "native_turn" => id, "model" => s.ran}}
+    {:ok, next, [start | told ++ heard ++ asked]}
+  end
+
+  # What came between two turns of Codex's is for the one that begins.
+  defp caught_up(%{stopping: true} = s), do: interrupt(s)
+  defp caught_up(s), do: if(steering?(s), do: {:ok, s, []}, else: steered(s))
+
+  # It runs while the thread waits for the message, or for Codex to go back to before one.
+  defp ahead(s, id) do
+    {:ok, next, said} = begins(%{s | turn: nil}, id)
+    {:ok, at(put_in(next.goal.ahead, true), s, :running), said}
+  end
+
+  defp at(next, %{reverting: nil}, stage), do: %{next | stage: stage}
+
+  defp at(next, %{reverting: asked}, stage),
+    do: %{next | stage: :reverting, reverting: %{asked | stage: stage}}
+
+  # Codex's answer to a message names the turn it makes of it. Where one of the goal's runs,
+  # the message went into that.
+  defp turn_named(%{stage: stage, turn: turn} = s, id)
+       when stage in [:running, :waiting] and turn != id do
+    if Goal.starts?(s),
+      do: {:ok, Goal.named(s, id), []},
+      else: Driver.refused(:unexpected_turn, "turn started in stage #{stage}")
+  end
+
+  defp turn_named(s, id) do
+    with {:ok, next, said} <- started(s, id), do: {:ok, Goal.named(next, id), said}
+  end
 
   defp notification(s, "turn/started", %{"turn" => %{"id" => id}}) when is_binary(id),
     do: started(s, id)
@@ -704,17 +1021,18 @@ defmodule FermixCoding.Codex do
     {:ok, %{s | ran: model}, [{:event, event}]}
   end
 
+  # One of the goal's that ended before the message was there is no part of its turn.
+  defp notification(%{turn: id, goal: %{ahead: true}} = s, "turn/completed", %{
+         "turn" => %{"id" => id}
+       })
+       when is_binary(id),
+       do: {:ok, at(put_in(s.goal.ahead, false), s, :bound), []}
+
   defp notification(%{turn: id} = s, "turn/completed", %{
          "turn" => %{"id" => id, "status" => outcome} = turn
        })
-       when is_map_key(@status, outcome) and is_binary(id) do
-    cond do
-      outcome == "failed" -> failure(s, turn["error"])
-      outcome == "completed" and s.compact == :asked -> Driver.failed(s, :not_compacted)
-      outcome == "completed" and Plan.asks?(s) -> Plan.ask(s)
-      true -> over(s, @status[outcome])
-    end
-  end
+       when is_map_key(@status, outcome) and is_binary(id),
+       do: if(outcome == "failed", do: failure(s, turn["error"]), else: ended(s, outcome))
 
   defp notification(s, "thread/tokenUsage/updated", %{"tokenUsage" => %{"total" => totals}})
        when is_map(totals) do
@@ -748,6 +1066,7 @@ defmodule FermixCoding.Codex do
   defp notification(s, method, %{"item" => item})
        when method in ["item/started", "item/completed"] and is_map(item) do
     state = s |> patches(item, method) |> commands(item, method) |> Plan.written(item, method)
+    state = Goal.read(state, item)
     shown = if Plan.typed?(s, item), do: [], else: project(item, method, s.cwd)
     {:ok, compressed(state, shown), shown}
   end
@@ -891,8 +1210,19 @@ defmodule FermixCoding.Codex do
 
   # Nothing of the turn runs on: no command, helper, question or control.
   # The thread can take the next send as it is, so it may stay loaded.
-  defp quiet?(s),
-    do: s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{}
+  # One whose goal is active starts turns by itself, so that goes with its turn, and so does
+  # one that can go on with no goal.
+  defp quiet?(s) do
+    s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{} and
+      not Goal.active?(s) and not s.goal.held
+  end
+
+  # It was stopped as its goal went on, whichever came first, its stop or a turn's end.
+  defp over(%{goal: %{stop: true}} = s, "completed"), do: over(s, "interrupted")
+  defp over(%{compact: :asked} = s, "completed"), do: Driver.failed(s, :not_compacted)
+
+  # The goal was to go on, and what the owner's plan allows is used up, which is no end of it.
+  defp over(%{goal: %{spent: true}} = s, "completed"), do: Driver.failed(s, :quota)
 
   defp over(s, outcome) do
     result = %{"type" => "result", "outcome" => outcome}
@@ -902,8 +1232,11 @@ defmodule FermixCoding.Codex do
       else: {:ok, %{s | stage: :done}, [{:event, unnamed(s, result)}]}
   end
 
-  defp rest(s, result),
-    do: {:ok, %{s | stage: :idle, patches: %{}}, [{:event, Map.put(result, "idle", true)}]}
+  # What the owner sent into the turn and none of Codex's took is no part of the next.
+  defp rest(s, result) do
+    next = %{s | stage: :idle, patches: %{}, steers: []}
+    {:ok, next, [{:event, Map.put(result, "idle", true)}]}
+  end
 
   # A turn that ends before Codex answered the thread's name says so, for
   # the engine's log: the thread is not kept loaded for it.

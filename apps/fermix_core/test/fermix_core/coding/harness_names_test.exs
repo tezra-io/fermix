@@ -67,6 +67,7 @@ defmodule FermixCore.Coding.HarnessNamesTest do
     "codex" => [
       @executor <> "codex_account.ex",
       @executor <> "codex_evidence.ex",
+      @executor <> "codex_goal.ex",
       @executor <> "codex_history.ex",
       @executor <> "codex_holds.ex",
       @executor <> "codex_host.ex",

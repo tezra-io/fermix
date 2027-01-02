@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Goal
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.Options
@@ -95,12 +96,14 @@ defmodule FermixCore.Coding.Executor.Execution do
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, as_shown(task, before)),
          {:ok, task} <- Rewind.take(s, task, req),
+         {:ok, task} <- Goal.take(s, task, req),
          {:ok, task} <- ExtraFolders.take(s, task, req),
          :ok <- ConfigReview.before_launch(s, task.root),
          :ok <- ExtraFolders.before_launch(s, task),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program, host, login} <- prepare(s, task, req),
          :ok <- carried(program, req),
+         {:ok, program} <- Goal.plan(program, task.agent, req),
          true <- s.authorized?.(),
          {:ok, attached} <- Attachments.take(s, req, task.agent) do
       program = heard(program, req)
@@ -161,6 +164,15 @@ defmodule FermixCore.Coding.Executor.Execution do
   # on from its own conversation.
   defp target(s, %{"intent" => "continue", "task_id" => id}), do: standing(s, id)
 
+  # It goes on with its goal where a continue starts, and its owner says nothing more.
+  defp target(s, %{"intent" => "resume_goal", "task_id" => id}) do
+    with {:ok, task} <- standing(s, id) do
+      if Harnesses.offers?(task.agent, "goal", task.abilities),
+        do: {:ok, task},
+        else: {:error, :unsupported_operation}
+    end
+  end
+
   # A session is shortened, or has its files given back, in a turn of its own, which starts
   # where a continue does. Only some harnesses can, and only some of those that shorten one
   # take words on what to keep.
@@ -196,7 +208,12 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  defp standing(s, id) do
+  @doc """
+  Session `id` where it is at rest and no other app has it open, or why it is not. Its
+  `shown_as` is the revision its owner saw, where this look at it moved that on.
+  """
+  @spec standing(map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def standing(s, id) when is_map(s) and is_binary(id) do
     with {:ok, task} <- catalog(s, {:open, s, id}),
          {:ok, task} <- anew(s, task, Pages.hold(task)) do
       cond do
@@ -444,7 +461,9 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
-    (c.action == "continue" or is_service(c.action)) and not launched_back?(c) and
+    (c.action in ["continue", "resume_goal"] or is_service(c.action)) and
+      not launched_back?(c) and
+      not Goal.waits?(c) and
       rules(c) == [] and
       (is_nil(c.model) or c.model in loaded.models) and
       Enum.all?(@loaded_with, &(Map.fetch!(c, &1) == Map.fetch!(loaded, &1)))

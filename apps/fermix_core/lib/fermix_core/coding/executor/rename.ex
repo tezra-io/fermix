@@ -25,21 +25,17 @@ defmodule FermixCore.Coding.Executor.Rename do
   """
   require Logger
 
+  alias FermixCore.Coding.Executor.AtRest
   alias FermixCore.Coding.Executor.ConfigReview
-  alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Host
-  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
 
-  # How long a kept session gets to unload before its rename: one at rest
-  # unloads at once, and a Send's own wait (`Execution`) would not fit.
-  @unload_ms 5_000
   # A linked computer stops a request at its deadline (`Computers.Invocation`,
-  # 30 s unless the home names one). A rename's covers its run: the unload,
+  # 30 s unless the home names one). A rename's covers its run: the unload (`AtRest`),
   # a list of who has the session open (10 s, and 2 s to drain), the CLI's
   # session (`c:FermixCore.Coding.Harness.rename/4`, 25 s at most), its close
   # (10 s) and the store.
@@ -75,7 +71,7 @@ defmodule FermixCore.Coding.Executor.Rename do
   defp opened(scope, task, req) do
     with :ok <- here(task),
          :ok <- ConfigReview.before_launch(scope, task.root),
-         do: held(scope, task, fn -> renamed(scope, task, req) end)
+         do: AtRest.held(scope, task, fn -> renamed(scope, task, req) end)
   end
 
   defp here(task) do
@@ -101,44 +97,6 @@ defmodule FermixCore.Coding.Executor.Rename do
   defp stored(scope, req), do: catalog(scope, {:update, scope, req})
 
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
-
-  # The task's owner is where every turn of the task starts: while this
-  # rename holds one that runs nothing, a Send finds it taken and is refused
-  # `turn_active`. A session kept loaded is asked to unload, and the rename
-  # waits for it once, at most @unload_ms.
-  defp held(scope, task, rename, round \\ 1) do
-    sessions = Keyword.get(scope.opts, :sessions, FermixCore.Coding.Sessions)
-
-    case DynamicSupervisor.start_child(sessions, {Live, {scope, task.task_id, self()}}) do
-      {:ok, owner} ->
-        try do
-          rename.()
-        after
-          :ok = DynamicSupervisor.terminate_child(sessions, owner)
-        end
-
-      {:error, {:already_started, owner}} ->
-        occupied(scope, task, rename, owner, round)
-
-      {:error, _reason} ->
-        {:error, :driver_unavailable}
-    end
-  end
-
-  defp occupied(scope, task, rename, owner, 1) do
-    cond do
-      Live.active?(scope, task.task_id) -> {:error, :turn_active}
-      unloaded?(owner) -> held(scope, task, rename, 2)
-      true -> {:error, :turn_active}
-    end
-  end
-
-  defp occupied(_scope, _task, _rename, _owner, _round), do: {:error, :turn_active}
-
-  defp unloaded?(owner) do
-    send(owner, :release)
-    Execution.unloaded?(owner, @unload_ms)
-  end
 
   @doc """
   Name the CLI's own session `title` (`c:FermixCore.Coding.Harness.rename/4`).

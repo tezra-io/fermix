@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Goal
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Link
@@ -94,6 +95,8 @@ defmodule FermixCore.Coding.Executor do
   ]
   # Past every limit an agent's check has of its own (`Host.check/2`).
   @agent_check_ms 90_000
+  # What a live view says of a word that only some apps draw.
+  @live %{stop_step: :stoppable, goal: :goal}
   # What a line keeps for the envelope and the home's own facts about a row.
   @envelope_bytes 16_384
 
@@ -188,7 +191,8 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, t} <- task(scope, id),
          {:ok, details} <-
            catalog(scope, {:details, t, req["before_seq"], Map.get(req, "limit", 25)}),
-         do: ExtraFolders.put(details, scope, t)
+         {:ok, details} <- ExtraFolders.put(details, scope, t),
+         do: {:ok, Goal.put(details, scope, t)}
   end
 
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
@@ -216,9 +220,9 @@ defmodule FermixCore.Coding.Executor do
       {tail, read} = tailed(scope, task)
       view = task |> opened() |> askable(scope) |> Map.merge(folders)
       view = if tail, do: Map.put(view, :tail, true), else: view
-      activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
+      activity = activity |> Map.delete(:goal) |> Map.reject(fn {_, v} -> is_nil(v) end)
       view = view |> Map.merge(activity) |> Map.put(:executor_id, scope.executor_id)
-      view = with_observed(view, scope, task, :warning)
+      view = view |> with_observed(scope, task, :warning) |> Goal.put(scope, task)
       {:ok, if(req["history"], do: with_history(view, scope, task, req, read), else: view)}
     end
   end
@@ -265,6 +269,10 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_rewind", "task_id" => id, "item_id" => item}) do
     with {:ok, task} <- task(scope, id), do: Rewind.look(scope, task, item)
+  end
+
+  def call(scope, %{"type" => "coding_goal", "task_id" => id} = req) do
+    with {:ok, task} <- task(scope, id), do: Goal.change(scope, task, req)
   end
 
   # `tail` says whether this app's tail runs, paused or not, so an app whose
@@ -368,11 +376,11 @@ defmodule FermixCore.Coding.Executor do
     })
   end
 
-  # An app that says nothing of shortening a session, or of going back in one, is told of no
-  # such action.
+  # An app that says nothing of shortening a session, of going back in one or of its goal is
+  # told of no such action.
   defp askable(row, scope) do
     untold =
-      for {word, action} <- [compact: "compact", rewind: "restore_files"],
+      for {word, action} <- [compact: "compact", rewind: "restore_files", goal: "goal"],
           not AppWords.draws?(scope, word),
           do: action
 
@@ -563,7 +571,8 @@ defmodule FermixCore.Coding.Executor do
 
     with {:ok, %{pending: cards} = view} <- shown do
       view = %{view | pending: Enum.map(cards, &answerable(&1, scope))}
-      {:ok, if(AppWords.draws?(scope, :stop_step), do: view, else: Map.delete(view, :stoppable))}
+      untold = for word <- [:stop_step, :goal], not AppWords.draws?(scope, word), do: @live[word]
+      {:ok, Map.drop(view, untold)}
     end
   end
 

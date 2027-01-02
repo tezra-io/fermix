@@ -1740,6 +1740,17 @@ place as it starts, and Codex by its driver. A harness that keeps the files too
 (`c:Harness.rewind_files/4`) gives them back in a turn of its own, as it shortens a session in
 one. What was taken back stays in Claude Code's file, so all that reads the conversation there
 follows its live branch alone (`Executor.ClaudeBranch`).
+A session can work toward a goal where its harness says so (`c:Harness.goal/0`): the program
+starts a turn of its own as each one ends, until the goal is done or something stops it. All of
+them are one turn of Fermix's, with one slot, one Stop and one end, and `Store.Segments` keeps
+each as a part of it. So a turn is over once the program's turn has ended and no goal goes on.
+The driver knows that from the program, which says what the goal is before each of its turns
+ends, and it waits a while at most for the next (`FermixCoding.Codex.Goal`). It follows a goal
+whoever set it. A Stop pauses the goal before it interrupts, since the program would start
+again. The program keeps the goal with the session and the store has none of it: while a turn
+runs, `Executor.Live` has the program's last word, and at rest `Executor.Goal` asks the process
+that reads histories, which opens no session and so starts nothing. What changes the goal at
+rest holds the session meanwhile, as a rename does (`Executor.AtRest`).
 Which settings of `[fermix_core.harness]` are its own it says too
 (`c:Harness.settings/0`), and `Harness.Config`, `Setup.MachineFile` and a save read them
 from there.

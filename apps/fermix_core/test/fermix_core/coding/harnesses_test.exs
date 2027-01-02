@@ -181,6 +181,17 @@ defmodule FermixCore.Coding.HarnessesTest do
 
     defp said_of(name), do: Harnesses.rewind(name)[:files]
 
+    test "is told whether a session can be given a goal, and where the goal would be left alone" do
+      names = ~w(codex claude antigravity paper pencil chalk)
+      said = for name <- names, do: Harnesses.goal(name)
+      assert said == [%{not_with: %{"mode" => "plan"}}, nil, nil, nil, nil, nil]
+      assert_raise ArgumentError, fn -> Harnesses.goal("cursor") end
+      # One that says it can is asked how the goal stands, and has it changed.
+      for name <- names,
+          question <- [:goal_now, :change_goal],
+          do: assert(Harnesses.can?(name, :goal) == Harnesses.can?(name, question))
+    end
+
     test "is told of the commands and skills its program lists" do
       can = &Harnesses.can?(&1, :command)
       assert Enum.filter(~w(codex claude antigravity paper pencil), can) == ~w(codex claude)
@@ -239,6 +250,7 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert asked.("fork") == ~w(codex claude pencil)
       assert asked.("compact") == ~w(codex claude)
       assert asked.("restore_files") == ~w(claude)
+      assert asked.("goal") == ~w(codex)
       # What any harness's session can do is no question of its harness's.
       for action <- ~w(open turn update forget),
           do: assert(asked.(action) == ~w(codex claude paper pencil))

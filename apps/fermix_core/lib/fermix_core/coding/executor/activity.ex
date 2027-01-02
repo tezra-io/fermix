@@ -232,7 +232,8 @@ defmodule FermixCore.Coding.Executor.Activity do
     first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
     queued = queued(s)
     stoppable = stoppable(s)
-    held = Enum.sum_by([pending, first, queued, stoppable], &byte_size(Jason.encode!(&1)))
+    goal = goal(s)
+    held = Enum.sum_by([pending, first, queued, stoppable, goal], &byte_size(Jason.encode!(&1)))
     visible = visible(rows, @room - held)
 
     view = %{
@@ -243,11 +244,15 @@ defmodule FermixCore.Coding.Executor.Activity do
       resync: after_seq > stream.seq or after_seq < stream.floor or length(visible) < length(rows)
     }
 
-    view |> beside(:queued, queued) |> beside(:stoppable, stoppable)
+    view |> beside(:queued, queued) |> beside(:stoppable, stoppable) |> Map.merge(goal)
   end
 
   defp beside(view, _key, []), do: view
   defp beside(view, key, shown), do: Map.put(view, key, shown)
+
+  # What the session works toward by itself, nil for nothing, once its program said so.
+  defp goal(%{goal: goal}) when goal != :unknown, do: %{goal: goal}
+  defp goal(_unsaid), do: %{}
 
   # The steps that left something running which can be stopped by itself. A turn
   # that is being stopped takes all of it along.

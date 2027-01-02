@@ -214,6 +214,14 @@ defmodule FermixCoding.Driver do
     do: {:event, %{"type" => "stoppable", "item_ids" => steps}}
 
   @doc """
+  The goal that the session works toward by itself, as every app is told it, nil where it has
+  none: each time the program says something else of it.
+  """
+  @spec goal(map() | nil) :: action()
+  def goal(goal) when is_map(goal) or is_nil(goal),
+    do: {:event, %{"type" => "goal", "goal" => goal}}
+
+  @doc """
   A gap: an item like any other, kept by its kind and ID. The line it stands
   for was never read, so its ID is its own: history names the same place by
   where it lies in the transcript, which the stream cannot know.
