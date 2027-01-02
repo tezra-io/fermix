@@ -1460,14 +1460,15 @@ defmodule FermixCore.Coding.Executor.Live do
     case event(%{s | resume_cli: nil}, ev) do
       {:ok, next} -> {:noreply, next}
       {:end_turn, next, result, reason} -> halt(next, result, reason)
-      {:error, _reason} -> halt(s, "failed", "resume_unconfirmed")
+      {:error, reason} -> halt(s, "failed", folded(s, reason, "resume_unconfirmed"))
     end
   end
 
   defp verified(s, _, {:error, held}) when held in [:external_writer, :held_elsewhere],
     do: halt(s, "failed", Atom.to_string(held))
 
-  defp verified(s, _, {:error, _reason}), do: halt(s, "failed", "resume_unconfirmed")
+  defp verified(s, _, {:error, reason}),
+    do: halt(s, "failed", folded(s, reason, "resume_unconfirmed"))
 
   @impl true
   def terminate(_, %{claim: {%Task{} = job, _}}) do
