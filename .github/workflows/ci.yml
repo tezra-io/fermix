@@ -49,9 +49,14 @@ jobs:
           # (`mix test --partitions`), on one runner each. The other legs still run
           # the whole suite in one VM, where a test that leaks state into another
           # is caught.
-          - { os: macos-15-intel, leg: macos-x64-1of3, timeout: 45, partition: 1, partitions: 3 }
-          - { os: macos-15-intel, leg: macos-x64-2of3, timeout: 45, partition: 2, partitions: 3 }
-          - { os: macos-15-intel, leg: macos-x64-3of3, timeout: 45, partition: 3, partitions: 3 }
+          # It has four processors, and ExUnit would run eight tests at once there.
+          # Many start programs of their own, and 51 tests of one leg took ten
+          # seconds or more, one of them 31 of the 60 it has (run 53300892933), where
+          # a newer Mac takes half a second for it. So it runs one test for each
+          # processor. The other legs keep ExUnit's own number.
+          - { os: macos-15-intel, leg: macos-x64-1of3, timeout: 45, partition: 1, partitions: 3, max_cases: 4 }
+          - { os: macos-15-intel, leg: macos-x64-2of3, timeout: 45, partition: 2, partitions: 3, max_cases: 4 }
+          - { os: macos-15-intel, leg: macos-x64-3of3, timeout: 45, partition: 3, partitions: 3, max_cases: 4 }
     env:
       MIX_ENV: test
       ELIXIR_VERSION: "1.19.7"
@@ -149,6 +154,7 @@ jobs:
           --log "${RUNNER_TEMP}/mix-test.log"
           --flaky-json "${RUNNER_TEMP}/flaky-tests.json"
           -- --partitions ${{ matrix.partitions }}
+          ${{ matrix.max_cases && format('--max-cases {0}', matrix.max_cases) }}
 
       - name: Hold each app's suite to its time budget
         # This leg runs the whole suite in one VM on the same runner image every
