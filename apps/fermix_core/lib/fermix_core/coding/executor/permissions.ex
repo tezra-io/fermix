@@ -185,8 +185,9 @@ defmodule FermixCore.Coding.Executor.Permissions do
 
   @doc """
   The sets with which a turn of `agent` on `model`, nil for its own, can work where nobody is
-  there to answer, the best first (`c:FermixCore.Coding.Harness.unattended/2`). Nil is a harness
-  that cannot be started so.
+  there to answer, the best first (`c:FermixCore.Coding.Harness.unattended/2`). Such a turn may
+  run with each of them: `eligible?/4` is for what the owner chooses, and is not asked. Nil is a
+  harness that cannot be started so.
   """
   @spec unattended(String.t(), map(), String.t() | nil) :: [Harness.permissions()] | nil
   def unattended(agent, host, model)

@@ -2035,8 +2035,10 @@ defmodule FermixCore.Coding.HistoryTest do
   # until then a page is empty, with no cursor to follow.
   test "a new session's history is an empty page until Claude writes it", ctx do
     task = first_turn(ctx.task, ctx.root)
+    # One that a chat's or a job's run started here is as new.
+    run = Map.merge(task, %{source: "one_shot", of_run: true})
 
-    for unwritten <- [%{task | native_id: nil}, task], client <- [:phone, :desktop] do
+    for unwritten <- [%{task | native_id: nil}, task, run], client <- [:phone, :desktop] do
       assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
                History.page(unwritten, client, %{}, ctx.opts)
     end
@@ -2061,6 +2063,8 @@ defmodule FermixCore.Coding.HistoryTest do
 
     for other <- [
           %{task | source: "cli"},
+          # A run worked in it outside Code.
+          Map.merge(task, %{source: "one_shot", of_run: false}),
           %{task | active_turn_id: nil, last_result: "completed"},
           %{task | last_result: "failed"},
           # The turn its row names is one a terminal waits in.

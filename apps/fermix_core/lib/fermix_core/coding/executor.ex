@@ -2,6 +2,8 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
   require Logger
 
+  import FermixCore.Coding.Protocol, only: [is_run: 1]
+
   alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
@@ -22,6 +24,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.ObservedPolicy
+  alias FermixCore.Coding.Executor.OneShot
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Preview
@@ -45,6 +48,8 @@ defmodule FermixCore.Coding.Executor do
   @config_requests Protocol.subset!(~w(coding_configuration coding_acknowledge))
   @spec_requests Protocol.subset!(~w(coding_spec_files coding_spec_read coding_approve_spec))
   @controls Protocol.subset!(~w(coding_steer coding_stop_step coding_rule_preview coding_answer))
+  # All that the home's own run may ask, which a chat or a job started.
+  @of_a_run Protocol.subset!(~w(coding_turn coding_status coding_cancel))
 
   # What a session's reply says of its row.
   @opened [
@@ -100,7 +105,35 @@ defmodule FermixCore.Coding.Executor do
   # What a line keeps for the envelope and the home's own facts about a row.
   @envelope_bytes 16_384
 
+  @typedoc """
+  The work of the home's own run: its words, and the model and the thinking level it names, if
+  any. A start has the harness and the path of the folder beside them, and a run that goes on
+  has the session's task.
+  """
+  @type work :: %{
+          required(:text) => String.t(),
+          optional(:agent) => String.t(),
+          optional(:folder) => Path.t(),
+          optional(:task_id) => String.t(),
+          optional(:model) => String.t() | nil,
+          optional(:effort) => String.t() | nil,
+          optional(atom()) => term()
+        }
+
+  @typedoc "What the home's own run asks: `:status` is what became of its start, or of its go-on."
+  @type asked :: {:start, work()} | {:go_on, work()} | :stop | :status
+
+  @doc """
+  What the home's own run asks of this computer (`Coding.Home.Runs`), for a run's scope only.
+  Its requests are made here (`OneShot`), and come in where every other does (`call/2`).
+  """
+  @spec run(map(), asked()) :: {:ok, map()} | {:error, term()}
+  def run(scope, asked) when is_run(scope), do: OneShot.ask(scope, asked)
+
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
+  def call(scope, %{"type" => type}) when is_run(scope) and type not in @of_a_run,
+    do: {:error, :not_for_a_run}
+
   def call(scope, %{"type" => "coding_continue"}) do
     with {:ok, agents} <- activate(scope, offered(scope), &UsageCheck.beside/4) do
       {:ok, Map.put(facts(scope, agents), :continued, true)}
@@ -296,7 +329,8 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_cancel", "task_id" => id, "turn_id" => turn} = req) do
     ref = %{task_id: id, turn_id: turn}
 
-    with {:ok, _} <- task(scope, id) do
+    with :ok <- to_stop(scope, turn),
+         {:ok, _} <- task(scope, id) do
       case MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
         {:ok, status} when status in ~w(stopping completed failed interrupted unknown) ->
           {:ok, %{status: Protocol.outcome(status)}}
@@ -318,6 +352,10 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(_scope, _request), do: {:error, :unsupported_operation}
+
+  # The owner stops any turn of theirs, and a run the one that is its own work.
+  defp to_stop(scope, turn) when is_run(scope), do: OneShot.own_turn(scope, turn)
+  defp to_stop(_scope, _turn), do: :ok
 
   # The answer to a request that waits in the owner's terminal goes there. None waits
   # beside a turn that Fermix runs: the store takes no such request while one runs

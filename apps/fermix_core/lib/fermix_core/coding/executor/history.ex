@@ -77,11 +77,15 @@ defmodule FermixCore.Coding.Executor.History do
   # The turn a terminal's request waits in is none Fermix started.
   defp pending?(%{terminal_cards: true}), do: false
 
-  defp pending?(%{source: "code", active_turn_id: turn, last_result: nil, helper: nil})
+  defp pending?(%{active_turn_id: turn, last_result: nil, helper: nil} = task)
        when is_binary(turn),
-       do: true
+       do: started?(task)
 
   defp pending?(_task), do: false
+
+  # A session the owner started here, or one that is a run's.
+  defp started?(%{source: "code"}), do: true
+  defp started?(task), do: task[:of_run] == true
 
   defp shaped(task, page, next) do
     {items, turns} = HistoryPage.shown(page)

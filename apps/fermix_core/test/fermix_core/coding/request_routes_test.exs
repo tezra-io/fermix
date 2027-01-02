@@ -34,6 +34,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     },
     "home/requests.ex" => %{repeated: :repeat, selecting: :select},
     "executor.ex" => %{
+      of_a_run: :run,
       config_requests: nil,
       spec_requests: nil,
       controls: nil
@@ -58,12 +59,13 @@ defmodule FermixCore.Coding.RequestRoutesTest do
   #            computer is told (`@keeping`)
   #   repeat   a repeat runs again (`Home.Requests` `@repeated`)
   #   select   it names a project destination (`Home.Requests` `@selecting`)
+  #   run      the home's own run may ask it too, and nothing else (`@of_a_run`)
   @routes %{
     "coding_acknowledge" => {:executor, [:refresh]},
     "coding_answer" => {:executor, []},
     "coding_approve_spec" => {:executor, [:select]},
     "coding_blob" => {:executor, []},
-    "coding_cancel" => {:executor, [:home]},
+    "coding_cancel" => {:executor, [:home, :run]},
     "coding_changed_files" => {:executor, []},
     "coding_changes" => {:executor, [:follow]},
     "coding_check" => {:executor, [:offer]},
@@ -114,10 +116,10 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_rule_preview" => {:executor, [:repeat]},
     "coding_spec_files" => {:executor, []},
     "coding_spec_read" => {:executor, []},
-    "coding_status" => {:executor, [:home]},
+    "coding_status" => {:executor, [:home, :run]},
     "coding_steer" => {:executor, []},
     "coding_stop_step" => {:executor, []},
-    "coding_turn" => {:executor, [:select]},
+    "coding_turn" => {:executor, [:select, :run]},
     "coding_ungrant" => {:executor, [:refresh]},
     "coding_update" => {:executor, [:index, :select]}
   }
@@ -182,6 +184,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     defmodule Planted do
       alias FermixCore.Coding.Protocol
       @family Protocol.subset!(~w(coding_steer coding_answer))
+      def call(s, %{"type" => type}) when is_run(s) and type not in @family, do: :refused
       def call(_scope, %{"type" => "coding_turn"} = request), do: request
       def call(scope, %{"type" => "coding_login_" <> _} = req), do: {scope, req}
       def call(s, %{"type" => op, "task_id" => _} = req) when op in @family, do: {s, req}
@@ -309,6 +312,14 @@ defmodule FermixCore.Coding.RequestRoutesTest do
 
   defp guarded(var, {:in, _, [{var, _, _}, types]}, _lists) when is_list(types),
     do: {:in, types}
+
+  # What the home's own run is refused, ahead of the clause that takes the type.
+  defp guarded(
+         var,
+         {:and, _, [{:is_run, _, _}, {:not, _, [{:in, _, [{var, _, _}, _list]}]}]},
+         _lists
+       ),
+       do: nil
 
   defp guarded(var, guard, _lists),
     do:

@@ -7,6 +7,8 @@ defmodule FermixCore.Coding.Home.Service do
 
   require Logger
 
+  import FermixCore.Coding.Protocol, only: [is_run: 1]
+
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
@@ -168,6 +170,27 @@ defmodule FermixCore.Coding.Home.Service do
     end
   end
 
+  @doc """
+  The home's own computer, as the scope of a caller that is no app names it
+  (`Coding.Home.Runs`): its store, its executor and the home's epoch, which is the revision
+  an app's requests to it name too.
+  """
+  @spec own_computer(keyword()) :: {:ok, map()} | {:error, term()}
+  def own_computer(opts) when is_list(opts) do
+    repo = Keyword.get(opts, :repo, Repo)
+
+    with {:ok, home} <- Repo.coding(:home_id, server: repo),
+         {:ok, epoch} <- epoch(opts),
+         opts = Keyword.put(opts, :epoch, epoch),
+         %{executor_id: id} = local when is_binary(id) <- local_executor(home, repo, opts) do
+      {:ok, Map.merge(local, %{repo: repo, binding_revision: epoch, opts: opts})}
+    else
+      :absent -> {:error, :invalid_epoch}
+      %{local_error: reason} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp local_executor(home, repo, opts) do
     with {:ok, store} <- Repo.coding(:store, server: repo),
          {:ok, :open} <- MachineStore.operation(:activate_store, server: store),
@@ -312,6 +335,9 @@ defmodule FermixCore.Coding.Home.Service do
 
   @doc "Authorization and revision are checked again on every operation, including continued reads."
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
+  # The home's own run is no app, and has a way in of its own (`Coding.Home.Runs`).
+  def call(scope, _request) when is_run(scope), do: {:error, :not_authorized}
+
   def call(%{opts: opts} = scope, request) when is_map(request) do
     with :ok <- enabled(opts),
          :ok <- Protocol.validate(request),

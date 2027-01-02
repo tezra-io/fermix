@@ -267,6 +267,7 @@ defmodule FermixCore.Coding.RunTurnTest do
     |> Enum.sort()
   end
 
+  defp loaded(ctx), do: Map.values(Map.get(:sys.get_state(ctx.store), :loaded, %{}))
   defp locks(ctx), do: for(w <- query(ctx, "coding_writes"), do: {w["root"], w["holder"]})
   defp prove(ctx, group), do: Agent.update(ctx.proofs, &Map.put(&1, group, {:error, :esrch}))
 
@@ -647,6 +648,18 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert places(ctx) == []
     end
 
+    # The store knows each session that stays loaded by who owns it, here the test.
+    test "and its session is none of those that stay loaded", ctx do
+      watched = %{observe: %{}}
+      r = begun(ctx, turn(ctx, started(ctx, "hr_plum", :cellar), watched))
+      assert {:ok, _} = settle(ctx, r, ending(), "completed", :idle)
+      assert loaded(ctx) == []
+
+      sent = begun(ctx, code(ctx, "fig", :cellar, watched))
+      assert {:ok, _} = machine(ctx, {:turn, {:settle, sent, "completed", :idle}})
+      assert loaded(ctx) == [{"thread-fig", "lease-fig", self()}]
+    end
+
     test "and nothing ends on an end it can't keep", %{r: r} = ctx do
       before = rows(ctx)
       long = %{"text" => String.duplicate("a", 131_072)}
@@ -814,7 +827,9 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:ok, native} = one_shot(ctx, {:resume, next, :latest})
       assert native == "native-hr_pear"
       next = started(ctx, "hr_plum", :orchard, %{resume: native})
-      r = begun(ctx, follow(ctx, next, r))
+      claim = follow(ctx, next, r)
+      assert may_go_on(ctx, claim) == {:ok, :its_own}
+      r = begun(ctx, claim)
       assert %{thread_id: "thread-hr_pear", task_id: "task-hr_pear"} = r
       assert places(ctx) == [{"thread-hr_pear", "one_shot", "starting"}]
       assert thread(ctx, r)["source"] == "one_shot"
@@ -866,6 +881,35 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:ok, {:new, _}} = begin(ctx, follow(ctx, next, r))
     end
 
+    test "goes on in none of the owner's, nor in one that is not there", ctx do
+      own = begun(ctx, code(ctx, "fig", :orchard))
+      assert {:ok, _} = machine(ctx, {:turn, {:settle, own, "completed", :release}})
+      r = worked(ctx, "hr_pear")
+      next = started(ctx, "hr_plum")
+      assert refused_as_not_its_own(ctx, follow(ctx, next, own))
+
+      claim = follow(ctx, next, r)
+      assert may_go_on(ctx, claim) == {:ok, :its_own}
+
+      for other <- [%{task_id: "task-lime"}, %{owner: "guest"}, %{home: "elsewhere"}],
+          do: assert(may_go_on(ctx, Map.merge(claim, other)) == {:error, :resume_not_owned})
+    end
+
+    # Its harness can write the last of a turn to the session's file after the turn ended.
+    test "goes on in one whose file was written once more, but by nobody else", ctx do
+      worked = worked(ctx, "hr_pear")
+      assert {:ok, _} = look(ctx, %{stamp: "1:10:1"})
+      assert {:ok, _} = look(ctx, %{stamp: "1:20:2"})
+      assert [%{"intent" => "start"}] = query(ctx, "coding_turns")
+      next = started(ctx, "hr_plum", :orchard, %{resume: "native-hr_pear"})
+      assert may_go_on(ctx, follow(ctx, next, worked)) == {:ok, :its_own}
+
+      # A terminal that has it open wrote that.
+      assert {:ok, _} = look(ctx, %{stamp: "1:30:3", holder: "external"})
+      assert [_, %{"intent" => "external", "actor" => "cli"}] = query(ctx, "coding_turns")
+      assert refused_as_not_its_own(ctx, follow(ctx, next, worked))
+    end
+
     test "goes on in none the owner wrote in since", ctx do
       r = worked(ctx, "hr_pear")
       # Admitted before the owner wrote, it finds that out as its turn begins.
@@ -880,10 +924,36 @@ defmodule FermixCore.Coding.RunTurnTest do
     end
   end
 
+  # Before its begin and in it, by one rule.
   defp refused_as_not_its_own(ctx, claim) do
     before = rows(ctx)
+    assert {:error, :resume_not_owned} = may_go_on(ctx, claim)
     assert {:error, :resume_not_owned} = begin(ctx, claim)
     rows(ctx) == before
+  end
+
+  defp may_go_on(ctx, claim),
+    do: one_shot(ctx, {:may_go_on, Map.take(claim, [:run_id, :home, :owner, :task_id])})
+
+  # The computer looks at the session of `hr_pear`, as its harness's files have it then.
+  defp look(ctx, found) do
+    row = %{
+      native_id: "native-hr_pear",
+      title: "A small task",
+      cwd: ctx.orchard,
+      root: ctx.orchard,
+      agent: "codex",
+      source: "cli",
+      source_path: "rollout",
+      model: "model",
+      holder: "unknown",
+      updated_at: 1_800_000_000,
+      project_id: "project",
+      folder_id: "orchard",
+      archived: false
+    }
+
+    machine(ctx, {:catalog, {:delta, ctx.source, [Map.merge(row, found)]}})
   end
 
   describe "the owner's message in a run's session" do

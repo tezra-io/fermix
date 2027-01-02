@@ -59,6 +59,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
 - A helper agent is refused all of these. A scheduled job may use only those that the job names, and never a phone call. A task that a cue started may use only what the owner approved for it.
 - When a request runs again after the owner's `/confirm`, it still counts as having read what it read before.
 - In a shared Buzz channel, sensitive plugin commands and phone calls always wait for a yes, which the owner gives in their own chat.
+- In Code, where the owner works with coding harnesses in the apps, a run that a chat or a job starts has one narrow way in. It can start a session on the computer this Fermix runs on, go on in a session that the same chat or job started, stop its own turn, and ask whether it started. Every other request is refused to it in one place. A session it started is the owner's once they write in it, and no run goes on in it after that. Until then no other session can find it or write to it, and the harness in it has no tool that reaches the owner's other sessions. Its permissions never come from a choice the owner made in Code. Nothing starts such a run yet.
 
 ### Commands
 

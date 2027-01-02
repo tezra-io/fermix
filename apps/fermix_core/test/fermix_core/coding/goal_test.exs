@@ -18,10 +18,14 @@ defmodule FermixCore.Coding.GoalTest do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.CodingDriver
@@ -579,6 +583,48 @@ defmodule FermixCore.Coding.GoalTest do
     ends!(ctx, 2)
     over!(ctx.s, id)
     assert loaded(ctx, id) == []
+  end
+
+  # Its words go into the session as a message's do. Were the goal to go on with them, the run
+  # would not end.
+  test "a chat's or a job's run goes on in a turn of its own, and the goal waits", ctx do
+    ends!(ctx, 1)
+    work = %{agent: "codex", folder: ctx.work.root, text: "Count the crates"}
+    assert {:ok, %{task_id: id}} = Runs.start(admitted!(ctx, "hr_quince"), work, ctx.s.opts)
+    # It says so as its session opened, and as its turn began.
+    for _said <- 0..1, do: begun!(id)
+    assert {"thread/start", new} = List.keyfind(asked(ctx, "at-rest"), "thread/start", 0)
+    assert new["config"]["features.goals"] == false
+    over!(ctx.s, id)
+    kept!(ctx, "active")
+    more = %{task_id: id, text: "Is the shelf done?"}
+    assert {:ok, %{task_id: ^id}} = Runs.go_on(admitted!(ctx, "hr_medlar"), more, ctx.s.opts)
+    begun!(id)
+    assert {"thread/resume", opened} = List.keyfind(asked(ctx, "at-rest"), "thread/resume", 0)
+    assert opened["config"]["features.goals"] == false
+    ends!(ctx, 2)
+    assert %{"goal" => %{"state" => "active"}} = over!(ctx.s, id)
+    assert File.read!(Path.join(ctx.host, "turns")) == "2"
+  end
+
+  # A run of the main chat as the home admits one, in the folder of these tests.
+  defp admitted!(ctx, id) do
+    {:ok, [root]} = Workspace.physical_roots([ctx.work.root])
+
+    run = %{
+      id: id,
+      vendor: "codex",
+      status: "starting",
+      worktree_root: root,
+      lock_roots: [root],
+      origin_kind: "chat",
+      origin_session_id: "main-1",
+      vendor_config: VendorConfig.fingerprint([root], root)
+    }
+
+    admit = {:one_shot, ctx.s.executor_id, {:start, run, OneShot.claim(run, ctx.s.home, 4)}}
+    assert {:ok, :reserved} = MachineStore.operation(admit, server: ctx.store)
+    run
   end
 
   describe "a session goes on with a goal" do

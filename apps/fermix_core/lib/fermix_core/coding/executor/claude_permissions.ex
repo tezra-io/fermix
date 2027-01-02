@@ -63,10 +63,12 @@ defmodule FermixCore.Coding.Executor.ClaudePermissions do
 
   @doc """
   The sets for a turn on `model` with nobody there, the best first. A mode that the owner set is
-  left as it is. The one Claude Code reports does not tell: it reports one where none is set too.
+  left as it is, and where a turn on that model may not run in it there is none. The one Claude
+  Code reports does not tell: it reports one where none is set too.
   """
   @spec unattended(Harness.facts(), String.t() | nil) :: [Harness.permissions()]
-  def unattended(%{config: %{"set_mode" => mode}}, _model) when is_binary(mode), do: [%{}]
+  def unattended(%{config: %{"set_mode" => mode}} = facts, model) when is_binary(mode),
+    do: if(permits?(facts, %{"mode" => mode}, model), do: [%{}], else: [])
 
   def unattended(facts, model) do
     for mode <- ~w(auto acceptEdits),

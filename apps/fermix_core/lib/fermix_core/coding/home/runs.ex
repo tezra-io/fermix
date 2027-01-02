@@ -1,0 +1,66 @@
+defmodule FermixCore.Coding.Home.Runs do
+  @moduledoc """
+  The home's own run as a caller of Code: what a chat or a job asked for, done as a turn of a
+  session on the home's own computer. A run can start a session, go on in one its lineage
+  started, stop its own turn and ask what became of its start. Everything else Code can do is
+  refused to it where every request comes in (`Coding.Executor.call/2`).
+
+  Nothing else makes a run's scope. Its `run` says whose it is (`Protocol.is_run/1`), and it
+  has nothing of an app's: no device or pairing, whose grants are for what an owner does by
+  hand, and no connection or window, which bound how long an app may act and what it is sent.
+  The run acts for the owner under the name of its lineage. For how long, the computer that
+  works on it says: it admitted the run (`Store.OneShot`), and puts on the scope whether that
+  is at work still (`authorized?`, `Executor.OneShot`).
+
+  The home names the computer and hands over the work, and the computer finds what that names:
+  the folder, the session, the model. How a run ended is the store's to say (`{:read, id}`),
+  and a sentence for the reason of a refusal is `Protocol.refusal/1`'s.
+
+  A linked computer has no such way in.
+  """
+
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Store.OneShot
+
+  @typedoc "A run as the home admitted it, of which its ID and its lineage are read (`OneShot.lineage/1`)."
+  @type run :: %{required(:id) => String.t(), optional(atom()) => term()}
+
+  @doc "The scope of `run`, in which the home's own computer answers it."
+  @spec scope(run(), keyword()) :: {:ok, map()} | {:error, term()}
+  def scope(%{id: id} = run, opts) when is_binary(id) and is_list(opts) do
+    with {:ok, here} <- Service.own_computer(opts) do
+      lineage = OneShot.lineage(run)
+      {:ok, Map.merge(here, %{owner: "main", actor: lineage, run: %{id: id, lineage: lineage}})}
+    end
+  end
+
+  @doc """
+  Start a session for `run` with a harness (`agent`) in `folder`, a path, which has to be one
+  the owner approved in Code. Asked again, as after an answer that got lost, it is the same
+  start.
+  """
+  @spec start(run(), Executor.work(), keyword()) :: {:ok, map()} | {:error, term()}
+  def start(run, work, opts \\ []) when is_map(work), do: ask(run, {:start, work}, opts)
+
+  @doc """
+  Go on in session `task_id`, which the latest run of this one's lineage left completed and
+  its owner has not written in since. Any other is `:resume_not_owned`.
+  """
+  @spec go_on(run(), Executor.work(), keyword()) :: {:ok, map()} | {:error, term()}
+  def go_on(run, work, opts \\ []) when is_map(work), do: ask(run, {:go_on, work}, opts)
+
+  @doc "Stop the turn that is the work of `run`, as its owner can. One that had none is refused."
+  @spec stop(run(), keyword()) :: {:ok, map()} | {:error, term()}
+  def stop(run, opts \\ []), do: ask(run, :stop, opts)
+
+  @doc """
+  What became of the turn `run` asked for, by `start/3` or `go_on/3`. One that left no record
+  is void from then on, and answers `:never_started`.
+  """
+  @spec status(run(), keyword()) :: {:ok, map()} | {:error, term()}
+  def status(run, opts \\ []), do: ask(run, :status, opts)
+
+  defp ask(run, asked, opts),
+    do: with({:ok, scope} <- scope(run, opts), do: Executor.run(scope, asked))
+end

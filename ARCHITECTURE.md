@@ -1606,12 +1606,14 @@ in the originating chat or scheduled job.
 
 The coding modules are split by where they run, one namespace each.
 `Coding.Home.*` runs on the home: the Code channel's entry (`Service`),
-routes, request claims, queued Stops, notices, projects, dictation and the
-sign-ins its devices began on linked computers, which reach their records
+the narrower one of the home's own run (`Runs`), routes, request claims,
+queued Stops, notices, projects, dictation and the sign-ins its devices
+began on linked computers, which reach their records
 through `Memory.Repo`. `Coding.Executor.*` runs on the
 computer that runs the CLI: discovery, sessions, turns, the worker and its
 CLIs, which reach `device/coding.db` through `Harness.MachineStore`;
-`Coding.Executor` itself is the entry both routes reach. The home computer
+`Coding.Executor` itself is the entry both routes reach, and it makes the
+requests of a run (`Executor.OneShot`). The home computer
 runs its own executor in the same VM, and there the two halves meet
 directly: `Home.Service` opens that executor's store, `Home.Sync` names its
 sessions in an inbox and drains its journal into `memory.db`,

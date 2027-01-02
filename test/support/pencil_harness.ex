@@ -156,6 +156,8 @@ defmodule FermixTestSupport.PencilHarness do
   def unattended(%{config: %{"side" => nil}} = facts, model),
     do: for(side <- ~w(both front), set = %{"side" => side}, permits?(facts, set, model), do: set)
 
+  # Settings under which it asks before each line.
+  def unattended(%{config: %{"side" => "ask"}}, _model), do: []
   def unattended(_its_settings_name_one, _model), do: [%{}]
 
   # A trick is run by its name after this sign, which is in the words already.

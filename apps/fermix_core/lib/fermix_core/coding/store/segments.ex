@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Store.Segments do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.LimitsReached
   alias FermixCore.Coding.Store.ModelLabels
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.StoreSql, as: DB
 
   # How long the words of a steer no agent read are kept for the owner.
@@ -50,9 +51,10 @@ defmodule FermixCore.Coding.Store.Segments do
 
   defp file_position(_, _), do: nil
 
+  # A session that is a run's has turns Fermix drives, as one of Code's own.
   defp locate(conn, seg) do
     sql = """
-    SELECT h.vendor,h.source,h.cursor,v.turn_id,v.intent,v.native_turn FROM coding_threads h
+    SELECT h.vendor,CASE WHEN #{OneShot.its_session()} THEN 'code' ELSE h.source END,h.cursor,v.turn_id,v.intent,v.native_turn FROM coding_threads h
     LEFT JOIN coding_turns v ON v.task_id=h.task_id AND v.seq=(
       SELECT max(seq) FROM coding_turns WHERE task_id=h.task_id)
     WHERE h.task_id=?1 AND h.thread_id=?2 AND h.role='primary' AND h.holder!='managed'

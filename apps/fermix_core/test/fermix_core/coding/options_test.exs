@@ -249,6 +249,102 @@ defmodule FermixCore.Coding.OptionsTest do
              )
   end
 
+  # A session that is a run's is a matter of its chat or its job alone. The same one has
+  # both tools in its owner's own turn, by the driver or at the engine's listener.
+  test "a run's turn has no tools to the owner's other sessions, and is told of none", ctx do
+    registry = :"options_run_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    start_supervised!({SessionDoor, name: nil, registry: registry})
+
+    served = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :registry, registry)}
+    run = Map.put(served, :run, %{id: "hr_pear", lineage: "chat:main-1"})
+
+    for agent <- ~w(claude codex) do
+      task = %{ctx.task | agent: agent}
+      assert {:ok, plan, _host, _login} = Options.unattended(task, %{}, run)
+      assert {agent, plan.session_tools} == {agent, false}
+      refute inspect(plan, limit: :infinity, printable_limit: :infinity) =~ "message_session"
+
+      assert {:ok, view} = Options.describe(served, %{ctx.req | "agent" => agent})
+      asked = %{"policy_revision" => view.policy_revision}
+      asked = Map.put(asked, "permission_id", hd(view.permissions).id)
+      assert {:ok, plan, _host, _login} = Options.prepare(task, asked, served)
+      assert plan.session_tools
+      assert inspect(plan, limit: :infinity, printable_limit: :infinity) =~ "message_session"
+    end
+  end
+
+  # Settings that say nothing have a turn of Codex's ask its owner, who is not there, and its
+  # menu has no other reviewer to choose then.
+  test "a run's turn of Codex's has its requests reviewed by Codex itself", ctx do
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    refute Enum.any?(view.permissions, &(&1.values["reviewer"] == "auto_review"))
+
+    run = Map.put(ctx.scope, :run, %{id: "hr_pear", lineage: "chat:main-1"})
+    task = %{ctx.task | extra_folders: []}
+    assert {:ok, plan, _host, _login} = Options.unattended(task, %{}, run)
+    reviewed = %{"sandbox" => "workspace-write", "approval" => "on-request"}
+    assert plan.permissions == Map.put(reviewed, "reviewer", "auto_review")
+
+    spec = plan |> Jason.encode!() |> Jason.decode!()
+    assert {:ok, s, _} = Codex.control(Codex.new(spec), %{"type" => "open", "native_id" => nil})
+    hello = %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}
+    assert {:ok, _, [_, {:write, %{"params" => opened}}]} = Codex.native(s, hello)
+    assert %{"approvalsReviewer" => "auto_review", "approvalPolicy" => "on-request"} = opened
+    assert opened["sandbox"] == "workspace-write"
+  end
+
+  test "an effort a run names alone is for the model its harness runs by itself", ctx do
+    beta = %{model: "beta", label: "B", efforts: ["low"], default: false, overflow: false}
+
+    with_default = fn own ->
+      fn task, opts ->
+        {:ok, %{models: [alpha]} = facts} = agent(task, opts)
+        {:ok, %{facts | models: [%{alpha | default: own == "alpha"}, beta]}}
+      end
+    end
+
+    asked = fn own, effort ->
+      opts = Keyword.put(ctx.scope.opts, :inspect_agent, with_default.(own))
+      opts = Keyword.put(opts, :agent_facts, agent_facts())
+      run = Map.merge(ctx.scope, %{opts: opts, run: %{id: "hr_pear", lineage: "chat:main-1"}})
+      Options.unattended(ctx.task, Options.named(nil, effort), run)
+    end
+
+    # That model goes unnamed, as it does where the run names no effort either.
+    assert {:ok, %{model: nil, effort: "high"}, _, _} = asked.("alpha", "high")
+    assert {:ok, %{model: nil, effort: nil}, _, _} = asked.("alpha", nil)
+    assert asked.("alpha", "low") == {:error, :invalid_effort}
+    assert asked.(nil, "high") == {:error, :invalid_effort}
+
+    # A Send of an app names the model with it.
+    alone = Map.put(Options.named(nil, "high"), "policy_revision", revision(ctx))
+    assert Options.prepare(ctx.task, alone, ctx.scope) == {:error, :invalid_effort}
+  end
+
+  defp revision(ctx) do
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    view.policy_revision
+  end
+
+  # What the owner's settings say holds, and is no permission on a model that has none of it.
+  test "a run's turn is refused on a model its settings let do nothing alone", ctx do
+    inspected = fn task, opts ->
+      {:ok, facts} = agent(task, opts)
+      plain = %{hd(facts.models) | model: "plain", resolved: "plain", default: false}
+      models = [Map.put(hd(facts.models), :auto, true), Map.put(plain, :auto, false)]
+      {:ok, %{facts | config: %{"mode" => "auto", "set_mode" => "auto"}, models: models}}
+    end
+
+    opts = Keyword.put(ctx.scope.opts, :inspect_agent, inspected)
+    run = Map.merge(ctx.scope, %{opts: opts, run: %{id: "hr_pear", lineage: "chat:main-1"}})
+    task = %{ctx.task | agent: "claude"}
+    assert {:ok, %{permissions: set}, _, _} = Options.unattended(task, %{}, run)
+    assert set == %{}
+    plain = Options.named("plain", nil)
+    assert Options.unattended(task, plain, run) == {:error, :unattended_not_allowed}
+  end
+
   # The driver goes by the paths alone, and has no way to run a turn that is given no list.
   test "a turn of Codex's is given the paths of its session's further folders", ctx do
     assert {:ok, view} = Options.describe(ctx.scope, ctx.req)

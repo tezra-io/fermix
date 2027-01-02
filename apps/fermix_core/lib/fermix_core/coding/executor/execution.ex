@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   """
   require Logger
 
-  import FermixCore.Coding.Protocol, only: [is_service: 1]
+  import FermixCore.Coding.Protocol, only: [is_run: 1, is_service: 1]
 
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Goal
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeEvidence
+  alias FermixCore.Coding.Executor.OneShot
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Rewind
   alias FermixCore.Coding.Executor.Shown
@@ -32,8 +33,18 @@ defmodule FermixCore.Coding.Executor.Execution do
   # How long a Send waits for a kept session to unload before it refuses.
   @unload_ms 30_000
   @untitled "New session"
+  # What the turn of a run can say: the work, where it is done, and the model and the effort
+  # for it. Every other field of a Send is its owner's alone.
+  @of_a_run ~w(type coding_v request_id executor_id binding_revision expected_rev action_window
+               intent agent folder_id task_id text model_id effort_id)
 
   @spec start(map(), map()) :: {:ok, map()} | {:error, term()}
+  def start(scope, %{"type" => "coding_turn"} = req) when is_run(scope) do
+    if req["intent"] in ~w(start continue) and Map.keys(req) -- @of_a_run == [],
+      do: once(scope, req),
+      else: {:error, :not_for_a_run}
+  end
+
   def start(scope, %{"type" => "coding_turn"} = req) when is_map(scope), do: once(scope, req)
 
   @doc """
@@ -91,7 +102,8 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp digest(req), do: Protocol.digest(req)
 
   defp admit(s, req, round \\ 1, before \\ nil) do
-    with {:ok, limit} <-
+    with :ok <- at_work(s),
+         {:ok, limit} <-
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, as_shown(task, before)),
@@ -118,6 +130,11 @@ defmodule FermixCore.Coding.Executor.Execution do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # Nothing is read or prepared for a run that is over or that nobody admitted. What one asked
+  # for before is answered by its receipt (`once/2`), over or not.
+  defp at_work(s) when is_run(s), do: OneShot.at_work(s)
+  defp at_work(_s), do: :ok
 
   # A Send waits for at most one kept session to unload, then is admitted
   # once more from the start, displacing nothing. A hold the first round found
@@ -162,6 +179,17 @@ defmodule FermixCore.Coding.Executor.Execution do
   # Where another app has the session open, at work in it or at its prompt, no
   # turn goes in, the owner's or a message's: that app shows none of it and goes
   # on from its own conversation.
+  #
+  # A run goes on only in a session the store says is its own, which is asked before anything
+  # is read of it. Nothing that session last ran with is the run's choice.
+  defp target(%{run: run} = s, %{"intent" => "continue", "task_id" => id}) when is_run(s) do
+    session = %{run_id: run.id, home: s.home, owner: s.owner, task_id: id}
+
+    with {:ok, _its_own} <- one_shot(s, {:may_go_on, session}),
+         {:ok, task} <- standing(s, id),
+         do: {:ok, Map.merge(task, %{model: nil, mode: nil, ultracode: nil, fast: nil})}
+  end
+
   defp target(s, %{"intent" => "continue", "task_id" => id}), do: standing(s, id)
 
   # It goes on with its goal where a continue starts, and its owner says nothing more.
@@ -354,6 +382,7 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp carried(_program, _req), do: :ok
 
+  defp chosen(task, req, s) when is_run(s), do: Options.unattended(task, req, s)
   defp chosen(task, %{"type" => "session_message"}, s), do: Options.keep(task, s)
   defp chosen(task, req, s), do: Options.prepare(task, req, s)
 
@@ -362,7 +391,6 @@ defmodule FermixCore.Coding.Executor.Execution do
       home: s.home,
       owner: s.owner,
       actor: s.actor,
-      source: :code,
       roots: Enum.uniq([task.root | Enum.map(task.extras, & &1.cwd)]),
       holder: task.thread_id,
       generation: Protocol.id(),
@@ -382,7 +410,14 @@ defmodule FermixCore.Coding.Executor.Execution do
       mode: program[:mode_id] || task[:mode]
     })
     |> Map.merge(Map.take(program, [:steer]))
+    |> Map.merge(whose(s, task))
   end
+
+  # The turn that is a run's work takes the run's own place, in its session as that now is.
+  defp whose(%{run: run} = s, task) when is_run(s),
+    do: %{source: :one_shot, run_id: run.id, expected_rev: task[:revision] || 0}
+
+  defp whose(_s, _task), do: %{source: :code}
 
   # A message was written for the session as it now is, whatever its revision.
   defp expected(%{"type" => "session_message"}, task), do: task.revision
@@ -592,4 +627,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp receipt(s, id), do: operation(s, {:receipt, s.home, s.actor, id})
   defp operation(s, op), do: MachineStore.operation({:turn, op}, server: s.store)
   defp catalog(s, op), do: MachineStore.operation({:catalog, op}, server: s.store)
+
+  defp one_shot(s, op),
+    do: MachineStore.operation({:one_shot, s.executor_id, op}, server: s.store)
 end

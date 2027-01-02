@@ -69,12 +69,13 @@ defmodule FermixCore.Coding.Executor.Goal do
 
   @doc """
   Whether the session's goal waits in the turn `c`, and none is set in it: one that another
-  session's message began. A goal is its owner's. The program is told so as it opens the session
+  session's message began, or that is the work of a chat's or a job's run. A goal is its
+  owner's. The program is told so as it opens the session
   (`c:FermixCore.Coding.Harness.goal/0`), so no program that is there already runs such a turn.
   """
   @spec waits?(map()) :: boolean()
   def waits?(%{agent: agent} = c),
-    do: is_binary(c[:message_id]) and Harnesses.can?(agent, :goal)
+    do: (is_binary(c[:message_id]) or is_binary(c[:run_id])) and Harnesses.can?(agent, :goal)
 
   defp permitted(program, agent) do
     %{not_with: alone} = Harnesses.goal(agent)

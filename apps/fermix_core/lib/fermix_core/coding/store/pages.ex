@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Store.Pages do
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LimitsReached
   alias FermixCore.Coding.Store.ModelLabels
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.StoreSql, as: DB
 
   # The most bytes a page's rows take of a Code line (`Protocol.line_bytes/0`).
@@ -378,8 +379,8 @@ defmodule FermixCore.Coding.Store.Pages do
 
   @doc """
   The sessions a turn of session `own` can send a message to: every other one
-  in a folder Code may use, never an archived one, newest first, with how many
-  more match. `query` is searched word by word in what an agent knows a session
+  in a folder Code may use, never an archived one nor one that is a run's
+  (`OneShot.its_session/0`), newest first, with how many more match. `query` is searched word by word in what an agent knows a session
   by: its title, folder, branch and project, whose names (`labels`) are the
   home's.
   """
@@ -389,7 +390,7 @@ defmodule FermixCore.Coding.Store.Pages do
     sql = """
     #{String.replace_prefix(select(), "  SELECT ", "  SELECT COUNT(*) OVER (),")}
     WHERE t.home=?2 AND t.owner=?3 AND t.task_id!=?4 AND t.archived=0
-      AND r.approved=1 AND s.coverage!='missing'
+      AND r.approved=1 AND s.coverage!='missing' AND NOT #{OneShot.its_session()}
       AND NOT EXISTS (SELECT 1 FROM json_each(?5) w WHERE instr(lower(t.title||' '||
         substr(r.root,length(rtrim(r.root,replace(r.root,'/','')))+1)||' '||
         COALESCE(json_extract(t.git,'$.branch'),'')||' '||
@@ -995,7 +996,7 @@ defmodule FermixCore.Coding.Store.Pages do
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
       h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.limits_reached,v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,v.native_turn,
-      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},t.extra_folders,#{@attributes},#{automated()}
+      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},t.extra_folders,#{OneShot.its_session()},#{@attributes},#{automated()}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -1034,7 +1035,7 @@ defmodule FermixCore.Coding.Store.Pages do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message limits_reached observed_model
-       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast extra_folders)a
+       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast extra_folders of_run)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
@@ -1045,6 +1046,7 @@ defmodule FermixCore.Coding.Store.Pages do
     fields = Map.update!(fields, :ultracode, &(&1 && &1 == 1))
     fields = Map.update!(fields, :fast, &(&1 && &1 == 1))
     fields = Map.update!(fields, :outside, &(&1 == 1))
+    fields = Map.update!(fields, :of_run, &(&1 == 1))
     fields = Map.update!(fields, :extra_folders, &(&1 && Jason.decode!(&1)))
 
     case fields.effective && Jason.decode(fields.effective) do

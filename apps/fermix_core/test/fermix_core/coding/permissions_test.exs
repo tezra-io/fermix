@@ -184,8 +184,20 @@ defmodule FermixCore.Coding.PermissionsTest do
   describe "with nobody there, Claude Code" do
     test "is left the mode its owner set, and given one only where they set none" do
       for set <- ~w(manual plan acceptEdits auto),
-          model <- [nil, "alpha", "beta"],
+          model <- [nil, "alpha"],
           do: assert(alone("claude", claude(set, set), model) == [%{}])
+
+      # Auto is no mode for a turn on a model that has none, whatever mode it reports.
+      for reported <- ~w(manual auto) do
+        for model <- ["beta", "beta-1", "gone"],
+            do: assert(alone("claude", claude(reported, "auto"), model) == [])
+
+        facts = claude(reported, "auto")
+        assert alone("claude", %{facts | default_model: "beta"}) == []
+      end
+
+      for set <- ~w(manual plan acceptEdits),
+          do: assert(alone("claude", claude("auto", set), "beta") == [%{}])
 
       edits = %{"mode" => "acceptEdits"}
 

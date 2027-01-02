@@ -126,6 +126,21 @@ defmodule FermixCore.Coding.Store.OneShot do
     end
   end
 
+  # Whether a run may go on in session `task`, as its begin asks once more (`may_begin/2`).
+  # Each session it may not go on in answers alike, one that is not there among them.
+  def execute(conn, {:may_go_on, %{run_id: id, home: home, owner: owner, task_id: task}})
+      when is_binary(id) and is_binary(task) do
+    sql = "SELECT primary_thread FROM coding_tasks WHERE home=? AND owner=? AND task_id=?"
+
+    with {:ok, [[thread]]} <- DB.query_all(conn, sql, [home, owner, task]),
+         :ok <- follows(conn, %{run_id: id, action: "continue", holder: thread}) do
+      {:ok, :its_own}
+    else
+      {:ok, []} -> {:error, :resume_not_owned}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(_conn, _op), do: {:error, :unknown_operation}
 
   @doc "The request ID of the turn that is run `id`'s work. The run's own receipt is under `id`."
@@ -246,6 +261,18 @@ defmodule FermixCore.Coding.Store.OneShot do
   end
 
   @doc """
+  Whether session `h` is a run's, as SQL: a run's turn worked in it, and its owner has not
+  gone on in it since (`taken_over/2`). One that an adapter's run left is none.
+  """
+  @spec its_session() :: String.t()
+  def its_session do
+    """
+    (h.source='one_shot' AND EXISTS (SELECT 1 FROM coding_turns x
+      JOIN coding_runs b ON b.turn_id=x.turn_id WHERE x.task_id=h.task_id))
+    """
+  end
+
+  @doc """
   The owner goes on in session `thread`. One that a run's turn worked in is
   theirs from then on, and no run goes on in it. A session an adapter's run left
   stays as it is.
@@ -253,8 +280,7 @@ defmodule FermixCore.Coding.Store.OneShot do
   @spec taken_over(term(), String.t()) :: :ok | {:error, term()}
   def taken_over(conn, thread) when is_binary(thread) do
     session = """
-    UPDATE coding_threads SET source='code' WHERE thread_id=?1 AND source='one_shot'
-      AND EXISTS (SELECT 1 FROM coding_runs WHERE thread_id=?1)
+    UPDATE coding_threads AS h SET source='code' WHERE h.thread_id=? AND #{its_session()}
     """
 
     case DB.execute_changes(conn, session, [thread]) do

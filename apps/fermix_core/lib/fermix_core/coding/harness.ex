@@ -687,9 +687,10 @@ defmodule FermixCore.Coding.Harness do
   With nobody there to answer, which sets let a turn on `model` edit in its folder and run
   ordinary commands, the best first? What the owner's settings say always holds, also where it
   lets the turn do less: a set names only the parts they leave unsaid, and none where they say it
-  all. No set at all means that nothing here lets it work so, as where an administrator took
-  them. Nil is the model that runs where none is named. A harness without an answer cannot be
-  started by a chat or a job.
+  all. A turn on `model` may run with each set that is given, and nobody asks `c:permits?/3` of
+  it, which is for what the owner chooses. No set at all means that nothing here lets it work
+  so, as where an administrator took them or `model` has not what they say. Nil is the model
+  that runs where none is named. A harness without an answer cannot be started by a chat or a job.
   """
   @callback unattended(facts(), model :: String.t() | nil) :: [permissions()]
 

@@ -14,7 +14,7 @@ defmodule FermixCore.Coding.Executor.Live do
   """
   use GenServer, restart: :temporary
   require Logger
-  import FermixCore.Coding.Protocol, only: [is_service: 1]
+  import FermixCore.Coding.Protocol, only: [is_run: 1, is_service: 1]
   alias FermixCoding.Items
   alias FermixCoding.Wire
   alias FermixCore.Coding.Executor.AccountCheck
@@ -30,6 +30,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Goal
   alias FermixCore.Coding.Executor.LimitsReached
+  alias FermixCore.Coding.Executor.OneShot
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.ProgramOffers
   alias FermixCore.Coding.Executor.Replies
@@ -921,7 +922,9 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # Only a session that went quiet after its completed result stays loaded.
+  # Only a session that went quiet after its completed result stays loaded, and none that is
+  # a run's.
+  defp rested({:rest, %{scope: scope} = s}) when is_run(scope), do: halt(s, "completed", nil)
   defp rested({:rest, %{buffer: ""} = s}), do: retain(s)
   defp rested({:rest, s}), do: halt(s, "completed", nil)
   defp rested(result), do: result
@@ -1828,6 +1831,8 @@ defmodule FermixCore.Coding.Executor.Live do
         after_config: current
       })
 
+    record = Map.merge(record, run_end(s, outcome, reason))
+
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, change} ->
         :ok = Activity.exchanged(s.scope, change[:messages] || [])
@@ -1844,6 +1849,12 @@ defmodule FermixCore.Coding.Executor.Live do
 
     s
   end
+
+  # The home's own run ends with its turn.
+  defp run_end(%{scope: scope, c: c}, outcome, reason) when is_run(scope),
+    do: %{run_end: OneShot.ended(scope, c, outcome, reason)}
+
+  defp run_end(_s, _outcome, _reason), do: %{}
 
   # What the agent had not read as its turn ended it never reads. The owner
   # hears so of each steer, in the order they were sent; a message is the

@@ -5,6 +5,8 @@ defmodule FermixCore.Coding.Executor.Options do
   signed in to. A preference is a local setting. A draft override never
   writes provider or Fermix configuration.
   """
+  import FermixCore.Coding.Protocol, only: [is_run: 1]
+
   alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
@@ -47,6 +49,9 @@ defmodule FermixCore.Coding.Executor.Options do
   # list on one page, its modes and its skills (85 s), both twice when a kept
   # session must unload in between (30 s), then the store.
   @deadline_ms 330_000
+
+  # What the handles of a run's choices rest on, which has no menu whose revision they could.
+  @by_name "by name"
 
   @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
   @spec deadline_ms() :: pos_integer()
@@ -175,11 +180,64 @@ defmodule FermixCore.Coding.Executor.Options do
          do: plan(t, info, %{}, s)
   end
 
+  @doc """
+  The launch plan of a turn of the home's own run (`Coding.Home.Runs`), with the model and the
+  effort that `req` names (`named/2`), or the harness's own. Nobody is there to answer it, so
+  it runs with the first permissions of those its harness can work with alone
+  (`Permissions.unattended/3`): what the owner chose, for all sessions or for this one, is for
+  turns they are there for, and so is what their menu offers.
+  """
+  @spec unattended(map(), map(), map()) ::
+          {:ok, map(), map(), String.t() | nil} | {:error, term()}
+  def unattended(t, req, s) when is_map(t) and is_map(req) and is_run(s) do
+    with {:ok, _found} <- resumable(s, t),
+         {:ok, info} <- look(s, t, &account/2),
+         info = %{info | models: Map.new(info.host.models, &model(@by_name, &1))},
+         {:ok, model, effort} <- by_name(info, req),
+         {:ok, p} <- alone(t.agent, info.host, model),
+         do: plan(t, info, req, s, {p, model, effort})
+  end
+
+  # An effort that a run names alone is for the model its harness runs by itself, which goes
+  # unnamed then too. An app was shown the models, and names the one its effort is of.
+  defp by_name(%{unnamed: %{} = own}, %{"effort_id" => id} = req)
+       when not is_map_key(req, "model_id") do
+    {_id, %{efforts: efforts}} = model(@by_name, %{own | model: nil})
+    with {:ok, effort} <- effort(efforts, id), do: {:ok, nil, effort}
+  end
+
+  defp by_name(info, req), do: selection(info, req)
+
+  defp alone(agent, host, model) do
+    case Permissions.unattended(agent, host, model) do
+      nil -> {:error, :unattended_unavailable}
+      [] -> {:error, :unattended_not_allowed}
+      [first | _rest] -> {:ok, first}
+    end
+  end
+
+  @doc """
+  The model and the effort a run names, as the fields of its request: it was shown no menu, so
+  each is known by its name.
+  """
+  @spec named(String.t() | nil, String.t() | nil) :: map()
+  def named(model, effort)
+      when (is_binary(model) or is_nil(model)) and (is_binary(effort) or is_nil(effort)) do
+    row = %{model: model, label: nil, efforts: List.wrap(effort), default: false}
+    {id, %{efforts: efforts}} = model(@by_name, row)
+    chosen = for {handle, _name} <- efforts, do: {"effort_id", handle}
+    Map.new(if(model, do: [{"model_id", id} | chosen], else: chosen))
+  end
+
   defp plan(t, info, req, s) do
     with {:ok, p} <- permission(info.view, req["permission_id"]),
          {:ok, model, effort} <- selection(info, req),
          :ok <- eligible(t.agent, info.host, p, model),
-         {:ok, ultracode} <- switch(info, req),
+         do: plan(t, info, req, s, {p, model, effort})
+  end
+
+  defp plan(t, info, req, s, {p, model, effort}) do
+    with {:ok, ultracode} <- switch(info, req),
          {:ok, fast} <- fast(info, req),
          {:ok, beside} <- command(s, t, info, req) do
       selected = %{
@@ -208,7 +266,9 @@ defmodule FermixCore.Coding.Executor.Options do
   # Whether the session is told of the tools that reach the owner's other ones,
   # and opened with them (`Live`): decided once, so neither is without the other.
   # A harness that calls them at an address does so at a listener of the engine's,
-  # which may be down.
+  # which may be down. A session that is a run's has nothing to do with the others.
+  defp session_tools?(_t, s) when is_run(s), do: false
+
   defp session_tools?(t, s) do
     case Harnesses.tools(t.agent) do
       :driver -> true

@@ -21,6 +21,7 @@ defmodule FermixCore.Coding.Store.Messages do
   next one in which that session's agent runs, and starts none by itself.
   """
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.StoreSql, as: DB
 
@@ -498,12 +499,12 @@ defmodule FermixCore.Coding.Store.Messages do
 
   # A session is named by its ID, or by a title only one of them has. Several
   # are named with their IDs; one that no message can reach answers for itself
-  # only when no other has the title.
+  # only when no other has the title. One that is a run's answers as none.
   defp target(conn, s, own, name, now) do
     sql = """
-    SELECT task_id FROM coding_tasks t
-    WHERE home=?1 AND owner=?2 AND (task_id=?3 OR title=?3)
-    ORDER BY task_id=?3 DESC,updated_at DESC,task_id
+    SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=?1 AND t.owner=?2 AND (t.task_id=?3 OR t.title=?3) AND NOT #{OneShot.its_session()}
+    ORDER BY t.task_id=?3 DESC,t.updated_at DESC,t.task_id
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, name]) do

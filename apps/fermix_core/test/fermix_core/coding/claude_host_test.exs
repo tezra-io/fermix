@@ -440,18 +440,19 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     assert probe(ctx.worker, %{}, %{}).config["set_mode"] == nil
     assert probed.(%{"defaultMode" => nil}).config["set_mode"] == nil
 
-    for {word, mode} <- [
-          {"default", "manual"},
-          {"manual", "manual"},
-          {"plan", "plan"},
-          {"acceptEdits", "acceptEdits"},
-          {"auto", "auto"},
-          {"bypassPermissions", "bypassPermissions"}
+    # Auto is for the models that have it, and this Claude Code lists none.
+    for {word, mode, alone} <- [
+          {"default", "manual", [%{}]},
+          {"manual", "manual", [%{}]},
+          {"plan", "plan", [%{}]},
+          {"acceptEdits", "acceptEdits", [%{}]},
+          {"auto", "auto", []},
+          {"bypassPermissions", "bypassPermissions", [%{}]}
         ] do
       facts = probed.(%{"defaultMode" => word})
       assert %{"mode" => "manual", "set_mode" => ^mode} = facts.config
       assert Claude.permission_choices(facts) == Claude.permission_choices(none)
-      assert Claude.unattended(facts, nil) == [%{}]
+      assert Claude.unattended(facts, nil) == alone
       refute inspect(facts) =~ "orchard"
     end
 

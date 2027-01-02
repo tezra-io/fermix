@@ -58,6 +58,12 @@ defmodule FermixCore.Coding.Protocol do
   """
   defguard is_service(intent) when intent in ["compact", "restore_files"]
 
+  @doc """
+  Whether a scope is that of the home's own run, which a chat or a job started
+  (`Coding.Home.Runs`), and no app's. Its `run` holds the run's ID and lineage.
+  """
+  defguard is_run(scope) when is_map_key(scope, :run)
+
   # The outcomes a turn settles with; `Coding.Store.Turn` records one.
   @outcomes ~w(completed failed interrupted unknown)a
 
@@ -612,12 +618,28 @@ defmodule FermixCore.Coding.Protocol do
     "writers_changed" => "Another writer started on this checkout. Check it before restarting."
   }
 
+  # Why Code refused a run, for what only a run is refused. No app is ever sent one, so
+  # they are no codes of the contract.
+  @run_messages %{
+    not_for_a_run: "Code does this for its owner only, never for a chat or a job.",
+    unattended_unavailable:
+      "This harness cannot work in Code while nobody is there. Choose another one.",
+    unattended_not_allowed:
+      "The settings of this harness leave it no way to work while nobody is there. " <>
+        "Check its permissions on the selected computer."
+  }
+
   @doc """
   The closed vocabulary of `coding_error` codes, each with its own sentence.
   A reason outside it is not a code the apps know (`error/2`).
   """
   @spec error_codes() :: [String.t()]
   def error_codes, do: Map.keys(@messages)
+
+  @doc "The sentence for the `reason` a run's request was refused with (`Coding.Home.Runs`)."
+  @spec refusal(term()) :: String.t()
+  def refusal(reason) when is_map_key(@run_messages, reason), do: @run_messages[reason]
+  def refusal(reason), do: error(nil, reason).message
 
   @doc """
   A turn's outcome as the apps read it. The engine records a turn stopped by

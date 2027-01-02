@@ -482,8 +482,10 @@ defmodule FermixCore.Harness.MachineStore do
   # A turn that leaves its session loaded is done with its copies. Its owner,
   # the process settling it, is watched on as the session's: an owner lost
   # before the worker confirms the unload leaves the session releasing, still
-  # counted, for the fence check to prove gone.
-  defp observe(state, pid, {:turn, {:settle, r, _, :idle}}, {:ok, _}) do
+  # counted, for the fence check to prove gone. A run's session is never left
+  # loaded (`Turn`), so there is none to watch.
+  defp observe(state, pid, {:turn, {:settle, r, _, :idle}}, {:ok, _})
+       when not is_map_key(r, :run_end) do
     case Enum.find(Map.get(state, :observers, %{}), fn {_, {_, seen}} ->
            seen.turn_id == r.turn_id
          end) do
