@@ -102,7 +102,7 @@ defmodule FermixCore.Coding.Store.Segments do
          do: advance(conn, seg.thread, seg.cursor)
   end
 
-  defp record(conn, seg, [origin, prior, _, _, _]) do
+  defp record(conn, seg, [origin, prior, last, _, _]) do
     sql = """
     INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,native_turn,
       cursor_start,cursor_end,observed_model,status,started_at,ended_at,last_activity)
@@ -122,7 +122,31 @@ defmodule FermixCore.Coding.Store.Segments do
       seg.task
     ]
 
-    with :ok <- DB.execute(conn, sql, args), do: advance(conn, seg.thread, seg.cursor)
+    with :ok <- DB.execute(conn, sql, args),
+         :ok <- taken_over(conn, seg, last),
+         do: advance(conn, seg.thread, seg.cursor)
+  end
+
+  # A turn that Fermix did not drive makes a run's session its owner's, as their Send from Code
+  # does, unless it can be the run's own. It can: a run's turn whose worker went before it was
+  # named is found here by its ID, late, and a program that outlived its worker can have begun
+  # another by itself. Such a program is another app's to the harness's own list, so what that
+  # list says of who has the session tells nothing here.
+  # So the turn before it, `last`, has to be a run's that has its name and whose end is known:
+  # this is another turn then, and began after the run's program was done. Else the session
+  # stays the run's, of which an app is told no more than how it stands, and in which no run
+  # goes on once a turn that is not a run's is its newest (`OneShot.may_begin/2`).
+  defp taken_over(conn, %{thread: thread}, last) do
+    sql = """
+    SELECT 1 FROM coding_turns v JOIN coding_runs b ON b.turn_id=v.turn_id
+    WHERE v.turn_id=? AND v.native_turn IS NOT NULL AND v.status!='unknown'
+    """
+
+    case DB.query_all(conn, sql, [last]) do
+      {:ok, [_run]} -> OneShot.taken_over(conn, thread)
+      {:ok, []} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # Who ran it, by what its harness says of where the session came from.

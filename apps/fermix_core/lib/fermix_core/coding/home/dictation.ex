@@ -208,11 +208,14 @@ defmodule FermixCore.Coding.Home.Dictation do
   defp text(_, _), do: {:error, :transcription_failed}
 
   # Only a device whose Code access is gone reads not_authorized; a task
-  # the open refuses keeps the open's own word. The words go to a draft and
-  # change nothing in the task, so one that moved meanwhile takes them.
+  # that cannot be written in keeps the word of its refusal. What is asked is a
+  # look at the session that needs its folder approved, as the message will, and
+  # opens nothing. The words go to a draft and change nothing in the task, so
+  # one that moved meanwhile takes them.
   defp access(s, %{"task_id" => id}) do
     check = %{
-      "type" => "coding_open",
+      "type" => "coding_children",
+      "limit" => 1,
       "request_id" => Protocol.id(),
       "coding_v" => Protocol.version(),
       "task_id" => id,

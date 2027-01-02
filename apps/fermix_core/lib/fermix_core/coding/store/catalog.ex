@@ -54,6 +54,11 @@ defmodule FermixCore.Coding.Store.Catalog do
   def execute(conn, {:open, s, id}, now) when is_binary(id) and is_integer(now),
     do: Pages.details(conn, s, id, now)
 
+  # Only for what tells how a session stands or stops its turn, and for the run that goes on in
+  # it: in a folder that is not approved the answer has a form of its own (`Pages.look/4`).
+  def execute(conn, {:look, s, id}, now) when is_binary(id) and is_integer(now),
+    do: Pages.look(conn, s, id, now)
+
   def execute(conn, {:changes, s, cursor, limit}, now)
       when is_map(s) and is_binary(cursor) and is_integer(now),
       do: Pages.changes(conn, s, cursor, limit, now)

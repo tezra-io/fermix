@@ -21,10 +21,13 @@ defmodule FermixCore.Coding.AntigravityTest do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness.Antigravity
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Vendors
   alias FermixCore.Management.Computer
   alias FermixTestSupport.AttachmentFixtures
@@ -783,6 +786,68 @@ defmodule FermixCore.Coding.AntigravityTest do
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
       assert %{"last_result" => "completed", "failure" => nil} = view = view!(ctx, id)
       refute is_map_key(view, "limits_reached")
+    end
+  end
+
+  describe "the session of a run in a folder its owner has not approved" do
+    # What the program says of a session it says only once it is started in the session's folder.
+    test "is shown with no start of its program, which says its history after the approval",
+         ctx do
+      access!(ctx, "ungrant")
+      sets = FakeAgy.sets(@session, "mode", "auto")
+      plays(ctx, opens("session/new", @session, sets) ++ ends("step-1"))
+      work = %{agent: "antigravity", folder: ctx.dir, text: "Water it"}
+      assert {:ok, %{task_id: id, turn_id: turn}} = Runs.start(admitted!(ctx), work, ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+
+      # Whoever starts it from now on is heard by it.
+      said = [FakeAgy.asked(@session, "Water it"), FakeAgy.reply(@session, "step-1", "All wet.")]
+      next = plays(ctx, says(said))
+      opened = looks!(ctx, "open", id, %{"history" => true})
+      live = looks!(ctx, "live", id)
+      details = looks!(ctx, "details", id)
+      stopped = looks!(ctx, "cancel", id, %{"turn_id" => turn, "expected_rev" => 1})
+      assert methods(next) == []
+      assert %{"history" => nil, "items" => []} = opened
+      assert %{"items" => [], "tail" => false} = live
+      assert Map.keys(details) == ~w(revision task_id turns)
+      assert stopped == %{"status" => "completed"}
+      assert history(ctx, id) == {:error, :access_required}
+
+      access!(ctx, "grant")
+      assert {:ok, %{"items" => [_asked, %{"text" => "All wet."}]}} = history(ctx, id)
+      assert methods(next) == ["initialize", "session/load"]
+    end
+
+    defp looks!(ctx, op, id, more \\ %{}) do
+      asked = request(ctx.s, op, Map.put(more, "task_id", id))
+      assert {:ok, view} = Service.call(ctx.s, asked)
+      view
+    end
+
+    # The owner approves the test's folder, or takes that back.
+    defp access!(ctx, op) do
+      {:ok, %{revision: rev}} = catalog(ctx, {:folder, ctx.s, ctx.c.folder})
+      asked = request(ctx.s, op, %{"folder_id" => ctx.c.folder, "expected_rev" => rev})
+      assert {:ok, _} = Service.call(ctx.s, asked)
+    end
+
+    # A run of the main chat as the home admits one, in that folder.
+    defp admitted!(ctx) do
+      run = %{
+        id: "hr_pear",
+        vendor: "antigravity",
+        status: "starting",
+        worktree_root: ctx.dir,
+        lock_roots: [ctx.dir],
+        origin_kind: "chat",
+        origin_session_id: "main-1",
+        vendor_config: VendorConfig.fingerprint([ctx.dir], ctx.dir)
+      }
+
+      admit = {:one_shot, ctx.s.executor_id, {:start, run, OneShot.claim(run, ctx.s.home, 4)}}
+      assert {:ok, :reserved} = MachineStore.operation(admit, server: ctx.store)
+      run
     end
   end
 

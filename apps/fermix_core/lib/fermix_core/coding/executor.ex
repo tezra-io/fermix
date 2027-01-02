@@ -35,6 +35,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Executor.TerminalCards
+  alias FermixCore.Coding.Executor.Unapproved
   alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Harnesses
@@ -221,11 +222,15 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_details", "task_id" => id} = req) do
-    with {:ok, t} <- task(scope, id),
+    with {:ok, %{} = t} <- look(scope, id),
          {:ok, details} <-
            catalog(scope, {:details, t, req["before_seq"], Map.get(req, "limit", 25)}),
-         {:ok, details} <- ExtraFolders.put(details, scope, t),
-         do: {:ok, Goal.put(details, scope, t)}
+         {:ok, details} <- ExtraFolders.put(details, scope, t) do
+      {:ok, Goal.put(details, scope, t)}
+    else
+      {:ok, {:unapproved, session}} -> Unapproved.details(scope, session, req)
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
@@ -243,7 +248,7 @@ defmodule FermixCore.Coding.Executor do
   # The live view or the tail begins before the history page is read, so what
   # is written meanwhile is on the page, in what follows it, or in both.
   def call(scope, %{"type" => "coding_open", "task_id" => id} = req) do
-    with {:ok, task} <- task(scope, id),
+    with {:ok, %{} = task} <- look(scope, id),
          {:ok, folders} <- ExtraFolders.put(%{}, scope, task),
          {:ok, activity} <- live(scope, task, 0) do
       # The open shows the kept Git state and asks for a new read, whose
@@ -257,6 +262,9 @@ defmodule FermixCore.Coding.Executor do
       view = view |> Map.merge(activity) |> Map.put(:executor_id, scope.executor_id)
       view = view |> with_observed(scope, task, :warning) |> Goal.put(scope, task)
       {:ok, if(req["history"], do: with_history(view, scope, task, req, read), else: view)}
+    else
+      {:ok, {:unapproved, session}} -> Unapproved.open(scope, session, req)
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -312,12 +320,15 @@ defmodule FermixCore.Coding.Executor do
   # tail ended opens the session again. An open warns of a file it cannot read,
   # and so does a tail as it ends.
   def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
-    with {:ok, task} <- task(scope, id) do
+    with {:ok, %{} = task} <- look(scope, id) do
       :ok = shown(scope, task, &Shown.renew/3)
       tail = Tail.kept?(scope, task)
 
       with {:ok, view} <- live(scope, task, Map.get(request, "after_seq", 0)),
            do: {:ok, view |> Map.put(:tail, tail) |> with_observed(scope, task, :debug)}
+    else
+      {:ok, {:unapproved, session}} -> Unapproved.live(scope, session, request)
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -330,7 +341,7 @@ defmodule FermixCore.Coding.Executor do
     ref = %{task_id: id, turn_id: turn}
 
     with :ok <- to_stop(scope, turn),
-         {:ok, _} <- task(scope, id) do
+         :ok <- stoppable(scope, id) do
       case MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
         {:ok, status} when status in ~w(stopping completed failed interrupted unknown) ->
           {:ok, %{status: Protocol.outcome(status)}}
@@ -356,6 +367,15 @@ defmodule FermixCore.Coding.Executor do
   # The owner stops any turn of theirs, and a run the one that is its own work.
   defp to_stop(scope, turn) when is_run(scope), do: OneShot.own_turn(scope, turn)
   defp to_stop(_scope, _turn), do: :ok
+
+  # A stop needs nothing of the session but that it may be looked at, in either form.
+  defp stoppable(scope, id) do
+    case look(scope, id) do
+      {:ok, {:unapproved, _session}} -> :ok
+      {:ok, %{}} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   # The answer to a request that waits in the owner's terminal goes there. None waits
   # beside a turn that Fermix runs: the store takes no such request while one runs
@@ -399,10 +419,22 @@ defmodule FermixCore.Coding.Executor do
 
   @spec task(map(), String.t()) :: {:ok, map()} | {:error, term()}
   def task(scope, id) when is_map(scope) and is_binary(id) do
-    with {:ok, task} <- catalog(scope, {:open, scope, id}),
-         :ok <- Folders.recheck(task, scope, scope.opts),
-         do: {:ok, task}
+    with {:ok, task} <- catalog(scope, {:open, scope, id}), do: there(scope, task)
   end
+
+  # As `task/2`, and a run's session in a folder the owner has not approved as
+  # `{:unapproved, session}`, whose folder is not read: it is `Unapproved`'s to tell, and its
+  # turn can be stopped. Whoever asks this way matches both forms by name.
+  defp look(scope, id) do
+    case catalog(scope, {:look, scope, id}) do
+      {:ok, {:unapproved, session}} -> {:ok, {:unapproved, session}}
+      {:ok, %{} = task} -> there(scope, task)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp there(scope, task),
+    do: with(:ok <- Folders.recheck(task, scope, scope.opts), do: {:ok, task})
 
   defp opened(task) do
     view = Map.take(task, @opened)

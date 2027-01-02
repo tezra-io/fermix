@@ -8,11 +8,13 @@ defmodule FermixCore.Coding.RunsTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
   alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Computers.Capabilities.Coding
@@ -25,6 +27,7 @@ defmodule FermixCore.Coding.RunsTest do
   alias FermixTestSupport.PaperHarness
   alias FermixTestSupport.PencilHarness
   alias FermixTestSupport.ThirdHarness
+  alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   # A turn starts its own process and reads its folder: a busy machine takes
@@ -33,6 +36,49 @@ defmodule FermixCore.Coding.RunsTest do
 
   # What a run may ask of Code.
   @asked ~w(coding_cancel coding_status coding_turn)
+
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
+
+  # Every request of the contract, a Send by its intent, and what it is to the session of a run
+  # in a folder the owner has not approved. By the first they see how it stands and stop its
+  # turn. The next wait for the folder, as they do in any other session there. The next after
+  # those have never asked for a folder, and the last name no session.
+  @placed %{
+    looks: ~w(coding_cancel coding_details coding_live coding_open),
+    shut: ~w(coding_answer coding_approve_spec coding_blob coding_changed_files coding_children
+      coding_commands coding_decision coding_dictation_begin coding_files coding_goal
+      coding_history coding_notify coding_options coding_preview coding_rewind coding_rule_preview
+      coding_steer coding_stop_step coding_turn/compact coding_turn/continue coding_turn/fork
+      coding_turn/restore_files coding_turn/resume_goal coding_update),
+    apart: ~w(coding_close coding_forget coding_read coding_release),
+    none: ~w(coding_acknowledge coding_changes coding_check coding_configuration
+      coding_continue coding_default coding_destination coding_dictation_cancel
+      coding_dictation_chunk coding_dictation_finish coding_folders coding_grant coding_inbox
+      coding_list coding_login_begin coding_login_callback coding_login_cancel
+      coding_login_status coding_notice coding_permission coding_presented
+      coding_project_attach coding_project_create coding_project_detach
+      coding_project_recaps coding_project_remove coding_project_rename coding_projects
+      coding_refresh coding_spec_files coding_spec_read coding_status coding_turn/build
+      coding_turn/start coding_ungrant)
+  }
+
+  # All that an open says of that session there, and a live view of a turn at work.
+  @state ~w(active_agent active_turn_id activity agent allowed_actions children
+    configuration_pending effective_model effective_model_label executor_id folder_id folder_name
+    folder_revision git holder last_result model model_label model_state needs_input
+    observed_at observed_model observed_model_label project_id project_label project_revision
+    restriction revision selected_model selected_model_label task_id title unread_count
+    updated_at)
+  @at_work ~w(items observed_at pending resync seq turn_id)
+  @at_rest %{"items" => [], "pending" => [], "resync" => false, "seq" => 0}
+
+  # What takes a recording, which here nobody makes.
+  defmodule Ear do
+    def name, do: :custom
+    def configured?(_opts), do: :ok
+  end
 
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
@@ -194,21 +240,11 @@ defmodule FermixCore.Coding.RunsTest do
       assert root == ctx.dir
     end
 
-    test "needs a folder the owner approved in Code", ctx do
+    test "needs a folder that is there", ctx do
       run = started(ctx, "hr_pear")
       none = untouched(ctx)
-      unknown = Path.join(ctx.home, "Orchard")
-      File.mkdir_p!(unknown)
-      asked = work(ctx, %{folder: unknown})
-      assert Runs.start(run, asked, none.opts) == {:error, :unknown_folder}
       asked = work(ctx, %{folder: Path.join(ctx.home, "nowhere")})
       assert Runs.start(run, asked, none.opts) == {:error, :folder_unavailable}
-
-      assert {:ok, %{"folders" => folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
-      assert %{"revision" => rev} = Enum.find(folders, &(&1["folder_id"] == ctx.folder))
-      gone = %{"folder_id" => ctx.folder, "expected_rev" => rev}
-      assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "ungrant", gone))
-      assert Runs.start(run, work(ctx), none.opts) == {:error, :access_required}
       assert nothing?(none)
       assert tasks(ctx) == []
     end
@@ -466,6 +502,463 @@ defmodule FermixCore.Coding.RunsTest do
     end
   end
 
+  describe "a run in a folder Code was not given" do
+    test "works there to its end, as does the one that goes on", ctx do
+      ctx = beside(ctx, "Orchard")
+      assert listed(ctx) == nil
+      works_twice!(ctx)
+      # As the folders' page would list it, and as it does from then on.
+      assert %{"approved" => 0, "granted" => 0, "revision" => 1} = row = listed(ctx)
+      assert {:ok, %{"folders" => folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
+      shown = Enum.find(folders, &(&1["folder_id"] == row["folder_id"]))
+      assert %{"name" => "Orchard", "approved" => false, "revision" => 1} = shown
+    end
+
+    test "does so where the owner took the approval back", ctx do
+      ctx = access!(ctx, "ungrant")
+      before = listed(ctx)
+      assert before["approved"] == 0
+      works_twice!(ctx)
+      assert listed(ctx) == before
+    end
+
+    test "works anywhere in the checkout it was admitted on", ctx do
+      ctx = access!(ctx, "ungrant")
+      press = Path.join(ctx.dir, "press")
+      File.mkdir_p!(press)
+      run = started(ctx, "hr_pear")
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx, %{folder: press}), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert [%{"worktree_root" => root}] = tasks(ctx)
+      assert root == ctx.dir
+      assert commands(%{ctx | dir: press}) == [["fold", "--", "Fold a crane"]]
+    end
+
+    test "goes on there once the app that had its session open has closed it", ctx do
+      ctx = ctx |> beside("Orchard") |> pencils(nil)
+      run = started(ctx, "hr_pear", %{vendor: "pencil"})
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx, %{agent: "pencil"}), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      left_open!(ctx, "d-1")
+      assert %{"holder" => "external"} = row!(ctx, id)
+
+      run = started(ctx, "hr_plum", %{vendor: "pencil"})
+      closed = fn "pencil", _opts -> {:ok, %{held: %{}, processes: []}} end
+      opts = Keyword.put(ctx.s.opts, :holds, closed)
+      assert {:ok, %{task_id: ^id}} = Runs.go_on(run, %{task_id: id, text: "Ink it"}, opts)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    end
+
+    test "works in no other, and has nothing looked at for one", ctx do
+      orchard = beside(ctx, "Orchard")
+      shed = beside(ctx, "Shed")
+      run = started(orchard, "hr_pear")
+      none = untouched(ctx)
+
+      # Nobody named the first to Code, and the owner approved the second.
+      for other <- [shed.dir, ctx.dir] do
+        refused = Runs.start(run, work(ctx, %{folder: other}), none.opts)
+        assert {other, refused} == {other, {:error, :binding_mismatch}}
+      end
+
+      assert listed(shed) == nil
+
+      # Nor by the folder's ID, where every request comes in.
+      assert {:ok, scope} = Runs.scope(run, none.opts)
+      place = %{"agent" => "paper", "folder_id" => ctx.folder, "expected_rev" => 0}
+      asked = %{"type" => "coding_turn", "request_id" => "turn.hr_pear", "text" => "Fold"}
+      asked = asked |> Map.merge(place) |> Map.put("intent", "start")
+      assert Executor.call(scope, asked) == {:error, :binding_mismatch}
+      access!(ctx, "ungrant")
+      assert Executor.call(scope, asked) == {:error, :binding_mismatch}
+
+      assert nothing?(none)
+      assert tasks(ctx) == []
+    end
+
+    test "works in none that Code never opens, though it was admitted there", ctx do
+      ctx = beside(ctx, "private/press")
+      run = started(ctx, "hr_pear")
+      none = untouched(ctx)
+      assert Runs.start(run, work(ctx), none.opts) == {:error, :protected_root}
+      assert listed(ctx) == nil
+      assert nothing?(none)
+      assert tasks(ctx) == []
+    end
+
+    test "has none listed for a start that comes to nothing", ctx do
+      ctx = beside(ctx, "Orchard")
+      run = started(ctx, "hr_pear")
+      off = Keyword.put(ctx.s.opts, :enabled?, fn -> false end)
+      assert Runs.start(run, work(ctx), off) == {:error, :disabled}
+      assert {:ok, _} = one_shot(ctx, {:finish, run.id, "failed", "timeout"})
+
+      for run <- [run, run(ctx, "hr_fig")],
+          do: assert(Runs.start(run, work(ctx), ctx.s.opts) == {:error, :not_authorized})
+
+      assert listed(ctx) == nil
+    end
+
+    test "goes on though the owner's word on the folder changes, and the owner's turn does not",
+         ctx do
+      for {ctx, sheet, moves} <- [
+            {beside(ctx, "Orchard"), "s-1", ~w(grant ungrant)},
+            {ctx, "s-2", ~w(ungrant)}
+          ] do
+        {ctx, later} = held_open(ctx, sheet)
+        run = started(ctx, "hr_" <> sheet)
+        assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx), ctx.s.opts)
+        open = launched!(ctx)
+        for op <- moves, do: access!(ctx, op)
+        closing = CodingDriver.open_gate(later)
+        assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+        Enum.each([open, closing], &File.close/1)
+        assert %{status: "completed", outcome: nil} = read(ctx, run)
+      end
+
+      # The one ends where it asks next, and the other as the owner says it.
+      access!(ctx, "grant")
+
+      for {sheet, taken_back, ended} <- [
+            {"s-3", &unsaid!/1, {"failed", "access_changed"}},
+            {"s-4", &access!(&1, "ungrant"), {"interrupted", "access_revoked"}}
+          ] do
+        {ctx, later} = held_open(ctx, sheet)
+        asked = request(ctx.s, "turn", started_by_app(ctx, "Fold a boat"))
+        assert {:ok, %{"turn_id" => turn}} = Service.call(ctx.s, asked)
+        open = launched!(ctx)
+        taken_back.(ctx)
+        closing = if sheet == "s-3", do: [CodingDriver.open_gate(later)], else: []
+        assert ended!(ctx, turn) == ended
+        Enum.each([open | closing], &File.close/1)
+        access!(ctx, "grant")
+      end
+    end
+
+    test "ends all the same where its folder is gone, and as Code is turned off", ctx do
+      {ctx, _later} = held_open(beside(ctx, "Orchard"), "s-1")
+      run = started(ctx, "hr_pear")
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx), ctx.s.opts)
+      open = launched!(ctx)
+      moved = Path.join(ctx.home, "Meadow")
+      File.rename!(ctx.dir, moved)
+      # Its owner is told how it stands all the same: that is not read in the folder.
+      assert waits(ctx, id) == ~w(open cancel grant forget)
+      closing = CodingDriver.open_gate(Path.join(moved, "later"))
+      assert_receive {:coding_activity, _, ^id, :failed}, @turn_ms
+      Enum.each([open, closing], &File.close/1)
+      assert %{status: "failed", outcome: "access_changed"} = read(ctx, run)
+
+      {ctx, _later} = held_open(beside(ctx, "Shed"), "s-2")
+      run = started(ctx, "hr_plum")
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx), ctx.s.opts)
+      open = launched!(ctx)
+      :ok = Live.revoke(ctx.s.opts[:registry], :all)
+      assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+      File.close(open)
+      assert %{status: "cancelled", outcome: "access_revoked"} = read(ctx, run)
+    end
+  end
+
+  describe "a run's session in a folder Code was not given" do
+    test "has a place for every request of the contract" do
+      requests = requests()
+      names = requests |> Map.keys() |> Enum.sort()
+      types = names |> Enum.map(&hd(String.split(&1, "/"))) |> Enum.uniq()
+      assert types == Enum.sort(Protocol.types())
+      assert @placed |> Map.values() |> List.flatten() |> Enum.sort() == names
+      naming = for {name, one} <- requests, is_map_key(one["properties"], "task_id"), do: name
+      assert Enum.sort(naming) == Enum.sort(@placed.looks ++ @placed.shut ++ @placed.apart)
+    end
+
+    test "shows its owner how it stands, and is theirs to stop", ctx do
+      ctx = beside(ctx, "Orchard")
+      recorded!(ctx, "s-1")
+      gate(ctx, "gate")
+      ctx = program(ctx, sheet("s-1") <> "\nIFS= read -r passed < gate")
+      run = started(ctx, "hr_pear")
+      assert {:ok, %{task_id: id, turn_id: turn}} = Runs.start(run, work(ctx), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+
+      view = told!(ctx, "open", %{"task_id" => id, "history" => true})
+      assert %{"active_turn_id" => ^turn, "folder_name" => "Orchard", "history" => nil} = view
+
+      assert view |> Map.delete("history") |> Map.keys() |> Enum.sort() ==
+               Enum.sort(@state ++ (@at_work -- @state))
+
+      assert %{"turn_id" => ^turn, "tail" => false} =
+               live = told!(ctx, "live", %{"task_id" => id})
+
+      assert Map.keys(live) == Enum.sort(["tail" | @at_work])
+      # Its turns are listed as they end.
+      assert %{"turns" => []} = told!(ctx, "details", %{"task_id" => id})
+
+      stop = %{"task_id" => id, "turn_id" => turn, "expected_rev" => view["revision"]}
+      assert %{"status" => "stopping"} = told!(ctx, "cancel", stop)
+      assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+      assert %{status: "cancelled", outcome: "owner_stop"} = read(ctx, run)
+
+      # And the run's own to stop.
+      ctx = program(ctx, sheet("s-2") <> "\nIFS= read -r passed < gate")
+      run = started(ctx, "hr_plum")
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      assert Runs.stop(run, ctx.s.opts) == {:ok, %{status: "stopping"}}
+      assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+    end
+
+    test "says that the folder waits, beside what can be done all the same", ctx do
+      approved = ctx
+      ctx = beside(ctx, "Orchard")
+      gate = gate(ctx, "gate")
+      at_work = program(ctx, sheet("s-1") <> "\nIFS= read -r passed < gate\n" <> folded())
+
+      assert {:ok, %{task_id: id}} =
+               Runs.start(started(ctx, "hr_pear"), work(ctx), at_work.s.opts)
+
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      assert waits(ctx, id) == ~w(open cancel grant forget)
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      File.close(open)
+      assert waits(ctx, id) == ~w(open grant forget)
+
+      torn = %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &torn/3)}}
+      assert waits(ctx, worked!(torn, "hr_plum", %{}, :failed)) == ~w(open grant forget)
+      none = program(ctx, "exit 1")
+      assert waits(ctx, worked!(none, "hr_fig", %{}, :unknown)) == ~w(open grant forget)
+
+      # The owner's own, where they took the approval back, has nothing new.
+      own = sent!(program(approved, folded("s-5")), started_by_app(approved, "Fold a boat"))
+      access!(approved, "ungrant")
+      row = row!(ctx, own)
+      assert {row["restriction"], row["allowed_actions"]} == {"access_required", ~w(grant forget)}
+    end
+
+    # As any row there, it offers no folder that an app could not call by its name.
+    test "offers no folder whose name can't be shown", ctx do
+      ctx = beside(ctx, "Or" <> <<0x202E::utf8>> <> "chard")
+      id = worked!(ctx, "hr_pear")
+      assert waits(ctx, id) == ~w(open forget)
+      refute is_map_key(row!(ctx, id), "folder_name")
+    end
+
+    # Each of these is a control, which waits for the folder.
+    test "shows a turn at work without what could be asked of it", ctx do
+      ctx = beside(ctx, "Orchard")
+      gate(ctx, "gate")
+      ctx = %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &busy/3)}}
+      run = started(ctx, "hr_pear")
+      assert {:ok, %{task_id: id}} = Runs.start(run, work(ctx), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+      assert {:ok, %{goal: %{}, stoppable: ["step-1"], pending: [card]}} = Live.view(ctx.s, id, 0)
+      assert [%{kind: "allow_once"}, %{kind: "deny", reason: true}] = card.choices
+
+      assert %{"activity" => "needs_answer"} = view = told!(ctx, "open", %{"task_id" => id})
+      assert view["allowed_actions"] == ~w(open cancel grant forget)
+      assert Enum.sort(Map.keys(view)) == Enum.sort(@state ++ (@at_work -- @state))
+      live = told!(ctx, "live", %{"task_id" => id})
+      assert Map.keys(live) == Enum.sort(["tail" | @at_work])
+
+      # The request is shown, and the test's app sends no reason with a no.
+      for %{"pending" => [shown]} <- [view, live] do
+        assert shown["decision_id"] == card.decision_id
+        assert Enum.map(shown["choices"], & &1["kind"]) == ~w(allow_once deny)
+        refute Enum.any?(shown["choices"], &is_map_key(&1, "reason"))
+      end
+
+      assert Runs.stop(run, ctx.s.opts) == {:ok, %{status: "stopping"}}
+      assert_receive {:coding_activity, _, ^id, :interrupted}, @turn_ms
+    end
+
+    # Each answer has the fields named here and no other: what is told of a session in an
+    # approved folder beside them (its history, its tail, its mode) is not in it.
+    test "says no more of itself than its row does, once its turn is over", ctx do
+      ctx = beside(ctx, "Orchard")
+      recorded!(ctx, "s-1")
+      id = worked!(ctx, "hr_pear")
+      view = told!(ctx, "open", %{"task_id" => id})
+      assert Enum.sort(Map.keys(view)) == Enum.sort(@state ++ (Map.keys(@at_rest) -- @state))
+      assert Map.take(view, Map.keys(@at_rest)) == @at_rest
+      row = row!(ctx, id)
+      own = @state -- ~w(executor_id observed_model observed_model_label)
+      assert Map.take(view, own) == Map.take(row, own)
+
+      live = told!(ctx, "live", %{"task_id" => id})
+      assert live == Map.put(@at_rest, "tail", false)
+      assert %{"resync" => true} = told!(ctx, "live", %{"task_id" => id, "after_seq" => 3})
+
+      details = told!(ctx, "details", %{"task_id" => id})
+      assert Map.keys(details) == ~w(revision task_id turns)
+      assert [%{"status" => "completed"}] = details["turns"]
+
+      turn = %{"task_id" => id, "turn_id" => hd(details["turns"])["turn_id"]}
+      stop = Map.put(turn, "expected_rev", view["revision"])
+      assert told!(ctx, "cancel", stop) == %{"status" => "completed"}
+
+      # Once the folder is approved, each of them says what it says of any session.
+      access!(ctx, "grant")
+      view = told!(ctx, "open", %{"task_id" => id, "history" => true})
+      assert %{"tail" => true, "mode" => nil, "history" => %{"items" => [item]}} = view
+      assert %{"text" => "A folded crane."} = item
+      assert %{"tail" => true} = told!(ctx, "live", %{"task_id" => id})
+    end
+
+    test "is followed by no app, and one that followed it is told no more", ctx do
+      ctx = beside(ctx, "Orchard")
+      recorded!(ctx, "s-1")
+      id = worked!(ctx, "hr_pear")
+      refute is_map_key(told!(ctx, "open", %{"task_id" => id, "history" => true}), "tail")
+      assert tails(ctx, id) == []
+
+      # As it was open in the app, somebody folded on, and the owner took the approval back.
+      access!(ctx, "grant")
+      assert %{"tail" => true} = told!(ctx, "open", %{"task_id" => id})
+      assert [tail] = tails(ctx, id)
+      written!(ctx, "s-1", "A paper boat.")
+      assert_receive {:coding_tail, _, ^id, _, 1}, @turn_ms
+      live = told!(ctx, "live", %{"task_id" => id})
+      assert %{"tail" => true, "items" => [%{"text" => "A paper boat."}]} = live
+      access!(ctx, "ungrant")
+      assert tails(ctx, id) == [tail]
+      assert told!(ctx, "live", %{"task_id" => id}) == Map.put(@at_rest, "tail", false)
+      view = told!(ctx, "open", %{"task_id" => id})
+      assert view["items"] == [] and not is_map_key(view, "tail")
+    end
+
+    test "opens by the requests that look at it alone, and by each other once the folder is approved",
+         ctx do
+      ctx = ctx |> beside("Orchard") |> heard()
+      recorded!(ctx, "s-1")
+      at = named(ctx, worked!(ctx, "hr_pear"))
+
+      for name <- @placed.looks, do: assert({^name, {:ok, _}} = {name, ask(ctx, name, at)})
+      assert opened(ctx, at, @placed.shut) == []
+      # A name goes to the harness's own session first.
+      title = %{"task_id" => at["task_id"], "title" => "Boats", "expected_rev" => 1}
+      assert Service.call(ctx.s, request(ctx.s, "update", title)) == {:error, :access_required}
+      apart = for name <- @placed.apart, do: {name, ask(ctx, name, at)}
+
+      for {name, answer} <- apart,
+          do: refute({name, answer} == {name, {:error, :access_required}})
+
+      access!(ctx, "grant")
+      assert for(name <- @placed.apart, do: {name, ask(ctx, name, at)}) == apart
+      every = @placed.looks ++ @placed.shut
+      assert opened(ctx, at, every) == every
+    end
+
+    test "is the only one there that opens", ctx do
+      ctx = heard(ctx)
+      own = sent!(ctx, started_by_app(ctx, "Fold a boat"))
+      :ok = CodeProjects.observe(ctx.c, 1)
+      ctx = access!(ctx, "ungrant")
+      id = worked!(program(ctx, folded("s-2")), "hr_pear")
+      [other] = for %{"native_id" => "cli-1"} = h <- rows(ctx, "coding_threads"), do: h["task_id"]
+
+      every = @placed.looks ++ @placed.shut
+
+      for task <- [own, other],
+          do: assert({task, opened(ctx, named(ctx, task), every)} == {task, []})
+
+      assert opened(ctx, named(ctx, id), every) == @placed.looks
+
+      # Nothing new starts there, and the folder is no destination.
+      place = %{"agent" => "paper", "folder_id" => ctx.folder}
+      start = Map.merge(place, %{"intent" => "start", "text" => "Fold", "expected_rev" => 0})
+
+      for {op, fields} <- [
+            {"turn", start},
+            {"options", place},
+            {"commands", %{place | "agent" => "codex"}},
+            {"destination", Map.take(place, ["folder_id"])}
+          ] do
+        answer = Service.call(ctx.s, request(ctx.s, op, fields))
+        assert {op, answer} == {op, {:error, :access_required}}
+      end
+    end
+
+    test "is its owner's as they write in it, for which they approve the folder", ctx do
+      ctx = ctx |> access!("ungrant") |> heard()
+      id = worked!(ctx, "hr_pear")
+      view = view!(ctx, id)
+      every = @placed.looks ++ @placed.shut
+
+      ctx = access!(ctx, "grant")
+      assert %{"restriction" => nil} = view!(ctx, id)
+      ctx = access!(ctx, "ungrant")
+      assert opened(ctx, named(ctx, id), every) == @placed.looks
+
+      assert Map.take(view!(ctx, id), ~w(restriction allowed_actions)) ==
+               Map.take(view, ~w(restriction allowed_actions))
+
+      ctx = access!(ctx, "grant")
+      assert sent!(ctx, on_row(ctx, id, "continue", "Smaller, please")) == id
+      assert [%{"source" => "code"}] = rows(ctx, "coding_threads")
+      ctx = access!(ctx, "ungrant")
+      assert opened(ctx, named(ctx, id), every) == []
+      row = row!(ctx, id)
+      assert {row["restriction"], row["allowed_actions"]} == {"access_required", ~w(grant forget)}
+      refused = Runs.go_on(started(ctx, "hr_plum"), %{task_id: id, text: "Go on"}, ctx.s.opts)
+      assert refused == {:error, :resume_not_owned}
+    end
+
+    # The files of its harness say so, as they do of any other session.
+    test "is its owner's too once somebody goes on in it outside Code", ctx do
+      every = @placed.looks ++ @placed.shut
+
+      for {ctx, sheet} <- [{beside(ctx, "Orchard"), "s-1"}, {ctx, "s-2"}] do
+        ctx = ctx |> program(folded(sheet)) |> heard()
+        id = worked!(ctx, "hr_" <> sheet)
+        open = listed(ctx)["approved"] == 1
+
+        # What its own turn wrote is nobody else's, however late it is seen.
+        for late <- [%{native_turn: "f-1"}, %{stamp: "1:20:2"}], do: found!(ctx, sheet, late)
+        assert whose(ctx, id) == {"one_shot", 0, ["start"]}
+        assert opened(ctx, named(ctx, id), every) == if(open, do: every, else: @placed.looks)
+
+        found!(ctx, sheet, %{native_turn: "f-2"})
+        assert whose(ctx, id) == {"code", 1, ["start", "external"]}
+        assert opened(ctx, named(ctx, id), every) == if(open, do: every, else: [])
+        ctx = if open, do: access!(ctx, "ungrant"), else: ctx
+        assert opened(ctx, named(ctx, id), every) == []
+        row = row!(ctx, id)
+        said = {row["restriction"], row["allowed_actions"]}
+        assert said == {"access_required", ~w(grant forget)}
+
+        run = started(ctx, "hr_after_" <> sheet)
+        refused = Runs.go_on(run, %{task_id: id, text: "Go on"}, ctx.s.opts)
+        assert refused == {:error, :resume_not_owned}
+      end
+    end
+
+    test "is no other session's, and no recap's", ctx do
+      assert :ok = Sync.keep(ctx.s)
+      orchard = beside(ctx, "Orchard")
+      id = worked!(orchard, "hr_pear")
+      gate = gate(ctx, "gate")
+      at_work = program(ctx, sheet("s-2") <> "\nIFS= read -r passed < gate\n" <> folded())
+      asked = request(ctx.s, "turn", started_by_app(ctx, "Fold a boat"))
+      assert {:ok, %{"task_id" => own}} = Service.call(at_work.s, asked)
+      assert_receive {:coding_activity, _, ^own, :running}, @turn_ms
+      from = %{task_id: own, turn_id: view!(ctx, own)["turn_id"]}
+      assert reachable(ctx, from) == []
+      assert write(ctx, from, id) == {:error, :unknown_session}
+
+      # As the owner's it is known, and its folder still waits.
+      access!(orchard, "grant")
+      sent!(program(ctx, folded("s-1")), on_row(orchard, id, "continue", "Smaller, please"))
+      assert reachable(ctx, from) == [id]
+      access!(orchard, "ungrant")
+      assert reachable(ctx, from) == []
+      assert write(ctx, from, id) == {:error, :folder_not_approved}
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:coding_activity, _, ^own, :completed}, @turn_ms
+      File.close(open)
+      assert for(%{"task_id" => ^id} = owed <- rows(ctx, "coding_recaps"), do: owed) == []
+    end
+  end
+
   describe "a run ends with its turn" do
     # Its program stays up, and a session of the owner's would stay loaded with it.
     test "completed, its place free and its session not kept loaded", ctx do
@@ -595,6 +1088,27 @@ defmodule FermixCore.Coding.RunsTest do
     {:ok, Map.put(program, :launch, stays_up())}
   end
 
+  # One that says of its turn at work all that an app could ask something of.
+  defp busy(task, _request, _opts) do
+    deny = %{id: "no", kind: "deny", label: "Deny", reason: true}
+    allow = %{id: "yes", kind: "allow_once", label: "Allow once"}
+    asked = %{type: "decision", ref: "ask-1", kind: "command", title: "Run a command"}
+    goal = %{objective: "A flock", state: "active", tokens_used: 3, token_limit: nil}
+
+    script = """
+    #{hear("opened")}
+    #{print(%{type: "bound", native_id: "p-1"})}
+    #{print(%{type: "started", native_turn: "f-1"})}
+    #{print(%{type: "goal", goal: Map.put(goal, :seconds_used, 9)})}
+    #{print(%{type: "stoppable", item_ids: ["step-1"]})}
+    #{print(Map.merge(asked, %{detail: "paper crease", choices: [allow, deny]}))}
+    IFS= read -r passed < gate
+    """
+
+    program = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
+    {:ok, Map.put(program, :launch, stays_up())}
+  end
+
   defp stays_up, do: CodingDriver.stays_up()
 
   # The same computer, on which whatever is asked of a harness is told to the test, and a
@@ -710,6 +1224,42 @@ defmodule FermixCore.Coding.RunsTest do
     task
   end
 
+  # Two of one chat in the folder, each to its end: the second goes on in the first's session.
+  defp works_twice!(ctx) do
+    id = worked!(ctx, "hr_pear")
+    run = started(ctx, "hr_plum")
+    go_on = %{task_id: id, text: "Now unfold it"}
+    assert {:ok, %{task_id: ^id} = answer} = Runs.go_on(run, go_on, ctx.s.opts)
+    assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+    assert Runs.go_on(run, go_on, ctx.s.opts) == {:ok, answer}
+    assert commands(ctx) == [["fold", "--", "Fold a crane"], again("Now unfold it")]
+    assert [%{"worktree_root" => root}] = tasks(ctx)
+    assert root == ctx.dir
+    assert %{status: "completed", task_id: ^id} = read(ctx, run)
+  end
+
+  # Its program waits twice: as it is launched, and for `later` before it says anything.
+  defp held_open(ctx, sheet) do
+    for name <- ~w(launched later), do: fresh_gate!(ctx, name)
+    waits = Enum.map_join(~w(launched later), "", &"IFS= read -r passed < #{&1}\n")
+    {program(ctx, waits <> folded(sheet)), Path.join(ctx.dir, "later")}
+  end
+
+  defp fresh_gate!(ctx, name) do
+    unless File.exists?(Path.join(ctx.dir, name)), do: gate(ctx, name)
+  end
+
+  # The program is there by then, since somebody has to read what is written to a pipe.
+  defp launched!(ctx), do: CodingDriver.open_gate(Path.join(ctx.dir, "launched"))
+
+  # How the owner's turn `turn` ended, which is told a moment after it is over.
+  defp ended!(ctx, turn) do
+    assert_receive {:coding_activity, _, id, how} when how in [:failed, :interrupted], @turn_ms
+    assert [row] = for(t <- rows(ctx, "coding_turns"), t["turn_id"] == turn, do: t)
+    assert row["task_id"] == id
+    {row["status"], row["failure"]}
+  end
+
   defp one_shot(ctx, op),
     do: MachineStore.operation({:one_shot, ctx.s.executor_id, op}, server: ctx.store)
 
@@ -738,6 +1288,173 @@ defmodule FermixCore.Coding.RunsTest do
       :ok = Sqlite3.close(conn)
     end
   end
+
+  # --- a folder Code was not given --------------------------------------------------
+
+  # The same computer, in a folder that nobody has named to Code.
+  defp beside(ctx, name) do
+    path = Path.join(ctx.home, name)
+    File.mkdir_p!(path)
+    assert {:ok, [dir]} = Workspace.physical_roots([path])
+    %{ctx | dir: dir, folder: nil}
+  end
+
+  # The folder's row in Code, nil where it lists none.
+  defp listed(ctx), do: Enum.find(rows(ctx, "coding_project_roots"), &(&1["root"] == ctx.dir))
+
+  # The owner approves the folder, or takes that back.
+  defp access!(ctx, op) when op in ~w(grant ungrant) do
+    %{"folder_id" => id, "revision" => rev} = listed(ctx)
+    fields = %{"folder_id" => id, "expected_rev" => rev}
+    assert {:ok, _} = Service.call(ctx.s, request(ctx.s, op, fields))
+    %{ctx | folder: id}
+  end
+
+  # They take it back, and the turn at work there is not told.
+  defp unsaid!(ctx) do
+    operation = {:catalog, {:ungrant, ctx.s, ctx.folder, listed(ctx)["revision"]}}
+    assert {:ok, {:revoked, [_ | _]}} = MachineStore.operation(operation, server: ctx.store)
+  end
+
+  # What Paper wrote of session `id`.
+  defp recorded!(ctx, id) do
+    File.mkdir_p!(Path.dirname(PaperHarness.sheet(id, home: ctx.home)))
+    written!(ctx, id, "A folded crane.")
+  end
+
+  # Paper writes `text` in the sheet of session `id`, after what is there.
+  defp written!(ctx, id, text) do
+    said = %{type: "agentMessage", id: "i-#{String.length(text)}", turn: "f-1", text: text}
+    File.write!(PaperHarness.sheet(id, home: ctx.home), Jason.encode!(said) <> "\n", [:append])
+  end
+
+  # What follows session `id` for the test's app.
+  defp tails(ctx, id) do
+    key = {:tail, ctx.s.home, ctx.s.executor_id, ctx.s.owner, :_, :_, id}
+    Registry.select(ctx.s.opts[:active], [{{key, :"$1", :_}, [], [:"$1"]}])
+  end
+
+  # The computer looks at session `native` of Paper a minute after its turn, and finds `said`.
+  defp found!(ctx, native, said) do
+    row = %{
+      native_id: native,
+      source: "cli",
+      source_path: "sheet",
+      updated_at: System.os_time(:second) + 60,
+      title: "Fold a crane",
+      cwd: ctx.dir,
+      root: ctx.dir,
+      folder_id: listed(ctx)["folder_id"],
+      project_id: ctx.c.project
+    }
+
+    source = Map.merge(ctx.c.source, %{vendor: "paper", account_id: "a"})
+    operation = {:catalog, {:delta, source, [Map.merge(row, said)]}}
+    assert {:ok, _} = MachineStore.operation(operation, server: ctx.store)
+  end
+
+  # Where session `id` comes from, whether its runs gave it up, and how its turns began.
+  defp whose(ctx, id) do
+    its = &for row <- rows(ctx, &1), row["task_id"] == id, do: row
+    [thread] = its.("coding_threads")
+    [run] = for row <- rows(ctx, "coding_runs"), row["thread_id"] == thread["thread_id"], do: row
+    {thread["source"], run["transferred"], Enum.map(its.("coding_turns"), & &1["intent"])}
+  end
+
+  # A home that can take a recording.
+  defp heard(ctx) do
+    opts = Keyword.put(ctx.s.opts, :transcription, backend: Ear, test: self())
+    %{ctx | s: %{ctx.s | opts: opts}}
+  end
+
+  # The restriction and the actions of session `id`, which its row and its view tell alike.
+  defp waits(ctx, id) do
+    said = Map.take(row!(ctx, id), ~w(restriction allowed_actions))
+    assert %{"restriction" => "access_required", "allowed_actions" => actions} = said
+    assert Map.take(view!(ctx, id), ~w(restriction allowed_actions)) == said
+    actions
+  end
+
+  # A request's answer, as the contract has it.
+  defp told!(ctx, op, fields) do
+    assert {:ok, reply} = Service.call(ctx.s, request(ctx.s, op, fields))
+    name = "coding_#{op}_result"
+    assert {name, WireSchema.errors(reply, WireSchema.ref(name), @schema)} == {name, []}
+    reply
+  end
+
+  # Each request of the contract by its name in `@placed`.
+  defp requests do
+    for %{"properties" => %{"type" => %{"const" => type}} = fields} = one <- @schema["oneOf"],
+        into: %{},
+        do: {Enum.join([type | List.wrap(fields["intent"]["const"])], "/"), one}
+  end
+
+  # What a request says of session `id`, whose folder and harness it may have to name too.
+  defp named(ctx, id) do
+    [task] = for t <- tasks(ctx), t["task_id"] == id, do: t
+    [thread] = for h <- rows(ctx, "coding_threads"), h["task_id"] == id, do: h
+    turns = for t <- rows(ctx, "coding_turns"), t["task_id"] == id, do: t["turn_id"]
+
+    %{
+      "task_id" => id,
+      "folder_id" => task["folder_id"],
+      "agent" => thread["vendor"],
+      "turn_id" => List.last(turns) || "nobody"
+    }
+  end
+
+  # What the request `name` has to say beside that. The revision is none the session has, so what
+  # gets as far as that changes nothing. Paper lists no commands, so a harness that does is named
+  # for them: that it is not the session's is seen after the folder.
+  defp filled(ctx, name, at) do
+    said = %{
+      "expected_rev" => 900_000,
+      "text" => "Go on",
+      "before_item_id" => "item",
+      "item_id" => "item",
+      "action" => "pause",
+      "decision_id" => "decision",
+      "digest" => "digest",
+      "choice_id" => "choice",
+      "through" => 0,
+      "pinned" => true,
+      "draft_id" => "draft",
+      "draft_revision" => 0,
+      "size" => 64,
+      "mime" => "audio/wav",
+      "sha256" => String.duplicate("0", 64),
+      "file_id" => "file",
+      "view" => "file",
+      "blob_id" => "blob",
+      "offset" => 0,
+      "project_id" => ctx.c.project,
+      "project_revision" => 1,
+      "notify_when_finished" => true
+    }
+
+    said = Map.merge(said, at)
+    if name == "coding_commands", do: %{said | "agent" => "codex"}, else: said
+  end
+
+  # The answer to the request `name`, with no more than it must say.
+  defp ask(ctx, name, at) do
+    ["coding_" <> op | intent] = String.split(name, "/")
+    %{"required" => required, "properties" => known} = Map.fetch!(requests(), name)
+    fields = ctx |> filled(name, at) |> Map.take(["task_id", "pinned" | required])
+    fields = Map.take(fields, Map.keys(known))
+    fields = if intent == [], do: fields, else: Map.put(fields, "intent", hd(intent))
+    door(name).(ctx.s, request(ctx.s, op, fields))
+  end
+
+  # The home says first whether the folder of a specification is a project's, so the computer
+  # itself is asked for that one.
+  defp door("coding_approve_spec"), do: &Executor.call/2
+  defp door(_name), do: &Service.call/2
+
+  # Those of `names` that are not refused for the folder.
+  defp opened(ctx, at, names),
+    do: Enum.reject(names, &(ask(ctx, &1, at) == {:error, :access_required}))
 
   # --- the owner's app ------------------------------------------------------------
 
@@ -786,6 +1503,26 @@ defmodule FermixCore.Coding.RunsTest do
     source = ctx.s |> Map.take([:home, :owner, :executor_id]) |> Map.put(:vendor, "paper")
     read = {%{native => :quiet}, System.os_time(:second) + 60}
     assert :ok = Shown.take(source, read, ctx.store, ctx.s.opts[:registry])
+  end
+
+  # An app has session `native` open since a minute after its turn, which ended long enough ago
+  # for what its harness says now to be news.
+  defp left_open!(ctx, native) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path)
+
+    try do
+      :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout=5000;")
+
+      :ok =
+        Sqlite3.execute(conn, """
+        UPDATE coding_turns SET started_at=started_at-120,ended_at=ended_at-120
+          WHERE task_id=(SELECT task_id FROM coding_threads WHERE native_id='#{native}');
+        UPDATE coding_threads SET holder='external',quiet=1,closing_at=closing_at-120,
+          closed_at=closed_at-120 WHERE native_id='#{native}';
+        """)
+    after
+      :ok = Sqlite3.close(conn)
+    end
   end
 
   # What the session at work in turn `from` is told of the others, and what comes of a message.

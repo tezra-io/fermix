@@ -186,7 +186,7 @@ defmodule FermixCore.Coding.Executor.Execution do
     session = %{run_id: run.id, home: s.home, owner: s.owner, task_id: id}
 
     with {:ok, _its_own} <- one_shot(s, {:may_go_on, session}),
-         {:ok, task} <- standing(s, id),
+         {:ok, task} <- at_rest(s, id, :look),
          do: {:ok, Map.merge(task, %{model: nil, mode: nil, ultracode: nil, fast: nil})}
   end
 
@@ -241,9 +241,12 @@ defmodule FermixCore.Coding.Executor.Execution do
   `shown_as` is the revision its owner saw, where this look at it moved that on.
   """
   @spec standing(map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def standing(s, id) when is_map(s) and is_binary(id) do
-    with {:ok, task} <- catalog(s, {:open, s, id}),
-         {:ok, task} <- anew(s, task, Pages.hold(task)) do
+  def standing(s, id) when is_map(s) and is_binary(id), do: at_rest(s, id, :open)
+
+  # `way` is how the session is opened (`opened/3`).
+  defp at_rest(s, id, way) do
+    with {:ok, task} <- opened(s, id, way),
+         {:ok, task} <- anew(s, task, Pages.hold(task), way) do
       cond do
         word = Pages.hold(task) -> {:error, elsewhere(task, word)}
         task.holder == "managed" -> {:error, :turn_active}
@@ -261,14 +264,26 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp can_fork?(%{agent: agent, abilities: can}), do: Harnesses.offers?(agent, "fork", can)
 
+  # The run whose session it is goes on there whether the folder is approved or not, so to it
+  # both forms of the answer are the one session (`Store.Pages.look/4`).
+  defp opened(s, id, :look) do
+    case catalog(s, {:look, s, id}) do
+      {:ok, {:unapproved, task}} -> {:ok, task}
+      {:ok, %{} = task} -> {:ok, task}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp opened(s, id, :open), do: catalog(s, {:open, s, id})
+
   # The hold is as old as the harness's last answer, so one that would refuse this
   # turn is asked about once more, where the harness can be asked. No answer lifts one
   # that nothing can know to be over.
-  defp anew(_s, task, word) when word in [nil, :hold_unknown], do: {:ok, task}
+  defp anew(_s, task, word, _way) when word in [nil, :hold_unknown], do: {:ok, task}
 
-  defp anew(s, task, _word) do
+  defp anew(s, task, _word, way) do
     case Shown.fresh(task.agent, [s], [store: s.store] ++ s.opts) do
-      :ok -> freed(task, catalog(s, {:open, s, task.task_id}))
+      :ok -> freed(task, opened(s, task.task_id, way))
       :unasked -> {:ok, task}
       {:error, _reason} -> {:ok, task}
     end
@@ -308,8 +323,7 @@ defmodule FermixCore.Coding.Executor.Execution do
     id = task.folder_id
 
     with {:ok, folder} <- catalog(s, {:folder, s, id}),
-         true <- folder.approved,
-         {:ok, %{folder_id: ^id} = confirmed} <- Folders.folder(folder.cwd, s, s.opts),
+         {:ok, %{folder_id: ^id} = confirmed} <- allowed(s, task, folder),
          :ok <- same_destination(task, confirmed, folder, s),
          {:ok, profile} <- catalog(s, {:profile, s, task.agent}),
          {:ok, fingerprint} <- VendorConfig.project(confirmed.root, folder.cwd) do
@@ -328,11 +342,21 @@ defmodule FermixCore.Coding.Executor.Execution do
          entered: Protocol.digest(fingerprint)
        })}
     else
-      false -> {:error, :access_required}
       {:ok, _} -> {:error, :folder_changed}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # A run works in the folder it was admitted on, approved or not, and in no other. Everybody
+  # else works in one that the owner approved.
+  defp allowed(s, task, %{cwd: dir}) when is_run(s) do
+    with {:ok, folder} <- Folders.folder(dir, s, s.opts),
+         {:ok, :its_own} <- OneShot.may_work_in(s, task.agent, folder),
+         do: {:ok, folder}
+  end
+
+  defp allowed(s, _task, %{approved: true, cwd: dir}), do: Folders.folder(dir, s, s.opts)
+  defp allowed(_s, _task, _folder), do: {:error, :access_required}
 
   defp same_destination(%{root: root}, confirmed, _, _),
     do: if(root == confirmed.root, do: :ok, else: {:error, :folder_changed})

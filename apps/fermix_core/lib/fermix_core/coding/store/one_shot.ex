@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Store.OneShot do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.ConfigReview
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.StoreSql, as: DB
 
   # The last two are those of a row an earlier engine wrote for a Codex Cloud task.
@@ -141,6 +142,13 @@ defmodule FermixCore.Coding.Store.OneShot do
     end
   end
 
+  # Whether a run may start in the folder `cwd` of the checkout `roots` names, as its begin asks
+  # once more (`may_begin/2`). It is the one it was admitted on, whether its owner approved that
+  # for Code or not.
+  def execute(conn, {:may_work_in, %{run_id: id, roots: [root], cwd: cwd} = place})
+      when is_binary(id) and is_binary(root) and is_binary(cwd),
+      do: with(:ok <- admitted(conn, place), do: {:ok, :its_own})
+
   def execute(_conn, _op), do: {:error, :unknown_operation}
 
   @doc "The request ID of the turn that is run `id`'s work. The run's own receipt is under `id`."
@@ -154,15 +162,16 @@ defmodule FermixCore.Coding.Store.OneShot do
   run of its own lineage, whatever `{:resume, …}` said as the run started.
   """
   @spec may_begin(term(), map()) :: :ok | {:error, term()}
-  def may_begin(conn, %{run_id: id} = claim) when is_binary(id) do
+  def may_begin(conn, %{run_id: id} = claim) when is_binary(id),
+    do: with(:ok <- admitted(conn, claim), do: follows(conn, claim))
+
+  defp admitted(conn, %{run_id: id} = claim) do
     sql = """
     SELECT status,turn_id,lineage,vendor,json_extract(lock_roots_json,'$[0]') FROM coding_runs
     WHERE run_id=?
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [id]),
-         :ok <- ready(rows, claim),
-         do: follows(conn, claim)
+    with {:ok, rows} <- DB.query_all(conn, sql, [id]), do: ready(rows, claim)
   end
 
   defp ready([], _claim), do: {:error, :unknown_run}
@@ -175,7 +184,10 @@ defmodule FermixCore.Coding.Store.OneShot do
   defp ready([[_, _, lineage | _]], %{actor: actor}) when lineage != actor,
     do: {:error, :invalid_claim}
 
-  defp ready([[_, _, _, vendor, root]], %{agent: vendor, roots: [root]}), do: :ok
+  # It works in the checkout it was admitted on, or in a folder of that.
+  defp ready([[_, _, _, vendor, root]], %{agent: vendor, roots: [root], cwd: cwd}),
+    do: if(VendorConfig.inside?(cwd, root), do: :ok, else: {:error, :binding_mismatch})
+
   defp ready(_row, _claim), do: {:error, :binding_mismatch}
 
   defp follows(_conn, %{action: "start"}), do: :ok
@@ -261,8 +273,9 @@ defmodule FermixCore.Coding.Store.OneShot do
   end
 
   @doc """
-  Whether session `h` is a run's, as SQL: a run's turn worked in it, and its owner has not
-  gone on in it since (`taken_over/2`). One that an adapter's run left is none.
+  Whether session `h` is a run's, as SQL: a run's turn worked in it, and nobody else is known to
+  have gone on in it since, in Code or outside (`taken_over/2`). One that an adapter's run left
+  is none.
   """
   @spec its_session() :: String.t()
   def its_session do
@@ -273,9 +286,9 @@ defmodule FermixCore.Coding.Store.OneShot do
   end
 
   @doc """
-  The owner goes on in session `thread`. One that a run's turn worked in is
-  theirs from then on, and no run goes on in it. A session an adapter's run left
-  stays as it is.
+  The owner goes on in session `thread`, by a message from Code, or by a turn outside it that
+  cannot be a run's own (`Segments.observe/4`). One that a run's turn worked in is theirs from
+  then on, and no run goes on in it. A session an adapter's run left stays as it is.
   """
   @spec taken_over(term(), String.t()) :: :ok | {:error, term()}
   def taken_over(conn, thread) when is_binary(thread) do

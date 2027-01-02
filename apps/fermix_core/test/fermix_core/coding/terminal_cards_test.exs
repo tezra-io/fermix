@@ -20,6 +20,8 @@ defmodule FermixCore.Coding.TerminalCardsTest do
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.OneShot
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
@@ -222,6 +224,47 @@ defmodule FermixCore.Coding.TerminalCardsTest do
     assert [%{decision_id: ^id}] = shown.(task)
     assert shown.(%{task | active_turn_id: "another-turn"}) == []
     assert shown.(%{task | active_turn_id: nil}) == []
+  end
+
+  # A card is asked for in an approved folder alone, and outlives the approval.
+  test "a card in a run's session is not shown once its folder is approved no more", ctx do
+    id = TerminalSession.ask!(ctx, "call-pears", %{"command" => "wc -l pears.txt"})
+    :ok = of_run!(ctx)
+    for op <- ~w(open live), do: assert([%{"decision_id" => ^id}] = reply(ctx, op)["pending"])
+
+    {:ok, %{revision: rev}} = catalog(ctx, {:folder, ctx.s, ctx.listed.folder_id})
+    taken_back = %{"folder_id" => ctx.listed.folder_id, "expected_rev" => rev}
+    assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "ungrant", taken_back))
+    for op <- ~w(open live), do: assert(reply(ctx, op)["pending"] == [])
+    assert {:ok, %{cards: [%{decision_id: ^id}]}} = held(ctx)
+  end
+
+  defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
+  defp held(ctx), do: TerminalRequests.open(ctx.holder, ctx.s, ctx.task_id)
+
+  # As an engine leaves it that went away before its run's turn had a name: what the terminal
+  # then did there can be that turn, so the session is still the run's (`Store.Segments`).
+  defp of_run!(ctx) do
+    run = %{
+      id: "hr_pear",
+      vendor: "claude",
+      status: "starting",
+      worktree_root: ctx.folder,
+      lock_roots: [ctx.folder],
+      origin_kind: "chat",
+      origin_session_id: "main-1"
+    }
+
+    admit = {:one_shot, ctx.s.executor_id, {:start, run, OneShot.claim(run, ctx.s.home, 4)}}
+    assert {:ok, :reserved} = MachineStore.operation(admit, server: ctx.store)
+
+    TerminalSession.change!(ctx, """
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+      SELECT 'turn-run',task_id,0,thread_id,'chat:main-1','start','unknown',0,0
+      FROM coding_threads WHERE native_id='#{ctx.native_id}';
+    UPDATE coding_runs SET turn_id='turn-run' WHERE run_id='hr_pear';
+    UPDATE coding_threads SET source='one_shot',holder='unknown' WHERE native_id='#{ctx.native_id}';
+    """)
   end
 
   test "cards too long to come together come as headers, and each whole by its ID", ctx do

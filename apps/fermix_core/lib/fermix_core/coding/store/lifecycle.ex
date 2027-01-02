@@ -11,6 +11,11 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
+  @doc """
+  Whether a turn may begin in the folder of claim `c` as that is now. Its owner approved it for
+  Code, but for the turn of a run, which is asked beside this whether the folder is the one it
+  was admitted on (`OneShot.may_begin/2`).
+  """
   @spec authority(term(), map()) :: :ok | {:error, term()}
   def authority(conn, %{folder_revision: rev} = c) when is_integer(rev) do
     sql = """
@@ -20,7 +25,8 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     """
 
     case DB.query_all(conn, sql, [c.home, c.owner, c.folder_id, c.agent]) do
-      {:ok, [[1, ^rev, dir, profile]]} when dir == c.cwd and profile == c.profile ->
+      {:ok, [[approved, ^rev, dir, profile]]}
+      when dir == c.cwd and profile == c.profile and (approved == 1 or c.source == :one_shot) ->
         :ok
 
       {:ok, _} ->

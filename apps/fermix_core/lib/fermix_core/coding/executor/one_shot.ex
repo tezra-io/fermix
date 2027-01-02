@@ -35,15 +35,18 @@ defmodule FermixCore.Coding.Executor.OneShot do
     do: asked(Map.put(s, :authorized?, fn -> at_work(s) == :ok end), asked)
 
   defp asked(s, {:start, %{agent: agent, folder: folder} = work}) when is_binary(folder) do
-    with {:ok, %{folder_id: id}} <- Folders.folder(folder, s, s.opts) do
-      place = %{"agent" => agent, "folder_id" => id, "expected_rev" => 0}
-      turn(s, work, Map.put(place, "intent", "start"))
-    end
+    with {:ok, %{folder_id: id} = found} <- Folders.folder(folder, s, s.opts),
+         place = %{"agent" => agent, "folder_id" => id, "expected_rev" => 0},
+         {:ok, request} <- turn(s, work, Map.put(place, "intent", "start")),
+         :ok <- listed(s, agent, found),
+         do: Executor.call(s, request)
   end
 
   # A run was shown no revision. It goes on in the session as that is now (`Execution`).
-  defp asked(s, {:go_on, %{task_id: task} = work}),
-    do: turn(s, work, %{"intent" => "continue", "task_id" => task, "expected_rev" => 1})
+  defp asked(s, {:go_on, %{task_id: task} = work}) do
+    fields = %{"intent" => "continue", "task_id" => task, "expected_rev" => 1}
+    with {:ok, request} <- turn(s, work, fields), do: Executor.call(s, request)
+  end
 
   defp asked(s, :stop) do
     case row(s) do
@@ -58,13 +61,28 @@ defmodule FermixCore.Coding.Executor.OneShot do
     request(s, "coding_status", %{"original_request_id" => turn})
   end
 
+  # Code lists the run's own folder from now on, as the folders' page lists one, which approves
+  # nothing. None is listed for a run that starts nothing now: its request is refused for that,
+  # or answered by its receipt (`Execution`).
+  defp listed(s, agent, folder) do
+    with :ok <- at_work(s),
+         {:ok, :its_own} <- may_work_in(s, agent, folder),
+         operation = {:catalog, {:folders, s, [folder]}},
+         {:ok, _listed} <- MachineStore.operation(operation, server: s.store) do
+      :ok
+    else
+      {:error, why} when why in [:disabled, :not_authorized, :run_has_turn] -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   # One request ID for the one turn a run has, and nothing that is another the next time.
   defp turn(s, work, fields) do
     fields
     |> Map.merge(Options.named(work[:model], work[:effort]))
     |> Map.merge(%{"text" => work.text, "request_id" => Records.turn_request(s.run.id)})
     |> Map.put("action_window", s.run.id)
-    |> then(&request(s, "coding_turn", &1))
+    |> then(&valid(s, "coding_turn", &1))
   end
 
   # The store names the revision there is to a stop that came with another.
@@ -79,8 +97,11 @@ defmodule FermixCore.Coding.Executor.OneShot do
     end
   end
 
+  defp request(s, type, fields),
+    do: with({:ok, request} <- valid(s, type, fields), do: Executor.call(s, request))
+
   # As at every door of Code, the contract comes first.
-  defp request(s, type, fields) do
+  defp valid(s, type, fields) do
     envelope = %{
       "type" => type,
       "coding_v" => Protocol.version(),
@@ -90,7 +111,7 @@ defmodule FermixCore.Coding.Executor.OneShot do
     }
 
     request = Map.merge(envelope, fields)
-    with :ok <- Protocol.validate(request), do: Executor.call(s, request)
+    with :ok <- Protocol.validate(request), do: {:ok, request}
   end
 
   @doc """
@@ -109,6 +130,16 @@ defmodule FermixCore.Coding.Executor.OneShot do
       {:error, :not_found} -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  @doc """
+  Whether `folder` (`Folders.folder/3`) is the one that the run of scope `s` was admitted on for
+  the harness `agent`, by its row, as the begin of its turn asks once more.
+  """
+  @spec may_work_in(map(), String.t(), map()) :: {:ok, :its_own} | {:error, term()}
+  def may_work_in(s, agent, %{root: root, cwd: cwd}) when is_run(s) and is_binary(agent) do
+    place = %{run_id: s.run.id, actor: s.actor, agent: agent, roots: [root], cwd: cwd}
+    MachineStore.operation({:one_shot, s.executor_id, {:may_work_in, place}}, server: s.store)
   end
 
   @doc "Whether `turn` is the work of the run of scope `s`, which may stop that one alone."

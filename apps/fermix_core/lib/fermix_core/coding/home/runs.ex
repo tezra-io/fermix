@@ -36,9 +36,9 @@ defmodule FermixCore.Coding.Home.Runs do
   end
 
   @doc """
-  Start a session for `run` with a harness (`agent`) in `folder`, a path, which has to be one
-  the owner approved in Code. Asked again, as after an answer that got lost, it is the same
-  start.
+  Start a session for `run` with a harness (`agent`) in `folder`, a path, which has to be the
+  one the run was admitted on or in that, whether its owner approved it in Code or not. Asked
+  again, as after an answer that got lost, it is the same start.
   """
   @spec start(run(), Executor.work(), keyword()) :: {:ok, map()} | {:error, term()}
   def start(run, work, opts \\ []) when is_map(work), do: ask(run, {:start, work}, opts)

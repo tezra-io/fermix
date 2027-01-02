@@ -184,8 +184,8 @@ defmodule FermixCore.Coding.RunTurnTest do
     do: machine(ctx, {:turn, {:settle, Map.put(r, :run_end, ending), result, release}})
 
   # A run that worked in Code from its start to `status`.
-  defp worked(ctx, id, status \\ "completed", attrs \\ %{}) do
-    r = begun(ctx, turn(ctx, started(ctx, id, :orchard, attrs)))
+  defp worked(ctx, id, status \\ "completed", attrs \\ %{}, now \\ %{}) do
+    r = begun(ctx, turn(ctx, started(ctx, id, :orchard, attrs), now))
     assert {:ok, :dispatching} = dispatch(ctx, r, 411)
     assert {:ok, :running} = bind(ctx, r, "native-" <> id)
     assert {:ok, _} = settle(ctx, r, ending(%{status: status}))
@@ -595,6 +595,128 @@ defmodule FermixCore.Coding.RunTurnTest do
     end
   end
 
+  # The owner took back their approval of the orchard, and the cellar's stands.
+  describe "in a folder the owner has not approved" do
+    setup ctx do
+      assert {:ok, {:revoked, ["orchard"]}} =
+               machine(ctx, {:catalog, {:ungrant, ctx.source, "orchard", 2}})
+
+      %{now: %{folder_revision: 3}}
+    end
+
+    test "a run's turn begins and goes on, and the owner's does not", ctx do
+      run = started(ctx, "hr_pear")
+      assert may_work_in(ctx, turn(ctx, run, ctx.now)) == {:ok, :its_own}
+      r = begun(ctx, turn(ctx, run, ctx.now))
+      assert {:ok, :dispatching} = dispatch(ctx, r, 411)
+      assert {:ok, :running} = bind(ctx, r, "native-pear")
+      assert {:ok, _} = settle(ctx, r, ending())
+      prove(ctx, 411)
+      assert {:ok, %{released: 1}} = machine(ctx, :recheck_fences)
+
+      before = rows(ctx)
+      go_on = %{action: "continue", holder: r.thread_id, task_id: r.task_id}
+      go_on = Map.merge(go_on, %{expected_rev: revision(ctx, r), folder_revision: 3})
+      assert {:error, :access_required} = begin(ctx, code(ctx, "fig", :orchard, ctx.now))
+      assert {:error, :access_required} = begin(ctx, code(ctx, "fig", :orchard, go_on))
+      assert rows(ctx) == before
+      assert {:ok, {:new, _}} = begin(ctx, follow(ctx, started(ctx, "hr_plum"), r, ctx.now))
+    end
+
+    test "a run's turn begins in its own alone, as that is now", ctx do
+      run = started(ctx, "hr_pear")
+      before = rows(ctx)
+      press = ctx.orchard <> "/press"
+
+      for {other, why} <- [
+            {%{folder_revision: 2}, :access_required},
+            {%{profile: "another"}, :access_required},
+            {%{cwd: press}, :access_required},
+            {%{folder_id: "shed"}, :access_required}
+          ] do
+        claim = turn(ctx, run, Map.merge(ctx.now, other))
+        assert {other, begin(ctx, claim)} == {other, {:error, why}}
+      end
+
+      assert rows(ctx) == before
+
+      # The cellar is listed, whether it is approved or not, and is none of the run's. Its root
+      # may say so, or may be the run's own.
+      cellar = %{folder_id: "cellar", cwd: ctx.cellar}
+      asked = fn now, roots -> turn(ctx, run, Map.merge(cellar, %{now | roots: roots})) end
+      approved = %{folder_revision: 2, roots: []}
+
+      for roots <- [[ctx.cellar], [ctx.orchard]],
+          do: assert(begin(ctx, asked.(approved, roots)) == {:error, :binding_mismatch})
+
+      take_back = {:catalog, {:ungrant, ctx.source, "cellar", 2}}
+      assert {:ok, {:revoked, ["cellar"]}} = machine(ctx, take_back)
+      waits = %{approved | folder_revision: 3}
+
+      for roots <- [[ctx.cellar], [ctx.orchard]],
+          do: assert(begin(ctx, asked.(waits, roots)) == {:error, :binding_mismatch})
+
+      assert query(ctx, "coding_turns") == []
+    end
+
+    test "and before it, the run's row says which that is", ctx do
+      own = turn(ctx, started(ctx, "hr_pear"))
+      before = rows(ctx)
+      assert may_work_in(ctx, own) == {:ok, :its_own}
+      assert may_work_in(ctx, %{own | cwd: ctx.orchard <> "/press"}) == {:ok, :its_own}
+
+      for {other, why} <- [
+            {%{roots: [ctx.cellar], cwd: ctx.cellar}, :binding_mismatch},
+            {%{cwd: ctx.cellar}, :binding_mismatch},
+            {%{cwd: ctx.orchard <> "-2"}, :binding_mismatch},
+            {%{agent: "claude"}, :binding_mismatch},
+            {%{actor: "chat:another"}, :invalid_claim},
+            {%{run_id: "hr_fig"}, :unknown_run}
+          ],
+          do: assert({other, may_work_in(ctx, Map.merge(own, other))} == {other, {:error, why}})
+
+      assert rows(ctx) == before
+      begun(ctx, Map.merge(own, ctx.now))
+      assert may_work_in(ctx, own) == {:error, :run_has_turn}
+      over = turn(ctx, started(ctx, "hr_plum", :cellar))
+      assert {:ok, _} = one_shot(ctx, {:finish, "hr_plum", "failed", "timeout"})
+      assert may_work_in(ctx, over) == {:error, :run_ended}
+    end
+
+    test "a run's session is opened by name, and never where every other one is", ctx do
+      r = worked(ctx, "hr_pear", "completed", %{}, ctx.now)
+      strict = {:open, ctx.source, r.task_id}
+      assert machine(ctx, {:catalog, strict}) == {:error, :access_required}
+      assert {:ok, {:unapproved, seen}} = looked_at(ctx, r)
+      assert %{of_run: true, restriction: "access_required", folder_revision: 3} = seen
+      assert seen.allowed_actions == ~w(open grant forget)
+
+      # Where the folder is approved it is the same one that the strict way opens.
+      approve = {:catalog, {:grant, ctx.source, "orchard", 3}}
+      assert {:ok, :approved} = machine(ctx, approve)
+      assert {:ok, %{restriction: nil} = open} = machine(ctx, {:catalog, strict})
+      assert looked_at(ctx, r) == {:ok, open}
+    end
+
+    test "no other session is opened by it", ctx do
+      r = worked(ctx, "hr_pear", "completed", %{}, ctx.now)
+      assert looked_at(ctx, %{task_id: "nobody"}) == {:error, :not_found}
+      guest = {:catalog, {:look, %{ctx.source | owner: "guest"}, r.task_id}}
+      assert machine(ctx, guest) == {:error, :not_found}
+
+      # One the owner went on in, whatever its row came from.
+      raw(ctx, "UPDATE coding_threads SET source='code'")
+      assert looked_at(ctx, r) == {:error, :access_required}
+      raw(ctx, "UPDATE coding_threads SET source='one_shot'")
+      assert {:ok, {:unapproved, _}} = looked_at(ctx, r)
+
+      # And one that an adapter's run left has such a source, and had no turn of a run's.
+      raw(ctx, "UPDATE coding_runs SET turn_id=NULL")
+      assert thread(ctx, r)["source"] == "one_shot"
+      assert looked_at(ctx, r) == {:error, :access_required}
+    end
+  end
+
   describe "a run's turn ends" do
     setup ctx do
       r = begun(ctx, turn(ctx, started(ctx, "hr_pear")))
@@ -908,6 +1030,8 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:ok, _} = look(ctx, %{stamp: "1:30:3", holder: "external"})
       assert [_, %{"intent" => "external", "actor" => "cli"}] = query(ctx, "coding_turns")
       assert refused_as_not_its_own(ctx, follow(ctx, next, worked))
+      # Its run's turn has no name there, so whose this one was is not told.
+      assert whose(ctx, worked) == {"one_shot", 0}
     end
 
     test "goes on in none the owner wrote in since", ctx do
@@ -934,6 +1058,21 @@ defmodule FermixCore.Coding.RunTurnTest do
 
   defp may_go_on(ctx, claim),
     do: one_shot(ctx, {:may_go_on, Map.take(claim, [:run_id, :home, :owner, :task_id])})
+
+  # As the run's start asks before it names a folder to Code.
+  defp may_work_in(ctx, claim) do
+    own = Map.take(claim, [:run_id, :actor, :agent, :roots, :cwd])
+    one_shot(ctx, {:may_work_in, own})
+  end
+
+  # A request that looks at the session of `r`, as the store answers it.
+  defp looked_at(ctx, r), do: machine(ctx, {:catalog, {:look, ctx.source, r.task_id}})
+
+  # Where the session of `r` comes from, and whether its run gave it up.
+  defp whose(ctx, %{turn_id: turn} = r) do
+    run = row(ctx, "coding_runs WHERE turn_id='#{turn}'")
+    {thread(ctx, r)["source"], run["transferred"]}
+  end
 
   # The computer looks at the session of `hr_pear`, as its harness's files have it then.
   defp look(ctx, found) do
@@ -982,6 +1121,88 @@ defmodule FermixCore.Coding.RunTurnTest do
       assert {:error, :holder_busy} = write(ctx, "fig", r)
       assert rows(ctx) == before
     end
+  end
+
+  describe "what was done in a run's session outside Code" do
+    # Its run's turn has a name there and ended, and this is another.
+    test "makes it its owner's", ctx do
+      r = ran(ctx, "hr_pear", "turn-1", "completed")
+      for late <- [%{native_turn: "turn-1"}, %{stamp: "1:20:2"}], do: {:ok, _} = look(ctx, late)
+      assert whose(ctx, r) == {"one_shot", 0}
+      assert may_go_on(ctx, follow(ctx, started(ctx, "hr_plum"), r)) == {:ok, :its_own}
+
+      assert {:ok, _} = look(ctx, %{native_turn: "turn-2"})
+      assert whose(ctx, r) == {"code", 1}
+      assert refused_as_not_its_own(ctx, follow(ctx, run(ctx, "hr_plum"), r))
+      take_back!(ctx)
+      assert looked_at(ctx, r) == {:error, :access_required}
+    end
+
+    # It can be the turn of the run itself, whose end or whose name nobody saw.
+    test "leaves it the run's where nobody can tell that it was not the run", ctx do
+      left = [
+        {"hr_pear", ran(ctx, "hr_pear", nil, "unknown"), "turn-1"},
+        {"hr_fig", ran(ctx, "hr_fig", "turn-1", "unknown"), "turn-2"},
+        {"hr_lime", ran(ctx, "hr_lime", nil, "completed"), "turn-1"}
+      ]
+
+      next = started(ctx, "hr_plum")
+
+      for {id, r, turn} <- left do
+        assert {:ok, _} = look(ctx, %{native_id: "native-" <> id, native_turn: turn})
+        turns = query(ctx, "coding_turns WHERE task_id='#{r.task_id}' ORDER BY seq")
+        assert {id, for(t <- turns, do: t["intent"])} == {id, ["start", "external"]}
+        assert {id, whose(ctx, r)} == {id, {"one_shot", 0}}
+        assert refused_as_not_its_own(ctx, follow(ctx, next, r))
+      end
+
+      take_back!(ctx)
+      for {id, r, _} <- left, do: assert({^id, {:ok, {:unapproved, _}}} = {id, looked_at(ctx, r)})
+    end
+
+    # A program that outlived its worker is another app's to the harness's own list.
+    test "leaves it the run's where only its harness's list says that another app has it", ctx do
+      r = ran(ctx, "hr_pear", nil, "unknown")
+
+      for seen <- [%{stamp: "1:30:3"}, %{native_turn: "turn-1"}],
+          do: assert({:ok, _} = look(ctx, Map.put(seen, :holder, "external")))
+
+      assert whose(ctx, r) == {"one_shot", 0}
+      assert refused_as_not_its_own(ctx, follow(ctx, started(ctx, "hr_plum"), r))
+      take_back!(ctx)
+      assert {:ok, {:unapproved, _}} = looked_at(ctx, r)
+    end
+
+    # The run that went on in it may have begun this one: nobody saw how its turn ended.
+    test "is told by the newest turn there", ctx do
+      r = ran(ctx, "hr_pear", "turn-1", "completed")
+      next = begun(ctx, follow(ctx, started(ctx, "hr_plum"), r))
+      over(ctx, next, "native-hr_pear", nil, "unknown")
+      assert {:ok, _} = look(ctx, %{native_turn: "turn-2"})
+      assert whose(ctx, r) == {"one_shot", 0}
+    end
+  end
+
+  # A run in Code to the end `result` of its turn, which its harness calls `turn`. Nil is one that
+  # had no name when its worker went, or whose harness gives its turns none.
+  defp ran(ctx, id, turn, result),
+    do: over(ctx, begun(ctx, turn(ctx, started(ctx, id))), "native-" <> id, turn, result)
+
+  defp over(ctx, r, native, turn, result) do
+    assert {:ok, :dispatching} = dispatch(ctx, r, 411)
+    assert {:ok, :running} = bind(ctx, r, native)
+    observed = {:turn, {:transition, r, {:observed, turn, "model"}}}
+    assert {:ok, :observed} = machine(ctx, observed)
+    status = if result == "unknown", do: "interrupted", else: result
+    assert {:ok, _} = settle(ctx, r, ending(%{status: status}), result)
+    assert {:ok, _} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 411})
+    r
+  end
+
+  # The owner takes the approval of the orchard back.
+  defp take_back!(ctx) do
+    take_back = {:catalog, {:ungrant, ctx.source, "orchard", 2}}
+    assert {:ok, {:revoked, ["orchard"]}} = machine(ctx, take_back)
   end
 
   # A run of the same chat in the other folder, with a session of its own.

@@ -300,8 +300,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp begin(scope, c, req, program) do
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
-    folders = [c.folder_id | c[:extra_folders] || []]
-    {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, folders})
+    {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, folders(scope, c)})
 
     case begin_turn(scope, c, registry) do
       {{:ok, {:new, r}}, c} -> initialized(scope, r, c, req, program)
@@ -309,6 +308,10 @@ defmodule FermixCore.Coding.Executor.Live do
       {{:error, reason}, c} -> refuse(c, {:error, reason})
     end
   end
+
+  # The folders whose approval the turn needs, and ends with (`revoke/2`): none of a run's.
+  defp folders(scope, _c) when is_run(scope), do: []
+  defp folders(_scope, c), do: [c.folder_id | c[:extra_folders] || []]
 
   defp begin_turn(scope, c, registry) do
     c = Map.put(c, :trace, Telemetry.metadata(c))
@@ -1585,17 +1588,22 @@ defmodule FermixCore.Coding.Executor.Live do
          {:ok, own} <- VendorConfig.project(s.c.root, s.c.cwd),
          {:ok, extra} <- ExtraFolders.recheck(s.scope, s.c),
          {:ok, s} <- config(s, own, extra),
-         {:ok, %{approved: true, revision: rev}} <-
-           MachineStore.operation(
-             {:catalog, {:folder, s.scope, s.c.folder_id}},
-             server: s.scope.store
-           ),
-         true <- rev == s.c.folder_revision do
+         :ok <- granted(s) do
       {:ok, s}
     else
-      false -> {:error, :access_changed}
-      {:ok, %{approved: false}} -> {:error, :access_changed}
       {:error, reason} when reason in @access_changes -> {:error, :access_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A run's turn began in the folder the run was admitted on, which needs no approval of Code's
+  # (`Execution`), so none that is given or taken back meanwhile is a change to it.
+  defp granted(%{scope: scope}) when is_run(scope), do: :ok
+
+  defp granted(%{scope: scope, c: %{folder_id: id, folder_revision: seen}}) do
+    case MachineStore.operation({:catalog, {:folder, scope, id}}, server: scope.store) do
+      {:ok, %{approved: true, revision: ^seen}} -> :ok
+      {:ok, _moved} -> {:error, :access_changed}
       {:error, reason} -> {:error, reason}
     end
   end

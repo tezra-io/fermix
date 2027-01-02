@@ -128,7 +128,7 @@ defmodule FermixCore.Coding.Store.Pages do
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    terminal_cards steer abilities automated)a
+    terminal_cards steer abilities of_run automated)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -158,9 +158,12 @@ defmodule FermixCore.Coding.Store.Pages do
       CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE #{@status} END,#{@attributes}
   """
 
-  # Whether it is automated comes last (`@attribute_keys`).
-  defp columns, do: @columns <> "," <> automated()
+  # Whose it is comes last (`@attribute_keys`).
+  defp columns, do: @columns <> "," <> whose()
   defp select, do: "  SELECT " <> columns() <> @tables
+
+  # Whether it is a run's (`OneShot.its_session/0`), and whether it is automated.
+  defp whose, do: OneShot.its_session() <> "," <> automated()
 
   # A session a program started that the owner has not taken up: they ran nothing
   # in it from Fermix, and neither pinned nor named it. One that asks them something
@@ -601,7 +604,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read the kind of
     # a hold from `restriction` and `allowed_actions`. The vendor's own word
     # for where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :fenced, :terminal_cards, :abilities])
+    |> Map.drop([:status, :source, :quiet, :fenced, :terminal_cards, :abilities, :of_run])
   end
 
   # Every row names its working folder, which can be below the project
@@ -630,7 +633,7 @@ defmodule FermixCore.Coding.Store.Pages do
     do: %{row | restriction: refusal, allowed_actions: ~w(forget)}
 
   defp gate(%{restriction: "access_required"} = row, nil, _),
-    do: %{row | allowed_actions: ~w(forget)}
+    do: %{row | allowed_actions: row.allowed_actions -- ~w(grant)}
 
   defp gate(row, _name, nil), do: row
 
@@ -659,6 +662,7 @@ defmodule FermixCore.Coding.Store.Pages do
         quiet: data.quiet == 1,
         fenced: data.fenced == 1,
         terminal_cards: data.terminal_cards == 1,
+        of_run: data.of_run == 1,
         automated: data.automated == 1,
         abilities: data.abilities && Jason.decode!(data.abilities),
         git: GitState.read(data.git)
@@ -898,7 +902,18 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
+  # What the owner can do with a run's session before they approve its folder (`look/4`).
+  @looks ~w(open cancel)
+
   defp actions(%{status: "unavailable"}, _), do: {"missing_cli", ~w(forget)}
+
+  # In a folder that waits for the owner's yes, they can see how a run's session stands and stop
+  # the turn it has now. With any other session there they can do neither.
+  defp actions(%{restricted: true, of_run: true} = row, resumable) do
+    {_reason, actions} = actions(%{row | restricted: false}, resumable)
+    {"access_required", Enum.filter(actions, &(&1 in @looks)) ++ ~w(grant forget)}
+  end
+
   defp actions(%{restricted: true}, _), do: {"access_required", ~w(grant forget)}
 
   # The history of a session at work holds what the owner asked and all that
@@ -989,22 +1004,45 @@ defmodule FermixCore.Coding.Store.Pages do
     Map.new(Enum.zip(keys, row))
   end
 
-  @doc "Local lookup only. Native IDs, paths and handles never form the companion response."
+  @doc """
+  Session `id` in a folder its owner approved. Local lookup only. Native IDs, paths and handles
+  never form the companion response.
+  """
   @spec details(term(), map(), String.t(), integer()) :: {:ok, map()} | {:error, term()}
-  def details(conn, scope, id, now) when is_map(scope) and is_binary(id) and is_integer(now) do
+  def details(conn, scope, id, now) when is_map(scope) and is_binary(id) and is_integer(now),
+    do: with({:ok, fields, approved} <- found(conn, scope, id, now), do: opened(fields, approved))
+
+  @doc """
+  Session `id` as `details/4` answers it, and one that is a run's (`OneShot.its_session/0`) also
+  where its folder is not approved: there as `{:unapproved, session}`, which is no session to
+  anything that was written for one in an approved folder. What tells an app how the session
+  stands (`Executor.Unapproved`), what stops its turn and the run that goes on in it
+  (`Executor.Execution`) ask this way and take both forms by name. Nothing else asks it.
+  """
+  @spec look(term(), map(), String.t(), integer()) ::
+          {:ok, map() | {:unapproved, map()}} | {:error, term()}
+  def look(conn, scope, id, now) when is_map(scope) and is_binary(id) and is_integer(now) do
+    with {:ok, fields, approved} <- found(conn, scope, id, now) do
+      if approved == 0 and fields.of_run,
+        do: {:ok, {:unapproved, fields}},
+        else: opened(fields, approved)
+    end
+  end
+
+  defp found(conn, scope, id, now) do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
       h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.limits_reached,v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,v.native_turn,
-      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},t.extra_folders,#{OneShot.its_session()},#{@attributes},#{automated()}
+      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},t.extra_folders,#{@attributes},#{whose()}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
 
     case DB.query_all(conn, sql, [now, scope.home, scope.owner, id]) do
       {:ok, [["missing" | _]]} -> {:error, :cli_unavailable}
-      {:ok, [[_, approved | row]]} -> opened(details_map(row), approved)
+      {:ok, [[_, approved | row]]} -> {:ok, details_map(row, approved), approved}
       {:ok, []} -> unlisted(conn, scope, id)
       {:error, reason} -> {:error, reason}
     end
@@ -1032,14 +1070,15 @@ defmodule FermixCore.Coding.Store.Pages do
   defp opened(fields, 1), do: {:ok, fields}
   defp opened(_fields, _approved), do: {:error, :access_required}
 
-  defp details_map(row) do
+  defp details_map(row, approved) do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message limits_reached observed_model
-       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast extra_folders of_run)a
+       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast extra_folders)a
 
     {values, attrs} = Enum.split(row, length(keys))
-    fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
+    fields = keys |> Enum.zip(values) |> Map.new() |> Map.put(:restricted, approved != 1)
+    fields = annotate(fields, attrs)
     {limits, fields} = Map.pop!(fields, :limits_reached)
     fields = LimitsReached.put(fields, limits)
     fields = place(fields, fields.folder_id, fields.cwd)
@@ -1047,7 +1086,6 @@ defmodule FermixCore.Coding.Store.Pages do
     fields = Map.update!(fields, :ultracode, &(&1 && &1 == 1))
     fields = Map.update!(fields, :fast, &(&1 && &1 == 1))
     fields = Map.update!(fields, :outside, &(&1 == 1))
-    fields = Map.update!(fields, :of_run, &(&1 == 1))
     fields = Map.update!(fields, :extra_folders, &(&1 && Jason.decode!(&1)))
 
     case fields.effective && Jason.decode(fields.effective) do

@@ -626,6 +626,37 @@ defmodule FermixCore.Coding.GoalTest do
     assert File.read!(Path.join(ctx.host, "turns")) == "2"
   end
 
+  # Its owner sees how it stands all the same. What it works toward is read of its program.
+  test "a run's session whose folder waits for approval says nothing of its goal", ctx do
+    {:ok, %{revision: rev}} = catalog(ctx, {:folder, ctx.s, ctx.work.folder_id})
+    assert {:ok, {:revoked, _}} = catalog(ctx, {:ungrant, ctx.s, ctx.work.folder_id, rev})
+    ends!(ctx, 1)
+    work = %{agent: "codex", folder: ctx.work.root, text: "Count the crates"}
+    assert {:ok, %{task_id: id}} = Runs.start(admitted!(ctx, "hr_quince"), work, ctx.s.opts)
+    for _said <- 0..1, do: begun!(id)
+    over!(ctx.s, id)
+    kept!(ctx, "active")
+    more = %{task_id: id, text: "Is the shelf done?"}
+    assert {:ok, %{task_id: ^id}} = Runs.go_on(admitted!(ctx, "hr_medlar"), more, ctx.s.opts)
+    begun!(id)
+    assert %{"allowed_actions" => ~w(open cancel grant forget)} = at_work = open(ctx.s, id)
+    for view <- [at_work, live(ctx.s, id)], do: refute(is_map_key(view, "goal"))
+    ends!(ctx, 2)
+    view = over!(ctx.s, id)
+
+    assert %{"restriction" => "access_required", "allowed_actions" => ~w(open grant forget)} =
+             view
+
+    refute is_map_key(view, "goal")
+    refute is_map_key(call(ctx.s, "details", %{"task_id" => id}), "goal")
+    assert {:error, :access_required} = change(ctx.s, id, "pause", view["revision"])
+
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.s, ctx.work.folder_id, rev + 1})
+    assert %{"goal" => %{"state" => "active"}} = open(ctx.s, id)
+  end
+
+  defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
+
   # A run of the main chat as the home admits one, in the folder of these tests.
   defp admitted!(ctx, id) do
     {:ok, [root]} = Workspace.physical_roots([ctx.work.root])
