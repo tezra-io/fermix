@@ -48,10 +48,17 @@
 (*    process group (record_group/3), so none holds a slot. Nor does the   *)
 (*    question what is left of the owner's plan that follows a turn        *)
 (*    refused at a limit: a task of its own asks it once the row is        *)
-(*    released (live.ex find_limits/3), and no step here waits for it. A   *)
-(*    Claude Code rename holds the task's owner while it runs, so no turn  *)
-(*    of that task starts beside it, and a session kept loaded unloads     *)
-(*    first;                                                               *)
+(*    released (live.ex find_limits/3), and no step here waits for it. Nor *)
+(*    does a look at the goal of a Codex session at rest, or a change of it*)
+(*    (goal.ex). A Claude Code rename and such a change hold the task's    *)
+(*    owner while they run (at_rest.ex), so no turn of that task starts    *)
+(*    beside one, and a session kept loaded unloads first;                 *)
+(*  - a turn over a goal, which goes on over all the turns that Codex      *)
+(*    starts for it, with at most 30 s between two (codex/goal.ex): one    *)
+(*    turn here, whose row is busy and whose owner runs from its first to  *)
+(*    its last. A session whose goal is active is not quiet, so its        *)
+(*    process is never kept, and the owner's Stop waits for Codex's word on*)
+(*    the goal within the bound that every Stop has;                       *)
 (*  - the same question asked before a turn is recorded (live.ex           *)
 (*    plan_asked/1, its state in plan_check and worker_gone): a harness    *)
 (*    can end a turn as done when the owner's plan stopped it, and only    *)
@@ -102,14 +109,14 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f451b05aa5b1
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ ae41d0bc7037
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 68520931a0a6
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ c7c77c9af69b
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 7345383492fe
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 7d7fab7ab2bb
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ eed4e65c1266
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ d0419c803b81
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 48fa059ee6f9
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f17ee56a8445
 EXTENDS Naturals, FiniteSets
 

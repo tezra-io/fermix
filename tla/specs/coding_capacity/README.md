@@ -121,8 +121,11 @@ exchange bounded by its own limit that runs no turn and records no process
 group (`worker_manager.ex` `record_group/3`), so none holds a slot. A session's
 recap is one more: a copy of it is asked, two at most at once (`recaps.ex`), and
 the session itself is neither loaded nor displaced. A Claude
-Code rename holds the task's owner while it runs (`rename.ex`), so no turn of
-that task starts beside it, and a session kept loaded unloads first. A title
+Code rename and a change of a Codex session's goal hold the task's owner while they
+run (`at_rest.ex`), so no turn of that task starts beside one, and a session kept
+loaded unloads first. A turn over a goal goes on over all the turns that Codex starts
+for it and is one turn here: one busy row and one owner from its first to its last, and
+a session whose goal is active is never kept (`codex.ex` `quiet?/1`). A title
 Claude Code still makes for a new session as its turn ends holds up no Send: the
 session rests as with nothing running (`claude.ex` `quiet?/1`), the title's
 answer wakes nothing (`live.ex` `kept/2`), and any unload ends it with the
@@ -136,7 +139,8 @@ admits nothing until the next start. A fence's end also puts the session's
 holder back to idle (`admission.ex` `unfenced/2`) and announces its row
 (`machine_store.ex` `tell_freed/2`), which no slot, lease or owner reads
 either. A Send that may not reuse a kept session, for other choices, another
-account or a turn another app ran in it (`execution.ex` `current/3`), unloads
+account, a turn another app ran in it or a goal that the turn is to leave alone
+(`execution.ex` `current/3` and `reusable?/2`), unloads
 it as a revoke does and is then an `Admit` like any other. A request to compress a
 session is a turn as any other here, admitted, rested and reused the same way, and
 one that shortened nothing ends failed, so its process is not kept. A Send to a session
