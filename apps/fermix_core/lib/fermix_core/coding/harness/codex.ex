@@ -196,6 +196,12 @@ defmodule FermixCore.Coding.Harness.Codex do
   def compact, do: %{words: false}
 
   @impl true
+  def extra_folders, do: %{remove: true}
+
+  @impl true
+  def kept_folders(source, session), do: CodexPermissions.folders(source, session)
+
+  @impl true
   def command(entry, text), do: CodexHost.skill(entry, text)
 
   # It starts a copy that names no model on the account's default, which can be a far dearer

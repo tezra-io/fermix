@@ -394,6 +394,49 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert [nil, nil] = listing.(json(List.last(targets).agents))
     end
 
+    test "lets a session there work in more folders for an app that shows them, and no other",
+         ctx do
+      {s, hello} = opened(ctx, every_harness: true, draws_folders: true)
+      listing = fn agents -> Enum.map(agents, & &1["folders"]) end
+
+      assert [%{"remove" => true}, %{"remove" => true}, nil] =
+               listing.(json(List.last(hello.targets).agents))
+
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert [%{"remove" => true}, %{"remove" => true}, nil] = listing.(checked)
+      there = listed!(ctx, s, List.last(hello.targets))
+      closed!(ctx)
+      assert folders_of(there, "claude") == []
+      assert folders_of(there, "paper") == nil
+      silent = %{there | opts: Keyword.delete(there.opts, :draws_folders)}
+      assert folders_of(silent, "claude") == nil
+
+      # What stands against one of them is said as this computer says it of its own, with its
+      # handle. A harness that takes none has no folder to name.
+      beside = SafeRm.make_tmp_dir!("third-harness-shelves")
+      on_exit(fn -> SafeRm.rm_rf!(beside) end)
+      assert {:ok, shelves} = Folders.folder(beside, there, ctx.coding)
+      machine = &MachineStore.operation({:catalog, &1}, server: ctx.store)
+      assert {:ok, sources} = machine.(:sources)
+      assert {:ok, [_]} = machine.({:folders, hd(sources), [shelves]})
+      list = %{"extra_folders" => [shelves.folder_id]}
+      assert {:error, reason} = sent(there, "claude", list)
+      closed = {:extra_folder, :access_required, shelves.folder_id}
+      assert Protocol.error("r", reason) == Protocol.error("r", closed)
+      assert %{folder_id: _, code: "access_required"} = Protocol.error("r", reason)
+      assert {:error, reason} = sent(there, "paper", list)
+      assert Protocol.error("r", reason) == Protocol.error("r", :folders_unavailable)
+
+      # A computer of an older engine has none of it, and its home says so.
+      older =
+        ctx
+        |> Map.put(:older, true)
+        |> put_in([:coding, :harnesses], [Harness.Codex, Harness.Claude])
+
+      {_s, %{targets: targets}} = opened(older, every_harness: true, draws_folders: true)
+      assert [nil, nil] = listing.(json(List.last(targets).agents))
+    end
+
     # The words of one request are its own app's, so another's brings nothing here.
     test "has no harness there asked for an app that draws no plan, and waits for none", ctx do
       ctx = ctx |> choices() |> unanswered()
@@ -783,10 +826,22 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     end
   end
 
-  defp sent(there, vendor) do
+  defp sent(there, vendor, more \\ %{}) do
+    row = listed(there, vendor)
+    Route.call(there, Map.merge(turn(there, row["task_id"], row["revision"]), more))
+  end
+
+  # The folders beside its own that the session of `vendor` there has, as its app is shown.
+  defp folders_of(there, vendor) do
+    task = %{"task_id" => listed(there, vendor)["task_id"]}
+    assert {:ok, view} = Route.call(there, request(there, "open", task))
+    view["extra_folders"]
+  end
+
+  defp listed(there, vendor) do
     assert {:ok, %{"rows" => rows}} = Route.call(there, request(there, "list"))
     assert %{} = row = Enum.find(rows, &(&1["title"] == vendor))
-    Route.call(there, turn(there, row["task_id"], row["revision"]))
+    row
   end
 
   defp turn(there, task, rev) do

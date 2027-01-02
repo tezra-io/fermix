@@ -307,8 +307,9 @@ defmodule FermixCore.Coding.Store.Turn do
   defp bind_task(conn, %{expected_rev: 0, roots: [root | _]} = c) do
     sql = """
     INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,primary_thread,
-      project_id,membership,revision,source_task,source_revision,artifact_id,purpose,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,unixepoch())
+      project_id,membership,revision,source_task,source_revision,artifact_id,purpose,
+      extra_folders,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,unixepoch())
     """
 
     membership =
@@ -331,16 +332,24 @@ defmodule FermixCore.Coding.Store.Turn do
       c[:source_task],
       c[:source_revision],
       c[:spec_id],
-      c.action
+      c.action,
+      folders(c)
     ]
 
     with :ok <- DB.execute(conn, sql, params), do: add_thread(conn, c)
   end
 
   defp bind_task(conn, c) do
-    sql = "UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch() WHERE task_id=?"
-    DB.execute(conn, sql, [c.task_id])
+    sql = """
+    UPDATE coding_tasks SET revision=revision+1,extra_folders=?,updated_at=unixepoch()
+    WHERE task_id=?
+    """
+
+    DB.execute(conn, sql, [folders(c), c.task_id])
   end
+
+  # The session's further folders as this turn has them, which the next one starts with.
+  defp folders(c), do: c[:extra_folders] && Jason.encode!(c.extra_folders)
 
   defp add_thread(conn, c) do
     sql =

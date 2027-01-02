@@ -12,7 +12,8 @@ defmodule FermixTestSupport.ChalkHarness do
   kept between two. What can be chosen for a turn is what its program said as it opened one
   (`FermixCore.Coding.Executor.ProgramOffers`). So does who has its sessions open (`:chalk_holds`, a function), and what is
   done with a new name of one (`:chalk_rename`, a function that is given it). It can copy
-  a session, and its program says whether it does. A message to one takes no file.
+  a session, and its program says whether it does. A message to one takes no file. A folder
+  that a session of it was given beside its own stays with it.
   """
 
   @behaviour FermixCore.Coding.Harness
@@ -111,6 +112,9 @@ defmodule FermixTestSupport.ChalkHarness do
 
   @impl true
   def startup_files, do: []
+
+  @impl true
+  def extra_folders, do: %{remove: false}
 
   @impl true
   def page(session, from, limit, opts),

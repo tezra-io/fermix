@@ -151,6 +151,7 @@ defmodule FermixCoding.Codex do
       ran: nil,
       effort: spec["effort"],
       tier: Map.fetch!(@tiers, spec["fast"]),
+      folders: Map.fetch!(spec, "extra_folders"),
       provider: spec["model_provider"],
       requested: nil,
       fork_of: nil,
@@ -178,6 +179,11 @@ defmodule FermixCoding.Codex do
   # so each turn sends the whole set, and an empty one clears it.
   defp context(nil), do: %{}
   defp context(note), do: %{"fermix" => %{"kind" => "application", "value" => note}}
+
+  # The folders a thread may write in: its own, which has to be named or is lost, and those its
+  # owner added. Named as it opens, they stand in place of the list Codex kept with it, and hold
+  # for every turn.
+  defp roots(%{folders: paths, cwd: own}) when is_list(paths), do: [own | paths]
 
   # The owner's home, from the CLI's environment, which a card writes as `~`.
   defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
@@ -434,7 +440,7 @@ defmodule FermixCoding.Codex do
       {:ok, %{open | own: own, effective: policy}, [{:event, bound}]}
     else
       {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
-      {:error, {_code, _detail}} = refused -> refused
+      {:error, _word_of_its_own} = refused -> refused
     end
   end
 
@@ -522,6 +528,7 @@ defmodule FermixCoding.Codex do
     params =
       Map.merge(Door.opening(s.door), %{
         "cwd" => s.cwd,
+        "runtimeWorkspaceRoots" => roots(s),
         "model" => s.model,
         "serviceTier" => s.tier,
         "approvalPolicy" => s.policy["approval"],
@@ -553,6 +560,7 @@ defmodule FermixCoding.Codex do
   defp opened(s, id, thread, result) do
     with :ok <- same_thread(s, id, thread),
          :ok <- same_place(s, thread, result),
+         :ok <- same_folders(s, result),
          do: same_model(s, result)
   end
 
@@ -585,6 +593,14 @@ defmodule FermixCoding.Codex do
     end
   end
 
+  # Codex answers the list the thread has from then on. One that answers none knows of no
+  # folder but the thread's own, so it works in fewer than its session has.
+  defp same_folders(s, result) do
+    if Enum.sort(result["runtimeWorkspaceRoots"] || [s.cwd]) == Enum.sort(roots(s)),
+      do: :ok,
+      else: {:error, :folders_unconfirmed}
+  end
+
   defp same_model(s, result) do
     cond do
       not compatible?(s.model, result["model"]) ->
@@ -608,8 +624,10 @@ defmodule FermixCoding.Codex do
   defp compatible?(value, value), do: true
   defp compatible?(_, _), do: false
 
-  # The folders it writes in besides its own (`writableRoots`) are no part of this: a terminal's
-  # `--add-dir` and the owner's settings name some too.
+  # Which folders it writes in (`writableRoots`) is no part of this. Those Code named are
+  # `same_folders/2`'s to look at. Any other is one that Codex's settings open to every thread
+  # there: the owner's own, or those of a project they trust in Codex. They are in effect here
+  # as in a terminal, as the network is.
   defp verify(s, %{
          "sandbox" => %{"type" => kind} = sandbox,
          "approvalPolicy" => approval,

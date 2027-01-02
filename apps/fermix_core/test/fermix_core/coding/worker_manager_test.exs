@@ -300,6 +300,7 @@ defmodule FermixCore.Coding.WorkerManagerTest do
       Map.merge(command("interactive"), %{
         cwd: "/",
         driver: "Elixir.FermixCoding.Codex",
+        extra_folders: [],
         program: "/bin/sh",
         argv: ["-c", script]
       })

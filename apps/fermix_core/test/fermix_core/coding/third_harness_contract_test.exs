@@ -154,6 +154,32 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       end
     end
 
+    # Its module says that its sessions can work in more folders than their own, where they can.
+    test "is told whose sessions can work in more folders, where it said that it shows them",
+         ctx do
+      how = Map.put(Map.new(~w(codex claude), &{&1, %{"remove" => true}}), "paper", nil)
+
+      for {word, said} <- [{[draws_folders: true], how}, {[], Map.new(how, &{elem(&1, 0), nil})}] do
+        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        told = fn agents -> Map.new(agents, &{&1["vendor"], &1["folders"]}) end
+        assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
+        assert told.(agents) == said
+
+        for {ask, more} <- [{"continue", %{"expected_rev" => 0}}, {"refresh", %{}}] do
+          assert {:ok, %{"agents" => agents} = view} = Service.call(s, request(s, ask, more))
+          assert errors(view, "coding_#{ask}_result") == []
+          assert told.(agents) == said
+        end
+
+        for {name, answer} <- said do
+          check = request(s, "check", %{"agent" => name})
+          assert {:ok, %{"vendor" => ^name} = agent} = Service.call(s, check)
+          assert errors(agent, "coding_check_result") == []
+          assert agent["folders"] == answer
+        end
+      end
+    end
+
     test "is refused the commands of one that lists none, in a folder and in a session", ctx do
       {s, _hello} = opened(ctx, every_harness: true, draws_commands: true)
       id = start!(ctx, s)

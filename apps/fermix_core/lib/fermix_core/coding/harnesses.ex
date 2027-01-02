@@ -183,6 +183,14 @@ defmodule FermixCore.Coding.Harnesses do
   @spec compact(term()) :: %{words: boolean()} | nil
   def compact(name), do: if(can?(name, :compact), do: fetch!(name).compact())
 
+  @doc """
+  How a session of the harness of that name can be given more folders than its own
+  (`c:FermixCore.Coding.Harness.extra_folders/0`), nil where it can't. Any other name raises.
+  """
+  @spec extra_folders(term()) :: %{remove: boolean()} | nil
+  def extra_folders(name),
+    do: if(can?(name, :extra_folders), do: fetch!(name).extra_folders())
+
   @doc "What people call the harness of that name. Any other name raises."
   @spec label(term()) :: String.t()
   def label(name), do: fetch!(name).label()

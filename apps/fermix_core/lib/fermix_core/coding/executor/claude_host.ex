@@ -570,6 +570,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--model", selected.model) ++
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++
+        folders(selected[:extra_folders]) ++
         flag("--settings", settings(selected)) ++
         flag("--append-system-prompt", note(opts))
 
@@ -635,6 +636,11 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     stated = Map.reject(switches, fn {_name, on} -> is_nil(on) end)
     Jason.encode!(Map.put(stated, :crossSessionInbound, "accept"))
   end
+
+  # The folders beside the session's own, which Claude Code keeps with no session, so each
+  # start names them. The flag takes every word up to the next flag, so one has to follow.
+  defp folders(nil), do: []
+  defp folders(paths) when is_list(paths), do: Enum.flat_map(paths, &flag("--add-dir", &1))
 
   defp flag(_, nil), do: []
   defp flag(name, value) when is_binary(value) and value != "", do: [name, value]

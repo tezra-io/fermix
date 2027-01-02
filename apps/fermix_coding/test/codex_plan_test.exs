@@ -329,7 +329,15 @@ defmodule FermixCoding.CodexPlanTest do
 
   defp bound(mode, more \\ %{}) do
     set = if mode, do: Map.put(@access, "mode", mode), else: @access
-    spec = %{"cwd" => "/orchard", "permissions" => set, "model" => "meadow", "plan_mode" => true}
+
+    spec = %{
+      "cwd" => "/orchard",
+      "permissions" => set,
+      "model" => "meadow",
+      "plan_mode" => true,
+      "extra_folders" => []
+    }
+
     s = Codex.new(Map.merge(spec, more))
     assert {:ok, s, [_initialize]} = Codex.control(s, %{"type" => "open", "native_id" => nil})
     hello = %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}

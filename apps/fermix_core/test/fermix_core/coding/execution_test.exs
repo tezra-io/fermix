@@ -301,7 +301,7 @@ defmodule FermixCore.Coding.ExecutionTest do
           {:ok, %{}}
       end)
 
-    c = Map.merge(claim, %{turn_id: "turn", agent: "codex", action: "start"})
+    c = Map.merge(claim, %{turn_id: "turn", agent: "codex", action: "start", extras: []})
 
     %{
       scope: Map.delete(%{ctx.phone | store: store}, :repo),
@@ -463,6 +463,7 @@ defmodule FermixCore.Coding.ExecutionTest do
        program: "/bin/sh",
        launch: CodingDriver.stays_up(),
        driver: "codex",
+       extra_folders: [],
        argv: ["-c", script],
        cwd: task.cwd,
        env: %{}
@@ -2446,6 +2447,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          program: "/bin/sh",
          launch: CodingDriver.stays_up(),
          driver: "codex",
+         extra_folders: [],
          argv: ["-c", script],
          cwd: task.cwd,
          env: %{}
@@ -2549,6 +2551,7 @@ defmodule FermixCore.Coding.ExecutionTest do
        program: "/bin/sh",
        launch: CodingDriver.stays_up(),
        driver: "codex",
+       extra_folders: [],
        argv: ["-c", script],
        cwd: task.cwd,
        env: %{}
@@ -2729,6 +2732,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          program: "/bin/sh",
          launch: CodingDriver.stays_up(),
          driver: "codex",
+         extra_folders: [],
          argv: ["-c", script],
          cwd: task.cwd,
          env: %{}

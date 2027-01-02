@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.OptionsTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
+  alias FermixCoding.Codex
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.ClaudeHost
@@ -62,7 +63,9 @@ defmodule FermixCore.Coding.OptionsTest do
         agent: "codex",
         native_id: nil,
         fingerprint: Protocol.digest(VendorConfig.fingerprint([f.root], f.cwd)),
-        folder_revision: 2
+        folder_revision: 2,
+        extra_folders: nil,
+        extras: []
       })
 
     req = %{"agent" => "codex", "folder_id" => f.folder_id}
@@ -176,7 +179,7 @@ defmodule FermixCore.Coding.OptionsTest do
     {:ok, host} = agent(t, [])
     {:ok, files} = VendorConfig.project(t.root, t.cwd)
     loaded = %{thread_id: "thread-1", agent: "codex", login: "acct", host: host}
-    loaded = Map.put(loaded, :fingerprint, Protocol.digest(files))
+    loaded = Map.put(loaded, :entered, Protocol.digest(files))
     key = {s.home, s.executor_id, s.owner, "task-1"}
     {:ok, _} = Registry.register(active, key, {:idle, loaded})
     forget.()
@@ -198,7 +201,7 @@ defmodule FermixCore.Coding.OptionsTest do
     forget.()
 
     {_, _} =
-      Registry.update_value(active, key, fn _ -> {:idle, %{loaded | fingerprint: "old"}} end)
+      Registry.update_value(active, key, fn _ -> {:idle, %{loaded | entered: "old"}} end)
 
     assert {:error, :stale_options} = Options.prepare(t, stale, s)
     assert_received :probed
@@ -244,6 +247,23 @@ defmodule FermixCore.Coding.OptionsTest do
                %{selected | "permission_id" => "bypassPermissions"},
                ctx.scope
              )
+  end
+
+  # The driver goes by the paths alone, and has no way to run a turn that is given no list.
+  test "a turn of Codex's is given the paths of its session's further folders", ctx do
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    req = Map.put(ctx.req, "policy_revision", view.policy_revision)
+
+    for folders <- [[], ["/shelves", "/labels"]] do
+      extras = Enum.map(folders, &%{folder_id: "of " <> &1, cwd: &1})
+      task = %{ctx.task | extra_folders: Enum.map(extras, & &1.folder_id), extras: extras}
+      assert {:ok, plan, _host, _login} = Options.prepare(task, req, ctx.scope)
+      spec = plan |> Jason.encode!() |> Jason.decode!()
+      assert {:ok, s, _} = Codex.control(Codex.new(spec), %{"type" => "open", "native_id" => nil})
+      hello = %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}
+      assert {:ok, _, [_, {:write, %{"params" => opened}}]} = Codex.native(s, hello)
+      assert opened["runtimeWorkspaceRoots"] == [task.cwd | folders]
+    end
   end
 
   test "one model handle cannot be reused for a different task revision", ctx do

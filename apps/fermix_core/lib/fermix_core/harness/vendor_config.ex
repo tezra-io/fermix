@@ -159,6 +159,10 @@ defmodule FermixCore.Harness.VendorConfig do
 
   def as_seen(files, seen) when is_map(files) and is_map(seen), do: files
 
+  @doc "Whether these are the files of a directory watched for its personal settings alone. Pure."
+  @spec personal?(map()) :: boolean()
+  def personal?(files) when is_map(files), do: is_map_key(files, @only)
+
   @doc "`files` of a directory with the personal settings that `now` has, and no others. Pure."
   @spec with_personal(map(), map()) :: map()
   def with_personal(files, now) when is_map(files) and is_map(now),

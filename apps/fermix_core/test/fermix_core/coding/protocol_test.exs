@@ -787,6 +787,50 @@ defmodule FermixCore.Coding.ProtocolTest do
         do: assert(Protocol.validate(%{stop | "item_id" => odd}) == {:error, :invalid_field})
   end
 
+  test "an app's word that it shows a session's further folders is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_folders.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code, hello | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"folders_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "folders_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "folders_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "folders_v"], 2)) == [])
+
+    # Each harness's entry says what the engine's own module does.
+    assert %{"targets" => [%{"agents" => agents}]} = hello
+
+    for %{"vendor" => name} = agent <- agents,
+        name != "paper",
+        do: assert(agent["folders"] == json(Harnesses.extra_folders(name)))
+
+    refute is_map_key(List.last(agents), "folders")
+
+    # A Send names the whole list, none or one folder fewer, and a refusal says which it is about.
+    for %{"executor_id" => _, "binding_revision" => _} = ask <- exchange,
+        do: assert(:ok = Protocol.validate(ask))
+
+    named = for %{"type" => "coding_turn"} = turn <- exchange, do: turn["extra_folders"]
+    assert [[kept, gone], nil, [kept], [kept, barn], [], [kept]] = named
+    shown = for %{"result" => %{"extra_folders" => rows}} <- exchange, do: rows
+    assert [[%{"folder_id" => ^kept}, %{"folder_id" => ^gone}], [%{"approved" => false}]] = shown
+    refused = for %{"type" => "coding_error"} = said <- exchange, do: Map.delete(said, "coding_v")
+
+    assert refused == [
+             json(Protocol.error("kept", {:extra_folder, :folder_unavailable, gone})),
+             json(Protocol.error("closed", {:extra_folder, :access_required, barn})),
+             json(Protocol.error("paper", :folders_unavailable))
+           ]
+  end
+
   # What it says is its own: it runs with what the session runs with.
   test "a turn that compresses its session takes words on what to keep, and no file" do
     turn = %{
@@ -910,6 +954,30 @@ defmodule FermixCore.Coding.ProtocolTest do
       assert {:error, :unknown_field} = Protocol.validate(Map.put(compact, switch, true))
       refute Protocol.digest(Map.put(start, switch, true)) == Protocol.digest(start)
     end
+  end
+
+  test "every message can name the folders its session has beside its own, and a compress cannot" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
+    requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
+    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact] = turns
+    most = for n <- 1..32, do: "folder_#{n}"
+
+    for {intent, turn} <- turns, intent != "compact", list <- [[], ["folder_01"], most] do
+      assert :ok = Protocol.validate(Map.put(turn, "extra_folders", list))
+      refute Protocol.digest(Map.put(turn, "extra_folders", list)) == Protocol.digest(turn)
+    end
+
+    for bad <- [nil, "folder_01", %{}, [1], ["/shelves"], [["folder_01"]], ["folder_33" | most]],
+        do:
+          assert(
+            {:error, :invalid_field} = Protocol.validate(Map.put(start, "extra_folders", bad))
+          )
+
+    {"compact", compact} = compact
+
+    assert {:error, :unknown_field} =
+             Protocol.validate(Map.put(compact, "extra_folders", ["folder_01"]))
   end
 
   test "every message can name the command it was written with, and a compress cannot" do

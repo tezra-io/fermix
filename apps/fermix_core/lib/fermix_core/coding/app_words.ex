@@ -18,7 +18,8 @@ defmodule FermixCore.Coding.AppWords do
     {:compact_v, :draws_compact, :compact},
     {:commands_v, :draws_commands, :commands},
     {:reason_v, :draws_reason, :reason},
-    {:stop_step_v, :draws_stop_step, :stop_step}
+    {:stop_step_v, :draws_stop_step, :stop_step},
+    {:folders_v, :draws_folders, :folders}
   ]
 
   @type scope :: %{required(:opts) => keyword(), optional(atom()) => term()}

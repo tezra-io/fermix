@@ -1970,6 +1970,7 @@ computer's record; a phone sends none of it.
 | `commands_v?` | that a request may say its app offers a harness's commands and skills (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `reason_v?` | that a request may say its app can send the owner's words on why with a no (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `stop_step_v?` | that a request may say its app can stop what one step left running (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `folders_v?` | that a request may say its app shows the folders a session works in beside its own (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2685,6 +2686,11 @@ And so does the word of an app that can send the owner's words on why with a no,
 And so does the word of an app that can stop what one step left running, `stop_step_v: 1`.
 Where a request has none, its answer has no `stoppable`.
 
+The word of an app that shows the folders a session works in beside its own,
+`folders_v: 1`, goes as that one does. A computer whose offer has it takes `extra_folders`
+with a message, and its home says `folders` of its harnesses to such an app. Where a
+request has none, no answer has `extra_folders`.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2738,6 +2744,10 @@ and repeats it in the same way (companion `PROTOCOL.md`, *A plan, and a no that 
 
 A phone that can stop what one step left running includes `stop_step_v = 1` with these, and
 repeats it in the same way (companion `PROTOCOL.md`, *Stop what one step left running*).
+
+A phone that shows the folders a session works in beside its own, and can change them,
+includes `folders_v = 1` in the same place, and repeats it in the same way (companion
+`PROTOCOL.md`, *More folders*).
 
 ### Code alerts
 

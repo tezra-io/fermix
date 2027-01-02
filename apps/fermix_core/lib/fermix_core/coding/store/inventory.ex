@@ -234,7 +234,8 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   defp replace_folder(conn, s, row, held) do
     roots = """
-    UPDATE coding_project_roots SET folder_id=?4,project_id=?5,revision=revision+1
+    UPDATE coding_project_roots SET folder_id=?4,project_id=?5,
+      revision=CASE WHEN revision=1 AND approved=0 THEN 1 ELSE revision+1 END
     WHERE home=?1 AND owner=?2 AND folder_id=?3
     """
 

@@ -112,7 +112,13 @@ defmodule FermixCoding.CodexCompactTest do
   defp ends_it?(_told), do: false
 
   defp bound do
-    spec = %{"cwd" => "/orchard", "permissions" => @policy, "model" => "meadow"}
+    spec = %{
+      "cwd" => "/orchard",
+      "permissions" => @policy,
+      "model" => "meadow",
+      "extra_folders" => []
+    }
+
     open = %{"type" => "open", "native_id" => nil}
     assert {:ok, s, [_initialize]} = Codex.control(Codex.new(spec), open)
     hello = %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}

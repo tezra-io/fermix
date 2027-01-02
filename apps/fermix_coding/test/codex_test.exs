@@ -7,7 +7,8 @@ defmodule FermixCoding.CodexTest do
     "cwd" => "/checkout",
     "permissions" => @policy,
     "effort" => "medium",
-    "model" => "chosen"
+    "model" => "chosen",
+    "extra_folders" => []
   }
   @opened %{
     "thread" => %{"id" => "thread-A", "status" => %{"type" => "idle"}},
@@ -133,8 +134,44 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  # Codex puts the list that opens a thread in place of the one it kept with it, and a thread's
+  # own folder is one of the list: left out of it, the folder is lost.
+  test "a thread opens with the folders it may write in, its own first" do
+    for {folders, roots} <- [
+          {["/shelves", "/labels"], ["/checkout", "/shelves", "/labels"]},
+          {[], ["/checkout"]}
+        ] do
+      spec = Map.put(@specimen, "extra_folders", folders)
+
+      for id <- [nil, "thread-A"] do
+        {s, %{"params" => opened}} = init(id, spec)
+        assert opened["runtimeWorkspaceRoots"] == roots
+
+        # Codex answers the list in effect.
+        answer = Map.put(@opened, "runtimeWorkspaceRoots", roots)
+        bound = %{"id" => 2, "result" => answer}
+        assert {:ok, _, [{:event, %{"type" => "bound"}}]} = Codex.native(s, bound)
+
+        for other <- [["/checkout", "/orchard/barn" | folders], ["/orchard/barn"], []] do
+          differs = %{"id" => 2, "result" => %{answer | "runtimeWorkspaceRoots" => other}}
+          assert {:error, :folders_unconfirmed} = Codex.native(s, differs)
+        end
+      end
+    end
+  end
+
+  # One from before threads had such a list answers none and keeps to the thread's own folder.
+  test "a Codex that knows of no such list opens a thread that has its own folder alone" do
+    {s, _} = init("thread-A", Map.put(@specimen, "extra_folders", []))
+    assert {:ok, %{stage: :bound}, _} = Codex.native(s, %{"id" => 2, "result" => @opened})
+    {s, _} = init("thread-A", Map.put(@specimen, "extra_folders", ["/shelves"]))
+
+    assert {:error, :folders_unconfirmed} =
+             Codex.native(s, %{"id" => 2, "result" => @opened})
+  end
+
   test "a fork opens a new thread from the source's history and binds only that thread" do
-    s = Codex.new(@specimen)
+    s = Codex.new(Map.put(@specimen, "extra_folders", ["/shelves"]))
 
     assert {:ok, s, [_init]} =
              Codex.control(s, %{"type" => "open", "native_id" => nil, "fork_of" => "thread-S"})
@@ -145,8 +182,11 @@ defmodule FermixCoding.CodexTest do
     assert %{"threadId" => "thread-S", "cwd" => "/checkout", "sandbox" => "workspace-write"} =
              params
 
+    # The copy has the folders it is given, whatever its source had.
+    assert params["runtimeWorkspaceRoots"] == ["/checkout", "/shelves"]
     assert params["excludeTurns"] == true
     forked = put_in(@opened, ["thread", "forkedFromId"], "thread-S")
+    forked = Map.put(forked, "runtimeWorkspaceRoots", params["runtimeWorkspaceRoots"])
 
     assert {:ok, _, [{:event, %{"type" => "bound", "native_id" => "thread-A"}}]} =
              Codex.native(s, %{"id" => 2, "result" => forked})
@@ -209,11 +249,12 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, %{"id" => 2, "result" => %{@opened | "modelProvider" => "azure"}})
   end
 
-  # A terminal's `--add-dir` and the owner's own settings open folders of their own beside the
-  # session's. They change no answer Code asked for.
+  # The owner's own settings open folders of theirs to every thread, beside the list it has.
+  # They change no answer Code asked for.
   test "a thread that writes in folders beside its own opens with the access asked for" do
     roots = ["/checkout", "/orchard/press", "/orchard/barn"]
     wide = put_in(@opened, ["sandbox", "writableRoots"], roots)
+    wide = Map.put(wide, "runtimeWorkspaceRoots", ["/checkout"])
 
     for id <- [nil, "thread-A"] do
       {s, _} = init(id)
@@ -296,7 +337,7 @@ defmodule FermixCoding.CodexTest do
       assert last["params"]["willRetry"] == false
       retried = Enum.count(errors, & &1["params"]["willRetry"])
       policy = %{"sandbox" => "read-only", "approval" => "on-request", "reviewer" => "user"}
-      s = Codex.new(%{"cwd" => opened["cwd"], "permissions" => policy})
+      s = Codex.new(%{"cwd" => opened["cwd"], "permissions" => policy, "extra_folders" => []})
 
       assert {:ok, s, [{:write, %{"id" => 1}}]} =
                Codex.control(s, %{"type" => "open", "native_id" => nil})

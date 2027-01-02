@@ -353,6 +353,10 @@
             "stop_step_v": {
               "const": 1,
               "description": "The app can stop what one step left running (PROTOCOL.md, Stop what one step left running). Without it no view has stoppable. Echoed by a server that takes it; repeated as client_hello.stop_step_v on the Code stream."
+            },
+            "folders_v": {
+              "const": 1,
+              "description": "The app shows the folders a session works in beside its own, and can change them (PROTOCOL.md, More folders). Without it no harness has folders and no answer has extra_folders. Echoed by a server that takes it; repeated as client_hello.folders_v on the Code stream."
             }
           }
         }
@@ -373,6 +377,7 @@
         "commands_v": { "const": 1 },
         "reason_v": { "const": 1 },
         "stop_step_v": { "const": 1 },
+        "folders_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

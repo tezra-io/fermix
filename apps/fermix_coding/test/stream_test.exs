@@ -41,6 +41,7 @@ defmodule FermixCoding.StreamTest do
   describe "the driver a launch names" do
     test "is any module here that is one, and nothing else" do
       spec = %{"mode" => "interactive", "cwd" => "/project", "session_id" => Driver.uuid()}
+      spec = Map.put(spec, "extra_folders", [])
       new = &Stream.new(Map.put(spec, "driver", &1))
 
       for driver <- [FermixCoding.Claude, FermixCoding.Codex, FermixTestSupport.PaperDriver],
@@ -63,7 +64,11 @@ defmodule FermixCoding.StreamTest do
     end
 
     test "is named only by a launch that is spoken with, and may be left out" do
-      spec = %{"driver" => "Elixir.FermixCoding.Codex", "cwd" => "/project"}
+      spec = %{
+        "driver" => "Elixir.FermixCoding.Codex",
+        "cwd" => "/project",
+        "extra_folders" => []
+      }
 
       for mode <- ["one_shot", "probe", "account"],
           do: assert({:error, _} = Stream.new(Map.put(spec, "mode", mode)))
@@ -114,7 +119,8 @@ defmodule FermixCoding.StreamTest do
 
     for driver <- drivers, line <- ["Update me first", ~s(["a", 1]), "null", ~s({"half":)] do
       spec = %{"driver" => Atom.to_string(driver), "mode" => "interactive", "cwd" => "/project"}
-      {:ok, s} = Stream.new(Map.put(spec, "session_id", Driver.uuid()))
+      own = %{"session_id" => Driver.uuid(), "extra_folders" => []}
+      {:ok, s} = Stream.new(Map.merge(spec, own))
       assert Stream.output(s, line <> "\nnever read\n") == {:error, {:unreadable, line}}
       # The engine's own is no word of the program's.
       assert Stream.control(s, line) == {:error, :invalid_native_frame}

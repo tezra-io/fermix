@@ -54,6 +54,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:tools/0`: a session can call the tools Fermix gives it.
     * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
     * `c:compact/0`: the owner can ask for a session's history to be shortened.
+    * `c:extra_folders/0`: a session can work in more folders than its own. `c:kept_folders/2`
+      goes with it where the program keeps such a list with the session itself.
     * `c:command/2`, with the `commands` of its `c:facts/3`: a message can be written from the
       commands and skills its program lists in a folder.
     * `c:aside/2`: a copy of a session can be asked a question, which a recap is made of.
@@ -335,6 +337,8 @@ defmodule FermixCore.Coding.Harness do
   name for it, one of that model's `efforts` and the parts of a set of permissions. Nil, and a
   set that names no part, leave it to the program's settings. `fast` and `ultracode` are the
   positions of those switches, on or off, and nil where the model or the program has none.
+  `extra_folders` are the paths of the folders the session works in beside its own, and nil for
+  a harness that takes none.
   """
   @type selected :: %{
           required(:model) => String.t() | nil,
@@ -698,6 +702,21 @@ defmodule FermixCore.Coding.Harness do
   @callback compact() :: %{words: boolean()}
 
   @doc """
+  How can the owner have a session work in more folders than its own? `remove` is whether one
+  can be taken away again. Its driver is given the whole list with each turn, as `extra_folders`
+  of its plan: the folders' paths. The program works in those and in no other that it kept with
+  the session. One that answers another list than it was told has to end the turn.
+  """
+  @callback extra_folders() :: %{remove: boolean()}
+
+  @doc """
+  Which folders beside its own does a session's own record say it last worked in? nil where the
+  record says nothing of them. Asked of a session that Code has no list for yet, so that it goes
+  on with the ones a terminal gave it. Only for a program that keeps the list with the session.
+  """
+  @callback kept_folders(source :: map(), session()) :: {:ok, [Path.t()] | nil} | {:error, term()}
+
+  @doc """
   What does its driver need beside `text`, the message as the owner wrote it, for the program to
   run `entry`, the one of its `commands` (`c:facts/3`) they chose for it? It is nothing where
   the words alone do that, or where the message no longer names the entry.
@@ -822,6 +841,8 @@ defmodule FermixCore.Coding.Harness do
                       rename_opens?: 0,
                       image_limits: 0,
                       compact: 0,
+                      extra_folders: 0,
+                      kept_folders: 2,
                       command: 2,
                       aside: 2,
                       terminal_children: 0,

@@ -537,7 +537,7 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     File.mkdir_p!(Path.dirname(settings))
     File.write!(settings, Jason.encode!(%{permissions: %{allow: ["Bash(wc:*)"]}}))
     {:ok, files} = VendorConfig.project(checkout, checkout)
-    assert ConfigReview.holds(ctx.store, checkout, turn.turn_id, files) == {:ok, true}
+    assert ConfigReview.holds(ctx.store, turn.turn_id, files) == {:ok, true}
 
     TerminalSession.write!(ctx, began(ctx))
     look_of(conn, 100)

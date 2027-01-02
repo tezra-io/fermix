@@ -300,6 +300,16 @@ defmodule FermixCore.Coding.Home.Route do
        )
        when is_integer(rev), do: {:error, {:stale_revision, rev}}
 
+  # About one of the folders a session works in beside its own, which the apps are told of.
+  defp result(
+         {:ok, %Outcome{computer: device, result: %{"error" => code, "folder_id" => folder}}},
+         device,
+         _
+       )
+       when is_binary(code) and byte_size(code) <= 64 and is_binary(folder) and
+              byte_size(folder) <= 128,
+       do: {:error, {:extra_folder, {:linked, code}, folder}}
+
   defp result({:ok, %Outcome{computer: device, result: %{"error" => code} = refused}}, device, _)
        when is_binary(code) and byte_size(code) <= 64,
        do: {:error, Protocol.linked(code, refused["message"])}

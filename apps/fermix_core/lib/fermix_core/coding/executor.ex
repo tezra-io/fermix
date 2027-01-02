@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
+  alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.History
@@ -184,7 +185,9 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_details", "task_id" => id} = req) do
     with {:ok, t} <- task(scope, id),
-         do: catalog(scope, {:details, t, req["before_seq"], Map.get(req, "limit", 25)})
+         {:ok, details} <-
+           catalog(scope, {:details, t, req["before_seq"], Map.get(req, "limit", 25)}),
+         do: ExtraFolders.put(details, scope, t)
   end
 
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
@@ -203,13 +206,14 @@ defmodule FermixCore.Coding.Executor do
   # is written meanwhile is on the page, in what follows it, or in both.
   def call(scope, %{"type" => "coding_open", "task_id" => id} = req) do
     with {:ok, task} <- task(scope, id),
+         {:ok, folders} <- ExtraFolders.put(%{}, scope, task),
          {:ok, activity} <- live(scope, task, 0) do
       # The open shows the kept Git state and asks for a new read, whose
       # change, if any, reaches the row; it never waits on Git.
       _asked = Changes.refresh(scope, task)
       :ok = shown(scope, task, &Shown.open/3)
       {tail, read} = tailed(scope, task)
-      view = task |> opened() |> askable(scope)
+      view = task |> opened() |> askable(scope) |> Map.merge(folders)
       view = if tail, do: Map.put(view, :tail, true), else: view
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       view = view |> Map.merge(activity) |> Map.put(:executor_id, scope.executor_id)

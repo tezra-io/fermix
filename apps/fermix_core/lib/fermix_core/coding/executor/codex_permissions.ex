@@ -177,27 +177,41 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
 
   @doc "What another app ran the newest turn of `session` with, by the session's own file."
   @spec ran_with(map(), map()) :: {:ok, Harness.permissions() | nil} | {:error, term()}
-  def ran_with(source, session), do: SessionFile.back(source, session, &look/2)
+  def ran_with(source, session), do: said(source, session, &values/1)
+
+  @doc """
+  The folders Codex could write in during the newest turn of `session`, by the session's own
+  file: its own folder, each that was added to it, and those of the owner's settings. Nil
+  where the file says nothing of folders, as of a turn that could write nowhere.
+  """
+  @spec folders(map(), map()) :: {:ok, [Path.t()] | nil} | {:error, term()}
+  def folders(source, session), do: said(source, session, &opened/1)
+
+  defp said(source, session, read), do: SessionFile.back(source, session, &look(&1, &2, read))
 
   # What a turn runs with stands behind its start, so the first start met on the
-  # way back is the newest turn's, and says whose the permissions met before it
-  # are.
-  defp look(line, met) do
+  # way back is the newest turn's, and says whose the words met before it are.
+  defp look(line, met, read) do
     head = binary_part(line, 0, min(byte_size(line), @type_bytes))
 
     if has?(head, ~s("turn_context")) or has?(head, ~s("task_started")),
-      do: line |> Jason.decode() |> newest(met),
+      do: line |> Jason.decode() |> newest(met, read),
       else: {:cont, met}
   end
 
   defp has?(bytes, text), do: :binary.match(bytes, text) != :nomatch
 
-  defp newest({:ok, %{"type" => "turn_context", "payload" => %{"turn_id" => turn} = said}}, nil),
-    do: {:cont, {turn, values(said)}}
+  defp newest(
+         {:ok, %{"type" => "turn_context", "payload" => %{"turn_id" => turn} = said}},
+         nil,
+         read
+       ),
+       do: {:cont, {turn, read.(said)}}
 
   defp newest(
          {:ok, %{"type" => "event_msg", "payload" => %{"type" => "task_started"} = began}},
-         met
+         met,
+         _read
        ) do
     case {began, met} do
       {%{"turn_id" => turn}, {turn, values}} -> {:halt, in_mode(values, began)}
@@ -205,7 +219,7 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
     end
   end
 
-  defp newest(_other, met), do: {:cont, met}
+  defp newest(_other, met, _read), do: {:cont, met}
 
   # The start of a turn says its mode, from a Codex that has modes.
   defp in_mode(%{} = values, %{"collaboration_mode_kind" => mode}),
@@ -225,6 +239,16 @@ defmodule FermixCore.Coding.Executor.CodexPermissions do
 
   # A policy of a shape Fermix does not know says nothing.
   defp values(_said), do: nil
+
+  defp opened(%{"sandbox_policy" => %{"type" => "workspace-write"} = sandbox} = said) do
+    written = written(said["permission_profile"])
+
+    Enum.uniq(
+      for place <- List.wrap(sandbox["writable_roots"]) ++ written, folder?(place), do: place
+    )
+  end
+
+  defp opened(_writes_nowhere_or_anywhere), do: nil
 
   # `sandbox_policy` is Codex's short name for the access. Beside it stands the
   # profile in effect: Codex's own begin with a colon, any other is one the

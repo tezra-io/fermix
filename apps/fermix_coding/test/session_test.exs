@@ -103,7 +103,14 @@ defmodule FermixCoding.SessionTest do
   # first refuses the second, and the port goes with what it said unread.
   test "the frames of one step reach the CLI in one write" do
     %{port: port} = state = grouped("echo ready; exec cat >/dev/null")
-    spec = %{"driver" => "Elixir.FermixCoding.Codex", "mode" => "interactive", "cwd" => "/"}
+
+    spec = %{
+      "driver" => "Elixir.FermixCoding.Codex",
+      "mode" => "interactive",
+      "cwd" => "/",
+      "extra_folders" => []
+    }
+
     opening = Jason.encode!(%{"type" => "open", "native_id" => nil})
     {:ok, codec} = NativeStream.new(spec)
     {:ok, driver, [_initialize]} = NativeStream.control(codec, opening)

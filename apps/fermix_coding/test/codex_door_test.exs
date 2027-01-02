@@ -7,6 +7,7 @@ defmodule FermixCoding.CodexDoorTest do
   @door %{"server" => "fermix_sessions", "url" => @url, "token" => @token}
   @specimen %{
     "cwd" => "/checkout",
+    "extra_folders" => [],
     "permissions" => %{
       "sandbox" => "workspace-write",
       "reviewer" => "user",

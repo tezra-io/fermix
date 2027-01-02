@@ -139,6 +139,9 @@ defmodule FermixCore.Computers.Capabilities.Coding do
       {:error, {word, said}} when word in [:held_elsewhere, :hold_unknown] ->
         {:ok, %{"error" => Atom.to_string(word), "message" => said}, nil}
 
+      {:error, {:extra_folder, _reason, folder} = refusal} ->
+        {:ok, %{"error" => Protocol.error(nil, refusal).code, "folder_id" => folder}, nil}
+
       {:error, reason} ->
         {:ok, %{"error" => Protocol.error(nil, reason).code}, nil}
 

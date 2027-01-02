@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.ObservedPolicy
@@ -55,7 +56,8 @@ defmodule FermixCore.Coding.Executor.Options do
   def describe(s, req) when is_map(s) and is_map(req) do
     with {:ok, task} <- target(s, req),
          {:ok, info} <- look(s, task, &shown/2) do
-      s |> used(task, info) |> told(s) |> page(req["cursor"])
+      with {:ok, view} <- s |> used(task, info) |> told(s) |> ExtraFolders.put(s, task),
+           do: page(view, req["cursor"])
     end
   end
 
@@ -187,6 +189,8 @@ defmodule FermixCore.Coding.Executor.Options do
         ultracode: ultracode,
         fast: fast,
         fast_chosen: Map.get(req, "fast", t[:fast]),
+        # Their paths, and nil for a harness that takes none (`ExtraFolders`).
+        extra_folders: t.extra_folders && Enum.map(t.extras, & &1.cwd),
         mode_id: Harnesses.mode(t.agent, p)
       }
 
@@ -450,7 +454,7 @@ defmodule FermixCore.Coding.Executor.Options do
     account = login[:account_id]
 
     case Live.loaded(s, t) do
-      %{host: %{} = host, fingerprint: ^fingerprint, login: ^account} -> {:ok, host}
+      %{host: %{} = host, entered: ^fingerprint, login: ^account} -> {:ok, host}
       _ -> asked(s, t, here, &AgentFacts.current/3)
     end
   end

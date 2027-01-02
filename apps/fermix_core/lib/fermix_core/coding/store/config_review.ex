@@ -15,7 +15,9 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   Work in a linked worktree has a check on the repository's main checkout too, for
   its personal settings alone (`Harness.VendorConfig`). So a launch in a worktree
   goes by the checks of that checkout as well, whoever's they are, as far as they
-  say something of that one file (`changed/2`).
+  say something of that one file (`changed/2`). A session's further folders have
+  checks as its own folder has (`Executor.ExtraFolders`), and a change in one is
+  that folder's to review.
 
   Open checks go on from what the owner takes: the settings of a review they
   accepted (`:accept`), a run's change they confirmed in the chat
@@ -166,18 +168,26 @@ defmodule FermixCore.Coding.Store.ConfigReview do
 
   defp compare([dir, root, json], r, :ok, conn) do
     with {:ok, before} <- Jason.decode(json),
-         :ok <- record(conn, {r.turn_id, dir, root}, before, after_turn(r[:after_config], dir)) do
+         left = after_turn(r[:after_config], dir, before),
+         :ok <- record(conn, {r.turn_id, dir, root}, before, left) do
       {:cont, :ok}
     else
       {:error, why} -> {:halt, {:error, why}}
     end
   end
 
-  # What a directory held after the turn: its files, `:unverified` when they
-  # could not be read, nil while nobody has looked.
-  defp after_turn(nil, _dir), do: nil
-  defp after_turn(%{} = files, dir), do: Map.get(files, dir, :unverified)
-  defp after_turn({:unverified, _reason}, _dir), do: :unverified
+  # What a directory held after the turn: its files, of which a check counts those
+  # it was about, `:unverified` when they could not be read, nil while nobody has
+  # looked.
+  defp after_turn(nil, _dir, _seen), do: nil
+  defp after_turn({:unverified, _reason}, _dir, _seen), do: :unverified
+
+  defp after_turn(%{} = files, dir, seen) do
+    case files do
+      %{^dir => left} -> VendorConfig.as_seen(left, seen)
+      _unread -> :unverified
+    end
+  end
 
   defp record(conn, {id, dir, _root}, before, before) do
     DB.execute(
@@ -448,7 +458,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
             "confirmed" => confirmed,
             "open" => open == 1,
             "root" => root,
-            "own" => root in roots or Enum.any?(roots, &VendorConfig.inside?(dir, &1))
+            "own" => own?(files, dir, root, roots)
           }
 
           {:cont, {:ok, [row | all]}}
@@ -457,6 +467,14 @@ defmodule FermixCore.Coding.Store.ConfigReview do
           {:halt, {:error, :invalid_config_check}}
       end
     end)
+  end
+
+  # A check is a folder's own by its directory. By the folder its turn ran in, only the
+  # one of the main checkout beside that folder is: a further folder that the turn's
+  # session had is a place of its own.
+  defp own?(files, dir, ran_in, roots) do
+    Enum.any?(roots, &VendorConfig.inside?(dir, &1)) or
+      (ran_in in roots and VendorConfig.personal?(files))
   end
 
   # Checks go on, each from the files it is given, with its row's rules: read in the

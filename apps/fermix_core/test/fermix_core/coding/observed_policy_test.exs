@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.ObservedPolicyTest do
 
   alias FermixCore.Coding.Executor.ObservedPolicy
   alias FermixCore.Coding.Executor.Permissions
+  alias FermixCore.Coding.Harness.Codex
   alias FermixTestSupport.SafeRm
 
   @id "0a1b2c3d-1111-4222-8333-444455556666"
@@ -190,6 +191,40 @@ defmodule FermixCore.Coding.ObservedPolicyTest do
 
     ran = beside(ctx, Map.put(@writes, "writable_roots", ["/barn"]), %{})
     assert Permissions.observed("codex", ran).label == "Workspace write · You"
+  end
+
+  # The list a terminal gave a session, which Code shows until its owner sends one of their own.
+  test "the folders Codex's newest turn could write in are told by their paths", ctx do
+    kept = fn sandbox, more ->
+      beside(ctx, sandbox, more)
+      assert {:ok, folders} = Codex.kept_folders(ctx.codex, session(ctx.rollout))
+      folders
+    end
+
+    writes = &Map.put(@writes, "writable_roots", &1)
+    entries = [place("write", "/silo"), place("read", "/keys"), place("write", "tmpdir")]
+    files = %{"type" => "restricted", "entries" => entries}
+    profile = %{"permission_profile" => %{"type" => "managed", "file_system" => files}}
+    assert kept.(writes.(["/orchard", "/barn"]), %{}) == ["/orchard", "/barn"]
+    assert kept.(writes.(["/barn"]), profile) == ["/barn", "/silo"]
+    assert kept.(writes.(["/silo"]), profile) == ["/silo"]
+    assert kept.(writes.(["/", "barn", 7, "/barn/../silo"]), %{}) == []
+    assert kept.(@writes, %{}) == []
+    # A turn that writes nowhere, or anywhere, says nothing of folders.
+    for type <- ~w(read-only danger-full-access), do: assert(kept.(%{"type" => type}, %{}) == nil)
+
+    rollout(ctx.rollout, [
+      started("t1"),
+      context("t1", writes.(["/barn"]), "never"),
+      started("t2"),
+      context("t2", writes.(["/silo"]), "never")
+    ])
+
+    assert Codex.kept_folders(ctx.codex, session(ctx.rollout)) == {:ok, ["/silo"]}
+    rollout(ctx.rollout, [started("t1")])
+    assert Codex.kept_folders(ctx.codex, session(ctx.rollout)) == {:ok, nil}
+    gone = session(Path.join(Path.dirname(ctx.rollout), "#{@id}.jsonl"))
+    assert {:error, _unread} = Codex.kept_folders(ctx.codex, gone)
   end
 
   test "a profile that is no list of places is custom, but for full access", ctx do

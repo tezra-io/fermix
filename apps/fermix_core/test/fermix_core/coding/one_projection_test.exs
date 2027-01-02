@@ -197,7 +197,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
       ] ++ Enum.map(done, &codex("item/completed", %{"item" => &1}))
 
     driver = %{
-      Codex.new(%{"cwd" => ctx.root})
+      Codex.new(%{"cwd" => ctx.root, "extra_folders" => []})
       | stage: :running,
         thread: "session",
         turn: "turn-1"

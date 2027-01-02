@@ -242,6 +242,17 @@ defmodule FermixCore.Coding.Protocol do
   @closed_elsewhere "This session is open in a terminal. Close it there to continue here. " <>
                       "That can take up to a minute."
 
+  # What a code says of a folder that a session works in beside its own, where the code's own
+  # sentence speaks of the session's.
+  @of_an_extra %{
+    "access_required" =>
+      "A folder for this session to work in is not allowed for Code. Allow it, or take it " <>
+        "out of the list.",
+    "folder_unavailable" =>
+      "A folder this session also works in is gone from that computer or is one Code " <>
+        "never opens. Take it out of the list to go on."
+  }
+
   @messages %{
     "detached" => "This session has been closed on this device.",
     "too_many_followed" => "Close a session on this device before following another.",
@@ -332,6 +343,9 @@ defmodule FermixCore.Coding.Protocol do
       "The harness reported an error. Check its history on the execution computer.",
     "not_compacted" =>
       "The session was not compressed. It is as it was, and you can go on with it.",
+    "folders_unconfirmed" =>
+      "The CLI did not open every folder this session works in, so nothing was sent. Update " <>
+        "it, or take the folders out of the session's list.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
     "confirmation_required" =>
       "Review the exact rule and its scope before confirming it on this device.",
@@ -511,6 +525,9 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_effort" => "This effort level is not one this model offers. Review the choices.",
     "ultracode_unavailable" => "Ultracode is not available for this session. Review the choices.",
     "fast_unavailable" => "Fast mode is not available for this model. Review the choices.",
+    "folders_unavailable" => "A session of this harness works in its own folder only.",
+    "folder_kept" =>
+      "This harness cannot take a folder away from a session once it has it. Keep it on the list.",
     "command_unavailable" => "This command is no longer there. Choose it again.",
     "invalid_permission" => "This permission is not one this session offers. Review the choices.",
     "model_limit" =>
@@ -653,6 +670,13 @@ defmodule FermixCore.Coding.Protocol do
   @spec error(String.t() | nil, term()) :: map()
   def error(id, {:stale_revision, n}) when is_integer(n),
     do: Map.put(error(id, :stale_revision), :revision, n)
+
+  # About one of the folders a session works in beside its own (`Executor.ExtraFolders`): it
+  # says which, so that an app can offer to take that one out of the list.
+  def error(id, {:extra_folder, reason, folder}) when is_binary(folder) do
+    said = Map.put(error(id, reason), :folder_id, folder)
+    %{said | message: Map.get(@of_an_extra, said.code, said.message)}
+  end
 
   def error(id, {:workspace_locked, _}), do: error(id, :workspace_locked)
   def error(id, {:store_unavailable, :timeout}), do: error(id, :outcome_unknown)
@@ -867,6 +891,9 @@ defmodule FermixCore.Coding.Protocol do
     do: Enum.all?(ids, &(is_binary(&1) and Companion.attach_id?(&1)))
 
   defp valid?({"attach_ids", _}), do: false
+
+  defp valid?({"extra_folders", ids}),
+    do: is_list(ids) and length(ids) <= 32 and Enum.all?(ids, &valid?({"folder_id", &1}))
 
   defp valid?({"view", value}), do: value in ~w(file diff output)
 

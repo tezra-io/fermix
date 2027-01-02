@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.ConfigReview
+  alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeEvidence
@@ -89,7 +90,9 @@ defmodule FermixCore.Coding.Executor.Execution do
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, as_shown(task, before)),
+         {:ok, task} <- ExtraFolders.take(s, task, req),
          :ok <- ConfigReview.before_launch(s, task.root),
+         :ok <- ExtraFolders.before_launch(s, task),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program, host, login} <- prepare(s, task, req),
          :ok <- carried(program, req),
@@ -271,7 +274,7 @@ defmodule FermixCore.Coding.Executor.Execution do
          profile: profile,
          folder_revision: folder.revision,
          vendor_config: fingerprint,
-         fingerprint: Protocol.digest(fingerprint)
+         entered: Protocol.digest(fingerprint)
        })}
     else
       false -> {:error, :access_required}
@@ -334,7 +337,7 @@ defmodule FermixCore.Coding.Executor.Execution do
       owner: s.owner,
       actor: s.actor,
       source: :code,
-      roots: [task.root],
+      roots: Enum.uniq([task.root | Enum.map(task.extras, & &1.cwd)]),
       holder: task.thread_id,
       generation: Protocol.id(),
       request_id: req["request_id"],
@@ -426,9 +429,9 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   # A follow-up runs in a kept session only with what that session was
   # loaded with, under the account the CLI was signed in to then; any other
-  # choice or account, or a file its CLI must be let read, loads the
+  # choice, folder or account, or a file its CLI must be let read, loads the
   # session afresh.
-  @loaded_with [:permissions, :effort, :ultracode, :fast, :fingerprint, :login]
+  @loaded_with [:permissions, :effort, :ultracode, :fast, :extra_folders, :fingerprint, :login]
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do

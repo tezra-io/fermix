@@ -85,14 +85,14 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
 
   @doc """
   Whether the check of the running Code turn `turn` holds exactly `files`, as
-  read under `root`, by now: what the owner accepted, or a rule confirmed there,
+  read in its folders, by now: what the owner accepted, or a rule confirmed there,
   while the turn went on with what it had read itself.
   """
-  @spec holds(GenServer.server(), String.t(), String.t(), VendorConfig.fingerprint()) ::
+  @spec holds(GenServer.server(), String.t(), VendorConfig.fingerprint()) ::
           {:ok, boolean()} | {:error, term()}
-  def holds(store, root, turn, files)
-      when is_binary(root) and is_binary(turn) and is_map(files) do
-    with :ok <- settle(store, root), do: command(%{store: store}, {:holds, turn, files})
+  def holds(store, turn, files) when is_binary(turn) and is_map(files) do
+    with :ok <- each(Map.keys(files), &settle(store, &1)),
+         do: command(%{store: store}, {:holds, turn, files})
   end
 
   @doc "What the checks of the running run `id` hold by now, empty where it has none."
@@ -228,11 +228,12 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
 
   # Read as the folder the lost turn ran in holds them, as before it began: a
   # link that leads out of that folder is no more verified from one around it. The
-  # main checkout beside it is read by itself, whatever became of that folder.
+  # main checkout beside it, and a further folder its session had, are read by
+  # themselves, whatever became of that one, and each by what its check saw there.
   defp compare_in(s, {root, lost}, {:ok, n}) do
     directories = for [_turn, directory, _root] <- lost, uniq: true, do: directory
     {inside, beside} = Enum.split_with(directories, &VendorConfig.inside?(&1, root))
-    files = Map.merge(files(root, inside), Map.new(beside, &{&1, VendorConfig.personal(&1)}))
+    files = Map.merge(files(root, inside), Map.new(beside, &{&1, VendorConfig.files(&1)}))
 
     case command(s, {:compared, lost, files}) do
       {:ok, :compared} -> {:cont, {:ok, n + length(lost)}}

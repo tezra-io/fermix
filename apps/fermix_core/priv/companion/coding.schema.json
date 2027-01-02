@@ -78,6 +78,7 @@
         "engine_stopped",
         "external_writer",
         "folder_unreadable",
+        "folders_unconfirmed",
         "forbidden",
         "handshake_timeout",
         "held_elsewhere",
@@ -175,9 +176,12 @@
         "file_changed",
         "file_too_large",
         "folder_changed",
+        "folder_kept",
         "folder_too_deep",
         "folder_unavailable",
         "folder_unreadable",
+        "folders_unavailable",
+        "folders_unconfirmed",
         "forbidden",
         "frame_too_large",
         "git_unavailable",
@@ -375,6 +379,10 @@
         "revision": {
           "type": "integer",
           "minimum": 0
+        },
+        "folder_id": {
+          "$ref": "#/$defs/id",
+          "description": "On a refusal that is about one of the session's further folders (`extra_folders`), which one."
         }
       }
     },
@@ -2985,6 +2993,9 @@
           "items": {
             "$ref": "#/$defs/coding_details_turn"
           }
+        },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_extra_folders"
         }
       }
     },
@@ -3700,6 +3711,9 @@
         "resync": {
           "type": "boolean"
         },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_extra_folders"
+        },
         "git": {
           "$ref": "#/$defs/coding_git"
         },
@@ -3903,6 +3917,9 @@
         "commands": {
           "description": "On a harness whose commands and skills can be listed (`coding_commands`), to an app whose hello has `commands_v`. Left out where they cannot.",
           "const": true
+        },
+        "folders": {
+          "$ref": "#/$defs/coding_agent_folders"
         }
       }
     },
@@ -4535,6 +4552,9 @@
         "fast": {
           "type": "boolean",
           "description": "The position of fast mode, to an app whose hello has `fast_v`, where any model row has `fast`."
+        },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_extra_folders"
         },
         "usage": {
           "$ref": "#/$defs/coding_usage"
@@ -6508,6 +6528,54 @@
         }
       }
     },
+    "coding_folder_list": {
+      "description": "The whole list of folders that the session works in beside its own, from this message on. Left out, the list stays as it is.",
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "coding_extra_folders": {
+      "description": "The folders that the session works in beside its own, to an app whose hello has `folders_v`. Left out where its harness takes none, and where the session's record does not tell them.",
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "folder_id",
+          "approved"
+        ],
+        "properties": {
+          "folder_id": {
+            "$ref": "#/$defs/id"
+          },
+          "folder_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "approved": {
+            "description": "Whether access for Code covers it now.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "coding_agent_folders": {
+      "description": "On a harness whose sessions can work in more folders than their own (`extra_folders`), to an app whose hello has `folders_v`. Left out where they cannot.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "remove"
+      ],
+      "properties": {
+        "remove": {
+          "description": "Whether a folder that a session has can be taken away from it again.",
+          "type": "boolean"
+        }
+      }
+    },
     "coding_agent_status": {
       "type": "object",
       "additionalProperties": false,
@@ -6586,6 +6654,9 @@
         "commands": {
           "description": "On a harness whose commands and skills can be listed (`coding_commands`), to an app whose hello has `commands_v`. Left out where they cannot.",
           "const": true
+        },
+        "folders": {
+          "$ref": "#/$defs/coding_agent_folders"
         }
       }
     },
@@ -7619,6 +7690,9 @@
         "fast": {
           "type": "boolean"
         },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_folder_list"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -7710,6 +7784,9 @@
         "fast": {
           "type": "boolean"
         },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_folder_list"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -7788,6 +7865,9 @@
         "fast": {
           "type": "boolean"
         },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_folder_list"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -7859,6 +7939,9 @@
         },
         "fast": {
           "type": "boolean"
+        },
+        "extra_folders": {
+          "$ref": "#/$defs/coding_folder_list"
         },
         "permission_id": {
           "$ref": "#/$defs/id"

@@ -242,10 +242,19 @@ defmodule FermixCore.Coding.Executor.Delivery do
     end
   end
 
-  defp refused(%{kind: "message"} = m, reason, opts) when reason in @lasting,
-    do: returned(m, reason, sentence(reason), opts)
+  defp refused(m, reason, opts) do
+    cond do
+      about(reason) not in @lasting -> waits(m, reason, opts)
+      m.kind == "message" -> returned(m, reason, sentence(reason), opts)
+      true -> held(m, reason, opts)
+    end
+  end
 
-  defp refused(m, reason, opts) when reason in @lasting do
+  # What stands against a further folder of that session is as lasting as against its own.
+  defp about({:extra_folder, reason, _folder}), do: reason
+  defp about(reason), do: reason
+
+  defp held(m, reason, opts) do
     case messages(opts, {:hold, m.message_id, word(reason), sentence(reason)}) do
       {:ok, []} ->
         :held
@@ -258,8 +267,6 @@ defmodule FermixCore.Coding.Executor.Delivery do
         unsettled(m.to_task, failure)
     end
   end
-
-  defp refused(m, reason, opts), do: waits(m, reason, opts)
 
   # The store keeps why a message still waits, for whoever reads its rows.
   defp waits(m, reason, opts) do
@@ -297,6 +304,7 @@ defmodule FermixCore.Coding.Executor.Delivery do
   # Fermix's own word for a refusal, never what a fault carries with it.
   defp word(reason) when is_binary(reason), do: reason
   defp word(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp word({:extra_folder, reason, _folder}), do: word(reason)
   defp word(reason) when is_tuple(reason), do: word(elem(reason, 0))
   defp word(_reason), do: "operation_failed"
 

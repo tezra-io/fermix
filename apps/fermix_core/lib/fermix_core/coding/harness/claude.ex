@@ -212,6 +212,10 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def compact, do: %{words: true}
 
+  # It is given the list each time it starts and keeps none of it with the session.
+  @impl true
+  def extra_folders, do: %{remove: true}
+
   # A message that starts with a command's name runs it.
   @impl true
   def command(_entry, text) when is_binary(text), do: %{}

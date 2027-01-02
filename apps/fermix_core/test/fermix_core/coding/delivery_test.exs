@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.DeliveryTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Coding.Executor.Delivery
+  alias FermixCore.Coding.Protocol
 
   setup do
     registry = :"code_delivery_#{System.unique_integer([:positive])}"
@@ -140,6 +141,36 @@ defmodule FermixCore.Coding.DeliveryTest do
     send(server, :look)
     held.()
   end
+
+  # The folder is one of those that the session works in beside its own: that is as lasting,
+  # and the store keeps the word alone.
+  test "an answer that a further folder of its session stands against is held the same way",
+       ctx do
+    test = self()
+    {:refused, reason} = standing = {:refused, {:extra_folder, :folder_unavailable, "shelves"}}
+    said = Protocol.error(nil, reason).message
+
+    store =
+      start_supervised!(
+        {Task,
+         fn ->
+           for op <- [:due, :next, :hold] do
+             assert_receive {:"$gen_call", from, {:sql, :operation, [{:message, asked}]}}
+             GenServer.reply(from, {:ok, holding(op, asked, standing)})
+             if op == :hold, do: send(test, {:held, asked})
+           end
+         end}
+      )
+
+    start_supervised!({Delivery, [store: store] ++ ctx.opts})
+    assert_receive {:held, {:hold, "message", "folder_unavailable", ^said}}
+  end
+
+  defp holding(:due, :due, _standing), do: ["session"]
+  defp holding(:hold, {:hold, _, _, _}, _standing), do: []
+
+  defp holding(:next, {:next, "session"}, standing),
+    do: %{refusing({:next, "session"}, self(), [], []) | standing: standing}
 
   # Each of those went back to a sender, who is told now and not half a minute
   # later. The answer itself is not tried again for that.

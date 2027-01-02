@@ -156,6 +156,15 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert_raise ArgumentError, fn -> Harnesses.compact("cursor") end
     end
 
+    test "is told whether a session can work in more folders than its own" do
+      names = ~w(codex claude antigravity paper pencil chalk)
+      said = for name <- names, do: Harnesses.extra_folders(name)
+      assert said == [%{remove: true}, %{remove: true}, nil, nil, nil, %{remove: false}]
+      assert_raise ArgumentError, fn -> Harnesses.extra_folders("cursor") end
+      # Codex keeps the list with the session, so a terminal's own can be read there.
+      assert Enum.filter(names, &Harnesses.can?(&1, :kept_folders)) == ~w(codex)
+    end
+
     test "is told of the commands and skills its program lists" do
       can = &Harnesses.can?(&1, :command)
       assert Enum.filter(~w(codex claude antigravity paper pencil), can) == ~w(codex claude)

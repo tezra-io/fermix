@@ -153,7 +153,8 @@ defmodule FermixCore.Coding.CommandListTest do
       File.write!(file, "Count the crates")
       files = VendorConfig.fingerprint([ctx.folder.root], ctx.folder.cwd)
       more = %{native_id: nil, fingerprint: Protocol.digest(files), folder_revision: 2}
-      %{task: Map.merge(ctx.folder, more), skill_path: file}
+      task = ctx.folder |> Map.merge(more) |> Map.merge(%{extra_folders: nil, extras: []})
+      %{task: task, skill_path: file}
     end
 
     defp send_it(ctx, agent, more) do

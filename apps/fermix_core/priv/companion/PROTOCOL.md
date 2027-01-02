@@ -1971,8 +1971,9 @@ separately from the chat and list vocabularies. On the normal desktop
 app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
 (*Agent choices and login*), `caps.coding.compact_v = 1` (*Compress a
 session*), `caps.coding.commands_v = 1` (*Commands and skills*),
-`caps.coding.reason_v = 1` (*A plan, and a no that says why*), and
-`caps.coding.stop_step_v = 1` (*Stop what one step left running*). A
+`caps.coding.reason_v = 1` (*A plan, and a no that says why*),
+`caps.coding.stop_step_v = 1` (*Stop what one step left running*), and
+`caps.coding.folders_v = 1` (*More folders*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2297,7 +2298,7 @@ a terminal is not confirmed yet (*Requests that wait in a terminal*).
 another app, such as a terminal, runs the session with, as the session's own
 file says: what its newest turn there began with. A Codex access is `Custom`
 where the owner made the profile, or where it can write to more places than its
-short name tells, a folder added to the session among them. The `network` field
+short name tells. A folder added to the session is no such place. The `network` field
 is left out where the file says more of it than on or off. It holds words to
 show as they are: `label` in short, such as `Workspace write · Auto-review`,
 and `fields`, each with its `id` (`mode`, `sandbox`, `approval`, `reviewer` or
@@ -2566,6 +2567,11 @@ An app that said `commands_v = 1` is told of a harness whose commands and skills
 listed: `commands: true` (*Commands and skills*). No harness of a linked computer whose
 engine cannot be asked for them has it.
 
+An app that said `folders_v = 1` is told of a harness whose sessions can work in folders
+beside their own: `folders: {"remove": true}`, or `false` where a folder that a session has
+stays with it (*More folders*). No harness of a linked computer whose engine cannot do that
+has it.
+
 They come wherever the harness is told of: in the `agents` of `coding_hello` and
 `coding_targets`, in those of `coding_continue_result` and
 `coding_refresh_result`, and on the one agent a `coding_check` or a finished
@@ -2606,6 +2612,10 @@ itself. See `fixtures/coding_plan.jsonl`.
 `stop_step_v = 1` says that this app can stop what one step left running (*Stop what one step
 left running*). It too is offered, echoed and repeated in the same way, and stands by itself.
 See `fixtures/coding_stop_step.jsonl`.
+
+`folders_v = 1` says that this app shows the folders a session works in beside its own, and
+lets the owner choose them (*More folders*). It too is offered, echoed and repeated in the
+same way, and stands by itself. See `fixtures/coding_folders.jsonl`.
 
 ### List changes
 
@@ -3025,6 +3035,71 @@ brings it, so read the list as the owner begins to choose from it. The frame nam
 a list that is on screen again then, for a session in that folder too. Missing the frame is safe.
 See `fixtures/coding_commands.jsonl`.
 
+### More folders
+
+A session works in its own folder, and a harness can let it write in others beside that one.
+An app that said `folders_v = 1` can show them and let the owner choose them. A harness that
+can has `folders` on its entry (*The harnesses an app is told of*). An app that does not say
+the word is sent none of this, and its Send leaves the folders as they are.
+
+`coding_open`, `coding_details` and `coding_options` have `extra_folders`, the session's folders
+beside its own: each with its `folder_id`, its `folder_name`, left out where the folder's name
+cannot be shown, and `approved`, whether access for Code covers it now. No path comes with them.
+The list is empty where there are none. It is left out where the harness takes none, and where
+nothing tells which folders the session works in: a Codex session that ran only in a terminal
+tells them in its own record, and one whose last turn there could write everywhere, or nowhere,
+does not. The folders of the owner's own Codex settings are among those such a session tells.
+One that Code cannot work in by now is not among them: it is gone, Fermix may not read it or
+never opens it, or the owner took its access back.
+
+Send `extra_folders` with a `coding_turn` of `start`, `build`, `continue` or `fork`, as a model
+is sent: a list of `folder_id`s, in any order, that is the whole list from this message on.
+
+- Left out, the list stays as it is. An empty one takes every folder away.
+- At most 32 folders. A longer list, or one with anything else in it, is refused `invalid_field`.
+- Only a folder that access for Code covers now, on that computer, can be added. One that the
+  session has already, such as one a terminal gave it, may stay in the list though access never
+  covered it.
+- The session's own folder, and any folder in it, adds nothing. It is left out, and no refusal
+  says so.
+- Where `remove` is `false`, a list without a folder that the session has is refused
+  `folder_kept`.
+
+The computer keeps the list with the session, the same for every device. It stands for every
+later turn: one that answers a card, compresses the session or is started by another session.
+A fork starts with the list of the session it was made from. A Codex session that ran only in a
+terminal goes on with the list it is shown with, and in its own folder alone where none is shown.
+That is its list from then on: folders that a terminal gives or takes later change nothing in
+Code, and Code's next turn has Codex work in its own list again. Folders that Codex's settings
+name are open to every session there, and no list takes them away: the owner's own settings, and
+those of a project they trust in Codex.
+
+As a turn starts, each folder of the list is looked at as the session's own folder is. Where one
+cannot be used the Send is refused, and nothing starts: no turn runs in fewer folders than its
+list has. The `coding_error` then has the `folder_id` that it is about beside its `code`,
+so an app can offer to take that one out of the list.
+
+| `code` | `message` | `folder_id` |
+|---|---|---|
+| `folders_unavailable` | A session of this harness works in its own folder only. |  |
+| `folder_kept` | This harness cannot take a folder away from a session once it has it. Keep it on the list. | yes |
+| `access_required` | A folder for this session to work in is not allowed for Code. Allow it, or take it out of the list. | yes |
+| `folder_unavailable` | A folder this session also works in is gone from that computer or is one Code never opens. Take it out of the list to go on. | yes |
+| `vendor_config_changed` | The project's startup settings changed. Review them before a session goes on there. | yes |
+
+Any other word for a folder, such as `folder_unreadable`, can come in the same way. A harness
+reads startup settings from these folders too, so a change there is reviewed as one in the
+session's own folder is (*Changed project startup settings*): call `coding_configuration` with
+the `folder_id` of the refusal. A folder that access never covered has to be allowed before its
+review opens. The session's own row says nothing of it: the refused Send is what names the folder. Access that is withdrawn from one of them ends a turn that runs
+in it, as it does for the session's own.
+
+The rest stays with the session's own folder: `coding_files`, `coding_changed_files`, `git` and
+the recap. A step that touched a file in another folder names it as any file outside the
+session's folder, by its own name alone.
+
+See `fixtures/coding_folders.jsonl`.
+
 ### Requests that wait in a terminal
 
 A session of Claude Code or Codex that the owner runs in a terminal can ask in
@@ -3394,7 +3469,8 @@ An explicit `coding_check` reports the installed version and, when
 known, a workspace or masked account label. Fermix sets no version
 limit: any installed release is offered, and a reply Fermix cannot take
 fails its turn on the word for what went wrong: `incompatible` when the
-CLI does not confirm the model or permissions asked, `binding_mismatch`
+CLI does not confirm the model or permissions asked, `folders_unconfirmed`
+when it does not confirm the folders the session works in beside its own, `binding_mismatch`
 when it opens another session or folder, and `unexpected_turn` when it does
 anything else Fermix does not expect, such as a turn of its own. Code
 follows whatever account the CLI is signed in to; switching accounts
@@ -3703,6 +3779,7 @@ one of an older engine names none, and a home of an older engine passes them on.
 | `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
 | `native_error` | The harness reported an error. Check its history on the execution computer. |  |
 | `not_compacted` | The session was not compressed. It is as it was, and you can go on with it. |  |
+| `folders_unconfirmed` | The CLI did not open every folder this session works in, so nothing was sent. Update it, or take the folders out of the session's list. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
 | `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |

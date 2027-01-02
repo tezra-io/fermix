@@ -542,11 +542,27 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     end
   end
 
+  # The flag takes every word up to the next flag, so one always follows the last folder.
+  test "a launch names each folder the session works in beside its own, and another flag after" do
+    for none <- [%{}, %{extra_folders: nil}, %{extra_folders: []}],
+        do: refute("--add-dir" in launched(none))
+
+    argv = launched(%{extra_folders: ["/shelves", "/labels, north"]})
+    first = Enum.find_index(argv, &(&1 == "--add-dir"))
+
+    assert ["--add-dir", "/shelves", "--add-dir", "/labels, north", "--" <> _ | _] =
+             Enum.drop(argv, first)
+  end
+
   defp settings(positions) do
+    for ["--settings", json] <- Enum.chunk_every(launched(positions), 2, 1),
+        do: Jason.decode!(json)
+  end
+
+  defp launched(chosen) do
     opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
-    chosen = Map.merge(@selected, positions)
     task = %{native_id: "source-id", cwd: "/work"}
-    assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, chosen, opts)
-    for ["--settings", json] <- Enum.chunk_every(argv, 2, 1), do: Jason.decode!(json)
+    assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, Map.merge(@selected, chosen), opts)
+    argv
   end
 end

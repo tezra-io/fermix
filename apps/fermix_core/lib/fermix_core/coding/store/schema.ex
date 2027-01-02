@@ -532,6 +532,14 @@ defmodule FermixCore.Coding.Store.Schema do
   def fast, do: "ALTER TABLE coding_turns ADD COLUMN fast INTEGER;"
 
   @doc """
+  The folders a session works in beside its own, as its last turn in Code had them: their
+  handles, a JSON list. NULL where Code has run none since it keeps them, and for a harness that
+  takes none.
+  """
+  @spec extra_folders() :: String.t()
+  def extra_folders, do: "ALTER TABLE coding_tasks ADD COLUMN extra_folders TEXT;"
+
+  @doc """
   The last close of the process Fermix ran a session on, in seconds:
   `closing_at` when it began, NULL when nothing recorded that, and
   `closed_at` when the process was seen gone, NULL until it is.

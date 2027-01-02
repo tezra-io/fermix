@@ -24,6 +24,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
+  alias FermixCore.Coding.Executor.ExtraFolders
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.LimitsReached
   alias FermixCore.Coding.Executor.Permissions
@@ -75,8 +76,12 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp stop_owners(owners, match) do
-    for {pid, key} <- owners, match == :all or key == match, do: send(pid, :revoked)
+    for {pid, key} <- owners, match == :all or uses?(key, match), do: send(pid, :revoked)
   end
+
+  # A turn has a list of folders, its session's own first.
+  defp uses?({home, folders}, {home, folder}) when is_list(folders), do: folder in folders
+  defp uses?(_key, _match), do: false
 
   @doc """
   Asks every turn, loaded session and sign-in of `registry` to end because
@@ -269,7 +274,8 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp begin(scope, c, req, program) do
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
-    {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, c.folder_id})
+    folders = [c.folder_id | c[:extra_folders] || []]
+    {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, folders})
 
     case begin_turn(scope, c, registry) do
       {{:ok, {:new, r}}, c} -> initialized(scope, r, c, req, program)
@@ -1433,8 +1439,9 @@ defmodule FermixCore.Coding.Executor.Live do
   # change of access. The turn goes on with the state the check returns.
   defp authorized(s) do
     with :ok <- Folders.recheck(s.c, s.scope, s.scope.opts),
-         {:ok, files} <- VendorConfig.project(s.c.root, s.c.cwd),
-         {:ok, s} <- config(s, files),
+         {:ok, own} <- VendorConfig.project(s.c.root, s.c.cwd),
+         {:ok, extra} <- ExtraFolders.recheck(s.scope, s.c),
+         {:ok, s} <- config(s, own, extra),
          {:ok, %{approved: true, revision: rev}} <-
            MachineStore.operation(
              {:catalog, {:folder, s.scope, s.c.folder_id}},
@@ -1454,19 +1461,23 @@ defmodule FermixCore.Coding.Executor.Live do
   # as the folder's check holds them by now, since the owner accepted them or
   # confirmed the rule that was saved there, in this session or another. Any
   # other difference waits for the owner's review.
-  defp config(s, files) do
+  defp config(s, own, extra) do
+    files = Map.merge(own, extra)
     fingerprint = Protocol.digest(files)
 
     if fingerprint == s.c.fingerprint do
       {:ok, s}
     else
-      case ConfigReview.holds(s.scope.store, s.c.root, s.r.turn_id, files) do
-        {:ok, true} -> {:ok, %{s | c: %{s.c | vendor_config: files, fingerprint: fingerprint}}}
+      case ConfigReview.holds(s.scope.store, s.r.turn_id, files) do
+        {:ok, true} -> {:ok, %{s | c: Map.merge(s.c, seen(own, files, fingerprint))}}
         {:ok, false} -> {:error, :vendor_config_changed}
         {:error, reason} -> {:error, reason}
       end
     end
   end
+
+  defp seen(own, files, fingerprint),
+    do: %{vendor_config: files, fingerprint: fingerprint, entered: Protocol.digest(own)}
 
   # Hands the agent its message, which it has already where it was part of the launch.
   # A session that is to be shortened is sent none: its driver says so to the program
@@ -1577,13 +1588,17 @@ defmodule FermixCore.Coding.Executor.Live do
   # (`config/2`); any other change is the review's.
   defp final_config(s) do
     case VendorConfig.project(s.c.root, s.c.cwd) do
-      {:ok, files} -> {settled(s, files), files}
-      {:error, reason} -> {s, {:unverified, reason}}
+      {:ok, own} ->
+        extra = ExtraFolders.left(s.c)
+        {settled(s, own, extra), Map.merge(own, extra)}
+
+      {:error, reason} ->
+        {s, {:unverified, reason}}
     end
   end
 
-  defp settled(s, files) do
-    case config(s, files) do
+  defp settled(s, own, extra) do
+    case config(s, own, extra) do
       {:ok, next} ->
         next
 
@@ -1779,8 +1794,10 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # What the next Send must match to run in this process: the same thread,
   # CLI account, permissions, effort, positions of Ultracode and fast mode,
-  # model and project configuration. The turn is the last that has a name in
-  # the session's history, which a shortened session's own may not.
+  # model, folders and project configuration, of which the session's own
+  # folder's (`entered`) is what its choices are read by (`Options`). The turn
+  # is the last that has a name in the session's history, which a shortened
+  # session's own may not.
   defp loaded_with(s) do
     %{
       thread_id: s.r.thread_id,
@@ -1793,8 +1810,10 @@ defmodule FermixCore.Coding.Executor.Live do
       effort: s.c[:effort],
       ultracode: s.c[:ultracode],
       fast: s.c[:fast],
+      extra_folders: s.c[:extra_folders],
       models: Enum.uniq(Enum.reject([s.c.model, s.binding["model"], s.seen], &is_nil/1)),
       fingerprint: s.c.fingerprint,
+      entered: s.c.entered,
       binding: s.binding
     }
   end

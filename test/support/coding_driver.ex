@@ -208,7 +208,7 @@ defmodule FermixTestSupport.CodingDriver do
 
       base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
       base = Map.put(base, :launch, stays_up())
-      {:ok, base |> Map.merge(native(vendor)) |> Map.merge(extra)}
+      {:ok, base |> Map.merge(native(vendor, task)) |> Map.merge(extra)}
     end
   end
 
@@ -253,10 +253,11 @@ defmodule FermixTestSupport.CodingDriver do
     """
   end
 
-  defp native("claude"),
+  defp native("claude", _task),
     do: %{driver: "claude", resume_claim: true, steer: true, session_id: @session}
 
-  defp native("codex"), do: %{driver: "codex", steer: true}
+  defp native("codex", %{extras: folders}),
+    do: %{driver: "codex", steer: true, extra_folders: Enum.map(folders, & &1.cwd)}
 
   defp line(vendor, :started, cwd, named?), do: started(vendor, :accepted, cwd, named?)
   defp line(vendor, {:started, answer}, cwd, named?), do: started(vendor, answer, cwd, named?)

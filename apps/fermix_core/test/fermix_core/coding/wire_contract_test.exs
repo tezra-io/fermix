@@ -104,7 +104,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r94" => "coding_live_result",
     "r95" => "coding_options_result",
     "r96" => "coding_commands_result",
-    "r97" => "coding_stop_step_result"
+    "r97" => "coding_stop_step_result",
+    "r98" => "coding_details_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -191,7 +192,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 98
+    assert length(replies) == 99
 
     for frame <- replies do
       case frame do
@@ -921,7 +922,7 @@ defmodule FermixCore.Coding.WireContractTest do
   # A Codex turn running on its thread, as the driver binds one.
   defp codex_turn do
     policy = %{"sandbox" => "workspace-write", "reviewer" => "user", "approval" => "on-request"}
-    s = Codex.new(%{"cwd" => "/project", "permissions" => policy})
+    s = Codex.new(%{"cwd" => "/project", "permissions" => policy, "extra_folders" => []})
     {:ok, s, _} = Codex.control(s, %{"type" => "open", "native_id" => nil})
     {:ok, s, _} = Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.179.0"}})
 
@@ -1988,6 +1989,34 @@ defmodule FermixCore.Coding.WireRepliesTest do
     opened = call(s, "open", %{"task_id" => id, "history" => true})
     refute "history" in opened["allowed_actions"]
     held_timeless(opened, "coding_open_result", "r73")
+  end
+
+  test "the folders a session works in beside its own hold to their schema and golden", ctx do
+    prepare = CodingDriver.provider("claude", [{:read, "init"}, {:exit, 3}])
+    s = with_cli(ctx.s, prepare, [])
+    s = %{s | opts: Keyword.put(s.opts, :draws_folders, true)}
+    {folder, _, _} = granted(s)
+    path = Path.join(Path.dirname(ctx.project), "shelves")
+    File.mkdir_p!(path)
+    {:ok, shelves} = Folders.folder(path, s, s.opts)
+    machine = &MachineStore.operation({:catalog, &1}, server: s.store)
+    {:ok, [%{revision: rev}]} = machine.({:folders, s, [shelves]})
+    {:ok, :approved} = machine.({:grant, s, shelves.folder_id, rev})
+    further = %{"agent" => "claude", "extra_folders" => [shelves.folder_id]}
+    assert %{"task_id" => id} = send!(s, request(s, "turn", Map.merge(turn(folder), further)))
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    details = call(s, "details", %{"task_id" => id})
+    assert %{"extra_folders" => [row] = rows} = details
+    assert row["folder_id"] == shelves.folder_id
+    held_timeless(details, "coding_details_result", "r98")
+
+    # The page and the options say the same, and each row is a handle and a name, no path.
+    assert call(s, "open", %{"task_id" => id})["extra_folders"] == rows
+    asked = %{"agent" => "claude", "folder_id" => folder, "task_id" => id}
+    assert call(s, "options", asked)["extra_folders"] == rows
+    strict(%{details | "turns" => []}, "coding_details_result", ~w(extra_folders folder_name))
+    many = %{details | "extra_folders" => List.duplicate(row, 33)}
+    refute errors(many, "coding_details_result") == []
   end
 
   # The harness says what is left of its plan only once the turn is over, so the session is read

@@ -1725,6 +1725,13 @@ harness says as well whether it works in its session's folder
 how the folder stands and `Executor.Files` opens no file of it. The GitHub project a folder
 belongs to is a fact of the folder, read beside its Git state (`Executor.Origin`, which lets
 nothing of a remote's address out but its host and path), so the rows of every harness have it.
+A session can work in folders beside its own where its harness says so
+(`c:Harness.extra_folders/0`). Their list comes with a Send and is kept with the session, and
+`Executor.ExtraFolders` looks at each as a turn starts, as the session's own is looked at: its
+access, its place and its startup files, which one review holds for them all. Every turn has
+such a list, if an empty one: a session that Code has yet to run starts with the folders its
+own record tells. What names them to the program is the harness's driver or its launch plan, and
+Codex's driver ends a turn whose thread opened with another list.
 Which settings of `[fermix_core.harness]` are its own it says too
 (`c:Harness.settings/0`), and `Harness.Config`, `Setup.MachineFile` and a save read them
 from there.

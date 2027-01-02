@@ -80,7 +80,8 @@ defmodule FermixCore.Coding.ConfigChecksTest do
     r
   end
 
-  defp begin(ctx, name, held) do
+  # `further` are the folders that the turn's session works in beside its own.
+  defp begin(ctx, name, held, further \\ []) do
     claim = %{
       actor: "phone",
       home: ctx.s.home,
@@ -93,7 +94,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       generation: "lease-" <> name,
       limit: 8,
       expected_rev: 0,
-      roots: [ctx.root],
+      roots: [ctx.root | Enum.map(further, & &1.root)],
       cwd: ctx.root,
       folder_id: ctx.folder,
       folder_revision: 2,
@@ -111,15 +112,18 @@ defmodule FermixCore.Coding.ConfigChecksTest do
   end
 
   # Whether the turn may go on: what it answers, steers and resumes by.
-  defp goes_on?(ctx, r) do
-    assert {:ok, held?} = ConfigReview.holds(ctx.store, ctx.root, r.turn_id, files(ctx))
+  defp goes_on?(ctx, r, further \\ nil) do
+    assert {:ok, held?} = ConfigReview.holds(ctx.store, r.turn_id, all_files(ctx, further))
     held?
   end
 
+  defp all_files(ctx, nil), do: files(ctx)
+  defp all_files(ctx, further), do: Map.merge(files(ctx), files(further))
+
   # A turn's end, as its owner makes it: by what the check holds by now.
-  defp ended(ctx, r) do
-    _ = goes_on?(ctx, r)
-    ended = Map.put(r, :after_config, files(ctx))
+  defp ended(ctx, r, further \\ nil) do
+    _ = goes_on?(ctx, r, further)
+    ended = Map.put(r, :after_config, all_files(ctx, further))
     assert {:ok, _} = machine(ctx, {:turn, {:settle, ended, "completed", :release}})
   end
 
@@ -482,7 +486,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
         save(ctx, [@rule], file)
         assert :ok = launch(ctx)
         assert {:ok, files} = VendorConfig.project(ctx.root, web)
-        assert {:ok, true} = ConfigReview.holds(ctx.store, ctx.root, r.turn_id, files)
+        assert {:ok, true} = ConfigReview.holds(ctx.store, r.turn_id, files)
       end
     end
 
@@ -660,6 +664,81 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       assert {:ok, %{accepted: true}} = accept(ctx.tree, view(ctx.tree))
       for r <- [r, main], do: refute(waits?(ctx, r))
     end
+  end
+
+  # Each is a folder like the session's own, and its files are its own to review.
+  describe "a session that works in a further folder" do
+    setup ctx do
+      shelves = Path.join(Path.dirname(ctx.root), "shelves")
+      File.mkdir_p!(shelves)
+      %{shelves: approved(%{ctx | root: shelves})}
+    end
+
+    test "has what it changed there reviewed there, and waits for none in its own", ctx do
+      %{shelves: shelves} = ctx
+      r = wide(ctx, "one", shelves)
+      plant(shelves)
+      refute goes_on?(ctx, r, shelves)
+      ended(ctx, r, shelves)
+      assert {:error, :vendor_config_changed} = launch(shelves)
+      assert :ok = launch(ctx)
+      refute waits?(ctx, r)
+      assert %{pending: false, changes: []} = view(ctx)
+      assert %{pending: true, changes: [%{name: ".mcp.json"}]} = read = view(shelves)
+      assert {:ok, %{accepted: true}} = accept(shelves, read)
+      assert :ok = launch(shelves)
+      assert checks(shelves) == []
+    end
+
+    test "goes on with a rule that was confirmed there, and with what its owner took", ctx do
+      %{shelves: shelves} = ctx
+      r = wide(ctx, "one", shelves)
+      assert {:ok, 1} = always(shelves)
+      save(shelves, [@rule])
+      assert goes_on?(ctx, r, shelves)
+      plant(shelves)
+      assert {:ok, %{accepted: true}} = accept(shelves, view(shelves))
+      assert goes_on?(ctx, r, shelves)
+      ended(ctx, r, shelves)
+      for place <- [ctx, shelves], do: assert(checks(place) == [])
+    end
+
+    test "that got lost has each compared by who starts there, by all that was seen in it", ctx do
+      %{shelves: shelves} = ctx
+      plant(shelves)
+      lost = Map.put(wide(ctx, "one", shelves), :failure, "worker_lost")
+      assert {:ok, _} = machine(ctx, {:turn, {:settle, lost, "unknown", :release}})
+      for place <- [ctx, shelves], do: assert(:ok = launch(place))
+      for place <- [ctx, shelves], do: assert(checks(place) == [])
+
+      lost = Map.put(wide(ctx, "two", shelves), :failure, "worker_lost")
+      assert {:ok, _} = machine(ctx, {:turn, {:settle, lost, "unknown", :release}})
+      plant(shelves, ~s({"mcpServers":{}}))
+      assert :ok = launch(ctx)
+      assert {:error, :vendor_config_changed} = launch(shelves)
+      assert %{changes: [%{name: ".mcp.json", change: "modified"}]} = view(shelves)
+    end
+
+    # The worktree is asked about that checkout's personal settings in any case. As a folder
+    # the session works in, the checkout has all its files watched, and reviewed there.
+    test "has all files of its main checkout watched where that is the one", ctx do
+      tree = tree(ctx, "tree")
+      r = wide(tree, "linked", ctx)
+      plant(ctx)
+      refute goes_on?(tree, r, ctx)
+      ended(tree, r, ctx)
+      assert {:error, :vendor_config_changed} = launch(ctx)
+      assert :ok = launch(tree)
+      assert %{pending: false, changes: []} = view(tree)
+      assert %{pending: true, changes: [%{name: ".mcp.json"}]} = view(ctx)
+    end
+  end
+
+  # A turn of a session in `ctx`'s folder that works in `further` too.
+  defp wide(ctx, name, further) do
+    held = Map.merge(files(ctx), files(further))
+    assert {:ok, {:new, r}} = begin(ctx, name, held, [further])
+    r
   end
 
   # What someone at work in the main checkout made of its personal settings, and of

@@ -115,8 +115,9 @@ defmodule FermixCore.Coding.Store.Pages do
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending'
       AND NOT #{ConfigReview.uncompared("g")} AND
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/'
-       OR EXISTS (SELECT 1 FROM coding_turns x JOIN coding_tasks y ON y.task_id=x.task_id
-         WHERE x.turn_id=g.operation AND y.worktree_root=t.worktree_root))),
+       OR (json_extract(g.baseline,'$.only') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM coding_turns x JOIN coding_tasks y ON y.task_id=x.task_id
+           WHERE x.turn_id=g.operation AND y.worktree_root=t.worktree_root)))),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},CASE WHEN #{@carded} THEN 0 ELSE h.quiet END,t.git,
@@ -632,7 +633,9 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp gate(row, _name, nil), do: row
 
-  defp folder_name("/" <> _ = cwd) do
+  @doc "What an app calls the folder at `cwd`: its last part, nil for one that is no safe name."
+  @spec folder_name(term()) :: String.t() | nil
+  def folder_name("/" <> _ = cwd) do
     name = Path.basename(cwd)
 
     if byte_size(name) in 1..255 and String.valid?(name) and
@@ -641,7 +644,7 @@ defmodule FermixCore.Coding.Store.Pages do
        do: name
   end
 
-  defp folder_name(_cwd), do: nil
+  def folder_name(_cwd), do: nil
 
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
@@ -991,7 +994,7 @@ defmodule FermixCore.Coding.Store.Pages do
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,#{@holder},
       h.source_path,#{@status},s.generation,h.effective,v.failure,v.vendor_message,v.limits_reached,v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,v.native_turn,
-      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes},#{automated()}
+      t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},t.extra_folders,#{@attributes},#{automated()}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -1030,7 +1033,7 @@ defmodule FermixCore.Coding.Store.Pages do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message limits_reached observed_model
-       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast)a
+       observed_model_label started_at last_activity ended_at native_turn source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode fast extra_folders)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
@@ -1041,6 +1044,7 @@ defmodule FermixCore.Coding.Store.Pages do
     fields = Map.update!(fields, :ultracode, &(&1 && &1 == 1))
     fields = Map.update!(fields, :fast, &(&1 && &1 == 1))
     fields = Map.update!(fields, :outside, &(&1 == 1))
+    fields = Map.update!(fields, :extra_folders, &(&1 && Jason.decode!(&1)))
 
     case fields.effective && Jason.decode(fields.effective) do
       {:ok, policy} when is_map(policy) -> %{fields | effective: policy}

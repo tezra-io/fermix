@@ -422,12 +422,15 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
       "SELECT thread_id,task_id,vendor,native_id,role,source,notify_turn FROM coding_threads ORDER BY 1"
 
     index = "SELECT revision,(SELECT count(*) FROM coding_row_changes) FROM coding_index"
-    before = Enum.map([tasks, threads, index], &rows(ctx.path, &1))
+    before = Enum.map([threads, index], &rows(ctx.path, &1))
+    listed = rows(ctx.path, tasks)
     turned = rows(ctx.path, turns)
 
     migrate!(ctx.path)
 
-    assert Enum.map([tasks, threads, index], &rows(ctx.path, &1)) == before
+    assert Enum.map([threads, index], &rows(ctx.path, &1)) == before
+    # 48 adds the folders a session works in beside its own, and none were sent.
+    assert rows(ctx.path, tasks) == Enum.map(listed, &(&1 ++ [nil]))
     # 27 adds one column to a turn and 32 three: nothing in them, and none. 42 adds
     # that it takes a steer, as each did. 45 adds the limits it ran into, and none, and 47
     # its fast mode, which none was sent.
@@ -456,7 +459,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..47)
+    assert versions(path) == Enum.to_list(1..48)
   end
 
   defp raw(path, sql) do
