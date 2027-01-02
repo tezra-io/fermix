@@ -1,8 +1,10 @@
 defmodule FermixCore.Coding.Store.Admission do
   @moduledoc """
   The machine's only admission decision. Call from Harness.MachineStore.
-  The holder identifies a resident thread or a one-shot run. Request IDs
-  identify individual actions, so reusing a resident never reuses a receipt.
+  The holder identifies a resident thread or a one-shot run, whose place its
+  session's thread takes over where the run is a turn in Code (`hand_over/3`).
+  Request IDs identify individual actions, so reusing a resident never reuses
+  a receipt.
 
   Code sessions share a folder freely, with each other, with a chat's or a
   job's run and with a terminal, as Claude Code and Codex let them. Only one
@@ -254,6 +256,47 @@ defmodule FermixCore.Coding.Store.Admission do
          :ok <- write_roots(conn, claim),
          :ok <- remember(conn, claim) do
       {:ok, {:new, claim.holder}}
+    end
+  end
+
+  @doc """
+  Inside the transaction that begins the turn of run `run`: the place the run
+  was admitted on becomes the session's, with the folders it locked, under the
+  turn's own generation and request. The count of runs stays as it was, so
+  nothing is weighed again and nobody gives up a place. A place a process was
+  started on changes hands no more.
+  """
+  @spec hand_over(term(), claim(), String.t()) :: :ok | {:error, term()}
+  def hand_over(conn, claim, run) when is_map(claim) and is_binary(run) do
+    locks = "UPDATE coding_writes SET holder=? WHERE holder=?"
+
+    with :ok <- valid(claim),
+         :ok <- unheld(conn, claim.holder),
+         :ok <- take_place(conn, claim, run),
+         :ok <- DB.execute(conn, locks, [claim.holder, run]),
+         :ok <- DB.execute(conn, "DELETE FROM coding_reservations WHERE holder=?", [run]),
+         do: remember(conn, claim)
+  end
+
+  defp unheld(conn, holder) do
+    case DB.query_all(conn, "SELECT 1 FROM coding_reservations WHERE holder=?", [holder]) do
+      {:ok, []} -> :ok
+      {:ok, [_row]} -> {:error, :holder_busy}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp take_place(conn, claim, run) do
+    sql = """
+    INSERT INTO coding_reservations(holder,source,generation,request_id,state,updated_at)
+    SELECT ?,source,?,?,state,unixepoch() FROM coding_reservations
+    WHERE holder=? AND source='one_shot' AND state='starting' AND process_group IS NULL
+    """
+
+    case DB.execute_changes(conn, sql, [claim.holder, claim.generation, claim.request_id, run]) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -87,7 +87,11 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # fast mode, a column with no default that an engine without it never reads: floor 0. 48
   # keeps the folders a session works in beside its own, a column with no default that an
   # engine without it never reads, which runs a Claude Code session in its own folder alone and
-  # refuses a Codex one that has any: floor 0.
+  # refuses a Codex one that has any: floor 0. 49 keeps the turn of a session that is a run's
+  # work and what the run left for the home, columns with no default that an engine without them
+  # never reads, and their index, which it keeps up and never names. Such an engine finds the
+  # run's place under its session and settles the turn as any other, by its receipt, and it
+  # refuses to end the run, which a later engine does (`Store.OneShot`): floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -135,7 +139,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {45, 0, &Schema.limits_reached/0},
     {46, 0, &Schema.program_offers/0},
     {47, 0, &Schema.fast/0},
-    {48, 0, &Schema.extra_folders/0}
+    {48, 0, &Schema.extra_folders/0},
+    {49, 0, &Schema.run_turns/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

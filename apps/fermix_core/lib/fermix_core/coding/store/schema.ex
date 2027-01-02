@@ -540,6 +540,22 @@ defmodule FermixCore.Coding.Store.Schema do
   def extra_folders, do: "ALTER TABLE coding_tasks ADD COLUMN extra_folders TEXT;"
 
   @doc """
+  The session's turn that is a run's work, with its task and its thread, and what the run left
+  for the home as it ended, a JSON object this computer does not read: NULL until then, and once
+  the home has it. All four are NULL for a run that an adapter ran.
+  """
+  @spec run_turns() :: String.t()
+  def run_turns do
+    """
+    ALTER TABLE coding_runs ADD COLUMN task_id TEXT;
+    ALTER TABLE coding_runs ADD COLUMN thread_id TEXT;
+    ALTER TABLE coding_runs ADD COLUMN turn_id TEXT;
+    ALTER TABLE coding_runs ADD COLUMN report TEXT;
+    CREATE INDEX coding_run_turn ON coding_runs(turn_id) WHERE turn_id IS NOT NULL;
+    """
+  end
+
+  @doc """
   The last close of the process Fermix ran a session on, in seconds:
   `closing_at` when it began, NULL when nothing recorded that, and
   `closed_at` when the process was seen gone, NULL until it is.

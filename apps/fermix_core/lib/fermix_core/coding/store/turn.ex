@@ -5,6 +5,9 @@ defmodule FermixCore.Coding.Store.Turn do
   Subsequent turns use the same session identity. Prompts stay out of the
   ledger; only a message between sessions is kept, and only while it waits
   (`Store.Messages`).
+
+  A turn is its owner's own Send, or the work of a chat's or a job's run, which
+  ends with it (`Store.OneShot`).
   """
   require Logger
 
@@ -16,6 +19,7 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Lifecycle
   alias FermixCore.Coding.Store.Messages
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Store.TerminalRequests
@@ -27,17 +31,21 @@ defmodule FermixCore.Coding.Store.Turn do
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
       when (action in ~w(start build continue fork) or is_service(action)) and is_binary(root) do
-    fields = ~w(home owner actor request_id generation holder digest task_id turn_id
-                folder_id cwd profile agent)a
-
-    with true <- Enum.all?(fields, &is_binary(claim[&1])),
-         true <- is_integer(claim[:expected_rev]) and is_integer(claim[:folder_revision]),
-         {:ok, permissions} <- Jason.encode(claim[:permissions] || %{}) do
+    with {:ok, claim} <- whole(claim) do
       conn
-      |> DB.in_transaction(fn ->
-        begin_turn(conn, Map.put(claim, :requested_policy, permissions))
-      end)
+      |> DB.in_transaction(fn -> begin_turn(conn, claim) end)
       |> Admission.displacing(conn)
+    end
+  end
+
+  # The turn that is a run's work, on the place the run was admitted on. It starts a session
+  # or goes on in one, in the run's own folder alone, under a request ID of its own.
+  def execute(conn, {:begin, %{source: :one_shot, run_id: run, roots: [root]} = claim})
+      when is_binary(run) and is_binary(root) do
+    with {:ok, claim} <- whole(claim),
+         true <- claim.action in ~w(start continue) and claim[:extra_folders] in [nil, []],
+         true <- claim.request_id == OneShot.turn_request(run) do
+      DB.in_transaction(conn, fn -> begin_turn(conn, claim) end)
     else
       _invalid -> {:error, :invalid_claim}
     end
@@ -110,6 +118,19 @@ defmodule FermixCore.Coding.Store.Turn do
   def execute(conn, :recover), do: recover(conn)
 
   def execute(_conn, _op), do: {:error, :invalid_turn}
+
+  defp whole(claim) do
+    fields = ~w(home owner actor request_id generation holder digest task_id turn_id
+                folder_id cwd profile agent)a
+
+    with true <- Enum.all?(fields, &is_binary(claim[&1])),
+         true <- is_integer(claim[:expected_rev]) and is_integer(claim[:folder_revision]),
+         {:ok, permissions} <- Jason.encode(claim[:permissions] || %{}) do
+      {:ok, Map.put(claim, :requested_policy, permissions)}
+    else
+      _invalid -> {:error, :invalid_claim}
+    end
+  end
 
   defp transaction(conn, receipt, operation) do
     fields = ~w(home actor request_id task_id thread_id turn_id generation)a
@@ -257,11 +278,27 @@ defmodule FermixCore.Coding.Store.Turn do
     with :ok <- DB.execute(conn, sql, key), do: {:ok, :void}
   end
 
+  # The run's own check of the startup files, open since its start, is the one check, and
+  # nothing a recap would tell its owner of waits for it: the run tells its chat itself.
+  defp new_turn(conn, %{source: :one_shot, run_id: run} = c) do
+    with :ok <- Lifecycle.authority(conn, c),
+         :ok <- check_task(conn, c),
+         :ok <- OneShot.may_begin(conn, c),
+         :ok <- Admission.hand_over(conn, c, run),
+         :ok <- bind_task(conn, c),
+         :ok <- add_turn(conn, c),
+         :ok <- OneShot.begun(conn, c),
+         {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
+      {:ok, {:new, accepted}}
+    end
+  end
+
   defp new_turn(conn, c) do
     with :ok <- Lifecycle.authority(conn, c),
          :ok <- check_task(conn, c),
          {:ok, {:new, _}} <- Admission.reserve(conn, c),
          :ok <- bind_task(conn, c),
+         :ok <- OneShot.taken_over(conn, c.holder),
          :ok <- add_turn(conn, c),
          :ok <- Messages.claimed(conn, c),
          :ok <- recap_waits(conn, c),
@@ -354,9 +391,9 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp add_thread(conn, c) do
     sql =
-      "INSERT INTO coding_threads(thread_id,task_id,vendor,role,source) VALUES(?,?,?,'primary','code')"
+      "INSERT INTO coding_threads(thread_id,task_id,vendor,role,source) VALUES(?,?,?,'primary',?)"
 
-    DB.execute(conn, sql, [c.holder, c.task_id, c.agent])
+    DB.execute(conn, sql, [c.holder, c.task_id, c.agent, Atom.to_string(c.source)])
   end
 
   defp add_turn(conn, c) do
@@ -392,21 +429,33 @@ defmodule FermixCore.Coding.Store.Turn do
   defp flag(false), do: 0
 
   defp settle(conn, r, result, release) do
-    with :ok <- ConfigReview.finish(conn, r),
+    with {:ok, run} <- OneShot.of_turn(conn, r.turn_id),
+         :ok <- end_work(conn, run, r),
          :ok <- Lifecycle.end_turn(conn, r),
          :ok <- finish(conn, r, result),
-         {:ok, ending} <- Admission.retire(conn, release, r.thread_id, r.generation),
+         {:ok, ending} <- Admission.retire(conn, kept(run, release), r.thread_id, r.generation),
          :ok <- Lifecycle.hold(conn, r, ending),
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result),
-         :ok <- recap_owed(conn, r, change.at, result),
+         :ok <- recap_owed(conn, run, r, change.at, result),
          {:ok, messages} <- Messages.settled(conn, r, result),
          {:ok, event} <- Journal.outcome(conn, change, r) do
       {:ok, delivered(event, messages)}
     end
   end
 
-  defp recap_owed(conn, r, at, result) do
+  # A run's turn ends the run, and the run's check of the startup files is the one it has.
+  defp end_work(_conn, nil, %{run_end: %{}}), do: {:error, :invalid_run_end}
+  defp end_work(conn, nil, r), do: ConfigReview.finish(conn, r)
+  defp end_work(conn, run, r), do: OneShot.end_run(conn, run, r[:run_end])
+
+  # A run's place is for its work alone, so it is never kept for a next turn.
+  defp kept(run, :idle) when is_binary(run), do: :release
+  defp kept(_run, release), do: release
+
+  defp recap_owed(_conn, run, _r, _at, _result) when is_binary(run), do: :ok
+
+  defp recap_owed(conn, nil, r, at, result) do
     case DB.query_all(conn, "SELECT intent FROM coding_turns WHERE turn_id=?", [r.turn_id]) do
       {:ok, [[intent]]} when is_service(intent) -> :ok
       {:ok, [_other]} -> Recaps.ended(conn, r.task_id, at, result)

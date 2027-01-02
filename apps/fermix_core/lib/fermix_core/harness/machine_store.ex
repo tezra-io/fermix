@@ -137,6 +137,17 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   def operation(
+        {:turn, {:settle, %{run_end: %{changes: %{} = changes} = ending} = r, _, _} = op},
+        opts
+      )
+      when is_list(opts) do
+    with {:ok, entries} <- ConfigReview.physical(changes) do
+      ended = put_elem(op, 1, %{r | run_end: %{ending | changes: entries}})
+      call({:sql, :operation, [{:turn, ended}]}, opts)
+    end
+  end
+
+  def operation(
         {:one_shot, executor, {:start, %{vendor_config: %{} = before} = run, claim}},
         opts
       )

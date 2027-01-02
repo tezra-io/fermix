@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   """
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
@@ -77,7 +78,8 @@ defmodule FermixCore.Coding.Store.Lifecycle do
              [effective, model, r.turn_id]
            ),
          :ok <- phase(conn, r, ["dispatching"], "running", "running"),
-         :ok <- same_row(conn, r) do
+         :ok <- same_row(conn, r),
+         :ok <- OneShot.bound(conn, r.turn_id, native) do
       {:ok, :running}
     else
       {:error, reason} -> {:error, reason}

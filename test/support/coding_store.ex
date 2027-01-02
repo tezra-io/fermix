@@ -47,6 +47,7 @@ defmodule FermixTestSupport.CodingStore do
     ALTER TABLE coding_turns DROP COLUMN limits_reached;
     ALTER TABLE coding_turns DROP COLUMN fast;
     ALTER TABLE coding_tasks DROP COLUMN extra_folders;
+    #{before_run_turns()}
     ALTER TABLE coding_sources DROP COLUMN listed_at;
     ALTER TABLE coding_sources DROP COLUMN no_recaps;
     ALTER TABLE coding_sources DROP COLUMN abilities;
@@ -55,6 +56,18 @@ defmodule FermixTestSupport.CodingStore do
     CREATE TABLE coding_briefs (owner TEXT, project_id TEXT, task_id TEXT);
     #{Schema.briefs()}
     DROP TRIGGER coding_brief_account;
+    """
+  end
+
+  @doc "Takes a store back to before migration 49, which says of a run which turn its work is."
+  @spec before_run_turns() :: String.t()
+  def before_run_turns do
+    """
+    DROP INDEX coding_run_turn;
+    ALTER TABLE coding_runs DROP COLUMN task_id;
+    ALTER TABLE coding_runs DROP COLUMN thread_id;
+    ALTER TABLE coding_runs DROP COLUMN turn_id;
+    ALTER TABLE coding_runs DROP COLUMN report;
     """
   end
 

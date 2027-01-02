@@ -3,6 +3,11 @@ defmodule FermixCore.Coding.Store.OneShot do
   Machine half of a chat or scheduled run. The home owns the delivery
   projection. An execution claim exists before any CLI can be dispatched.
   The only transferable handle is a completed native thread in its lineage.
+
+  A run's work is done by an adapter, and then the home ends the run
+  (`:finish`), or it is a turn of a session in Code (`Store.Turn`). Such a turn
+  takes over the run's place (`Admission.hand_over/3`), the run ends with it
+  (`end_run/3`) and in no other way, and the home reads how (`:read`).
   """
 
   alias FermixCore.Coding.Protocol
@@ -12,6 +17,9 @@ defmodule FermixCore.Coding.Store.OneShot do
 
   # The last two are those of a row an earlier engine wrote for a Codex Cloud task.
   @active ~w(starting running submitting polling)
+  @ended ~w(completed failed blocked cancelled interrupted)
+  # How much a run may leave for the home, as JSON, in bytes.
+  @report_limit 131_072
 
   @spec lineage(map()) :: String.t()
   def lineage(%{origin_kind: "scheduled", parent_job_id: id}) when is_binary(id) and id != "",
@@ -81,7 +89,185 @@ defmodule FermixCore.Coding.Store.OneShot do
     with :ok <- DB.execute(conn, sql, [id]), do: {:ok, :recorded}
   end
 
+  # How run `id` stands or ended, and the session its work is in, if it is a turn's.
+  def execute(conn, {:read, id}) when is_binary(id) do
+    sql = """
+    SELECT status,outcome,native_id,task_id,thread_id,turn_id,report FROM coding_runs WHERE run_id=?
+    """
+
+    case DB.query_all(conn, sql, [id]) do
+      {:ok, [[status, outcome, native, task, thread, turn, report]]} ->
+        {:ok,
+         %{
+           run_id: id,
+           status: status,
+           outcome: outcome,
+           native_id: native,
+           task_id: task,
+           thread_id: thread,
+           turn_id: turn,
+           report: report && Jason.decode!(report)
+         }}
+
+      {:ok, []} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The home has what the run left for it, so this computer keeps it no longer.
+  def execute(conn, {:report_taken, id}) when is_binary(id) do
+    case DB.execute_changes(conn, "UPDATE coding_runs SET report=NULL WHERE run_id=?", [id]) do
+      {:ok, 1} -> {:ok, :taken}
+      {:ok, 0} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(_conn, _op), do: {:error, :unknown_operation}
+
+  @doc "The request ID of the turn that is run `id`'s work. The run's own receipt is under `id`."
+  @spec turn_request(String.t()) :: String.t()
+  def turn_request(id) when is_binary(id), do: "turn." <> id
+
+  @doc """
+  Whether a run's turn may begin as `claim` asks: the run was admitted for that
+  harness and folder, is at work and has had no turn. To go on in a session it
+  needs one that is still a run's: the last turn there is that of a completed
+  run of its own lineage, whatever `{:resume, …}` said as the run started.
+  """
+  @spec may_begin(term(), map()) :: :ok | {:error, term()}
+  def may_begin(conn, %{run_id: id} = claim) when is_binary(id) do
+    sql = """
+    SELECT status,turn_id,lineage,vendor,json_extract(lock_roots_json,'$[0]') FROM coding_runs
+    WHERE run_id=?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [id]),
+         :ok <- ready(rows, claim),
+         do: follows(conn, claim)
+  end
+
+  defp ready([], _claim), do: {:error, :unknown_run}
+
+  defp ready([[status | _]], _claim) when status not in ~w(starting running),
+    do: {:error, :run_ended}
+
+  defp ready([[_, turn | _]], _claim) when is_binary(turn), do: {:error, :run_has_turn}
+
+  defp ready([[_, _, lineage | _]], %{actor: actor}) when lineage != actor,
+    do: {:error, :invalid_claim}
+
+  defp ready([[_, _, _, vendor, root]], %{agent: vendor, roots: [root]}), do: :ok
+  defp ready(_row, _claim), do: {:error, :binding_mismatch}
+
+  defp follows(_conn, %{action: "start"}), do: :ok
+
+  defp follows(conn, %{action: "continue"} = claim) do
+    sql = """
+    SELECT 1 FROM coding_threads h
+    JOIN coding_runs last ON last.turn_id=(
+      SELECT v.turn_id FROM coding_turns v WHERE v.task_id=h.task_id ORDER BY v.seq DESC LIMIT 1)
+    JOIN coding_runs r ON r.run_id=? AND r.lineage=last.lineage
+      AND (r.native_id IS NULL OR r.native_id=h.native_id)
+    WHERE h.thread_id=? AND h.source='one_shot' AND last.status='completed' AND last.transferred=0
+    """
+
+    case DB.query_all(conn, sql, [claim.run_id, claim.holder]) do
+      {:ok, [_row]} -> :ok
+      {:ok, []} -> {:error, :resume_not_owned}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "The turn of `claim` is its run's work from now on."
+  @spec begun(term(), map()) :: :ok | {:error, term()}
+  def begun(conn, %{run_id: id} = claim) when is_binary(id) do
+    sql = "UPDATE coding_runs SET task_id=?,thread_id=?,turn_id=? WHERE run_id=?"
+    DB.execute(conn, sql, [claim.task_id, claim.holder, claim.turn_id, id])
+  end
+
+  @doc "The run that `turn` is the work of, nil for a turn of the owner's own."
+  @spec of_turn(term(), String.t()) :: {:ok, String.t() | nil} | {:error, term()}
+  def of_turn(conn, turn) when is_binary(turn) do
+    case DB.query_all(conn, "SELECT run_id FROM coding_runs WHERE turn_id=?", [turn]) do
+      {:ok, [[id]]} -> {:ok, id}
+      {:ok, []} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "The session a run's turn opened is the run's, which a follow-up finds it by."
+  @spec bound(term(), String.t(), String.t()) :: :ok | {:error, term()}
+  def bound(conn, turn, native) when is_binary(turn) and is_binary(native) do
+    with {:ok, id} when is_binary(id) <- of_turn(conn, turn),
+         {:ok, :recorded} <- execute(conn, {:session, id, native}) do
+      :ok
+    else
+      {:ok, nil} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Inside the transaction that settles run `id`'s turn. `ending` is how the run
+  ended, what it changed of the startup files it watched (nil for nothing) and
+  its report. Without one the turn got lost, and the run is interrupted, as any
+  run that got lost. Nobody has looked yet at what it changed: its check stays
+  open for the home's own end of it, which says so (`:finish`).
+  """
+  @spec end_run(term(), String.t(), map() | nil) :: :ok | {:error, term()}
+  def end_run(conn, id, nil) when is_binary(id), do: record(conn, id, "interrupted", nil)
+
+  def end_run(conn, id, %{
+        status: status,
+        outcome: outcome,
+        changes: changes,
+        report: %{} = report
+      })
+      when is_binary(id) and status in @ended and (is_binary(outcome) or is_nil(outcome)) and
+             (is_map(changes) or is_nil(changes)) do
+    with {:ok, report} <- kept(report),
+         :ok <- ConfigReview.one_shot(conn, id, changes),
+         :ok <- record(conn, id, status, outcome),
+         do: DB.execute(conn, "UPDATE coding_runs SET report=? WHERE run_id=?", [report, id])
+  end
+
+  def end_run(_conn, _id, _ending), do: {:error, :invalid_run_end}
+
+  defp kept(report) do
+    case Jason.encode(report) do
+      {:ok, json} when byte_size(json) <= @report_limit -> {:ok, json}
+      {:ok, _long} -> {:error, :report_too_large}
+      {:error, _reason} -> {:error, :invalid_run_end}
+    end
+  end
+
+  @doc """
+  The owner goes on in session `thread`. One that a run's turn worked in is
+  theirs from then on, and no run goes on in it. A session an adapter's run left
+  stays as it is.
+  """
+  @spec taken_over(term(), String.t()) :: :ok | {:error, term()}
+  def taken_over(conn, thread) when is_binary(thread) do
+    session = """
+    UPDATE coding_threads SET source='code' WHERE thread_id=?1 AND source='one_shot'
+      AND EXISTS (SELECT 1 FROM coding_runs WHERE thread_id=?1)
+    """
+
+    case DB.execute_changes(conn, session, [thread]) do
+      {:ok, 1} ->
+        DB.execute(conn, "UPDATE coding_runs SET transferred=1 WHERE thread_id=?", [thread])
+
+      {:ok, 0} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   # Its settings are the ones it was admitted on (`ConfigReview.eligible/2`).
   defp start(conn, run, claim) do
@@ -168,12 +354,26 @@ defmodule FermixCore.Coding.Store.OneShot do
   end
 
   defp finish(conn, id, status, outcome, changes) do
-    case DB.query_all(conn, "SELECT status FROM coding_runs WHERE run_id=?", [id]) do
-      {:ok, [[previous]]} when previous in @active ->
-        with :ok <- ConfigReview.one_shot(conn, id, changes),
-             do: settle(conn, id, status, outcome)
+    sql = """
+    SELECT r.status,CASE WHEN r.turn_id IS NULL THEN 'none'
+      WHEN EXISTS (SELECT 1 FROM coding_turns t WHERE t.turn_id=r.turn_id AND t.ended_at IS NULL)
+      THEN 'open' ELSE 'over' END FROM coding_runs r WHERE r.run_id=?
+    """
 
-      {:ok, [[previous]]} ->
+    case DB.query_all(conn, sql, [id]) do
+      {:ok, [[_status, "open"]]} ->
+        {:error, :turn_open}
+
+      {:ok, [[previous, turn]]} when previous in @active ->
+        with :ok <- ConfigReview.one_shot(conn, id, changes),
+             :ok <- record(conn, id, status, outcome),
+             :ok <- leave(conn, id, turn),
+             do: {:ok, {:recorded, status}}
+
+      {:ok, [[previous, "over"]]} ->
+        with :ok <- compared(conn, id, changes), do: {:ok, {:recorded, previous}}
+
+      {:ok, [[previous, "none"]]} ->
         {:ok, {:recorded, previous}}
 
       {:ok, []} ->
@@ -184,15 +384,30 @@ defmodule FermixCore.Coding.Store.OneShot do
     end
   end
 
-  defp settle(conn, id, status, outcome) do
+  defp record(conn, id, status, outcome) do
     sql = "UPDATE coding_runs SET status=?,outcome=? WHERE run_id=?"
     receipt = "UPDATE coding_requests SET phase='settled' WHERE holder=? AND action='run'"
 
     with :ok <- DB.execute(conn, sql, [status, outcome, id]),
-         :ok <- DB.execute(conn, receipt, [id]),
-         {:ok, ending} when ending in [:released, :fenced] <-
-           Admission.retire(conn, :release, id, id) do
-      {:ok, {:recorded, status}}
+         do: DB.execute(conn, receipt, [id])
+  end
+
+  # A run whose turn is over holds no place. That it is at work all the same is what an
+  # engine leaves that knows of no such turns and settled this one as any other.
+  defp leave(_conn, _id, "over"), do: :ok
+
+  defp leave(conn, id, "none") do
+    with {:ok, ending} when ending in [:released, :fenced] <-
+           Admission.retire(conn, :release, id, id),
+         do: :ok
+  end
+
+  # A run that got lost with its turn has its check open until the home says what changed.
+  defp compared(conn, id, changes) do
+    case ConfigReview.execute(conn, {:held, id}) do
+      {:ok, held} when map_size(held) > 0 -> ConfigReview.one_shot(conn, id, changes)
+      {:ok, _compared} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 end

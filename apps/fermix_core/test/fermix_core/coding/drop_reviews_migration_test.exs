@@ -311,7 +311,7 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
     :ok = Sqlite3.close(conn)
 
     assert rows(path, "SELECT version FROM schema_migrations ORDER BY version") ==
-             Enum.map(1..48, &[&1])
+             Enum.map(1..49, &[&1])
 
     assert rows(path, "PRAGMA foreign_key_check") == []
   end

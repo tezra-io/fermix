@@ -36,7 +36,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -47,7 +47,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -167,7 +167,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
         :ok = Sqlite3.close(conn)
       end
 
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
     end
 
     # Migration 36 says of a hold whether it lets no one else write, which every
@@ -181,6 +181,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
                ALTER TABLE coding_turns DROP COLUMN limits_reached;
                ALTER TABLE coding_turns DROP COLUMN fast;
                ALTER TABLE coding_tasks DROP COLUMN extra_folders;
+               #{CodingStore.before_run_turns()}
                ALTER TABLE coding_sources DROP COLUMN listed_at;
                ALTER TABLE coding_sources DROP COLUMN abilities;
                ALTER TABLE coding_recaps DROP COLUMN not_before;
@@ -268,7 +269,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
                """)
 
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
       catalog = &MachineStore.operation({:catalog, &1}, server: again)
 
       turn = fn ->
@@ -312,9 +313,9 @@ defmodule FermixCore.Harness.MachineStoreTest do
                DELETE FROM schema_migrations WHERE version=46;
                """)
 
-      assert versions(ctx.path) == Enum.to_list(1..45) ++ [47, 48]
+      assert versions(ctx.path) == Enum.to_list(1..45) ++ [47, 48, 49]
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
       catalog = &MachineStore.operation({:catalog, &1}, server: again)
       assert catalog.({:offer, "antigravity", "plum"}) == {:ok, nil}
@@ -348,7 +349,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert [_turn] = before
       assert {:ok, conn} = MachineStore.open(ctx.path)
       :ok = Sqlite3.close(conn)
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
       assert rows(ctx.path, sql) == before
       assert rows(ctx.path, "SELECT fast FROM coding_turns") == [[nil]]
     end
@@ -372,9 +373,51 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert [_session] = before
       assert {:ok, conn} = MachineStore.open(ctx.path)
       :ok = Sqlite3.close(conn)
-      assert versions(ctx.path) == Enum.to_list(1..48)
+      assert versions(ctx.path) == Enum.to_list(1..49)
       assert rows(ctx.path, sql) == before
       assert rows(ctx.path, "SELECT extra_folders FROM coding_tasks") == [[nil]]
+    end
+
+    # Migration 49. An engine from before it names the columns it reads and writes, so it goes on
+    # with a store that has the new ones, and ends a run it finds there as it always did.
+    test "a store from before a run could be a turn keeps its runs, with none said", ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+      one_shot = &MachineStore.operation({:one_shot, executor, &1}, server: store)
+
+      for {id, place} <- [{"hr_pear", "orchard"}, {"hr_plum", "cellar"}] do
+        root = Path.join(ctx.home, place)
+        run = %{id: id, vendor: "codex", status: "starting", worktree_root: root}
+
+        run =
+          Map.merge(run, %{lock_roots: [root], origin_kind: "chat", origin_session_id: "main"})
+
+        assert {:ok, :reserved} = one_shot.({:start, run, OneShot.claim(run, "home", 2)})
+      end
+
+      assert {:ok, _} = one_shot.({:finish, "hr_pear", "completed", "done"})
+      :ok = stop_supervised(MachineStore)
+
+      assert :ok =
+               raw(ctx.path, """
+               #{CodingStore.before_run_turns()}
+               DELETE FROM schema_migrations WHERE version=49;
+               """)
+
+      sql = "SELECT * FROM coding_runs ORDER BY run_id"
+
+      assert [["hr_pear", "codex", "completed" | _], ["hr_plum" | _]] =
+               before = rows(ctx.path, sql)
+
+      again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      assert versions(ctx.path) == Enum.to_list(1..49)
+      assert rows(ctx.path, sql) == for(row <- before, do: row ++ [nil, nil, nil, nil])
+      assert MachineStore.Sql.migration_floors()[49] == 0
+
+      # The run at work then ends as one without a turn.
+      finish = {:one_shot, executor, {:finish, "hr_plum", "failed", "exit_status"}}
+      assert {:ok, {:recorded, "failed"}} = MachineStore.operation(finish, server: again)
+      assert rows(ctx.path, "SELECT holder FROM coding_reservations") == []
     end
 
     test "a newer engine's migration that keeps the floor is read past", ctx do
