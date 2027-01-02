@@ -390,8 +390,9 @@ defmodule FermixCore.Coding.Executor.Live do
       outcome: nil,
       reason: nil,
       said: nil,
-      # What the agent said last, which a run's turn reports.
+      # What the agent said last, which a run's turn reports, and the steps it was refused.
       reply: nil,
+      refused: OneShot.none_refused(),
       # What goes to the driver beside the message (`Commands.chosen/4`).
       beside: Map.get(program, :beside, %{}),
       # Whether the CLI is given the tools to reach the owner's other sessions.
@@ -921,6 +922,10 @@ defmodule FermixCore.Coding.Executor.Live do
       when is_nil(s.outcome) and not s.stopping,
       do: halt(s, without_result(s), "handshake_timeout")
 
+  # Nobody is there to answer what a run's turn asked, and no no could be given (`turned_down/2`).
+  def handle_info(:unanswerable, %{outcome: nil, stopping: false} = s),
+    do: stopped_short(s, :unanswerable, "pending_decision")
+
   def handle_info(:answer_failed, %{outcome: nil} = s),
     do: halt(s, "failed", "answer_unconfirmed")
 
@@ -1205,21 +1210,21 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
     with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
          false <- Enum.any?(s.cards, fn {_, c} -> c.ref == card.ref end),
-         {:ok, _} <- transition(s, {:question, card.id, card.digest, card.worker}) do
-      Activity.publish(s.scope, s.r, :needs_input)
-      {:ok, put_in(s.cards[card.id], card)}
+         {:ok, next} <- requested(s, card, OneShot.attended?(s.scope)) do
+      {:ok, next}
     else
       _ -> {:end_turn, s, "failed", "unsupported_decision"}
     end
   end
 
   defp event(s, %{"type" => "resolved", "ref" => ref}) do
-    with {id, _} <- Enum.find(s.cards, fn {_, c} -> c.ref == ref end),
+    with {id, %{untold: false}} <- Enum.find(s.cards, fn {_, c} -> c.ref == ref end),
          {:ok, _} <- transition(s, {:resolve, id}) do
       left = Map.delete(s.cards, id)
       Activity.publish(s.scope, s.r, if(left == %{}, do: :resolved, else: :needs_input))
       {:ok, %{s | cards: left}}
     else
+      {id, %{untold: true}} -> {:ok, %{s | cards: Map.delete(s.cards, id)}}
       _ -> {:error, :invalid_resolution}
     end
   end
@@ -1544,6 +1549,39 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # A request waits for its owner, as every app is told. Of one that nobody is there to answer
+  # none is (`untold`).
+  defp requested(s, card, true = _attended?) do
+    with {:ok, _} <- transition(s, {:question, card.id, card.digest, card.worker}) do
+      Activity.publish(s.scope, s.r, :needs_input)
+      {:ok, put_in(s.cards[card.id], Map.put(card, :untold, false))}
+    end
+  end
+
+  defp requested(s, card, false), do: {:ok, turned_down(s, Map.put(card, :untold, true))}
+
+  # It gets its no as it comes, by the way an owner's goes. Where it has none, or can be given
+  # none, the turn is stopped, and no app is shown a card of it until then.
+  defp turned_down(s, card) do
+    with {:ok, no} <- Decision.no(card),
+         {:ok, response} <- Decision.answer(card, no),
+         {:ok, next} <- authorized(s),
+         refusal = {:refused, card.id, card.digest, card.worker, s.scope.actor},
+         {:ok, :refused} <- transition(next, refusal) do
+      {_reply, next} = respond(next, card, card.choices[no["choice_id"]], response, :nobody)
+      next
+    else
+      why ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id} is stopped: nobody is there to answer what it asked, " <>
+            "and it could not be refused (#{inspect(why)})"
+        )
+
+        send(self(), :unanswerable)
+        put_in(s.cards[card.id], Map.put(card, :answered, true))
+    end
+  end
+
   defp preview(s, card, req, actor) do
     with {:ok, :current} <- transition(s, {:rule_preview, req["expected_rev"]}),
          do: Decision.preview(card, req, actor)
@@ -1563,23 +1601,33 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp claim(s, card, actor, req, response) do
     case transition(s, {:claim, card.id, card.digest, card.worker, actor, req}) do
-      {:ok, :claimed} -> respond(s, card, card.choices[req["choice_id"]], response)
+      {:ok, :claimed} -> respond(s, card, card.choices[req["choice_id"]], response, :owner)
       {:error, reason} -> {{:error, reason}, s}
     end
   end
 
-  defp respond(s, card, choice, response) do
+  defp respond(s, card, choice, response, by) do
     :ok = confirm(s, choice)
 
-    case input(s, response) do
+    case input(s, said_by(response, by)) do
       :ok ->
-        {{:ok, %{accepted: true}}, put_in(s.cards[card.id], Map.put(card, :answered, true))}
+        cards = Map.put(s.cards, card.id, Map.put(card, :answered, true))
+        {{:ok, %{accepted: true}}, %{s | cards: cards, refused: refusals(s, card, choice, by)}}
 
       {:error, _reason} ->
         send(self(), :answer_failed)
         {{:error, :outcome_unknown}, s}
     end
   end
+
+  # Its driver tells the agent who said no, where the program takes words with one.
+  defp said_by(response, :owner), do: response
+  defp said_by(response, :nobody), do: Map.put(response, :by, "nobody")
+
+  defp refusals(s, card, %{"kind" => no}, by) when no in ~w(deny cancel),
+    do: OneShot.refused(s.refused, card, by)
+
+  defp refusals(s, _card, _choice, _by), do: s.refused
 
   # A confirmed rule is kept with the folder's checks before the answer goes out,
   # which goes out whatever comes of that.
@@ -1684,17 +1732,20 @@ defmodule FermixCore.Coding.Executor.Live do
   # the engine stops stays the owner's.
   defp stopping(s, reason), do: %{s | stopping: true, reason: reason, cards: %{}}
 
-  # A run's turn is stopped for its time as its owner would stop it. Nobody is there to try
-  # again, so a store that can't keep that it is being stopped does not hold it up.
   defp time_over(s) do
     :ok = OneShot.expired(s.scope, s.c.trace)
+    stopped_short(s, :time_over, "timeout")
+  end
 
-    with {:error, reason} <- transition(s, :time_over) do
+  # A run's turn is stopped as its owner would stop it. Nobody is there to try again, so a
+  # store that can't keep that it is being stopped does not hold it up.
+  defp stopped_short(s, why, reason) do
+    with {:error, reason} <- transition(s, why) do
       Logger.warning("Coding turn #{s.r.turn_id} is not shown as stopping: #{inspect(reason)}")
     end
 
     :ok = Activity.publish(s.scope, s.r, :stopping)
-    {:noreply, stopping(s, "timeout"), {:continue, :stop}}
+    {:noreply, stopping(s, reason), {:continue, :stop}}
   end
 
   # The owner gave up no goal as the engine stops, so its program keeps it as it is.
@@ -1905,6 +1956,7 @@ defmodule FermixCore.Coding.Executor.Live do
       native_id: s.binding["native_id"],
       model: s.seen || s.binding["model"],
       usage: s.usage,
+      refused: s.refused,
       plan: s.plan_check
     }
 

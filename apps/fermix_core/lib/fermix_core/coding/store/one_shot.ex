@@ -33,6 +33,11 @@ defmodule FermixCore.Coding.Store.OneShot do
 
   def lineage(%{id: id}) when is_binary(id), do: "run:" <> id
 
+  @doc "Whether somebody is there to answer what a run of `lineage` is asked: its chat alone is."
+  @spec attended?(String.t()) :: boolean()
+  def attended?("chat:" <> _session), do: true
+  def attended?(lineage) when is_binary(lineage), do: false
+
   @spec claim(map(), String.t(), pos_integer()) :: map()
   def claim(%{id: id} = run, home, limit)
       when is_binary(id) and is_binary(home) and is_integer(limit) do

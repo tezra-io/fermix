@@ -287,7 +287,8 @@ defmodule FermixCore.Harness.Continuation do
     {outcome, note} =
       if SessionOutcome.ended?(row) do
         told = SessionOutcome.told(row, result_text, opts[:report], opts)
-        {bound(told.outside), told.facts}
+        said = Enum.reject([bound(told.outside), told.steps], &(&1 == ""))
+        {Enum.join(said, "\n"), told.facts}
       else
         {outcome(row, result_text), SignIn.run_note(row, opts)}
       end

@@ -37,13 +37,16 @@ defmodule FermixCore.Coding.Executor.OneShot do
   @name_json 1_600
   @usage_json 512
   @limits_json 16_384
+  # The refused steps, of which one alone always fits, and how many are held until then.
+  @steps_json 6_144
+  @steps 32
   # The longest time limit, in milliseconds: 49 days, which any timer takes (`clock/1`).
   @longest_ms 4_294_967_295
 
   @typedoc """
   What a run's turn knows as it ends: why it did, its harness's last reply, that one's words for
   a failure and its own ID of the session, the model the turn was seen to run on, the tokens it
-  used, and what the plan said where it was asked (`Live`).
+  used, the steps that were refused in it, and what the plan said where it was asked (`Live`).
   """
   @type known :: %{
           reason: String.t() | nil,
@@ -52,7 +55,15 @@ defmodule FermixCore.Coding.Executor.OneShot do
           native_id: String.t() | nil,
           model: String.t() | nil,
           usage: map() | nil,
+          refused: refused(),
           plan: {:used_up, [Usage.limit()]} | :not_used_up | :no_answer | nil
+        }
+
+  @typedoc "How many steps of a run's turn were refused by whom, and the last of them, newest first."
+  @type refused :: %{
+          nobody: non_neg_integer(),
+          owner: non_neg_integer(),
+          steps: [%{title: String.t(), detail: String.t(), by: :nobody | :owner}]
         }
 
   @doc """
@@ -205,6 +216,43 @@ defmodule FermixCore.Coding.Executor.OneShot do
   def clock(s) when is_run(s), do: :erlang.start_timer(s.run.limit_ms, self(), :time_over)
   def clock(s) when is_map(s), do: nil
 
+  @doc """
+  Whether what the turn of scope `s` asks can wait for an answer. A run that no chat started has
+  nobody to give one (`Store.OneShot.attended?/1`).
+  """
+  @spec attended?(map()) :: boolean()
+  def attended?(s) when is_run(s), do: Records.attended?(s.run.lineage)
+  def attended?(s) when is_map(s), do: true
+
+  @doc "No step of a turn was refused yet."
+  @spec none_refused() :: refused()
+  def none_refused, do: %{nobody: 0, owner: 0, steps: []}
+
+  @doc "What was refused in a turn, and now what `card` asked too, `by` whom it was."
+  @spec refused(refused(), map(), :nobody | :owner) :: refused()
+  def refused(%{steps: steps} = refused, %{step: step}, by) when by in [:nobody, :owner] do
+    steps = Enum.take([Map.put(step, :by, by) | steps], @steps)
+    %{refused | steps: steps} |> Map.update!(by, &(&1 + 1))
+  end
+
+  @doc """
+  Whether `said` is what a report has of the steps that were refused (`refused/3`), read back
+  from JSON: no more of them than a turn holds, in no more room than a report has for them.
+  """
+  @spec refused?(term()) :: boolean()
+  def refused?(%{"nobody" => nobody, "owner" => owner, "steps" => [_ | _] = steps})
+      when is_integer(nobody) and nobody >= 0 and is_integer(owner) and owner >= 0 do
+    length(steps) <= min(nobody + owner, @steps) and Enum.all?(steps, &step?/1) and
+      json_bytes(steps) <= @steps_json
+  end
+
+  def refused?(_other), do: false
+
+  defp step?(%{"title" => title, "detail" => detail, "by" => by}),
+    do: is_binary(title) and is_binary(detail) and by in ~w(nobody owner)
+
+  defp step?(_other), do: false
+
   @doc "The time of the run of scope `s` is over, in the trace of its turn, as any run's is."
   @spec expired(map(), map()) :: :ok
   def expired(s, %{id: id}) when is_run(s) and is_binary(id) do
@@ -246,6 +294,10 @@ defmodule FermixCore.Coding.Executor.OneShot do
     end
   end
 
+  # Its harness ended the turn at a no, and says of that that it was stopped, which nobody asked.
+  defp answered("interrupted", %{reason: nil, refused: %{steps: [_ | _]}}),
+    do: {"failed", "incomplete_result", nil}
+
   defp answered(outcome, known), do: {outcome, known.reason, nil}
 
   # Cut where the result text of any run is.
@@ -257,7 +309,7 @@ defmodule FermixCore.Coding.Executor.OneShot do
   end
 
   defp status(outcome, _reason) when outcome in ~w(completed failed), do: outcome
-  defp status("interrupted", "timeout"), do: "failed"
+  defp status("interrupted", reason) when reason in ~w(timeout pending_decision), do: "failed"
   defp status("interrupted", reason) when reason in @wanted, do: "cancelled"
   defp status(outcome, _reason) when outcome in ~w(interrupted unknown), do: "interrupted"
 
@@ -267,27 +319,33 @@ defmodule FermixCore.Coding.Executor.OneShot do
   # Nobody knows what a turn that got lost has done.
   defp report("interrupted", _told, _known), do: %{}
 
-  # The steps refused with nobody there to ask are to come here too.
   defp report(_status, told, known) do
     %{
       words: within(known.words, @words_json),
       native_id: within(known.native_id, @name_json),
       model: within(known.model, @name_json),
-      usage: if(json_bytes(known.usage) <= @usage_json, do: known.usage)
+      usage: if(json_bytes(known.usage) <= @usage_json, do: known.usage),
+      refused: steps(known.refused)
     }
     |> Map.merge(told)
     |> Map.merge(plan(known.plan))
     |> Map.reject(fn {_part, value} -> is_nil(value) end)
   end
 
-  defp plan({:used_up, limits}), do: %{limits: limits |> Usage.lines() |> fitting()}
+  # The last ones there is room for, in the order they were asked.
+  defp steps(%{steps: []}), do: nil
+
+  defp steps(%{steps: steps} = refused),
+    do: %{refused | steps: steps |> fitting(@steps_json) |> Enum.reverse()}
+
+  defp plan({:used_up, limits}), do: %{limits: limits |> Usage.lines() |> fitting(@limits_json)}
   defp plan(:no_answer), do: %{plan_unread: true}
   defp plan(said) when said in [nil, :not_used_up], do: %{}
 
   # As many of them as there is room for.
-  defp fitting(lines) do
+  defp fitting(lines, room) do
     {lines, _left} =
-      Enum.flat_map_reduce(lines, @limits_json, fn line, left ->
+      Enum.flat_map_reduce(lines, room, fn line, left ->
         left = left - json_bytes(line) - 2
         if left >= 0, do: {[line], left}, else: {:halt, left}
       end)

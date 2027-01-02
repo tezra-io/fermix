@@ -210,7 +210,10 @@ defmodule FermixCore.Harness.Delivery do
 
   defp session_body(row, result_text, opts) do
     told = SessionOutcome.told(row, result_text, opts[:report], opts)
-    [bound_text(told.outside), told.facts] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+
+    [bound_text(told.outside), told.steps, told.facts]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
   end
 
   defp completed_body(nil), do: ""

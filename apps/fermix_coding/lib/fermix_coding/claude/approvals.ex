@@ -6,7 +6,10 @@ defmodule FermixCoding.Claude.Approvals do
 
   @stop {"cancel", "Deny and stop", :stop}
   @deny [{"deny", "Deny", :deny}, @stop]
+  # What the agent is told of a no, by who said it: the owner, or the engine as nobody is there
+  # to ask, which says so beside its answer (`by`).
   @declined "The owner declined."
+  @nobody "Nobody is there to answer, so this was not allowed."
   @approve {"allow_once", "Approve plan", :allow}
   # The modes that a yes to a plan can go on in, beside the one Claude Code goes back to.
   @go_on [{"acceptEdits", "Approve, and accept edits"}, {"auto", "Approve, in auto mode"}]
@@ -530,7 +533,7 @@ defmodule FermixCoding.Claude.Approvals do
       {:ok, fields} ->
         {next, told} = in_mode(s, mode_after(s.mode, h.tool, value))
         next = %{next | stopped: s.stopped or value == :stop}
-        fields = fields |> worded(msg["reason"]) |> Map.put("toolUseID", h.use_id)
+        fields = fields |> worded(msg) |> Map.put("toolUseID", h.use_id)
         answered(next, ref, h, fields, told, said(msg["reason"]))
 
       :invalid ->
@@ -564,12 +567,15 @@ defmodule FermixCoding.Claude.Approvals do
     {%{s | mode: mode, effective: effective}, [Driver.permitted(effective)]}
   end
 
+  defp worded(%{"behavior" => "deny"} = fields, %{"by" => "nobody"}),
+    do: %{fields | "message" => @nobody}
+
   # Why the owner says no is what Claude Code tells the agent of it, in the words that its own
   # screen tells it with.
-  defp worded(fields, nil), do: fields
-
-  defp worded(%{"behavior" => "deny"} = fields, reason),
+  defp worded(%{"behavior" => "deny"} = fields, %{"reason" => reason}) when is_binary(reason),
     do: %{fields | "message" => Items.refused(reason)}
+
+  defp worded(fields, _msg), do: fields
 
   defp said(nil), do: []
   defp said(reason), do: [Driver.said(reason)]
@@ -583,7 +589,8 @@ defmodule FermixCoding.Claude.Approvals do
     do: {:ok, Map.put(allow(input), "updatedPermissions", [rule])}
 
   # Said to be a person's own, so Claude Code records the step as refused by
-  # one and not by a rule or a stop (`FermixCoding.Claude.Items`).
+  # one and not by a rule or a stop (`FermixCoding.Claude.Items`). It has no
+  # word for a no that nobody gave.
   defp reply(_, kind, _) when kind in [:deny, :stop] do
     {:ok,
      %{

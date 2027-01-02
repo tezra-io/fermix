@@ -166,6 +166,22 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     end
   end
 
+  # What nobody is there to answer is recorded with the no that the run of `actor` gave it. It
+  # waits for nobody, so the turn runs on, and no list and no app has it.
+  def transition(conn, r, {:refused, id, digest, worker, actor})
+      when is_binary(id) and is_binary(digest) and is_binary(worker) and is_binary(actor) do
+    sql = """
+    INSERT INTO coding_questions(decision_id,task_id,turn_id,worker,digest,state,actor,answer_id,opened_at)
+    SELECT ?,?,?,?,?,'resolved',?,?,unixepoch() FROM coding_reservations
+    WHERE holder=? AND generation=? AND worker_generation=?
+    """
+
+    question = [id, r.task_id, r.turn_id, worker, digest, actor, id]
+
+    with :ok <- one(conn, sql, question ++ [r.thread_id, r.generation, worker], :stale_generation),
+         do: {:ok, :refused}
+  end
+
   def transition(conn, r, {:claim, id, digest, worker, actor, req}) when is_map(req) do
     sql = """
     UPDATE coding_questions SET state='answering',actor=?,answer_id=? WHERE decision_id=?
@@ -199,9 +215,9 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   def transition(conn, r, {:stopping, rev}),
     do: with(:ok <- current(conn, r, rev), do: stopping(conn, r))
 
-  # The time of a run's turn is over, which stops it as its owner would. Nobody
-  # saw a revision to name.
-  def transition(conn, r, :time_over), do: stopping(conn, r)
+  # The time of a run's turn is over, or it asked what nobody is there to answer, which
+  # stops it as its owner would. Nobody saw a revision to name.
+  def transition(conn, r, why) when why in [:time_over, :unanswerable], do: stopping(conn, r)
   def transition(_conn, _, _), do: {:error, :invalid_transition}
 
   defp stopping(conn, r) do

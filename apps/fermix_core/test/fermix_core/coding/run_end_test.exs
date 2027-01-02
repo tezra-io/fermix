@@ -48,6 +48,10 @@ defmodule FermixCore.Coding.RunEndTest do
       %{id: "no", kind: "deny", label: "Deny"}
     ]
   }
+  # Who started a run: the main chat, or a job.
+  @chat %{origin_kind: "chat", origin_session_id: "main-1"}
+  @job %{origin_kind: "scheduled", parent_job_id: "job-7"}
+  @step %{"title" => "Run a command", "detail" => "paper crease"}
 
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
@@ -291,6 +295,130 @@ defmodule FermixCore.Coding.RunEndTest do
     end
   end
 
+  describe "what a job's run asks" do
+    test "gets its no as it is asked, and the run goes on to its reply", ctx do
+      says = [print(@card), kept("told"), resolved(), reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says, %{from: @job})
+      assert %{status: "completed", outcome: nil, report: report} = ended!(ctx, at, :completed)
+      assert report["reply"] == "A folded crane."
+      step = Map.put(@step, "by", "nobody")
+      assert report["refused"] == %{"nobody" => 1, "owner" => 0, "steps" => [step]}
+
+      # It got one answer, which says that nobody gave it, and the record says for which run.
+      said = %{"type" => "answer", "ref" => "ask-1", "choice" => "no", "answers" => %{}}
+      assert told!(ctx, "told") == Map.put(said, "by", "nobody")
+      assert [%{"state" => "resolved", "actor" => "job:job-7"}] = rows(ctx, "coding_questions")
+      assert untold(ctx, at) == :ok
+    end
+
+    # A harness says of such a turn that it is done, or that it was stopped, which nobody asked.
+    test "ends the run where its harness ends its turn at the no", ctx do
+      for {id, how} <- [{"hr_pear", "completed"}, {"hr_plum", "interrupted"}] do
+        ends = print(%{type: "result", outcome: how})
+        says = [print(@card), hear(), resolved(), ends]
+        at = start!(ctx, id, says, %{from: @job})
+        ended = ended!(ctx, at, String.to_existing_atom(how))
+        assert {^id, %{status: "failed", outcome: "incomplete_result"}} = {id, ended}
+        assert %{"nobody" => 1, "steps" => [step]} = ended.report["refused"]
+        assert Map.delete(step, "by") == @step
+      end
+    end
+
+    # All that the harness has is a no that ends its turn.
+    test "gets the no that the harness has", ctx do
+      stop = %{id: "stop", kind: "cancel", label: "Deny and stop"}
+      [yes, no] = @card.choices
+
+      for {id, choices, given} <- [
+            {"hr_pear", [yes, stop], "stop"},
+            {"hr_plum", [stop, yes, no], "no"}
+          ] do
+        says = [print(%{@card | choices: choices}), kept("told"), resolved(), done()]
+        at = start!(ctx, id, says, %{from: @job})
+        assert %{status: "failed", report: report} = ended!(ctx, at, :completed)
+        assert {id, told!(ctx, "told")["choice"]} == {id, given}
+        assert report["refused"]["nobody"] == 1
+      end
+    end
+
+    test "and is no permission stops the run, as its time limit does", ctx do
+      submit = %{id: "yes", kind: "submit", label: "Answer"}
+      field = %{id: "fold", label: "Which fold?", options: [], free_text: true}
+      [yes, no] = @card.choices
+
+      for {id, changed} <- [
+            {"hr_pear", %{choices: [yes]}},
+            {"hr_plum", %{fields: [field]}},
+            {"hr_fig", %{kind: "question", choices: [submit, no]}},
+            {"hr_lime", %{kind: "plan"}}
+          ] do
+        at = start!(ctx, id, [print(Map.merge(@card, changed)) | stopped()], %{from: @job})
+        ended = ended!(ctx, at, :interrupted)
+        assert {^id, %{status: "failed", outcome: "pending_decision"}} = {id, ended}
+        refute is_map_key(ended.report, "refused")
+        assert %{"status" => "interrupted", "failure" => "pending_decision"} = turn!(ctx, at)
+        assert untold(ctx, at) == :ok
+      end
+
+      assert rows(ctx, "coding_questions") == []
+    end
+
+    # The report names the last of them, and how many there were.
+    test "is kept as far as there is room for it", ctx do
+      long = String.duplicate("crease ", 90)
+
+      asks =
+        for n <- 1..16 do
+          card = %{@card | ref: "ask-#{n}", title: "Step #{n}", detail: "#{n}: " <> long}
+          [print(card), hear(), resolved(card.ref)]
+        end
+
+      says = List.flatten(asks) ++ [reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says, %{from: @job})
+      assert %{status: "completed", report: report} = ended!(ctx, at, :completed)
+      assert %{"nobody" => 16, "owner" => 0, "steps" => steps} = report["refused"]
+      assert length(steps) in 10..15
+      assert Enum.map(steps, & &1["title"]) == for(n <- (17 - length(steps))..16, do: "Step #{n}")
+      assert for(step <- steps, do: byte_size(step["detail"])) |> Enum.uniq() == [400]
+      assert byte_size(Jason.encode!(steps)) <= 6_144
+    end
+
+    # What a card says of an action it cannot show is for an app.
+    test "is kept in its harness's words where its card was too large to show", ctx do
+      long = String.duplicate("crease ", 5_000)
+      says = [print(%{@card | detail: long}), hear(), resolved(), reply("A crane."), done()]
+      at = start!(ctx, "hr_pear", says, %{from: @job})
+      assert %{report: report} = ended!(ctx, at, :completed)
+      assert %{"steps" => [%{"title" => "Run a command", "detail" => part}]} = report["refused"]
+      assert part == binary_part(long, 0, 400)
+    end
+  end
+
+  describe "what a chat's run asks" do
+    test "waits for its owner, whose no is kept with the run and is their own", ctx do
+      says = [print(@card), kept("told"), resolved(), reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says)
+      task = at.task
+      assert_receive {:coding_activity, _, ^task, :needs_input}, @turn_ms
+      assert {:ok, %{"accepted" => true}} = answer_in_code(ctx, at, "deny")
+      assert %{status: "completed", report: report} = ended!(ctx, at, :completed)
+      step = Map.put(@step, "by", "owner")
+      assert report["refused"] == %{"nobody" => 0, "owner" => 1, "steps" => [step]}
+      said = %{"type" => "answer", "ref" => "ask-1", "choice" => "no", "answers" => %{}}
+      assert told!(ctx, "told") == said
+    end
+
+    test "and its owner allows is no refused step", ctx do
+      says = [print(@card), hear(), resolved(), reply("A folded crane."), done()]
+      at = start!(ctx, "hr_pear", says)
+      task = at.task
+      assert_receive {:coding_activity, _, ^task, :needs_input}, @turn_ms
+      assert {:ok, %{"accepted" => true}} = answer_in_code(ctx, at, "allow_once")
+      assert %{status: "completed", report: report} = ended!(ctx, at, :completed)
+      refute is_map_key(report, "refused")
+    end
+  end
+
   describe "Code itself" do
     test "tells its owner of no run's turn, and of their own next one as ever", ctx do
       torn = print(%{type: "error", code: "signed_out"})
@@ -315,6 +443,9 @@ defmodule FermixCore.Coding.RunEndTest do
   # --- the program --------------------------------------------------------------
 
   defp hear, do: "IFS= read -r line"
+  # It keeps the line in the file `name` of the folder it works in.
+  defp kept(name), do: hear() <> "; printf '%s' \"$line\" > " <> name
+  defp resolved(ref \\ "ask-1"), do: print(%{type: "resolved", ref: ref})
 
   defp print(event) do
     text = event |> Jason.encode!() |> String.replace("'", ~S('\''))
@@ -374,10 +505,12 @@ defmodule FermixCore.Coding.RunEndTest do
 
   # --- the run ------------------------------------------------------------------
 
-  # A run of the main chat, as the home admits one and has it start a session.
+  # A run of the main chat's, or of what it is `from`, as the home admits one and has it start a
+  # session.
   defp start!(ctx, id, says, more \\ %{}) do
     {launch, more} = Map.pop(more, :launch, stays_up())
-    run = started(ctx, id)
+    {from, more} = Map.pop(more, :from, @chat)
+    run = started(ctx, id, from)
     work = %{agent: "paper", folder: ctx.dir, text: "Fold a crane", limit_ms: @limit_ms}
     opts = speaking(ctx, "p." <> id, says, launch).opts
     assert {:ok, answer} = Runs.start(run, Map.merge(work, more), opts)
@@ -397,18 +530,17 @@ defmodule FermixCore.Coding.RunEndTest do
     at
   end
 
-  defp started(ctx, id) do
+  defp started(ctx, id, from) do
     run = %{
       id: id,
       vendor: "paper",
       status: "starting",
       worktree_root: ctx.dir,
       lock_roots: [ctx.dir],
-      origin_kind: "chat",
-      origin_session_id: "main-1",
       vendor_config: VendorConfig.fingerprint([ctx.dir], ctx.dir)
     }
 
+    run = Map.merge(run, from)
     claim = OneShot.claim(run, ctx.s.home, 4)
     assert {:ok, :reserved} = one_shot(ctx, {:start, run, claim})
     run
@@ -439,6 +571,28 @@ defmodule FermixCore.Coding.RunEndTest do
     asked = %{"task_id" => at.task, "turn_id" => at.turn}
     asked = Map.put(asked, "expected_rev", row!(ctx, at.task)["revision"])
     Service.call(ctx.s, request(ctx.s, "cancel", asked))
+  end
+
+  # The owner's answer in Code to the one card that waits, by the kind of its choice.
+  defp answer_in_code(ctx, at, kind) do
+    open = request(ctx.s, "open", %{"task_id" => at.task})
+    assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(ctx.s, open)
+    assert %{"id" => choice} = Enum.find(card["choices"], &(&1["kind"] == kind))
+    asked = Map.take(card, ~w(task_id turn_id decision_id digest))
+    asked = Map.merge(asked, %{"choice_id" => choice, "expected_rev" => rev})
+    Service.call(ctx.s, request(ctx.s, "answer", asked))
+  end
+
+  # What the program was told, as `kept/1` has it.
+  defp told!(ctx, name), do: ctx.dir |> Path.join(name) |> File.read!() |> Jason.decode!()
+
+  # No app heard that the run's session waits for an answer, or has anything of it to show.
+  defp untold(ctx, at) do
+    task = at.task
+    refute_received {:coding_activity, _, ^task, :needs_input}
+    assert inbox(ctx) == []
+    assert rows(ctx, "coding_changes") == []
+    :ok
   end
 
   # The end of the run as its turn ended so. Its session is closed by then: its place is free,

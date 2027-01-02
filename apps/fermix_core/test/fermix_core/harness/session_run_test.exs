@@ -10,6 +10,7 @@ defmodule FermixCore.Harness.SessionRunTest do
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Home.Service
@@ -26,6 +27,7 @@ defmodule FermixCore.Harness.SessionRunTest do
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.GetCodingRun
+  alias FermixCore.Tools.HarnessSupport
   alias FermixCore.Tools.ListCodingRuns
   alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
@@ -50,6 +52,18 @@ defmodule FermixCore.Harness.SessionRunTest do
   @settings ~s({"hooks":{"SessionStart":[]}})
   # What a run can be from, with the job's ID.
   @origins [{"chat", nil}, {"scheduled", "job-7"}]
+
+  @card %{
+    type: "decision",
+    ref: "ask-1",
+    kind: "command",
+    title: "Run a command",
+    detail: "paper crease",
+    choices: [
+      %{id: "yes", kind: "allow_once", label: "Allow once"},
+      %{id: "no", kind: "deny", label: "Deny"}
+    ]
+  }
 
   # The channel of the chat a run is from, whose address is the test's own process.
   defmodule Post do
@@ -185,6 +199,35 @@ defmodule FermixCore.Harness.SessionRunTest do
       assert {:ok, %{success: true, output: listed}} = ListCodingRuns.execute(%{}, attended)
       assert %{"runs" => [%{"id" => ^id, "rail" => "code"} = row]} = Jason.decode!(listed)
       for part <- ~w(model limits limit_minutes plan_unread outcome), do: refute(row[part])
+    end
+
+    test "from a job is refused what it asks, and the job is told what that was", ctx do
+      manager = manager!(ctx)
+      attended = %{source_trust: :operator, reply_fn: fn _ -> :ok end, memory_repo: ctx.s.repo}
+      took = [print(@card), hear(), print(%{type: "resolved", ref: "ask-1"})]
+      refused = "Refused: Run a command: paper crease"
+      why = "1 step was refused, because nobody was there to answer."
+
+      for {ends, status, said, outcome} <- [
+            {[reply("A folded crane."), done()], "completed", "A folded crane.\n", why},
+            {[print(%{type: "result", outcome: "interrupted"})], "failed", "",
+             "Paper Harness stopped at a step that was refused. The work may be half done.\n" <>
+               why}
+          ] do
+        says!(ctx, took ++ ends)
+        asked = asked(ctx, %{snapshot: snapshot("scheduled", "job-7")})
+        assert {:ok, id} = Manager.start_run(asked, manager)
+        %{row: row, text: text} = told!(ctx, manager, id)
+        assert {row.status, row.diagnostics_tail} == {status, nil}
+        assert text =~ "\n#{said}#{refused}\n#{outcome}"
+
+        read = HarnessSupport.run_payload(row, HarnessSupport.read_run_text(row), report!(row))
+        assert String.starts_with?(read.outcome, outcome)
+        assert read.refused_steps == UntrustedContent.frame("coding_harness", refused)
+        refute is_map_key(read, :refused)
+        assert {:ok, %{output: listed}} = ListCodingRuns.execute(%{}, attended)
+        refute listed =~ "efused"
+      end
     end
 
     test "is stopped when its time is over", ctx do

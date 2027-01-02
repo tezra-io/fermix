@@ -5,10 +5,14 @@ defmodule FermixCore.Coding.Executor.Decision do
   """
   alias FermixCoding.Wire
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Text
 
   @choices ~w(allow_once allow_session save_rule deny cancel submit)
   @kinds ~w(command edit permission question tool network elicitation plan)
   @budget 196_608
+  # What is kept of a request once it was refused, in bytes (`step`).
+  @title_bytes 200
+  @detail_bytes 400
 
   @spec issue(map(), map(), String.t()) :: {:ok, map()} | {:error, atom()}
   def issue(
@@ -60,7 +64,12 @@ defmodule FermixCore.Coding.Executor.Decision do
         view: view,
         confirmation_key: :crypto.strong_rand_bytes(32),
         choices: Map.new(options),
-        fields: fields
+        fields: fields,
+        # The request in its harness's own words, whatever its view has room for.
+        step: %{
+          title: Text.truncate_utf8(title, @title_bytes),
+          detail: Text.truncate_utf8(detail, @detail_bytes)
+        }
       })
     else
       _ -> {:error, :unsupported_decision}
@@ -203,6 +212,24 @@ defmodule FermixCore.Coding.Executor.Decision do
       _ -> {:error, :invalid_choice}
     end
   end
+
+  @doc """
+  The answer that refuses what `card` asks leave for: its plain no, or, where its harness has
+  none, the one that ends its turn. `:error` for a request with neither, one whose answer takes
+  fields, a question and a plan, none of which a no settles.
+  """
+  @spec no(map()) :: {:ok, map()} | :error
+  def no(%{fields: [], view: %{kind: kind, choices: choices}} = card)
+      when kind not in ~w(question plan) do
+    with nil <- Enum.find(choices, &(&1.kind == "deny")),
+         nil <- Enum.find(choices, &(&1.kind == "cancel")) do
+      :error
+    else
+      %{id: id} -> {:ok, %{"decision_id" => card.id, "choice_id" => id, "digest" => card.digest}}
+    end
+  end
+
+  def no(card) when is_map(card), do: :error
 
   @spec answer(map(), map(), String.t() | nil) :: {:ok, map()} | {:error, atom()}
   def answer(%{choices: choices} = card, req, actor \\ nil) when is_map(req) do

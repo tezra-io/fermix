@@ -637,6 +637,9 @@ defmodule FermixCore.Coding.Protocol do
     "access_changed" =>
       "The folder, its settings or its access changed as the run began, so the harness was not " <>
         "given the task.",
+    "answer_unconfirmed" =>
+      "Fermix could not confirm that the harness got the answer to what it asked, so the run " <>
+        "was stopped.",
     "authentication_required" =>
       "The account of this harness needs attention. Check it in the harness itself.",
     "cancelled" => "The work was cancelled before it finished.",
@@ -669,6 +672,8 @@ defmodule FermixCore.Coding.Protocol do
     "open_failed" =>
       "Fermix could not ask the harness to open its session, so it was not given the task.",
     "operation_failed" => "Code could not do this. The log of Fermix says more.",
+    "pending_decision" =>
+      "The harness asked something that nobody answered, so the run ended there.",
     "quota" => "The provider’s usage or spending limit was reached.",
     "restart_pending" => "Fermix is waiting to restart, and takes no new work until then.",
     "resume_not_owned" =>

@@ -608,26 +608,32 @@ defmodule FermixCore.Coding.RunsTest do
       assert changed(ctx, cursor, id)["automated"] == false
     end
 
-    test "has a job's session while that waits for its owner, and not before or after", ctx do
-      gate = gate(ctx, "gate")
+    # The job's run asks nobody. The session is its job's still where the run's turn has no known
+    # end, and somebody can have gone on in it in a terminal, which then asks.
+    test "has a job's session while a terminal asks there, and not for what its run asks", ctx do
       asks = %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &asking/3)}}
-      run = started(ctx, "hr_pear", @job)
-      assert {:ok, %{task_id: id, turn_id: turn}} = Runs.start(run, work(ctx), asks.s.opts)
-      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
-      assert %{"activity" => "running"} = row!(ctx, id)
-      assert automated?(ctx, id)
+      gate = gate(ctx, "gate")
 
-      cursor = cursor(ctx)
+      assert {:ok, %{task_id: asked}} =
+               Runs.start(started(ctx, "hr_pear", @job), work(ctx), asks.s.opts)
+
       open = CodingDriver.open_gate(gate)
-      assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+      assert_receive {:coding_activity, _, ^asked, :interrupted}, @turn_ms
       File.close(open)
+      refute_received {:coding_activity, _, ^asked, :needs_input}
+      assert automated?(ctx, asked)
+
+      lost = program(ctx, sheet("s-4") <> "\nexit 1")
+      id = worked!(lost, "hr_plum", @job, :unknown)
+      assert automated?(ctx, id)
+      cursor = cursor(ctx)
+      card = terminal_asks!(ctx, "s-4")
       assert %{"activity" => "needs_answer", "automated" => false} = changed(ctx, cursor, id)
       refute automated?(ctx, id)
 
       cursor = cursor(ctx)
-      answered!(ctx, id, turn)
-      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
-      assert %{"activity" => "idle", "automated" => true} = changed(ctx, cursor, id)
+      assert {:ok, :ended} = terminal(ctx, {:end, card.session, card, "resolved"})
+      assert changed(ctx, cursor, id)["automated"] == true
       assert automated?(ctx, id)
       assert started_by(ctx, id) == "job"
     end
@@ -1577,6 +1583,18 @@ defmodule FermixCore.Coding.RunsTest do
     operation = {:catalog, {:delta, source, [Map.merge(row, said)]}}
     assert {:ok, _} = MachineStore.operation(operation, server: ctx.store)
   end
+
+  # A request for approval of session `native` in a terminal, as its card is held.
+  defp terminal_asks!(ctx, native) do
+    assert {:ok, session} = terminal(ctx, {:session, "paper", native})
+    assert {:ok, turn} = terminal(ctx, {:turn, session, "f-9"})
+    card = %{decision_id: "card-1", request_id: "ask-1", digest: "digest", turn_id: turn}
+    assert {:ok, _at} = terminal(ctx, {:ask, session, card})
+    Map.put(card, :session, session)
+  end
+
+  defp terminal(ctx, op),
+    do: MachineStore.operation({:turn, {:terminal, op}}, server: ctx.store)
 
   # Where session `id` comes from, whether its runs gave it up, and how its turns began.
   defp whose(ctx, id) do

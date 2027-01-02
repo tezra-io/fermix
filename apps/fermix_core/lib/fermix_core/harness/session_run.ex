@@ -32,7 +32,8 @@ defmodule FermixCore.Harness.SessionRun do
   A run asked with `progress: :milestones` has two things to say while it works, each by
   `notice_fn` and in Fermix's words: that its session is at work, and that it waits for an answer,
   which its owner gives in Code. Code's signal is all there is to go by: `:needs_input` says that a
-  request waits, and anything but `:running` after it that none does any more. No two notices come
+  request waits, which none of a run that a job started does, and anything but `:running` after it
+  that none does any more. No two notices come
   within `@notice_ms`. One that has to wait for that is sent at the next look after, if it is true
   still. A process that takes up a run where another was lost does not know what that one said, so
   it says nothing of the start, and waits as long as if a notice had just gone.

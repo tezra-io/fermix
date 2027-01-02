@@ -832,12 +832,16 @@ defmodule FermixCore.Coding.RunTurnTest do
       limit = Map.merge(place, %{opens_at: 99_999_999_999, mark: :used_up})
       counts = for key <- ~w(input output cached reasoning total), do: {key, 10 ** 60}
 
+      # Two steps of these sizes are all there is room for.
+      step = %{title: wide.(200), detail: wide.(305), by: :nobody}
+
       known = %{
         reply: reply,
         words: wide.(511) <> "abcd",
         native_id: wide.(256) <> String.duplicate("a", 62),
         model: wide.(266) <> "ab",
-        usage: Map.new([{"scope", "thread"} | counts])
+        usage: Map.new([{"scope", "thread"} | counts]),
+        refused: %{nobody: 10 ** 18, owner: 10 ** 18, steps: [step, step]}
       }
 
       used_up = Map.merge(known, %{reason: "quota", plan: {:used_up, List.duplicate(limit, 32)}})
@@ -847,14 +851,14 @@ defmodule FermixCore.Coding.RunTurnTest do
       turns = [{"completed", unread}, {"failed", used_up}, {"interrupted", late}]
       [one | more] = for {how, known} <- turns, do: ends(ctx, how, known).report
       report = Enum.reduce(more, one, &Map.merge/2)
-      assert Map.take(report, ~w(reply words native_id model usage)a) == known
+      assert Map.take(report, ~w(reply words native_id model usage refused)a) == known
       assert [_, _ | _] = report.limits
       assert %{plan_unread: true, limit_minutes: 30} = report
       assert byte_size(Jason.encode!(report)) in 120_000..131_072
       assert {:ok, _} = settle(ctx, r, ending(%{report: report}))
 
       # And nothing longer is kept whole.
-      longer = Map.new(known, fn {part, value} -> {part, longer(value)} end)
+      longer = Map.new(Map.delete(known, :refused), fn {part, value} -> {part, longer(value)} end)
       %{report: cut} = ends(ctx, "failed", longer)
 
       for part <- ~w(words native_id model)a,
@@ -863,6 +867,26 @@ defmodule FermixCore.Coding.RunTurnTest do
       refute is_map_key(cut, :usage)
       assert %{report: %{reply: reply}} = ends(ctx, "completed", longer)
       assert byte_size(reply) < 20_000
+    end
+
+    # Each of them is from outside for whoever reads the report, and is checked there.
+    test "and the refused steps it keeps are ones that a reader of it takes", ctx do
+      wide = &String.duplicate(<<1>>, &1)
+      widest = %{step: %{title: wide.(200), detail: wide.(400)}}
+      short = %{step: %{title: "Run a command", detail: "paper crease"}}
+
+      for {card, kept} <- [{widest, 1}, {short, 32}] do
+        refused =
+          Enum.reduce(1..40, Executor.OneShot.none_refused(), fn _, so_far ->
+            Executor.OneShot.refused(so_far, card, :nobody)
+          end)
+
+        known = %{reply: "A folded crane.", refused: refused}
+        assert %{report: %{refused: written}} = ends(ctx, "completed", known)
+        assert %{nobody: 40, owner: 0, steps: steps} = written
+        assert length(steps) == kept
+        assert written |> Jason.encode!() |> Jason.decode!() |> Executor.OneShot.refused?()
+      end
     end
 
     test "and a cut reply ends with a whole letter", ctx do
@@ -941,7 +965,8 @@ defmodule FermixCore.Coding.RunTurnTest do
       native_id: nil,
       model: nil,
       usage: nil,
-      plan: nil
+      plan: nil,
+      refused: Executor.OneShot.none_refused()
     }
 
     Executor.OneShot.ended(%{store: ctx.store, run: run}, %{}, how, Map.merge(none, known))

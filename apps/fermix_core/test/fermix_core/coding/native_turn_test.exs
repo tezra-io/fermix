@@ -13,12 +13,15 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.EngineStop
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingDriver
@@ -412,6 +415,50 @@ defmodule FermixCore.Coding.NativeTurnTest do
     sent = for name <- ~w(first last), line <- lines(ctx, name), do: line["response"]
     assert ["req-1", "req-2"] == Enum.map(sent, & &1["request_id"])
     assert ["allow", "deny"] == Enum.map(sent, & &1["response"]["behavior"])
+  end
+
+  # Its program is told so in the words of the no, which it goes on after.
+  test "Claude in a run that a job started is told that nobody is there to answer", ctx do
+    said = %{"content" => [%{"type" => "text", "text" => "I left the part out."}]}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, make_asked(1)},
+      {:read, "answers"},
+      {:frame, claude(%{"type" => "assistant", "message" => said})},
+      {:frame, claude_result()}
+    ]
+
+    assert {:ok, [root]} = Workspace.physical_roots([ctx.project])
+
+    run = %{
+      id: "hr_pear",
+      vendor: "claude",
+      status: "starting",
+      worktree_root: root,
+      lock_roots: [root],
+      origin_kind: "scheduled",
+      parent_job_id: "job-7",
+      vendor_config: VendorConfig.fingerprint([root], root)
+    }
+
+    one_shot = &MachineStore.operation({:one_shot, ctx.s.executor_id, &1}, server: ctx.s.store)
+    assert {:ok, :reserved} = one_shot.({:start, run, OneShot.claim(run, ctx.s.home, 4)})
+    opts = Keyword.put(ctx.s.opts, :prepare, scripted(ctx, "claude", steps, %{}))
+    work = %{agent: "claude", folder: root, text: "Check the totals", limit_ms: 1_800_000}
+    assert {:ok, %{task_id: id}} = Runs.start(run, work, opts)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    refute_received {:coding_activity, _, ^id, :needs_input}
+
+    assert [%{"response" => %{"request_id" => "req-1", "response" => told}}] =
+             lines(ctx, "answers")
+
+    assert %{"behavior" => "deny", "interrupt" => false, "message" => message} = told
+    assert message == "Nobody is there to answer, so this was not allowed."
+    assert {:ok, %{status: "completed", report: report}} = one_shot.({:read, run.id})
+    assert report["reply"] == "I left the part out."
+    assert %{"nobody" => 1, "steps" => [%{"detail" => "make part1"}]} = report["refused"]
   end
 
   # Claude Code asks to start the plan it made, in a turn whose launch names a mode that a

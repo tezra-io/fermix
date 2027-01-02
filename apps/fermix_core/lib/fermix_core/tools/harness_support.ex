@@ -314,10 +314,11 @@ defmodule FermixCore.Tools.HarnessSupport do
 
   Of a run that went through Code, `report` is what its turn left (`read_run_report/1`):
   the payload says how it ended in Fermix's words (`outcome`, `Harness.SessionOutcome`),
-  and its harness's own are framed in `diagnostics_tail` too. It adds what a model can use
-  of the report: the model it ran on, the minutes of a limit that passed, the limits of a
-  plan that is used up, and that the plan could not be read. The summary has none of that,
-  so the list of runs shows nothing that a harness said.
+  and its harness's own are framed in `diagnostics_tail` too, and so are the steps that were
+  refused in it (`refused_steps`). It adds what a model can use of the report: the model it
+  ran on, the minutes of a limit that passed, the limits of a plan that is used up, and that
+  the plan could not be read. The summary has none of that, so the list of runs shows nothing
+  that a harness said.
   """
   @spec run_payload(map(), String.t() | nil, map() | nil) :: map()
   def run_payload(row, vendor_text \\ nil, report \\ nil) when is_map(row) do
@@ -342,10 +343,10 @@ defmodule FermixCore.Tools.HarnessSupport do
     |> Map.merge(session_outcome(row, vendor_text, report))
   end
 
-  # What the report adds, each part checked. A time in a result is ISO 8601, as each of the
-  # row's own is.
+  # What the report adds, each part checked, but for the refused steps, whose text is framed
+  # (`session_outcome/3`). A time in a result is ISO 8601, as each of the row's own is.
   defp left(report) do
-    case SessionOutcome.parts(report) do
+    case Map.delete(SessionOutcome.parts(report), :refused) do
       %{limits: limits} = parts -> %{parts | limits: Enum.map(limits, &dated_limit/1)}
       parts -> parts
     end
@@ -364,8 +365,9 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp session_outcome(row, text, report) do
     if SessionOutcome.ended?(row) do
       words = if SessionOutcome.began(row) == :yes, do: Map.get(row, :diagnostics_tail)
-      %{facts: facts} = SessionOutcome.told(row, text, report)
-      %{outcome: facts, diagnostics_tail: frame_result_tail(words)}
+      %{steps: steps, facts: facts} = SessionOutcome.told(row, text, report)
+      ended = %{outcome: facts, diagnostics_tail: frame_result_tail(words)}
+      if steps == "", do: ended, else: Map.put(ended, :refused_steps, frame_result_tail(steps))
     else
       %{}
     end

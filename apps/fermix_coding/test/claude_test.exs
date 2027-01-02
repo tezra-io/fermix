@@ -1464,6 +1464,41 @@ defmodule FermixCoding.ClaudeTest do
     end
   end
 
+  # The same words reach the agent from either no, the one that ends the turn among them.
+  test "a no says that the owner declined, or that nobody was there to be asked" do
+    {s, _id} = running()
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "b1",
+      "input" => %{"command" => "make test"}
+    }
+
+    request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+    assert {:ok, asking, [{:event, card}]} = Claude.native(s, request)
+    answer = %{"type" => "answer", "ref" => card["ref"], "answers" => %{}}
+
+    for kind <- ~w(deny cancel),
+        {who, said} <- [
+          {%{}, "The owner declined."},
+          {%{"by" => "nobody"}, "Nobody is there to answer, so this was not allowed."}
+        ] do
+      %{"id" => id} = Enum.find(card["choices"], &(&1["kind"] == kind))
+      no = answer |> Map.put("choice", id) |> Map.merge(who)
+      assert {:ok, _s, [{:write, sent}, {:event, resolved}]} = Claude.control(asking, no)
+      assert resolved == %{"type" => "resolved", "ref" => card["ref"]}
+
+      assert get_in(sent, ~w(response response)) == %{
+               "behavior" => "deny",
+               "message" => said,
+               "interrupt" => kind == "cancel",
+               "decisionClassification" => "user_reject",
+               "toolUseID" => "b1"
+             }
+    end
+  end
+
   # The answer also allows this whole call, which can hold more than the rule
   # names, such as other commands chained to it.
   test "a saved rule says it allows the call too, and in plain words where it applies" do

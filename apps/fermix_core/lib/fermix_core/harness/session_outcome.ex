@@ -6,17 +6,19 @@ defmodule FermixCore.Harness.SessionOutcome do
   (`Tools.HarnessSupport`). It reads nothing: each gives it the home's row of the run and the
   report its turn left (`Artifacts.read_report/1`).
 
-  What it says is in two parts. What came from outside (`outside`) is the run's reply, or its
-  harness's words for a failure with the limits of the plan, and each reader marks it as it
-  marks an adapter's. The rest (`facts`) is Fermix's own, and no line of it repeats a word of the
-  report but a number. The report is from outside too, so what is not as Code writes it
-  (`Coding.Executor.OneShot`) is left out (`parts/1`).
+  What it says is in three parts. What came from outside is the run's reply, or its harness's
+  words for a failure with the limits of the plan (`outside`), and below that the steps that were
+  refused in its turn, each in its harness's words (`steps`). Each reader marks both as it marks
+  an adapter's, and may cut the first, which can be long. The rest (`facts`) is Fermix's own, and
+  no line of it repeats a word of the report but a number. The report is from outside too, so what
+  is not as Code writes it (`Coding.Executor.OneShot`) is left out (`parts/1`).
 
   Whether the run's turn began (`began/1`) decides the most. One that never did left nothing
   behind, and one that did has a session in Code to look at.
   """
 
   alias FermixCore.Clock
+  alias FermixCore.Coding.Executor.OneShot
   alias FermixCore.Coding.Harnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Pages
@@ -38,7 +40,8 @@ defmodule FermixCore.Harness.SessionOutcome do
           optional(:model) => String.t(),
           optional(:limit_minutes) => pos_integer(),
           optional(:limits) => [map()],
-          optional(:plan_unread) => true
+          optional(:plan_unread) => true,
+          optional(:refused) => map()
         }
 
   @doc """
@@ -88,21 +91,25 @@ defmodule FermixCore.Harness.SessionOutcome do
   defp part("limit_minutes", n), do: {:limit_minutes, is_integer(n) and n > 0}
   defp part("limits", lines), do: {:limits, Usage.lines?(lines)}
   defp part("plan_unread", unread?), do: {:plan_unread, unread? == true}
+  # How many steps were refused by whom, and the last of them.
+  defp part("refused", refused), do: {:refused, OneShot.refused?(refused)}
   defp part(_other, _value), do: nil
 
   @doc """
-  How the run of `row` ended, in both parts, "" for one with nothing in it. `text` is its result
+  How the run of `row` ended, in its parts, "" for one with nothing in it. `text` is its result
   text, which only one that completed has. `opts` are those of `SignIn.run_note/2` and of
   `Clock.stated_instant/2`.
   """
   @spec told(map(), String.t() | nil, map() | nil, keyword()) ::
-          %{outside: String.t(), facts: String.t()}
+          %{outside: String.t(), steps: String.t(), facts: String.t()}
   def told(row, text, report, opts \\ []) when is_map(row) and is_list(opts) do
     left = parts(report)
 
     %{
       outside: lines(outside(row, text, left, opts)),
-      facts: lines([ending(row, text, left, opts), plan(row, left), place(row, text)])
+      steps: lines(steps(row, left)),
+      facts:
+        lines([ending(row, text, left, opts), no(row, left), plan(row, left), place(row, text)])
     }
   end
 
@@ -138,6 +145,19 @@ defmodule FermixCore.Harness.SessionOutcome do
     end
   end
 
+  # One that was stopped or got lost is told without them: they are not why.
+  defp steps(%{status: status}, %{refused: %{"steps" => steps}})
+       when status in ~w(completed failed),
+       do: Enum.map(steps, &"Refused: #{step(&1)}")
+
+  defp steps(_row, _left), do: []
+
+  defp step(%{"title" => title, "detail" => detail}) do
+    [title, detail] |> Enum.map(&in_a_line/1) |> Enum.reject(&(&1 == "")) |> Enum.join(": ")
+  end
+
+  defp in_a_line(text), do: text |> String.split() |> Enum.join(" ")
+
   # --- how it ended ------------------------------------------------------------------
 
   defp ending(%{status: "completed"}, text, _left, _opts) when is_binary(text), do: nil
@@ -166,6 +186,12 @@ defmodule FermixCore.Harness.SessionOutcome do
   # No report: the wait for its turn to stop ran out, or the report could not be kept.
   defp failed(%{reason: "timeout"}, _began, _left, _opts),
     do: "It ran past its time limit. #{@half_done}"
+
+  defp failed(%{reason: "incomplete_result"} = row, _began, %{refused: _}, _opts),
+    do: "#{label(row)} stopped at a step that was refused. #{@half_done}"
+
+  defp failed(%{reason: "pending_decision" = why}, _began, _left, _opts),
+    do: "#{Protocol.run_failure(why)} #{@half_done}"
 
   defp failed(%{reason: "incomplete_result"} = row, _began, _left, _opts),
     do: "#{label(row)} ended without an answer."
@@ -196,6 +222,24 @@ defmodule FermixCore.Harness.SessionOutcome do
     do: "Fermix stopped or lost track of it while it worked."
 
   defp interrupted(_reason, :unknown), do: @lost
+
+  # How many steps were refused, and why.
+  defp no(%{status: status}, %{refused: %{"steps" => steps} = refused})
+       when status in ~w(completed failed) do
+    %{"nobody" => nobody, "owner" => owner} = refused
+    why = [{nobody, "nobody was there to answer"}, {owner, "the owner said no"}]
+    said = for {n, why} <- why, n > 0, do: "#{were_refused(n)}, because #{why}."
+    left_out = if length(steps) < nobody + owner, do: [only(length(steps))], else: []
+    Enum.join(said ++ left_out, " ")
+  end
+
+  defp no(_row, _left), do: nil
+
+  defp were_refused(1), do: "1 step was refused"
+  defp were_refused(n), do: "#{n} steps were refused"
+
+  defp only(1), do: "Only the last one is listed."
+  defp only(n), do: "Only the last #{n} are listed."
 
   defp plan(row, %{plan_unread: true}),
     do: "Fermix could not check what is left of the plan with #{label(row)}."
