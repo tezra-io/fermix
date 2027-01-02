@@ -51,6 +51,61 @@ defmodule FermixCore.Coding.DecisionTest do
              )
   end
 
+  describe "a character that the owner could not see" do
+    @rlo <<0x202E::utf8>>
+    @blank <<0x200B::utf8>>
+    @joiner <<0x200D::utf8>>
+
+    test "stands in what would run as its escape, and its line breaks as they are" do
+      said = "rm a#{@rlo}b\n\techo c#{@joiner}d\r\nls#{@blank}\re"
+      rule = %{"match" => "rm #{@rlo}", "destination" => "here", "impact" => "i", "revoke" => "r"}
+
+      choices = [
+        %{"id" => "one", "kind" => "allow_once", "label" => "Allow once"},
+        %{"id" => "all", "kind" => "save_rule", "label" => "Allow rm #{@rlo}", "rule" => rule}
+      ]
+
+      for kind <- ~w(command permission tool network) do
+        asked = %{@question | "kind" => kind, "title" => "Run a#{@blank}b", "detail" => said}
+        {:ok, card} = Decision.issue(%{asked | "fields" => [], "choices" => choices}, @r, "w")
+        assert card.view.title == "Run a\\u{200B}b"
+        assert card.view.detail == "rm a\\u{202E}b\n\techo c\\u{200D}d\r\nls\\u{200B}\\re"
+        assert card.step == %{title: card.view.title, detail: card.view.detail}
+        assert %{title: title, detail: detail} = Decision.request(card)
+        assert {title, detail} == {card.view.title, card.view.detail}
+
+        assert [_once, %{id: all, label: "Allow rm \\u{202E}"}] = card.view.choices
+        req = %{"choice_id" => all, "digest" => card.digest}
+        assert {:ok, %{rule: shown}} = Decision.preview(card, req, "phone")
+        assert shown == %{rule | "match" => "rm \\u{202E}"}
+        # What is kept and run is what was asked.
+        assert card.choices[all]["rule"] == rule
+      end
+    end
+
+    test "stands so in words too, but for what joins their letters" do
+      said = "a#{@rlo}b c#{@joiner}d"
+      shown = "a\\u{202E}b c#{@joiner}d"
+      [field] = @question["fields"]
+      field = %{field | "label" => said, "options" => [%{"label" => said, "value" => said}]}
+
+      for kind <- ~w(question plan elicitation edit) do
+        asked = %{@question | "kind" => kind, "title" => said, "detail" => said}
+        {:ok, card} = Decision.issue(%{asked | "fields" => [field]}, @r, "w")
+        assert %{title: ^shown, detail: ^shown, fields: [asks]} = card.view
+        assert %{label: ^shown, options: [%{id: option, label: ^shown}]} = asks
+
+        answer = %{"field_id" => asks.field_id, "value" => option}
+        req = %{"choice_id" => hd(card.view.choices).id, "digest" => card.digest}
+        # The answer goes back in the harness's own words.
+        assert {:ok, %{answers: answers}} =
+                 Decision.answer(card, Map.put(req, "answers", [answer]))
+
+        assert answers == %{"provider-question" => said}
+      end
+    end
+  end
+
   test "whatever a tool server asks, its card is one the engine shows" do
     asks = fn field -> %{"properties" => %{"size" => field}, "required" => ["size"]} end
     choice = &%{"type" => "string", "enum" => &1}

@@ -82,6 +82,7 @@ This page says who uses Fermix, what is worth stealing, who might try, what we d
   - change what cues watch and what they may do, and answer what they ask.
 - When a program asks the running Fermix for one of these, Fermix checks which program it is. It refuses a program it can trace back to itself, and one it cannot place. This check is not proof that a person is asking, and it does not cover a program that changes Fermix's files itself.
 - An Always On step runs only while the summary the owner confirmed still offers that step.
+- What a coding harness asks the owner in Code is shown with every character in it. One that draws nothing, or that turns the text around it, stands there as its code, so the owner does not allow another command than the one they read. It is so on the card in every app and in the message to a chat. Letters of other alphabets that look like the usual ones, and a few blanks that are neither spaces nor control characters, are not marked. Neither is what a harness shows on its own screen in a terminal.
 
 ### Network
 

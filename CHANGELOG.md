@@ -331,6 +331,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   until something else moved the list. They now say that the files wait as the
   run ends, and stop saying so as you confirm the change in the chat or put the
   files back.
+- **Hidden characters in a command show on Code's cards.** A command can hold some
+  that do not show, or that turn the text around them, so a card could read as
+  another command than the one it was for. Such a character now stands on the card
+  as its code, such as `\u{202E}`. So it does in a question, a plan and the change
+  of a file.
 
 ## [0.23.0] - 2026-12-30
 

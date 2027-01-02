@@ -2874,7 +2874,11 @@ as well; a request from inside a helper names the
 helper's step, since a helper's own steps never come on `coding_live`.
 Show that step as waiting, not running, while the card is open. A card
 names a path inside the session's folder from it (the folder itself as
-`.`) and any other path in full, the owner's home as `~`. Use only the
+`.`) and any other path in full, the owner's home as `~`. In its texts, and in
+those of a `coding_rule_preview`, a character that draws nothing or that turns the
+text around it stands as its escape, such as `\u{202E}`: show the text as it is.
+Line ends and tabs are themselves, and in a question, a plan, an `elicitation` and
+an `edit` so are the two joiners, U+200C and U+200D. Use only the
 displayed actions and field options, and show a choice by its `label`. A `deny`
 refuses and the turn goes on; a `cancel`, Deny and stop, refuses and the turn
 ends, and a CLI whose turn ends with any refusal has that one alone. (Earlier

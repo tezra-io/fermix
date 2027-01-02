@@ -4,12 +4,18 @@ defmodule FermixCore.Coding.Executor.Decision do
   remain on the computer. No provider decision is implicit in a dismissal.
   """
   alias FermixCoding.Wire
+  alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Coding.Protocol
   alias FermixCore.Text
 
   @choices ~w(allow_once allow_session save_rule deny cancel submit)
   @kinds ~w(command edit permission question tool network elicitation plan)
   @budget 196_608
+  # Those whose card shows what would run.
+  @runs ~w(command permission tool network)
+  # What a reader could not see, or what turns the text around it (`shown/2`).
+  @unseen ~r/(?!\r\n|[\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+  @unseen_in_words ~r/(?!\r\n|[\n\t\x{200C}\x{200D}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
   # What is kept of a request once it was refused, in bytes (`step`).
   @title_bytes 200
   @detail_bytes 400
@@ -33,6 +39,7 @@ defmodule FermixCore.Coding.Executor.Decision do
          {:ok, item} <- item(Map.get(event, "item_id")),
          {:ok, fields} <- fields(Map.get(event, "fields", [])) do
       id = Protocol.id()
+      {title, detail} = {shown(title, kind), shown(detail, kind)}
 
       digest =
         Protocol.digest(%{thread: r.thread_id, turn: r.turn_id, worker: worker, request: event})
@@ -65,7 +72,7 @@ defmodule FermixCore.Coding.Executor.Decision do
         confirmation_key: :crypto.strong_rand_bytes(32),
         choices: Map.new(options),
         fields: fields,
-        # The request in its harness's own words, whatever its view has room for.
+        # The request as it is shown, whatever its view has room for.
         step: %{
           title: Text.truncate_utf8(title, @title_bytes),
           detail: Text.truncate_utf8(detail, @detail_bytes)
@@ -80,9 +87,19 @@ defmodule FermixCore.Coding.Executor.Decision do
 
   # `reason` is said of a choice that takes the owner's words on it alone.
   defp offered(key, %{"label" => label, "kind" => kind} = choice) do
-    shown = %{id: key, label: label, kind: kind, requires_confirmation: kind == "save_rule"}
-    if choice["reason"], do: Map.put(shown, :reason, true), else: shown
+    label = visible(label)
+    offer = %{id: key, label: label, kind: kind, requires_confirmation: kind == "save_rule"}
+    if choice["reason"], do: Map.put(offer, :reason, true), else: offer
   end
+
+  # A text of a harness's as its owner reads it. A character that draws nothing, or that turns the
+  # text around it, would have them allow another thing than what they read, so its escape stands
+  # in its place. Line ends and tabs stay. So do, in words and in the change of a file, the two
+  # joiners that some scripts and emoji are written with.
+  defp shown(text, kind) when kind in @runs, do: visible(text)
+  defp shown(text, _kind), do: String.replace(text, @unseen_in_words, &AccessGate.visible/1)
+
+  defp visible(text), do: String.replace(text, @unseen, &AccessGate.visible/1)
 
   @doc "A card for an app that can send no reason: none of its choices says that it takes one."
   @spec unreasoned(map()) :: map()
@@ -134,7 +151,7 @@ defmodule FermixCore.Coding.Executor.Decision do
 
   defp valid_rule?("save_rule", rule) when is_map(rule) and map_size(rule) == 4 do
     Enum.all?(~w(match destination impact revoke), fn k ->
-      is_binary(rule[k]) and byte_size(rule[k]) in 1..4096
+      is_binary(rule[k]) and byte_size(visible(rule[k])) in 1..4096
     end)
   end
 
@@ -178,11 +195,11 @@ defmodule FermixCore.Coding.Executor.Decision do
           is_binary(value) and is_binary(word),
           do: {Protocol.id(), value, word}
 
-    labels = for {choice, _, word} <- options, do: %{id: choice, label: word}
+    labels = for {choice, _, word} <- options, do: %{id: choice, label: shown(word, "question")}
 
     view = %{
       field_id: id,
-      label: label,
+      label: shown(label, "question"),
       options: labels,
       multiple: f["multiple"] == true,
       free_text: f["free_text"] == true
@@ -201,7 +218,7 @@ defmodule FermixCore.Coding.Executor.Decision do
          %{"kind" => "save_rule", "rule" => rule} <- card.choices[req["choice_id"]] do
       {:ok,
        %{
-         rule: rule,
+         rule: Map.new(rule, fn {part, text} -> {part, visible(text)} end),
          confirmation_id: confirmation(card, req, actor),
          decision_id: card.id,
          choice_id: req["choice_id"],
@@ -234,7 +251,7 @@ defmodule FermixCore.Coding.Executor.Decision do
   defp refusal(_card), do: nil
 
   @typedoc """
-  A request as the run that it waits in reads it (`OneShot`): in its harness's own words, whose
+  A request as the run that it waits in reads it (`OneShot`): in the words of its card, whose
   `detail` is nil where Code itself has no room for it, and with the choices that the run may
   pass on, which are two or none.
   """
