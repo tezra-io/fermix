@@ -1697,9 +1697,12 @@ what can be chosen only as it opens a session, as Antigravity's does, its driver
 on with each turn, the store keeps the newest for the account it was offered to
 (`Store.ProgramOffers`), and the harness answers with it (`Executor.ProgramOffers`), so no
 menu starts the program. Such a program keeps no choice with a session, so the driver sets the
-model, the level and the mode before each message. A harness's rename, the pictures it takes, a
-question to a copy of a session and the requests of its terminals are each one optional
-callback, and without one Code refuses the rename or the file, tells a project how the session stands and asks
+model, the level and the mode before each message. The commands and skills that a program lists in
+a folder are part of the same facts, kept in memory with them (`Executor.Commands`), and what one
+of them adds to the message it was chosen for is the harness's to say (`c:Harness.command/2`). A
+harness's rename, the pictures it takes, a question to a copy of a session and the requests of its
+terminals are each one optional callback, and without one Code refuses the rename or the file,
+tells a project how the session stands and asks
 for no recap, and starts nothing. Every harness says which files of a project it reads as
 it starts, and `Harness.VendorConfig` watches them all, whichever harness runs. Every
 harness says as well whether it works in its session's folder

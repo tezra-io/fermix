@@ -1285,6 +1285,50 @@ defmodule FermixCore.Coding.HistoryTest do
         do: assert(ctx |> pages(%{"limit" => limit}) |> Enum.concat() == items, "limit #{limit}")
   end
 
+  # What Claude Code 2.1.358 keeps of a command it ran itself: the command, and what it printed
+  # in a row of its own.
+  test "what a command printed is a reply beside it, in no turn and of no model", ctx do
+    user = &row(&1, %{type: "user", cwd: ctx.root, message: %{content: &2}})
+    path = ctx.task.source_path
+
+    printed =
+      row("p1", %{
+        type: "system",
+        subtype: "local_command",
+        level: "info",
+        isMeta: false,
+        content: "<local-command-stdout>Shelf set to: blue</local-command-stdout>"
+      })
+
+    first = [user.("u1", "Count the crates"), row("a1", model_body("meadow-4-9", "Twelve"))]
+    File.write!(path, first)
+    {:ok, at, _, _} = History.anchor(ctx.task, :phone, ctx.opts)
+    File.write!(path, [user.("c1", "<command-name>/shelf</command-name>"), printed], [:append])
+    assert {:ok, [asked, told], _next} = History.since(ctx.task, :phone, at, ctx.opts)
+    assert %{kind: "user", text: "/shelf"} = asked
+    assert %{kind: "reply", text: "Shelf set to: blue", item_id: id} = told
+    for item <- [asked, told], do: refute(is_map_key(item, :turn_ref))
+
+    # The session's newest turn and the model that answered it are as they were.
+    assert {:ok, %{native_turn: "u1", model: "meadow-4-9", turn_model: "meadow-4-9"}} =
+             ClaudeTranscript.header(path)
+
+    File.write!(path, [user.("u2", "And the baskets"), row("a2", assistant_body("Six"))], [
+      :append
+    ])
+
+    assert {:ok, %{items: items, turns: turns}} = History.page(ctx.task, :phone, %{}, ctx.opts)
+    assert Enum.map(items, & &1.kind) == ~w(user reply user reply user reply)
+    assert %{item_id: ^id} = Enum.at(items, 3)
+    assert [one, one, nil, nil, two, two] = Enum.map(items, & &1[:turn_ref])
+    assert Enum.map(turns, & &1.turn_ref) == [one, two]
+
+    for limit <- 1..4,
+        do: assert(ctx |> pages(%{"limit" => limit}) |> Enum.concat() == items, "limit #{limit}")
+  end
+
+  defp model_body(model, text), do: put_in(assistant_body(text), [:message, :model], model)
+
   # The app follows a session its owner uses in a terminal: a command shows as
   # it is run, outside any turn, and again as the message of its turn once
   # Claude answers it, whether a tail read it or the page did.

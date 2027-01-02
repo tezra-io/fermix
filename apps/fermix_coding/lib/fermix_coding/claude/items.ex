@@ -33,6 +33,12 @@ defmodule FermixCoding.Claude.Items do
   # sentence of Claude Code's as the last line of its result.
   @cut_off "This command was cut off: it was killed while Claude Code was shutting down"
   @todo %{"pending" => "pending", "in_progress" => "running", "completed" => "completed"}
+  # The stream's name for a key, and the transcript's.
+  @renamed %{"session_id" => "sessionId", "tool_use_result" => "toolUseResult"}
+  # What is around the words a command of Claude Code's own printed.
+  @printed ~w(local-command-stdout local-command-stderr)
+  # The codes that paint such words, which are there where a terminal was to show them.
+  @paint ~r/\e\[[0-9;:?]*[A-Za-z]/
 
   @doc """
   The items of one row (`c:FermixCoding.Driver.items/3`). Every item carries an ID
@@ -60,7 +66,7 @@ defmodule FermixCoding.Claude.Items do
   @spec row(map(), DateTime.t()) :: map()
   def row(frame, %DateTime{} = now) when is_map(frame) do
     renamed =
-      for {from, to} <- [{"session_id", "sessionId"}, {"tool_use_result", "toolUseResult"}],
+      for {from, to} <- @renamed,
           is_map_key(frame, from),
           into: %{},
           do: {to, frame[from]}
@@ -70,12 +76,17 @@ defmodule FermixCoding.Claude.Items do
         (frame["error"] != nil or is_integer(frame["api_error_status"]))
 
     frame
-    |> Map.drop(["session_id", "tool_use_result", "tool_result_meta"])
+    |> Map.drop(["tool_result_meta", "isSynthetic" | Map.keys(@renamed)])
     |> Map.merge(renamed)
+    |> Map.merge(for_agent(frame))
     |> Map.merge(said_of_step(frame["tool_result_meta"]))
     |> Map.put_new("timestamp", DateTime.to_iso8601(now))
     |> then(&if(error?, do: Map.put(&1, "isApiErrorMessage", true), else: &1))
   end
+
+  # Words that Claude Code gave the agent itself, such as what a skill says.
+  defp for_agent(%{"isSynthetic" => true}), do: %{"isMeta" => true}
+  defp for_agent(_frame), do: %{}
 
   # Claude Code gives a step's result a message of its own.
   defp said_of_step([%{} = said]) do
@@ -168,6 +179,17 @@ defmodule FermixCoding.Claude.Items do
   defp shown(%{"type" => "user", "origin" => %{"kind" => "peer"} = origin} = row, _),
     do: if(row["isSidechain"] == true, do: [], else: carried(origin))
 
+  # What a command that Claude Code runs itself printed: live in a message of no model's, and in
+  # the transcript in a row of its own, with the same ID. A compaction's item stands for what
+  # `/compact` prints.
+  defp shown(%{"type" => "assistant", "local_command_run" => %{"command" => "compact"}}, _),
+    do: []
+
+  defp shown(%{"type" => "assistant", "local_command_source" => said}, _), do: printed(said)
+
+  defp shown(%{"type" => "system", "subtype" => "local_command", "content" => said} = row, _),
+    do: if(row["isMeta"] == true or row["isSidechain"] == true, do: [], else: printed(said))
+
   # A helper's call answers when its helper ends, or at once with
   # `async_launched` when it runs in the background and reports later.
   defp shown(
@@ -196,6 +218,29 @@ defmodule FermixCoding.Claude.Items do
     do: [%{kind: "compaction"}]
 
   defp shown(_, _), do: []
+
+  # A text that is not one whole such element is none that a command printed.
+  defp printed(said) when is_binary(said) do
+    said = String.trim(said)
+
+    Enum.find_value(@printed, [], fn name ->
+      {opening, ending} = {"<#{name}>", "</#{name}>"}
+
+      if String.starts_with?(said, opening) and String.ends_with?(said, ending),
+        do:
+          said
+          |> String.replace_prefix(opening, "")
+          |> String.replace_suffix(ending, "")
+          |> unpainted()
+    end)
+  end
+
+  defp printed(_said), do: []
+
+  defp unpainted(text) do
+    text = Regex.replace(@paint, text, "")
+    if String.trim(text) == "", do: [], else: Items.text("reply", text)
+  end
 
   defp compacts?(body), do: body |> List.wrap() |> Enum.any?(&(command(&1) == "/compact"))
 
@@ -503,6 +548,11 @@ defmodule FermixCoding.Claude.Items do
   def interrupt?(%{"type" => "text", "text" => text}), do: text in @interrupts
   def interrupt?(text) when is_binary(text), do: text in @interrupts
   def interrupt?(_), do: false
+
+  @doc "Whether a transcript's row is what a command that Claude Code ran itself printed."
+  @spec printed?(map()) :: boolean()
+  def printed?(row) when is_map(row),
+    do: match?(%{"type" => "system", "subtype" => "local_command"}, row)
 
   @doc "A reply Claude Code wrote itself, after a stop or for an API error. No model said it."
   @spec synthetic?(term()) :: boolean()

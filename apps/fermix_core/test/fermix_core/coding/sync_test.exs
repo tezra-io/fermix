@@ -222,6 +222,19 @@ defmodule FermixCore.Coding.SyncTest do
     refute_received {:coding_options, _, _, _}
   end
 
+  test "a list of commands that changed on a linked computer reaches the owner's apps", ctx do
+    changed = %{"kind" => "commands", "agent" => "claude", "folder" => "folder-1"}
+    assert {:ok, 0, 1, false} = pulled(ctx, [changed])
+    assert_received {:coding_commands, "lab", "claude", "folder-1"}
+    odd = [%{"agent" => "another"}, %{"folder" => ""}, %{"folder" => String.duplicate("f", 129)}]
+
+    for wrong <- odd,
+        do: assert({:ok, 0, 1, false} = pulled(ctx, [Map.merge(changed, wrong)]))
+
+    assert {:ok, 0, 1, false} = pulled(ctx, [Map.delete(changed, "folder")])
+    refute_received {:coding_commands, _, _, _}
+  end
+
   # It is said as JSON, so what reaches the apps is held to the form they are told.
   test "what is left of a plan on a linked computer reaches the owner's apps, and nothing beside it",
        ctx do
@@ -305,6 +318,7 @@ defmodule FermixCore.Coding.SyncTest do
     for folder <- ~w(f1 f2 f1),
         do: :ok = Activity.announce(ctx.lab, {:coding_options, "lab", "codex", folder})
 
+    for _ <- 1..2, do: :ok = Activity.announce(ctx.lab, {:coding_commands, "lab", "codex", "f1"})
     send(pid, :go)
 
     assert {:ok, %{signals: signals, index_rev: 1}} = Task.await(watch, 10_000)
@@ -316,7 +330,8 @@ defmodule FermixCore.Coding.SyncTest do
              %{kind: "tail", task: "t2", stream: "conn-1", seq: 4},
              %{kind: "tail", task: "t2", stream: "conn-2", status: "tail_ended"},
              %{kind: "options", agent: "codex", folder: "f2"},
-             %{kind: "options", agent: "codex", folder: "f1"}
+             %{kind: "options", agent: "codex", folder: "f1"},
+             %{kind: "commands", agent: "codex", folder: "f1"}
            ]
   end
 

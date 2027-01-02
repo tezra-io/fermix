@@ -209,6 +209,10 @@ defmodule FermixCore.Coding.Harness.Claude do
   @impl true
   def compact, do: %{words: true}
 
+  # A message that starts with a command's name runs it.
+  @impl true
+  def command(_entry, text) when is_binary(text), do: %{}
+
   # Its copy keeps the session's model unasked.
   @impl true
   def aside(session, opts), do: {:ok, &ClaudeHost.aside(session, &1, &2, opts)}

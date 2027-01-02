@@ -151,7 +151,10 @@ defmodule FermixCore.Computers.OffersTest do
     test "Code says which words of an app's it takes, and says so always" do
       facts = @mac |> Facts.read() |> Map.put(:coding, "2.studio.1.21")
       [offer] = Offers.compute([FermixCore.Computers.Offers.Coding], @all_on, facts)
-      assert %{id: "coding", state: :on, usage_v: 1, fast_v: 1, compact_v: 1} = offer
+
+      assert %{id: "coding", state: :on, usage_v: 1, fast_v: 1, compact_v: 1, commands_v: 1} =
+               offer
+
       refute is_map_key(offer, :agents)
       assert {:ok, payload, _rev} = Offers.encode([offer])
       assert {:ok, [^offer]} = Offers.decode(payload)

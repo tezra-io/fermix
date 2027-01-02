@@ -341,6 +341,10 @@
             "compact_v": {
               "const": 1,
               "description": "The app can ask for a session to be compressed (PROTOCOL.md, Compress a session). Without it no harness has compact and no session's allowed_actions have it. Echoed by a server that takes it; repeated as client_hello.compact_v on the Code stream."
+            },
+            "commands_v": {
+              "const": 1,
+              "description": "The app offers a harness's own commands and skills as the owner writes (PROTOCOL.md, Commands and skills). Without it no harness has commands and no coding_commands_changed comes. Echoed by a server that takes it; repeated as client_hello.commands_v on the Code stream."
             }
           }
         }
@@ -358,6 +362,7 @@
         "usage_v": { "const": 1 },
         "fast_v": { "const": 1 },
         "compact_v": { "const": 1 },
+        "commands_v": { "const": 1 },
         "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

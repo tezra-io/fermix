@@ -169,6 +169,14 @@ defmodule FermixCoding.Driver do
   end
 
   @doc """
+  That the commands and skills its program lists in the folder may be others now, which it says
+  unasked, and often with nothing new. The engine asks for the list itself, of the folder, once an
+  app reads it (`FermixCore.Coding.Executor.Commands`).
+  """
+  @spec commands_changed() :: action()
+  def commands_changed, do: {:event, %{"type" => "commands_changed"}}
+
+  @doc """
   A gap: an item like any other, kept by its kind and ID. The line it stands
   for was never read, so its ID is its own: history names the same place by
   where it lies in the transcript, which the stream cannot know.

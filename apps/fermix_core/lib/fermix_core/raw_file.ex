@@ -34,6 +34,13 @@ defmodule FermixCore.RawFile do
          do: {:ok, File.Stat.from_record(info)}
   end
 
+  @doc "`File.stat/1`, which follows a link."
+  @spec stat(Path.t()) :: {:ok, File.Stat.t()} | {:error, reason()}
+  def stat(path) when is_binary(path) do
+    with {:ok, info} <- :file.read_file_info(path, [:raw, {:time, :universal}]),
+         do: {:ok, File.Stat.from_record(info)}
+  end
+
   @doc "`File.rm/1`."
   @spec rm(Path.t()) :: :ok | {:error, reason()}
   def rm(path) when is_binary(path), do: :file.delete(path, [:raw])
@@ -75,12 +82,7 @@ defmodule FermixCore.RawFile do
   defp made({:error, :eexist}, dir), do: if(directory?(dir), do: :ok, else: {:error, :enotdir})
   defp made({:error, _reason} = error, _dir), do: error
 
-  defp directory?(path) do
-    case :file.read_file_info(path, [:raw]) do
-      {:ok, info} -> File.Stat.from_record(info).type == :directory
-      {:error, _reason} -> false
-    end
-  end
+  defp directory?(path), do: match?({:ok, %File.Stat{type: :directory}}, stat(path))
 
   defp rm_tree(path, 0), do: {:error, :enametoolong, path}
 

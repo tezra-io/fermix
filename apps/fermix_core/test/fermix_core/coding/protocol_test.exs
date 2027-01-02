@@ -211,6 +211,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     # request that may ask it is given the time for both.
     for {type, op} <- [
           {"coding_options", "read"},
+          {"coding_commands", "read"},
           {"coding_turn", "start"},
           {"coding_continue", "change"},
           {"coding_check", "change"},
@@ -644,6 +645,52 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert Enum.map(said, &made[&1]) == ["compact", "completed", nil, nil]
   end
 
+  test "an app's word that it offers commands and skills is offered, echoed and repeated" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+    path = Path.join(dir, "fixtures/coding_commands.jsonl")
+    errors = &FermixTestSupport.WireSchema.errors(&1, schema["$defs"][&1["type"]], schema)
+
+    assert [client, server, code, hello | exchange] =
+             path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    assert %{"coding" => %{"commands_v" => 1}} = client["caps"]
+    assert server["caps"] == client["caps"]
+    assert %{"scope" => "code", "commands_v" => 1} = code
+    for frame <- [client, server, code], do: assert(errors.(frame) == [])
+    refute errors.(%{code | "commands_v" => 2}) == []
+
+    for frame <- [client, server],
+        do: refute(errors.(put_in(frame, ["caps", "coding", "commands_v"], 2)) == [])
+
+    # Each harness's entry says what the engine's own module does.
+    assert %{"targets" => [%{"agents" => agents}]} = hello
+
+    for %{"vendor" => name} = agent <- agents,
+        name != "paper",
+        do: assert(agent["commands"] == Harnesses.can?(name, :command))
+
+    refute is_map_key(List.last(agents), "commands")
+
+    # A Send names one that the list had, and its words start as the entry says.
+    asked = for %{"request_id" => id, "executor_id" => _} = ask <- exchange, do: {id, ask}
+    for {_id, ask} <- asked, do: assert(:ok = Protocol.validate(ask))
+    asked = Map.new(asked)
+    lists = for %{"request_id" => id, "result" => %{"commands" => l}} <- exchange, do: {id, l}
+    assert [{"skills", [orchard | _]}, {"menu", [_, count]}, {"again", left}] = lists
+    assert asked["start"]["command_id"] == orchard["id"]
+    assert asked["start"]["text"] =~ orchard["insert"]
+    assert asked["words"]["command_id"] == count["id"]
+    assert String.starts_with?(asked["words"]["text"], count["insert"])
+    assert asked["gone"]["command_id"] not in Enum.map(left, & &1["id"])
+    refused = for %{"type" => "coding_error"} = said <- exchange, do: Map.delete(said, "coding_v")
+
+    assert refused == [
+             json(Protocol.error("gone", :command_unavailable)),
+             json(Protocol.error("paper", :unsupported_operation))
+           ]
+  end
+
   # What it says is its own: it runs with what the session runs with.
   test "a turn that compresses its session takes words on what to keep, and no file" do
     turn = %{
@@ -767,6 +814,26 @@ defmodule FermixCore.Coding.ProtocolTest do
       assert {:error, :unknown_field} = Protocol.validate(Map.put(compact, switch, true))
       refute Protocol.digest(Map.put(start, switch, true)) == Protocol.digest(start)
     end
+  end
+
+  test "every message can name the command it was written with, and a compress cannot" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_requests.jsonl")
+    requests = path |> File.stream!() |> Enum.map(&Jason.decode!/1)
+    turns = for %{"type" => "coding_turn"} = turn <- requests, do: {turn["intent"], turn}
+    assert [{"start", start}, {"build", _}, {"continue", _}, {"fork", _}, compact] = turns
+
+    for {intent, turn} <- turns, intent != "compact" do
+      assert :ok = Protocol.validate(Map.put(turn, "command_id", "command_01"))
+      refute Protocol.digest(Map.put(turn, "command_id", "command_01")) == Protocol.digest(turn)
+    end
+
+    for bad <- [nil, "", "two words", %{}, String.duplicate("a", 129)],
+        do:
+          assert({:error, :invalid_field} = Protocol.validate(Map.put(start, "command_id", bad)))
+
+    assert {"compact", turn} = compact
+    named = Map.put(turn, "command_id", "command_01")
+    assert {:error, :unknown_field} = Protocol.validate(named)
   end
 
   # The home carries the switch both ways and adds none of its own, so a

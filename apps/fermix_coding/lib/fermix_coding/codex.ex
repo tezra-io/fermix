@@ -183,10 +183,11 @@ defmodule FermixCoding.Codex do
 
   def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
       when stage in [:bound, :idle] and is_binary(text) do
-    with {:ok, images} <- images(Map.get(cmd, "images", [])) do
+    with {:ok, images} <- images(Map.get(cmd, "images", [])),
+         {:ok, skill} <- skill(cmd["skill"]) do
       args = %{
         "threadId" => s.thread,
-        "input" => images ++ input(text),
+        "input" => images ++ input(text) ++ skill,
         "model" => s.model,
         "effort" => s.effort,
         "serviceTier" => s.tier,
@@ -310,6 +311,16 @@ defmodule FermixCoding.Codex do
   defp image?(%{"path" => path}) when is_binary(path), do: Path.type(path) == :absolute
   defp image?(_), do: false
 
+  # A skill the owner chose goes beside the text by the name and file Codex listed it with,
+  # which is how Codex reads what it says.
+  defp skill(nil), do: {:ok, []}
+
+  defp skill(%{"name" => name, "path" => path})
+       when is_binary(name) and name != "" and is_binary(path) and path != "",
+       do: {:ok, [%{"type" => "skill", "name" => name, "path" => path}]}
+
+  defp skill(_), do: {:error, :invalid_control}
+
   defp rpc(id, method, params),
     do:
       {:write,
@@ -334,6 +345,10 @@ defmodule FermixCoding.Codex do
   def native(s, %{"method" => "account/rateLimits/updated", "params" => note})
       when is_map(note),
       do: {:ok, s, Driver.usage_note(note)}
+
+  # It names none of them, and is of no thread too.
+  def native(s, %{"method" => "skills/changed"}),
+    do: {:ok, s, [Driver.commands_changed()]}
 
   def native(%{stage: :idle} = s, %{"method" => _}), do: {:ok, s, []}
 

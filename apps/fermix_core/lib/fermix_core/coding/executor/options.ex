@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
@@ -42,8 +43,8 @@ defmodule FermixCore.Coding.Executor.Options do
   # 30 s unless the home names one). One that may ask the CLI covers a whole
   # Send with nothing kept and each wait at its limit: the account check
   # (45 s), its version asked beside it, and the settings probe with its model
-  # list on one page (65 s), both twice when a kept session must unload in
-  # between (30 s), then the store.
+  # list on one page and its skills (75 s), both twice when a kept session must
+  # unload in between (30 s), then the store.
   @deadline_ms 330_000
 
   @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
@@ -55,6 +56,26 @@ defmodule FermixCore.Coding.Executor.Options do
     with {:ok, task} <- target(s, req),
          {:ok, info} <- look(s, task, &shown/2) do
       s |> used(task, info) |> told(s) |> page(req["cursor"])
+    end
+  end
+
+  @doc """
+  The commands and skills the harness's program lists in a folder, whole (`Commands`). They are
+  read of the folder, never of a session Fermix keeps loaded, which was launched with those
+  there were then. Nothing in them rests on a turn, so the list of a session is given while one
+  runs.
+  """
+  @spec commands(map(), map()) :: {:ok, map()} | {:error, term()}
+  def commands(s, %{"agent" => agent} = req) when is_map(s) do
+    with true <- Commands.listed?(agent),
+         {:ok, t} <- at(s, req, fn _task -> :ok end),
+         {:ok, here} <- entered(s, t, &shown/2),
+         {:ok, facts} <- asked(s, t, here, &AgentFacts.listed/3),
+         {:ok, listed} <- Commands.shown(facts) do
+      {:ok, %{commands: listed}}
+    else
+      false -> {:error, :unsupported_operation}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -157,7 +178,8 @@ defmodule FermixCore.Coding.Executor.Options do
          {:ok, model, effort} <- selection(info, req),
          :ok <- eligible(t.agent, info.host, p, model),
          {:ok, ultracode} <- switch(info, req),
-         {:ok, fast} <- fast(info, req) do
+         {:ok, fast} <- fast(info, req),
+         {:ok, beside} <- command(s, t, info, req) do
       selected = %{
         permissions: p,
         model: model,
@@ -171,8 +193,11 @@ defmodule FermixCore.Coding.Executor.Options do
       tools = session_tools?(t, s)
       opts = Keyword.put(vendor_opts(s), :session_tools, tools)
 
+      # A session keeps what it was opened with, and has no use for the owner's commands.
       with {:ok, plan} <- Provider.plan(t, info.host, selected, opts),
-           do: {:ok, Map.put(plan, :session_tools, tools), info.host, info.login[:account_id]}
+           do:
+             {:ok, Map.merge(plan, %{session_tools: tools, beside: beside}),
+              Map.delete(info.host, :commands), info.login[:account_id]}
     end
   end
 
@@ -277,6 +302,19 @@ defmodule FermixCore.Coding.Executor.Options do
     end
   end
 
+  # What goes to the driver beside the message, for the command or skill it was written with.
+  # It is looked for in the list the app was shown, which is the folder's.
+  defp command(s, t, info, %{"command_id" => id, "text" => text}) do
+    with {:ok, facts} <- asked(s, t, info.entered, &AgentFacts.current/3),
+         {:error, :command_unavailable} = gone <- Commands.chosen(facts, t.agent, id, text) do
+      # The app reads the list again, and is to find the one there is now.
+      :ok = AgentFacts.relisted(s, t.agent, t.folder_id)
+      gone
+    end
+  end
+
+  defp command(_s, _t, _info, _req), do: {:ok, %{}}
+
   # The row a Send runs: the one it names, else the one that runs the session.
   defp runs(info, nil), do: info.unnamed
   defp runs(info, id), do: Enum.find(info.host.models, &(&1.model == info.models[id].model))
@@ -289,20 +327,25 @@ defmodule FermixCore.Coding.Executor.Options do
   defp position(reported, nil) when is_boolean(reported), do: reported
   defp position(_reported, kept) when is_boolean(kept), do: kept
 
-  defp target(s, %{"task_id" => id} = req) do
+  defp target(s, req) do
+    with {:ok, t} <- at(s, req, &between_turns/1), do: {:ok, inherit(t, s)}
+  end
+
+  # The session or the folder a request names, where `standing` has no word against the session.
+  defp at(s, %{"task_id" => id} = req, standing) do
     with {:ok, task} <- catalog(s, {:open, s, id}),
          true <- task.agent == req["agent"] and task.folder_id == req["folder_id"],
-         :ok <- between_turns(task),
+         :ok <- standing.(task),
          :ok <- Folders.recheck(task, s, s.opts),
          {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
-      {:ok, task |> Map.put(:folder_revision, folder.revision) |> inherit(s)}
+      {:ok, Map.put(task, :folder_revision, folder.revision)}
     else
       false -> {:error, :binding_mismatch}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp target(s, %{"folder_id" => id, "agent" => v}) do
+  defp at(s, %{"folder_id" => id, "agent" => v}, _standing) do
     with {:ok, %{approved: true} = folder} <- catalog(s, {:folder, s, id}),
          {:ok, %{folder_id: ^id} = task} <- Folders.folder(folder.cwd, s, s.opts) do
       {:ok,
@@ -376,15 +419,23 @@ defmodule FermixCore.Coding.Executor.Options do
   # that changed are read again by the apps showing the list. `sign_in` is
   # `shown/2` for a view, and `account/2` for what acts on the choices.
   defp look(s, t, sign_in) do
-    with :ok <- ConfigReview.before_launch(s, t.root),
-         {:ok, files} <- VendorConfig.project(t.root, t.cwd),
-         {:ok, login, opts} <- sign_in.(s, t),
-         {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),
+    with {:ok, here} <- entered(s, t, sign_in),
+         {:ok, host} <- agent_facts(s, t, here),
          {:ok, named} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
          :ok <- renamed(s, named),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent}) do
-      {:ok, Map.put(build(s, t, host, pref, rev, files), :login, login)}
+      info = build(s, t, host, pref, rev, here.files)
+      {:ok, Map.merge(info, %{login: here.login, entered: here})}
     end
+  end
+
+  # What a program started in the folder would meet there: startup files that were reviewed, the
+  # project's settings, and the login it is asked under.
+  defp entered(s, t, sign_in) do
+    with :ok <- ConfigReview.before_launch(s, t.root),
+         {:ok, files} <- VendorConfig.project(t.root, t.cwd),
+         {:ok, login, opts} <- sign_in.(s, t),
+         do: {:ok, %{files: files, fingerprint: Protocol.digest(files), login: login, opts: opts}}
   end
 
   defp renamed(_s, 0), do: :ok
@@ -395,19 +446,22 @@ defmodule FermixCore.Coding.Executor.Options do
   # project's settings and the CLI's account are the ones it loaded with: a
   # Send on any other unloads it and loads afresh (`Execution`), so the facts
   # that key the options are the ones that load reads.
-  defp agent_facts(s, t, {login, fingerprint}, opts) do
+  defp agent_facts(s, t, %{login: login, fingerprint: fingerprint} = here) do
     account = login[:account_id]
 
     case Live.loaded(s, t) do
-      %{host: %{} = host, fingerprint: ^fingerprint, login: ^account} ->
-        {:ok, host}
-
-      _ ->
-        now = %{account_id: account, cli_version: login[:version], fingerprint: fingerprint}
-
-        with {:ok, offer} <- catalog(s, {:offer, t.agent, account}),
-             do: AgentFacts.current(s, t |> Map.merge(now) |> Map.put(:offered, offer), opts)
+      %{host: %{} = host, fingerprint: ^fingerprint, login: ^account} -> {:ok, host}
+      _ -> asked(s, t, here, &AgentFacts.current/3)
     end
+  end
+
+  # What the program says of the folder itself, by `ask`, one of `AgentFacts`' reads.
+  defp asked(s, t, %{login: login, fingerprint: fingerprint, opts: opts}, ask) do
+    account = login[:account_id]
+    now = %{account_id: account, cli_version: login[:version], fingerprint: fingerprint}
+
+    with {:ok, offer} <- catalog(s, {:offer, t.agent, account}),
+         do: ask.(s, t |> Map.merge(now) |> Map.put(:offered, offer), opts)
   end
 
   defp build(s, t, host, pref, rev, files) do

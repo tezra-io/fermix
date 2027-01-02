@@ -84,6 +84,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it yet, you are told so, with the agent's own words for why. Antigravity has
   no way to be asked. The apps show it once they are updated; this is the
   engine's half.
+- **Commands and skills in Code.** Codex and Claude Code each have commands and
+  skills that a message can start with, your own and your project's among them.
+  Fermix now gives its apps the list that the program itself has in a folder, each
+  with the line it says of itself, so an app can offer them as you write. In Codex the
+  one you chose goes beside your words, so two skills of one name are told apart. A
+  command that has gone since is refused, and nothing starts. Your message shows as
+  you wrote it, never the skill's own text. Antigravity's are not offered yet. The
+  apps show it once they are updated; this is the engine's half.
+- **What a command of Claude Code's own prints shows in Code.** `/context` and the
+  like ended a turn with nothing on screen. Their answer now shows as a reply, as
+  they run and in the session's history.
 
 ### Changed
 

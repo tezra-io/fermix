@@ -10,7 +10,8 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
   whichever computer it is on. A linked computer sends no word of it, so an older home is sent
   none that it does not know. So does how it is asked to shorten a session, for an app that
   draws that (`AppWords`). Whether one session can be asked now is its row's to say, and no row of
-  a computer from before it does.
+  a computer from before it does. No row says anything of the commands it lists, so that it has
+  such a list is told only of a computer that takes the question too.
   """
   alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Harnesses
@@ -66,7 +67,9 @@ defmodule FermixCore.Coding.Home.AppHarnesses do
 
   defp takes(scope, name) do
     compact = AppWords.draws?(scope, :compact) and Harnesses.compact(name)
-    if compact, do: Map.put(takes_none(name), :compact, compact), else: takes_none(name)
+    commands = AppWords.takes?(scope, :commands) and Harnesses.can?(name, :command)
+    some = for {word, said} <- [compact: compact, commands: commands], said, do: {word, said}
+    Enum.into(some, takes_none(name))
   end
 
   # Each word is only ever false: what a harness takes is left out, as before there were any.

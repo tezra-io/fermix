@@ -169,6 +169,29 @@ defmodule FermixCoding.ClaudeCompactTest do
     assert [%{text: "/compact the shelf"}] = Claude.items(row.("/compact the shelf"), :phone)
   end
 
+  # The list an app shows has the command as well, and a message that starts with it runs it, in
+  # a turn like any other: Claude Code says it began only once the compaction is done.
+  test "sent as a message, the command shows its compaction in a turn that ends well" do
+    {s, id} = bound()
+    send = %{"type" => "send", "text" => "/compact Keep the orchard list"}
+    assert {:ok, s, [{:write, message}]} = Claude.control(s, send)
+    assert [%{"text" => "/compact Keep the orchard list"}] = message["message"]["content"]
+    turn = s.turn
+
+    assert {:ok, s, []} = Claude.native(s, status(id, "compacting"))
+    assert {:ok, s, [{:event, started}]} = Claude.native(s, begins(id))
+    assert started == Map.put(@started, "native_turn", turn)
+
+    changed = %{"type" => "system", "subtype" => "commands_changed", "commands" => []}
+    assert {:ok, s, [{:event, %{"type" => "commands_changed"}}]} = Claude.native(s, changed)
+    assert {:ok, s, [{:event, %{"kind" => "compaction"}}]} = Claude.native(s, boundary(id))
+    for row <- carried(id), do: assert({:ok, ^s, []} = Claude.native(s, row))
+
+    # Claude Code ran it itself and counted nothing, so there is no usage to tell.
+    assert {:ok, %{stage: :idle}, told} = over(s, result(id, ""))
+    assert [{:event, %{"type" => "result", "outcome" => "completed"}}] = told
+  end
+
   defp compact(more \\ %{}), do: Map.put(more, "type", "compact")
 
   defp bound do

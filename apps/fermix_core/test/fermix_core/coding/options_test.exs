@@ -956,6 +956,7 @@ defmodule FermixCore.Coding.OptionsTest do
         *'"method":"account/read"'*) asked=account; body='{"account":{"type":"chatgpt","email":"wren@example.test"}}' ;;
         *'"method":"config/read"'*) asked=settings; body=$(printf '{"config":%s}' "$(cat "$HOME/codex-config")") ;;
         *'"method":"configRequirements/read"'*) body='{"requirements":null}' ;;
+        *'"method":"skills/list"'*) body='{"data":[{"cwd":"/","errors":[],"skills":[]}]}' ;;
         *'"method":"model/list"'*) body='{"data":[{"model":"alpha","displayName":"Model A","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}' ;;
       esac
       case "$line" in *account/read*|*config/read*) echo "$asked" >> "$HOME/starts" ;; esac

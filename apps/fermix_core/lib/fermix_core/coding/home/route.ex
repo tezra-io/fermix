@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Home.Route do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Harnesses
+  alias FermixCore.Coding.Home.AppHarnesses
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
@@ -109,7 +110,7 @@ defmodule FermixCore.Coding.Home.Route do
          {:ok, accepted} <- Repo.coding({:device, target}, server: scope.repo),
          {:ok, rev} <- Repo.coding({:projects, {:rev, target}}, server: scope.repo) do
       facts = %{online: c.connected, name: c.name, continued: accepted, projects_rev: rev}
-      view = t |> Map.merge(facts) |> shown(scope, c.device_id)
+      view = t |> Map.merge(facts) |> AppHarnesses.target(target) |> shown(scope, c.device_id)
       # The last part changes with the link itself, so a computer that went
       # and came back between two looks still reads as changed (`held/1`).
       route = {c.device_id, t.binding_revision, if(c.connected, do: Map.get(c, :since))}

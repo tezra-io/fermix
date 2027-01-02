@@ -146,6 +146,7 @@
         "cloud_auth",
         "code_capacity_full",
         "code_capacity_unavailable",
+        "command_unavailable",
         "config_too_large",
         "config_unverifiable",
         "confirmation_required",
@@ -3891,6 +3892,10 @@
         },
         "compact": {
           "$ref": "#/$defs/coding_agent_compact"
+        },
+        "commands": {
+          "description": "On a harness whose commands and skills can be listed (`coding_commands`), to an app whose hello has `commands_v`. Left out where they cannot.",
+          "const": true
         }
       }
     },
@@ -4778,6 +4783,70 @@
         }
       }
     },
+    "coding_commands_result": {
+      "description": "The commands and skills the harness's program lists in this folder, in its order, whole.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commands"
+      ],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "description",
+              "kind",
+              "insert"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "description": {
+                "description": "In the program's words, one line, cut at 240 bytes. It may be empty.",
+                "type": "string",
+                "maxLength": 240
+              },
+              "hint": {
+                "description": "What may follow it, in the program's words.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "kind": {
+                "enum": [
+                  "command",
+                  "skill"
+                ]
+              },
+              "source": {
+                "description": "Where it comes from, in the program's own word. The list is open.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "insert": {
+                "description": "What the app puts in the message: the name as the program reads it, and a space.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 102
+              }
+            }
+          }
+        }
+      }
+    },
     "coding_options_changed": {
       "type": "object",
       "additionalProperties": false,
@@ -4791,6 +4860,36 @@
       "properties": {
         "type": {
           "const": "coding_options_changed"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "folder_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "coding_commands_changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "coding_v",
+        "executor_id",
+        "agent",
+        "folder_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "coding_commands_changed"
         },
         "coding_v": {
           "const": 2
@@ -6461,6 +6560,10 @@
         },
         "compact": {
           "$ref": "#/$defs/coding_agent_compact"
+        },
+        "commands": {
+          "description": "On a harness whose commands and skills can be listed (`coding_commands`), to an app whose hello has `commands_v`. Left out where they cannot.",
+          "const": true
         }
       }
     },
@@ -7454,6 +7557,9 @@
         "attach_ids": {
           "$ref": "#/$defs/attach_ids"
         },
+        "command_id": {
+          "$ref": "#/$defs/id"
+        },
         "project_id": {
           "$ref": "#/$defs/id"
         },
@@ -7532,6 +7638,9 @@
         },
         "attach_ids": {
           "$ref": "#/$defs/attach_ids"
+        },
+        "command_id": {
+          "$ref": "#/$defs/id"
         },
         "project_id": {
           "$ref": "#/$defs/id"
@@ -7623,6 +7732,9 @@
         "attach_ids": {
           "$ref": "#/$defs/attach_ids"
         },
+        "command_id": {
+          "$ref": "#/$defs/id"
+        },
         "model_id": {
           "$ref": "#/$defs/id"
         },
@@ -7691,6 +7803,9 @@
         },
         "attach_ids": {
           "$ref": "#/$defs/attach_ids"
+        },
+        "command_id": {
+          "$ref": "#/$defs/id"
         },
         "model_id": {
           "$ref": "#/$defs/id"
@@ -8600,6 +8715,45 @@
         },
         "cursor": {
           "$ref": "#/$defs/cursor"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "agent",
+        "folder_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_commands"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "folder_id": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
         }
       },
       "required": [

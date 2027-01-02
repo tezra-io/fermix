@@ -4,15 +4,18 @@ defmodule FermixCore.Coding.Executor.CodexHost do
   executor, name a session in Codex itself, and ask a copy of one a question. None of them
   sends a user message to a session. It says too what a session of it is told. `CodexRPC` speaks the protocol.
   """
+  require Logger
+
   alias FermixCoding.Text
   alias FermixCore.Coding.Executor.CodexRPC
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Harness.Vendors
 
   @model_pages 5
-  # The local calls of `facts/3` after initialize: its two config reads. Every model page
-  # may come from the network.
-  @local 2
+  # The local calls of `facts/3` after initialize: its two config reads and its skills. Every
+  # model page may come from the network.
+  @local 3
   # A version: one `-`-separated segment of a model's id that is digits and dots, such as
   # `6`, `6.2` or `5.6.1` (`overflow/1`).
   @version_segment ~r/\A[0-9]+(?:\.[0-9]+)*\z/
@@ -58,8 +61,8 @@ defmodule FermixCore.Coding.Executor.CodexHost do
   end
 
   @doc """
-  What Codex says of itself in the folder of `task`: its models, its settings there and
-  what an administrator allows.
+  What Codex says of itself in the folder of `task`: its models, its settings there, what an
+  administrator allows and the skills a message there can be given.
   """
   @spec facts(Path.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def facts(exe, %{cwd: cwd} = task, opts)
@@ -88,7 +91,7 @@ defmodule FermixCore.Coding.Executor.CodexHost do
          {:ok, %{"requirements" => requirements}, conn}
          when is_nil(requirements) or is_map(requirements) <-
            step("requirements read", CodexRPC.call(conn, 3, "configRequirements/read", %{})),
-         {:ok, models} <- models(conn, nil, @model_pages, []) do
+         {:ok, models, conn} <- models(conn, nil, @model_pages, []) do
       values =
         Map.take(
           config,
@@ -108,7 +111,8 @@ defmodule FermixCore.Coding.Executor.CodexHost do
          config: values,
          requirements: policy,
          fast: config["service_tier"] in @fast_settings
-       }}
+       }
+       |> Map.merge(skills(conn, task.cwd))}
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, {"settings answer", :unreadable_answer}}
@@ -136,7 +140,7 @@ defmodule FermixCore.Coding.Executor.CodexHost do
 
         if page["nextCursor"],
           do: models(next, page["nextCursor"], left - 1, all),
-          else: {:ok, all}
+          else: {:ok, all, next}
 
       _ ->
         {:error, :models_unavailable}
@@ -171,6 +175,62 @@ defmodule FermixCore.Coding.Executor.CodexHost do
 
   defp noted(line) when is_binary(line) and line != "", do: %{note: Text.cut(line, @note_bytes)}
   defp noted(_none), do: %{}
+
+  # The skills that are on in the folder, in Codex's order. It is the last that is asked, and
+  # whatever comes of it the menus stand: one that refuses the question, as a Codex from before
+  # it does, or fails at it has no list to keep, and runs turns as ever.
+  defp skills(conn, cwd) do
+    case CodexRPC.call(conn, 4, "skills/list", %{cwds: [cwd]}) do
+      {:ok, %{"data" => [%{"skills" => rows}]}, _conn} when is_list(rows) ->
+        %{commands: Commands.kept("codex", on(rows))}
+
+      {:ok, _other, _conn} ->
+        unlisted("an answer it cannot read")
+
+      {:error, reason} ->
+        unlisted(unanswered(reason))
+    end
+  end
+
+  defp unlisted(answer) do
+    Logger.warning("Code has no list of Codex's skills: it got #{answer}")
+    %{}
+  end
+
+  # A reason can hold what Codex wrote, so the log has a word of Fermix's for each.
+  defp unanswered(:rpc_rejected), do: "a refusal"
+  defp unanswered(:rpc_timeout), do: "no answer in time"
+  defp unanswered(:unexpected_request), do: "a question of its own"
+  defp unanswered(_reason), do: "no answer"
+
+  defp on(rows) do
+    for %{"name" => name, "path" => path, "enabled" => true} = row <- rows, is_binary(path) do
+      %{
+        name: name,
+        description: about(row),
+        kind: "skill",
+        source: row["scope"],
+        sign: "$",
+        path: path
+      }
+    end
+  end
+
+  # What a skill says of itself in short, where it does, now or the way it did before.
+  defp about(%{"interface" => %{"shortDescription" => line}}) when is_binary(line), do: line
+  defp about(%{"shortDescription" => line}) when is_binary(line), do: line
+  defp about(row), do: row["description"]
+
+  @doc """
+  What a turn is given beside `text` to run a skill: the skill by its name and file, where the
+  text still says its name as Codex's own screen writes it. A message that was changed to say
+  it no more is words alone.
+  """
+  @spec skill(Commands.entry(), String.t()) :: map()
+  def skill(%{name: name, path: path}, text) when is_binary(text) do
+    said = ~r/(?<![\w$])\$#{Regex.escape(name)}(?![\w-]|:\w)/u
+    if text =~ said, do: %{skill: %{name: name, path: path}}, else: %{}
+  end
 
   @doc """
   Codex's model rows, each marked `overflow`, drawn under More models,

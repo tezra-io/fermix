@@ -15,7 +15,8 @@ defmodule FermixCore.Coding.AppWords do
   @words [
     {:usage_v, :draws_usage, :usage},
     {:fast_v, :draws_fast, :fast},
-    {:compact_v, :draws_compact, :compact}
+    {:compact_v, :draws_compact, :compact},
+    {:commands_v, :draws_commands, :commands}
   ]
 
   @type scope :: %{required(:opts) => keyword(), optional(atom()) => term()}
@@ -39,6 +40,19 @@ defmodule FermixCore.Coding.AppWords do
     {_word, option, ^thing} = List.keyfind!(@words, thing, 2)
     Keyword.get(opts, option, false)
   end
+
+  @doc """
+  Whether it did, and the computer of `scope` takes that word too. A linked one says so in its
+  offer of Code, which its `peer` has. This computer takes them all.
+  """
+  @spec takes?(scope(), atom()) :: boolean()
+  def takes?(%{peer: peer} = scope, thing) when is_atom(thing) do
+    {word, _option, ^thing} = List.keyfind!(@words, thing, 2)
+    offer = peer |> Map.get(:offers, []) |> Enum.find(%{}, &match?(%{id: "coding"}, &1))
+    offer[word] == 1 and draws?(scope, thing)
+  end
+
+  def takes?(scope, thing), do: draws?(scope, thing)
 
   @doc "The words of the app of `scope` that a computer with this offer of Code takes."
   @spec repeated(scope(), map()) :: %{optional(String.t()) => 1}

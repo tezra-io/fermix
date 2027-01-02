@@ -1969,8 +1969,8 @@ separately from the chat and list vocabularies. On the normal desktop
 `client_hello` offer `caps.coding.version = 2` and optionally
 `caps.coding.notices_v = 1`, `caps.coding.agents_v = 1` (*The harnesses an
 app is told of*), `caps.coding.usage_v = 1` and `caps.coding.fast_v = 1`
-(*Agent choices and login*), and `caps.coding.compact_v = 1` (*Compress a
-session*). A
+(*Agent choices and login*), `caps.coding.compact_v = 1` (*Compress a
+session*), and `caps.coding.commands_v = 1` (*Commands and skills*). A
 primary that can serve Code echoes the supported selection on `server_hello`. A
 phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -2254,11 +2254,12 @@ transcript, and the open reply has one more for each way it answers
 `history: true`. Of a turn that was refused at a limit there is an open reply
 with its page of history, and a details reply. The same file has a golden, each
 the engine's own reply with its handles renamed, for the `coding_hello`, `coding_targets`,
-`coding_notice`, `coding_inbox_changed`, `coding_options_changed` and
+`coding_notice`, `coding_inbox_changed`, `coding_options_changed`,
+`coding_commands_changed` and
 `coding_usage_changed` frames (the last has one with the numbers and one with
 nothing held) and
 for the status, children, options (one for each agent, one for a harness
-without menus, and one with what is left of the plan), files, changed files,
+without menus, and one with what is left of the plan), commands, files, changed files,
 preview, blob, projects, folders, inbox (a page, the changes after a cursor and
 one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
@@ -2559,6 +2560,10 @@ An app that said `compact_v = 1` is told one thing more, of a harness that can b
 compress a session: `compact: {"words": true}`, or `false` where it takes no words on what
 to keep (*Compress a session*).
 
+An app that said `commands_v = 1` is told of a harness whose commands and skills can be
+listed: `commands: true` (*Commands and skills*). No harness of a linked computer whose
+engine cannot be asked for them has it.
+
 They come wherever the harness is told of: in the `agents` of `coding_hello` and
 `coding_targets`, in those of `coding_continue_result` and
 `coding_refresh_result`, and on the one agent a `coding_check` or a finished
@@ -2587,6 +2592,10 @@ See `fixtures/coding_fast.jsonl`.
 `compact_v = 1` says that this app can ask for a session to be compressed (*Compress a
 session*). It too is offered, echoed and repeated in the same way, and stands by itself.
 See `fixtures/coding_compact.jsonl`.
+
+`commands_v = 1` says that this app offers a harness's commands and skills as the owner
+writes (*Commands and skills*). It too is offered, echoed and repeated in the same way, and
+stands by itself. See `fixtures/coding_commands.jsonl`.
 
 ### List changes
 
@@ -2892,6 +2901,59 @@ Claude Code's history has no turn of its own for it. So its live item carries no
 turn before it. Codex has a turn for it, and its item carries that.
 
 See `fixtures/coding_compact.jsonl`.
+
+### Commands and skills
+
+Codex and Claude Code each have commands and skills that the owner can start a message with:
+the program's own, the owner's, the project's and those of plugins. Fermix has no list of them.
+An app that said `commands_v = 1` can ask for the one that the program gives in a folder, and
+offer it as the owner writes. A harness that has one says so with `commands: true` on its entry
+(*The harnesses an app is told of*).
+
+Ask with `coding_commands`, which names the agent and the folder as `coding_options` does, and
+the `task_id` of a session there. A session can be asked about while its turn runs. The answer
+is the whole list, at most 500 `commands` in the program's own order, each with:
+
+- `id`: opaque, and the same for as long as that entry stands.
+- `name`, and `kind`, which is `command` or `skill`.
+- `description`: what it is for in the program's words, one line of at most 240 bytes. It is
+  empty where the program says nothing.
+- `hint`: what may follow the name, left out where the program says nothing.
+- `source`: the program's own word for where it comes from, such as `user`, left out where it
+  gives none. The words are open: show one or leave it out, and decide nothing by it.
+- `insert`: what goes into the message box as the owner chooses it, `/name ` for Claude Code
+  and `$name ` for Codex.
+
+Left out are Claude Code's commands for what an app does in its own way (the model, the
+effort, fast mode, a new name, a new session) and the two it runs for itself, and the skills
+that the owner turned off in Codex. A harness that has no list, and a program too old to give
+one, is refused `unsupported_operation`.
+
+The owner writes on behind `insert`. Send the message as it then stands, with the entry's `id`
+as `command_id`, in a `coding_turn` of any intent but `compact`. `text` stays what the owner
+wrote, and is shown as that. Claude Code runs the command its text starts with. Codex is given
+the skill beside the text while the text still has its `$name`; where the owner took that out,
+the message goes as words alone. An entry that is on the list no more, or whose skill's file is
+gone, is refused `command_unavailable`, and nothing starts. Keep the owner's words, read the list
+again and let them choose. They can also send the words as they stand, without the `command_id`:
+a message that has none goes as it always did, so one that starts with `/` still runs that
+command in Claude Code. A `coding_steer` takes none.
+
+What a skill tells the agent is no message of the owner's: no item has it, live or in history.
+What a command that Claude Code runs itself printed, such as `/context`, is a `reply` item with
+one `item_id` live and in history. No model wrote it, and its turn tells no `usage`.
+`/compact` is on Claude Code's list. A message that runs it shows its `compaction` item and ends
+as the turn of any message does, `completed` with nothing to shorten too. To have a session
+compressed with no message, see *Compress a session*.
+
+The first answer in a folder can take as long as the one to `coding_options`. Later ones come
+at once from what the computer kept. The program is asked again behind one where that is more
+than a minute old, or where it may have changed since: a session there said so, or an entry was
+refused. `coding_commands_changed` says that such a look found another list, and nothing else
+brings it, so read the list as the owner begins to choose from it. The frame names the
+`executor_id`, the `agent` and the `folder_id`, and comes only to an app that said the word. Read
+a list that is on screen again then, for a session in that folder too. Missing the frame is safe.
+See `fixtures/coding_commands.jsonl`.
 
 ### Requests that wait in a terminal
 
@@ -3376,7 +3438,7 @@ safe: the next request brings the same.
 When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
-`coding_options`, `coding_permission`, `coding_turn`) can take up to 330
+`coding_options`, `coding_commands`, `coding_permission`, `coding_turn`) can take up to 330
 seconds on a linked computer. A rename there can take up to 60 (*Projects*)
 and any other request 30. The home waits two seconds beyond each, so keep a
 request pending that long before calling it lost. One takes longer:
@@ -3767,11 +3829,13 @@ nameless. The block Fermix added after the words to name its copies is
 taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
 A command the owner typed in Claude Code is a `user` item as it was typed,
-`/name` with its arguments or `! ` with a shell command; what the command
+`/name` with its arguments or `! ` with a shell command; what a shell command
 printed, and what Claude Code itself puts before the owner's words, are not
 shown. Nor is `/compact`, whoever asked for it: its `compaction` item stands for it
 (*Compress a session*). A command Claude answers opens a turn as any message does. One it does
-not answer, such as `/model`, is in no turn: it carries no `turn_ref`.
+not answer, such as `/model`, is in no turn: it carries no `turn_ref`, and neither does the
+`reply` item with what Claude Code printed for it. A skill of either agent
+is in the message that named it, as the owner typed it, and the skill's own text is not shown.
 The `text` of a `user`, `reply`, `plan` or `summary` item is the whole
 message, live and in history. Only one past 262,144 bytes is cut, at a
 whole character, and carries `truncated: true`; no request returns the

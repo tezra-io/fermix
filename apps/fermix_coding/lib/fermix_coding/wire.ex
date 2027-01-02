@@ -200,7 +200,9 @@ defmodule FermixCoding.Wire do
          do: line |> hide.() |> keep_end(@vendor_bytes)
   end
 
-  defp line(text, bytes) do
+  @doc "Any text of a program's as `vendor_message/1` makes one, at most `bytes` of it."
+  @spec line(term(), pos_integer()) :: String.t() | nil
+  def line(text, bytes) when is_integer(bytes) and bytes > 0 do
     with line when is_binary(line) <- one_line(text), do: cut(line, bytes)
   end
 

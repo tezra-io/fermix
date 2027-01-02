@@ -94,4 +94,34 @@ defmodule FermixCoding.OwnerWordsTest do
     sent = %{"type" => "userMessage", "id" => "u1", "content" => [block.(command)]}
     assert [%{text: ^command}] = Codex.items(sent, :desktop)
   end
+
+  # Claude Code writes the command as the owner typed it, and what the skill told the agent
+  # behind it as a row of its own.
+  test "a turn that ran a command or a skill shows its words, and none of what it told the agent" do
+    row = &%{"type" => "user", "uuid" => &1, "message" => %{"content" => &2}}
+    block = &%{"type" => "text", "text" => &1}
+
+    command =
+      "<command-message>shelf:orchard</command-message>\n" <>
+        "<command-name>/shelf:orchard</command-name>\n<command-args>north</command-args>"
+
+    told = Map.put(row.("u-2", [block.("Count every crate of the orchard.")]), "isMeta", true)
+
+    for client <- [:phone, :desktop] do
+      assert [%{kind: "user", text: "/shelf:orchard north"}] =
+               Claude.items(row.("u-1", command), client)
+
+      assert Claude.items(told, client) == []
+    end
+
+    # Codex has the skill beside the text, which is as the owner wrote it.
+    skill = %{"type" => "skill", "name" => "orchard", "path" => "/shelf/orchard/SKILL.md"}
+    content = [block.("$orchard north"), skill]
+    sent = %{"type" => "userMessage", "id" => "u1", "content" => content}
+
+    for client <- [:phone, :desktop] do
+      assert [%{kind: "user", text: "$orchard north"} = shown] = Codex.items(sent, client)
+      refute inspect(shown) =~ "/shelf"
+    end
+  end
 end

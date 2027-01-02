@@ -299,6 +299,15 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
+  def handle_info({:coding_commands, host, agent, folder}, %{code: %{scope: scope}} = state) do
+    if AppWords.draws?(scope, :commands) and permitted?(state, host) do
+      frame = %{type: "coding_commands_changed", executor_id: host}
+      emit(state, Map.merge(frame, %{agent: agent, folder_id: folder}))
+    else
+      {:noreply, state}
+    end
+  end
+
   # It changes no choice, so an app that does not draw it is told of nothing.
   def handle_info({:coding_usage, host, agent, usage}, %{code: %{scope: scope}} = state) do
     if Usage.told_to?(scope) and permitted?(state, host) do

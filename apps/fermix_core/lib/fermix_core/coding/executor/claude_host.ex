@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCoding.Driver
   alias FermixCore.Coding.Executor.ClaudeFlags
   alias FermixCore.Coding.Executor.ClaudeTranscript
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.SessionNote
@@ -53,6 +54,11 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   # What Claude Code's own screen says fast mode costs. Its list of models says nothing of it.
   @fast_note "Draws from usage credits, even if your plan has usage left."
+
+  # The commands of its list that Code does not show. A control in Code does what the first
+  # five do, and `clear` goes on in a session Code would not follow. The last two are for the
+  # program itself.
+  @not_shown ~w(model effort rename clear fast __remote-workflow workflow-launch-exec)
 
   @own_messages " Your own SendMessage still serves your helpers and the sessions open in a terminal."
 
@@ -440,11 +446,32 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
          auto: auto,
          ultracode: ultracode(applied),
          fast: match?(%{"effective" => %{"fastMode" => true}}, settings)
-       }}
+       }
+       |> Map.merge(commands(init["commands"]))}
     else
       _ -> {:error, :unverified_cli}
     end
   end
+
+  # What a message can run: its own commands, and what was installed for it, which it says the
+  # `source` of and takes the same way. One from before it listed them has none to keep.
+  defp commands(rows) when is_list(rows) do
+    listed =
+      for %{"name" => name} = row <- rows, name not in @not_shown do
+        %{
+          name: name,
+          description: row["description"],
+          hint: row["argumentHint"],
+          kind: if(row["source"], do: "skill", else: "command"),
+          source: row["source"],
+          sign: "/"
+        }
+      end
+
+    %{commands: Commands.kept("claude", listed)}
+  end
+
+  defp commands(_none), do: %{}
 
   # Ultracode, Claude Code's own switch for a session: whether it is in
   # effect, or nil where the CLI does not offer it, as an older one says

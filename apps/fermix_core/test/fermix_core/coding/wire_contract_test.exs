@@ -102,14 +102,16 @@ defmodule FermixCore.Coding.WireContractTest do
     "r92" => "coding_details_result",
     "r93" => "coding_history_result",
     "r94" => "coding_live_result",
-    "r95" => "coding_options_result"
+    "r95" => "coding_options_result",
+    "r96" => "coding_commands_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
   @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
-                 coding_inbox_changed coding_options_changed coding_usage_changed coding_targets)
+                 coding_inbox_changed coding_options_changed coding_usage_changed coding_targets
+                 coding_commands_changed)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
     "coding_destination" => "coding_grant_result",
@@ -188,7 +190,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 95
+    assert length(replies) == 97
 
     for frame <- replies do
       case frame do
@@ -1076,6 +1078,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.CodexHost
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
@@ -1159,7 +1162,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
        auto: false,
        ultracode: false,
        default_model: "meadow-5-2",
-       models: rows |> ClaudeHost.models() |> Provider.mark_default("meadow-5-2")
+       models: rows |> ClaudeHost.models() |> Provider.mark_default("meadow-5-2"),
+       commands: Commands.kept("claude", commands())
      }}
   end
 
@@ -1180,6 +1184,15 @@ defmodule FermixCore.Coding.WireRepliesTest do
        default_model: "orchard-large",
        models: CodexHost.overflow(rows)
      }}
+  end
+
+  # What it lists beside its models: one of its own, and a skill of a folder's.
+  defp commands do
+    own = %{name: "context", description: "Show what fills this session", kind: "command"}
+    skill = %{name: "harvest:count", description: "Count the crates of a row.", kind: "skill"}
+
+    for row <- [own, Map.merge(skill, %{hint: "[row]", source: "workflow"})],
+        do: Map.put(row, :sign, "/")
   end
 
   # One worker for the file, as an engine has one.
@@ -1599,6 +1612,26 @@ defmodule FermixCore.Coding.WireRepliesTest do
         do: refute(errors(row.(odd), "coding_options_result") == [])
 
     refute errors(%{options | "fast" => "on"}, "coding_options_result") == []
+  end
+
+  test "the commands and skills of a folder hold to their schema and golden", ctx do
+    {folder, _page, _grant} = granted(ctx.s)
+    draft = %{"agent" => "claude", "folder_id" => folder}
+    listed = held(call(ctx.s, "commands", draft), "coding_commands_result", "r96")
+    assert [own, skill] = listed["commands"]
+    one = &%{"commands" => [&1]}
+    strict(one.(skill), "coding_commands_result", ~w(hint source))
+
+    for odd <- [
+          %{own | "kind" => "prompt"},
+          %{own | "name" => ""},
+          %{own | "description" => String.duplicate("x", 241)},
+          %{skill | "hint" => ""}
+        ],
+        do: refute(errors(one.(odd), "coding_commands_result") == [])
+
+    many = %{"commands" => List.duplicate(own, 501)}
+    refute errors(many, "coding_commands_result") == []
   end
 
   test "the options of a harness with no menus hold to their schema and golden", ctx do

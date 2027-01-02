@@ -1670,4 +1670,36 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, idle, _} = completed(s)
     for note <- [long, odd], do: assert(Codex.native(idle, note) == {:ok, idle, []})
   end
+
+  # Codex says only that they changed, of no thread, and what a skill is called is the owner's.
+  test "that its skills changed is told, in a turn, at rest and before one began" do
+    running = ready()
+    said = %{"method" => "skills/changed", "params" => %{}}
+    passed = [{:event, %{"type" => "commands_changed"}}]
+    assert {:ok, %{stage: :idle} = idle, _} = completed(running)
+    {opening, _} = init()
+
+    for s <- [running, idle, opening], do: assert(Codex.native(s, said) == {:ok, s, passed})
+    done = %{running | stage: :done}
+    assert Codex.native(done, said) == {:ok, done, []}
+  end
+
+  test "a chosen skill goes to Codex beside the text, by the name and file it was listed with" do
+    {s, _} = init()
+    assert {:ok, s, _} = Codex.native(s, %{"id" => 2, "result" => @opened})
+    skill = %{"name" => "orchard", "path" => "/shelf/orchard/SKILL.md"}
+    send = %{"type" => "send", "text" => "$orchard count the crates"}
+
+    assert {:ok, _, [{:write, %{"method" => "turn/start", "params" => %{"input" => input}}}]} =
+             Codex.control(s, Map.put(send, "skill", skill))
+
+    assert input == [
+             %{"type" => "text", "text" => send["text"], "text_elements" => []},
+             Map.put(skill, "type", "skill")
+           ]
+
+    for bad <- [%{}, Map.delete(skill, "path"), %{skill | "name" => ""}, "orchard", [skill]] do
+      assert {:error, :invalid_control} = Codex.control(s, Map.put(send, "skill", bad))
+    end
+  end
 end

@@ -208,6 +208,13 @@ defmodule FermixCore.Coding.Home.Sync do
       else: :quiet
   end
 
+  defp relay(s, %{"kind" => "commands", "agent" => agent, "folder" => folder})
+       when is_binary(folder) and byte_size(folder) in 1..128 do
+    if Harnesses.member?(agent),
+      do: Activity.announce(s, {:coding_commands, s.executor_id, agent, folder}),
+      else: :quiet
+  end
+
   # With none, nothing is held there any more.
   defp relay(s, %{"kind" => "usage", "agent" => agent} = signal) do
     usage = signal["usage"]

@@ -69,6 +69,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_check" => {:executor, [:offer]},
     "coding_children" => {:executor, []},
     "coding_close" => {:executor, []},
+    "coding_commands" => {:executor, []},
     "coding_configuration" => {:executor, []},
     "coding_continue" => {:executor, []},
     "coding_decision" => {:executor, []},

@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   @client %{name: "fermix", title: "Fermix", version: "1"}
   @methods ~w(account/read account/login/start account/login/cancel thread/list thread/name/set
               thread/fork turn/start model/list config/read configRequirements/read
-              account/rateLimits/read)
+              account/rateLimits/read skills/list)
   # How long each reply Codex gives from this computer may take,
   # initialize's included.
   @reply_ms 10_000

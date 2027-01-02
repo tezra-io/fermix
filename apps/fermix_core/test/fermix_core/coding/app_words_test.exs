@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.AppWordsTest do
     assert AppWords.draws?(%{opts: AppWords.options(%{"fast_v" => 1})}, :fast)
     refute AppWords.draws?(%{opts: AppWords.options(%{"fast_v" => 1})}, :usage)
     assert AppWords.draws?(%{opts: AppWords.options(%{"compact_v" => 1})}, :compact)
+    assert AppWords.draws?(%{opts: AppWords.options(%{"commands_v" => 1})}, :commands)
     refute AppWords.draws?(%{opts: []}, :fast)
   end
 
@@ -28,6 +29,24 @@ defmodule FermixCore.Coding.AppWordsTest do
     assert AppWords.repeated(scope, %{id: "coding"}) == %{}
     later = Map.new(AppWords.all(), &{&1, 2})
     assert AppWords.repeated(scope, later) == %{}
+  end
+
+  # A request with a word that a computer does not know is refused there, whatever it asks.
+  test "a word holds for a linked computer only where its offer has it, and here always" do
+    here = %{opts: AppWords.options(%{"commands_v" => 1})}
+    there = &Map.put(here, :peer, %{offers: [%{id: "files", state: :on} | &1]})
+    code = offer(@names) |> Map.merge(%{id: "coding", state: :on})
+    assert AppWords.takes?(here, :commands)
+    assert AppWords.takes?(there.([code]), :commands)
+    older = Map.delete(code, :commands_v)
+
+    for said <- [[], [older], [%{code | commands_v: 2}]],
+        do: refute(AppWords.takes?(there.(said), :commands))
+
+    silent = %{opts: []}
+
+    for scope <- [silent, Map.merge(there.([code]), silent)],
+        do: refute(AppWords.takes?(scope, :commands))
   end
 
   defp offer(names), do: for(word <- AppWords.all(), "#{word}" in names, into: %{}, do: {word, 1})

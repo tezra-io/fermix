@@ -190,6 +190,9 @@ defmodule FermixCore.Coding.Harness.Codex do
   @impl true
   def compact, do: %{words: false}
 
+  @impl true
+  def command(entry, text), do: CodexHost.skill(entry, text)
+
   # It starts a copy that names no model on the account's default, which can be a far dearer
   # one than the session's.
   @impl true

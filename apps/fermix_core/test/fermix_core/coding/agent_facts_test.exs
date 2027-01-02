@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.AgentFactsTest do
   alias FermixTestSupport.SafeRm
 
   @fresh_s 600
+  @listed_s 60
 
   setup do
     tmp = SafeRm.make_tmp_dir!("agent-facts")
@@ -79,6 +80,11 @@ defmodule FermixCore.Coding.AgentFactsTest do
   end
 
   defp current(ctx, task), do: AgentFacts.current(ctx.scope, task, ctx.vendor)
+  defp listed(ctx), do: AgentFacts.listed(ctx.scope, ctx.claude, ctx.vendor)
+
+  defp listing(names),
+    do: {:ok, Map.put(facts("alpha"), :commands, for(name <- names, do: %{name: name}))}
+
   defp say(ctx, answer), do: Agent.update(ctx.said, fn _ -> answer end)
   defp reads(ctx), do: map_size(:sys.get_state(ctx.server).reads)
 
@@ -450,6 +456,130 @@ defmodule FermixCore.Coding.AgentFactsTest do
     :ok = AgentFacts.outdated({"home", "guest", "codex"}, ctx.scope.opts)
     assert reads(ctx) == 0
     refute_received {:coding_options, _, _, _}
+  end
+
+  describe "the commands the CLI lists" do
+    setup ctx do
+      say(ctx, listing(["orchard"]))
+      assert {:ok, %{commands: [%{name: "orchard"}]}} = listed(ctx)
+      assert_received {:read, _, _}
+      :ok
+    end
+
+    # The app that is told reads the list again at once, which must not start the CLI once more.
+    test "are given as kept and asked for again behind it, but not straight after", ctx do
+      say(ctx, listing(["orchard", "crates"]))
+      later(ctx, @listed_s)
+      assert {:ok, %{commands: [_]}} = listed(ctx)
+      assert reads(ctx) == 0
+
+      later(ctx, 1)
+      assert {:ok, %{commands: [_]}} = listed(ctx)
+      settled(ctx)
+      assert_received {:coding_commands, "lab", "claude", "folder"}
+
+      assert {:ok, %{commands: [_, %{name: "crates"}]}} = listed(ctx)
+      assert reads(ctx) == 0
+      refute_received {:coding_commands, _, _, _}
+      # No choice rests on them, so the menus stand.
+      refute_received {:coding_options, _, _, _}
+    end
+
+    test "are told of by themselves, and so are the choices", ctx do
+      {:ok, facts} = listing(["orchard"])
+      say(ctx, {:ok, %{facts | models: [%{model: "beta"}]}})
+      later(ctx, @listed_s + 1)
+      assert {:ok, _} = listed(ctx)
+      settled(ctx)
+      assert_received {:coding_options, "lab", "claude", "folder"}
+      refute_received {:coding_commands, _, _, _}
+
+      # One that says nothing of them this once has failed to, so the earlier list stands.
+      say(ctx, {:ok, Map.delete(%{facts | models: [%{model: "gamma"}]}, :commands)})
+      later(ctx, @listed_s + 1)
+      assert {:ok, _} = listed(ctx)
+      settled(ctx)
+      assert_received {:coding_options, "lab", "claude", "folder"}
+      refute_received {:coding_commands, _, _, _}
+      assert {:ok, %{commands: [%{name: "orchard"}], models: [%{model: "gamma"}]}} = listed(ctx)
+    end
+
+    # Each process of Claude Code's says so once, seconds after it started, and nearly always with
+    # the list as it was.
+    test "are read at the next asking once a session reported, and told of only if they differ",
+         ctx do
+      assert {:ok, _} = current(ctx, ctx.codex)
+      inner = %{ctx.claude | folder_id: "inner"}
+      assert {:ok, _} = current(ctx, inner)
+      for _ <- 1..2, do: assert_received({:read, _, _})
+
+      # A report starts nothing and tells nobody, nor does it age the menus.
+      :ok = AgentFacts.relisted(ctx.scope, "claude", "folder")
+      for task <- [ctx.codex, inner, ctx.claude], do: assert({:ok, _} = current(ctx, task))
+      assert reads(ctx) == 0
+      refute_received {:read, _, _}
+      refute_received {:coding_commands, _, _, _}
+
+      say(ctx, listing(["orchard", "crates"]))
+      assert {:ok, %{commands: [_]}} = listed(ctx)
+      settled(ctx)
+      assert_received {:coding_commands, "lab", "claude", "folder"}
+      refute_received {:coding_options, _, _, _}
+      assert {:ok, %{commands: [_, _]}} = listed(ctx)
+      assert reads(ctx) == 0
+      refute_received {:coding_commands, _, _, _}
+    end
+
+    test "start the program once at most for forty reports that bring nothing new", ctx do
+      for _ <- 1..40 do
+        :ok = AgentFacts.relisted(ctx.scope, "claude", "folder")
+        assert reads(ctx) == 0
+        # The app reads the list as often as it is told of another one.
+        if told?(), do: listed(ctx)
+      end
+
+      assert {:ok, %{commands: [_]}} = listed(ctx)
+      settled(ctx)
+      for _ <- 1..3, do: assert({:ok, %{commands: [_]}} = listed(ctx))
+      assert reads(ctx) == 0
+      refute_received {:read, _, _}
+      refute told?()
+    end
+
+    defp told? do
+      receive do
+        {:coding_commands, _, _, _} -> true
+      after
+        0 -> false
+      end
+    end
+
+    # What is being read then may be the list from before the change.
+    test "that a session reported on while they were read are read once more", ctx do
+      later(ctx, @listed_s + 1)
+      slow = held(ctx)
+      assert {:ok, _} = AgentFacts.listed(slow.scope, ctx.claude, ctx.vendor)
+      assert_receive {:read, reader, _}
+      :ok = AgentFacts.relisted(ctx.scope, "claude", "folder")
+      ref = Process.monitor(reader)
+      send(reader, {:answer, listing(["orchard"])})
+      assert_receive {:DOWN, ^ref, :process, ^reader, _}
+      assert reads(ctx) == 0
+
+      assert {:ok, _} = listed(ctx)
+      settled(ctx)
+      assert {:ok, _} = listed(ctx)
+      assert reads(ctx) == 0
+    end
+
+    # They are the owner's words, and a crash's report goes to the log.
+    test "are in no report of this process", ctx do
+      assert inspect(:sys.get_state(ctx.server)) =~ "orchard"
+      refute inspect(:sys.get_status(ctx.server), limit: :infinity) =~ "orchard"
+      message = {make_ref(), {listing(["orchard"]), true}}
+      refute inspect(AgentFacts.format_status(%{message: message})) =~ "orchard"
+      assert AgentFacts.format_status(%{reason: :normal}) == %{reason: :normal}
+    end
   end
 
   test "at most 32 answers are kept, the one asked for longest ago going first", ctx do

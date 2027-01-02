@@ -408,7 +408,28 @@ defmodule FermixCore.Coding.ClaudeHostTest do
         do: assert(probed.(off) == false)
   end
 
-  defp probe(worker, applied, effective) do
+  # What Claude Code 2.1.358 says of each, with invented names. Its own have no `source`.
+  test "the settings probe keeps the commands it lists, but those Code does itself", %{
+    worker: worker
+  } do
+    own = &%{"name" => &1, "description" => "Of its own", "argumentHint" => "", "builtin" => true}
+    row = %{"name" => "orchard", "description" => "Count", "argumentHint" => "[row]"}
+    added = Map.merge(row, %{"source" => "user", "aliases" => ["pears"]})
+    taken = ~w(model effort rename clear fast __remote-workflow workflow-launch-exec)
+    rows = [own.("compact")] ++ Enum.map(taken, own) ++ [added, %{"description" => "No name"}]
+
+    assert %{commands: [compact, orchard]} = probe(worker, %{}, %{}, rows)
+    assert %{name: "compact", kind: "command", insert: "/compact "} = compact
+    refute is_map_key(compact, :hint) or is_map_key(compact, :source)
+    assert %{name: "orchard", kind: "skill", source: "user", hint: "[row]"} = orchard
+    assert orchard.insert == "/orchard "
+
+    assert %{commands: []} = probe(worker, %{}, %{}, [])
+    # One from before it listed them says nothing of any.
+    refute is_map_key(probe(worker, %{}, %{}, nil), :commands)
+  end
+
+  defp probe(worker, applied, effective, commands \\ nil) do
     home = SafeRm.make_tmp_dir!("code-claude-probe")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     cli = Path.join(home, "claude")
@@ -417,6 +438,7 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     applied = Map.merge(%{"model" => "meadow-5-2", "effort" => "low"}, applied)
     File.write!(Path.join(home, "applied"), Jason.encode!(applied))
     File.write!(Path.join(home, "effective"), Jason.encode!(effective))
+    File.write!(Path.join(home, "commands"), Jason.encode!(commands))
     opts = [worker: worker, home: home, user: "fixture", path: "/bin:/usr/bin"]
     opts = Keyword.put(opts, :claude_config_dir, Path.join(home, "claude-state"))
     assert {:ok, facts} = ClaudeHost.probe(%{cwd: home}, cli, opts)
@@ -430,7 +452,7 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     while IFS= read -r line; do
       id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
       case "$line" in
-        *'"subtype":"initialize"'*) body='{"models":[],"current_permission_mode":"default"}' ;;
+        *'"subtype":"initialize"'*) body=$(printf '{"models":[],"current_permission_mode":"default","commands":%s}' "$(cat "$HOME/commands")") ;;
         *'"subtype":"get_settings"'*) body=$(printf '{"applied":%s,"effective":%s}' "$(cat "$HOME/applied")" "$(cat "$HOME/effective")") ;;
       esac
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"

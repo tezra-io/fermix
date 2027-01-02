@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   byte offset, which writing on leaves where it is, in the transcript it was read from:
   one from another file at the same path, one written anew, is `:stale_page`.
   """
+  alias FermixCoding.Claude.Items
   alias FermixCoding.Claude.PeerMessage
   alias FermixCore.Coding.Executor.ClaudeTranscript
   alias FermixCore.Coding.Executor.HistoryPage
@@ -173,6 +174,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
       ClaudeTranscript.report?(row) ->
         {HistoryPage.in_turn(items, at.turn), %{at | asked: nil}}
 
+      Items.printed?(row) ->
+        {items, at}
+
       not ClaudeTranscript.prompt?(row) ->
         {HistoryPage.in_turn(items, at.turn), at}
 
@@ -316,16 +320,18 @@ defmodule FermixCore.Coding.Executor.ClaudeHistory do
   end
 
   # The turn a row opens, nil for one inside a turn and `:none` for a command
-  # nobody answered, which is in no turn and ends none.
+  # nobody answered and for what one printed, which are in no turn and end none.
   defp opens(:lost, _answered?, _task), do: {{:turn, nil}, false}
   defp opens(nil, answered?, _task), do: {nil, answered?}
 
   defp opens(row, answered?, task) do
     case ClaudeTranscript.opens(row, answered?) do
       {true, answered?} -> {{:turn, turn_ref(row, task)}, answered?}
-      {false, answered?} -> {if(ClaudeTranscript.prompt?(row), do: :none), answered?}
+      {false, answered?} -> {if(aside?(row), do: :none), answered?}
     end
   end
+
+  defp aside?(row), do: ClaudeTranscript.prompt?(row) or Items.printed?(row)
 
   defp start({:long, stop}), do: stop
   defp start({start, _stop, _line}), do: start

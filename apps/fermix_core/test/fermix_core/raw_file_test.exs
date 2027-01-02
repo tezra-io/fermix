@@ -52,7 +52,7 @@ defmodule FermixCore.RawFileTest do
     end
   end
 
-  describe "ls/1 and lstat/1" do
+  describe "ls/1, lstat/1 and stat/1" do
     test "answer as File does for what is there and what is not", %{dir: dir} do
       file = Path.join(dir, "one.txt")
       File.write!(file, "one")
@@ -64,6 +64,12 @@ defmodule FermixCore.RawFileTest do
       assert RawFile.lstat(file) == File.lstat(file)
       assert RawFile.lstat(Path.join(dir, "link")) == File.lstat(Path.join(dir, "link"))
       assert RawFile.lstat(absent) == File.lstat(absent)
+
+      for path <- [file, Path.join(dir, "link"), dir, absent],
+          do: assert(RawFile.stat(path) == File.stat(path))
+
+      assert {:ok, %File.Stat{type: :regular}} = RawFile.stat(Path.join(dir, "link"))
+      assert RawFile.stat("/fermix-absent/with\0nul") == {:error, :badarg}
     end
   end
 
@@ -76,6 +82,7 @@ defmodule FermixCore.RawFileTest do
         :ok = :file.write_file(file, "one", [:raw])
         {:ok, ["one.txt"]} = RawFile.ls(Path.dirname(file))
         {:ok, %File.Stat{type: :regular}} = RawFile.lstat(file)
+        {:ok, %File.Stat{type: :regular}} = RawFile.stat(file)
       end)
 
     assert requests == []

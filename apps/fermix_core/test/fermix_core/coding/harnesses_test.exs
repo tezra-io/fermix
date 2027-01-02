@@ -152,6 +152,11 @@ defmodule FermixCore.Coding.HarnessesTest do
       assert_raise ArgumentError, fn -> Harnesses.compact("cursor") end
     end
 
+    test "is told of the commands and skills its program lists" do
+      can = &Harnesses.can?(&1, :command)
+      assert Enum.filter(~w(codex claude antigravity paper pencil), can) == ~w(codex claude)
+    end
+
     test "is told of what is left of the owner's plan too" do
       can = fn question ->
         Enum.filter(~w(codex claude antigravity paper pencil), &Harnesses.can?(&1, question))

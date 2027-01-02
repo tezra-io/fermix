@@ -2,11 +2,11 @@ defmodule FermixCore.Coding.Executor.Listener do
   @moduledoc """
   What this computer has to tell a linked home beside its journal: that the
   list changed, a turn's words, where a view or a tail stands, that a tail
-  ended, that choices changed, what is left of a plan. The home asks with one standing watch after
-  another (`Executor.Sync`), and a watch that listened for itself would miss
-  what is said between two of them. This process listens from the home's first
-  watch on, keeps the newest signal of each kind and subject, and gives them to
-  the watch that asks.
+  ended, that choices or a list of commands changed, what is left of a plan. The
+  home asks with one standing watch after another (`Executor.Sync`), and a watch
+  that listened for itself would miss what is said between two of them. This
+  process listens from the home's first watch on, keeps the newest signal of each
+  kind and subject, and gives them to the watch that asks.
 
   A watch carries the list revision of the answer before it, which says that the
   home took that answer in. One without a revision is told again what the last
@@ -136,6 +136,9 @@ defmodule FermixCore.Coding.Executor.Listener do
 
   defp signal({:coding_options, id, agent, folder}, id),
     do: %{kind: "options", agent: agent, folder: folder}
+
+  defp signal({:coding_commands, id, agent, folder}, id),
+    do: %{kind: "commands", agent: agent, folder: folder}
 
   defp signal({:coding_usage, id, agent, nil}, id), do: %{kind: "usage", agent: agent}
 

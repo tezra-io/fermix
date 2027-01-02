@@ -59,6 +59,7 @@ defmodule FermixCore.Harness.StartedMarkTest do
       *'"method":"configRequirements/read"'*) result='{"requirements":null}' ;;
       *'"method":"model/list"'*) result='{"data":[],"nextCursor":null}' ;;
       *'"method":"thread/list"'*) result='{"data":[],"nextCursor":null}' ;;
+      *'"method":"skills/list"'*) result='{"data":[{"cwd":"/","errors":[],"skills":[]}]}' ;;
     esac
     printf '{"id":%s,"result":%s}\n' "$id" "$result"
   done

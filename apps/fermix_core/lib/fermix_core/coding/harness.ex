@@ -52,6 +52,8 @@ defmodule FermixCore.Coding.Harness do
     * `c:tools/0`: a session can call the tools Fermix gives it.
     * `c:rename/4` and `c:rename_opens?/0`: a session's name can be changed in its own list.
     * `c:compact/0`: the owner can ask for a session's history to be shortened.
+    * `c:command/2`, with the `commands` of its `c:facts/3`: a message can be written from the
+      commands and skills its program lists in a folder.
     * `c:aside/2`: a copy of a session can be asked a question, which a recap is made of.
     * `c:terminal_children/0`: what it asks in a terminal can be answered from an app.
     * `c:login/2`, or `c:terminal_login/0` where only its own command signs it in: an app can
@@ -354,6 +356,9 @@ defmodule FermixCore.Coding.Harness do
       and so it is with `requirements`, what an administrator allows, where there is such.
     * `ultracode`: whether that switch is on, nil or left out where there is none.
     * `fast`: whether its settings run a model that has `fast` that way.
+    * `commands`: what its program lists there that a message can run (`c:command/2`), as
+      `FermixCore.Coding.Executor.Commands.kept/2` keeps it. It is left out where the program
+      says nothing of them, as one from before it could does.
 
   Anything else in it is between the harness's own callbacks.
   """
@@ -675,6 +680,13 @@ defmodule FermixCore.Coding.Harness do
   @callback compact() :: %{words: boolean()}
 
   @doc """
+  What does its driver need beside `text`, the message as the owner wrote it, for the program to
+  run `entry`, the one of its `commands` (`c:facts/3`) they chose for it? It is nothing where
+  the words alone do that, or where the message no longer names the entry.
+  """
+  @callback command(entry :: map(), text :: String.t()) :: map()
+
+  @doc """
   How is a copy of this session asked a question, on the session's own model? The copy can do
   nothing, is saved nowhere, and leaves the session as it was. The answer may take
   `opts[:answer_ms]`. An error is why this one cannot be asked, before anything is started.
@@ -791,6 +803,7 @@ defmodule FermixCore.Coding.Harness do
                       rename_opens?: 0,
                       image_limits: 0,
                       compact: 0,
+                      command: 2,
                       aside: 2,
                       terminal_children: 0,
                       settings: 0,

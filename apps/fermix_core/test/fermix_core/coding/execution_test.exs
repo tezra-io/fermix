@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
@@ -1173,6 +1174,100 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert loaded_owner(ctx, s, id) == opened
   end
 
+  # What Claude Code says of a turn, and then that its commands are others now.
+  @relists @opens <>
+             "\n" <>
+             ~S"""
+             case "${line:-$prompt}" in *shelf*)
+               echo '{"type":"system","subtype":"commands_changed","commands":[{"name":"shelf"}]}' ;;
+             esac
+             """
+
+  # That session, whose program lists what `names` says now, and the app that draws it.
+  defp commands_listed(ctx, names, turn \\ @relists) do
+    said = start_supervised!({Agent, fn -> names end})
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, %{}, %{holder: "idle"}, turn)
+    probe = s.opts[:inspect_agent]
+
+    listing = fn task, opts ->
+      {:ok, facts} = probe.(task, opts)
+      rows = for name <- Agent.get(said, & &1), do: %{name: name, kind: "command", sign: "/"}
+      {:ok, Map.put(facts, :commands, Commands.kept("claude", rows))}
+    end
+
+    s = %{s | opts: Keyword.merge(s.opts, inspect_agent: listing, draws_commands: true)}
+    {reported(s), id, said}
+  end
+
+  # `s`, whose facts tell this test of each report that reaches them.
+  defp reported(s) do
+    told = fn
+      test, {:in, {:"$gen_cast", {:relisted, %{folder_id: id}}}}, _process ->
+        send(test, {:reported, id})
+        test
+
+      test, _event, _process ->
+        test
+    end
+
+    :ok = :sys.install(s.opts[:agent_facts], {told, self()})
+    s
+  end
+
+  defp commands(s, id) do
+    fields = Map.take(detail(s, id), ~w(task_id agent folder_id))
+    send!(s, request(s, "commands", fields))["commands"]
+  end
+
+  # Claude Code runs a command that a message starts with, so the words are all it is sent.
+  test "a message written with a command goes to Claude Code as its words alone", ctx do
+    {s, id, _said} = commands_listed(ctx, ~w(orchard))
+    assert [%{"id" => command, "insert" => "/orchard ", "name" => "orchard"}] = commands(s, id)
+    fields = %{"intent" => "continue", "text" => "/orchard north", "command_id" => command}
+    assert {:ok, _} = ultracode_turn(s, id, fields)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"message" => %{"content" => [said]}} = message] = sent(ctx)
+    assert said == %{"type" => "text", "text" => "/orchard north"}
+    refute Jason.encode!(message) =~ command
+
+    # One that an app names and the list no longer has is no message at all.
+    gone = %{fields | "command_id" => "no-such-command"}
+    revision = detail(s, id)["revision"]
+    assert {:error, :command_unavailable} = ultracode_turn(s, id, gone)
+    assert length(sent(ctx)) == 1
+    assert detail(s, id)["revision"] == revision
+
+    # The session at rest keeps what it was opened with, but for the owner's commands.
+    key = {s.home, s.executor_id, s.owner, id}
+    assert [{_pid, {:idle, %{host: host}}}] = Registry.lookup(ctx.opts[:active], key)
+    assert %{models: [_ | _]} = host
+    refute is_map_key(host, :commands)
+  end
+
+  # Each process of it says so once, and nearly always with nothing new. So its word is only that
+  # the list is read again the next time it is asked for.
+  test "a running session that hears of other commands has the list read at the next asking",
+       ctx do
+    {s, id, said} = commands_listed(ctx, ~w(orchard))
+    assert [%{"name" => "orchard"}] = commands(s, id)
+    Agent.update(said, fn _ -> ~w(orchard shelf) end)
+    folder = detail(s, id)["folder_id"]
+    executor = s.executor_id
+
+    assert {:ok, _} =
+             ultracode_turn(s, id, %{"intent" => "continue", "text" => "Count the shelf"})
+
+    assert_receive {:reported, ^folder}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert map_size(:sys.get_state(s.opts[:agent_facts]).reads) == 0
+    refute_received {:coding_commands, _, _, _}
+
+    # What is kept is given, and the other list is told once the program said it.
+    assert [%{"name" => "orchard"}] = commands(s, id)
+    assert_receive {:coding_commands, ^executor, "claude", ^folder}, 15_000
+    assert [_, %{"name" => "shelf"}] = commands(s, id)
+  end
+
   test "only an app that can ask for it is offered to have a session shortened", ctx do
     {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, %{}, %{holder: "idle"}, @shortens)
     asks = %{s | opts: Keyword.put(s.opts, :draws_compact, true)}
@@ -1740,6 +1835,8 @@ defmodule FermixCore.Coding.ExecutionTest do
           printf '{"id":%s,"result":{"requirements":null}}\n' "$id" ;;
         *'"method":"model/list"'*)
           printf '{"id":%s,"result":{"data":[{"model":"gpt","displayName":"GPT","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}}\n' "$id" ;;
+        *'"method":"skills/list"'*)
+          printf '{"id":%s,"result":{"data":[{"cwd":"/","errors":[],"skills":[{"name":"orchard","description":"Count the crates","enabled":true,"path":"%s/SKILL.md","scope":"user"}]}]}}\n' "$id" "$HOME" ;;
         *'"method":"thread/list"'*)
           printf '{"id":%s,"result":{"data":[{"id":"codex-thread","cwd":"%s","modelProvider":"openai"}]}}\n' "$id" "$(cat "$HOME/thread-cwd")" ;;
         *'"method":"thread/read"'*)
@@ -1764,7 +1861,8 @@ defmodule FermixCore.Coding.ExecutionTest do
           printf '%s\n' "$line" >> "$PWD/sent"
           printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
           # A new thread's first turn outlasts the answer to its name, as a model's turn does.
-          if [ -n "${fresh:-}" ]; then held=$id; fresh=; else completed "$id"; fi ;;
+          if [ -n "${fresh:-}" ]; then held=$id; fresh=; else completed "$id"; fi
+          case "$line" in *'"text":"New: '*) echo '{"method":"skills/changed","params":{}}' ;; esac ;;
         *) printf '%s\n' "$line" >> "$HOME/unexpected" ;;
       esac
     done
@@ -1925,6 +2023,62 @@ defmodule FermixCore.Coding.ExecutionTest do
              %{"method" => "turn/start"}
            ] = read_requests(ctx.project, "sent")
 
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  # In Codex's own screen a skill is written `$name`, and what Codex is sent is the skill.
+  test "a message written with a skill has it beside its words for Codex, in a kept session too",
+       ctx do
+    s = ctx |> codex_client() |> reported()
+    path = Path.join(ctx.opts[:home], "SKILL.md")
+    File.write!(path, "Count the crates")
+    {start, grant} = draft(s)
+    send!(s, grant)
+    fields = Map.take(start, ~w(agent folder_id))
+
+    assert %{"commands" => [skill]} = send!(s, request(s, "commands", fields))
+    assert %{"name" => "orchard", "kind" => "skill", "source" => "user"} = skill
+    assert %{"insert" => "$orchard ", "description" => "Count the crates"} = skill
+    refute Jason.encode!(skill) =~ "SKILL.md"
+
+    view = send!(s, request(s, "options", fields))
+    policy = &Map.take(&1, ["policy_revision"])
+    choice = Map.merge(policy.(view), permission(view, "Read-only · You"))
+    written = %{"text" => "$orchard count", "command_id" => skill["id"]}
+    assert %{"task_id" => id} = send!(s, start |> Map.merge(choice) |> Map.merge(written))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    of = Map.put(fields, "task_id", id)
+
+    follow = fn more ->
+      kept = policy.(send!(s, request(s, "options", of)))
+      at = %{"intent" => "continue", "task_id" => id, "expected_rev" => detail(s, id)["revision"]}
+      Service.call(s, request(s, "turn", at |> Map.merge(kept) |> Map.merge(more)))
+    end
+
+    assert {:error, :command_unavailable} = follow.(%{written | "command_id" => "no-such-skill"})
+
+    # The words are as they were written, and one that names the skill no more is words alone.
+    for text <- ["Count", "New: $orchard"] do
+      assert {:ok, _} = follow.(%{written | "text" => text})
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      assert loaded_owner(ctx, s, id) == pid
+    end
+
+    beside = %{"type" => "skill", "name" => "orchard", "path" => path}
+    asked = &%{"type" => "text", "text" => &1, "text_elements" => []}
+
+    assert Enum.map(read_requests(ctx.project, "sent"), & &1["params"]["input"]) ==
+             [
+               [asked.("$orchard count"), beside],
+               [asked.("Count")],
+               [asked.("New: $orchard"), beside]
+             ]
+
+    # Codex says after the last that its skills are others, and the session rests as it did.
+    folder = fields["folder_id"]
+    assert_receive {:reported, ^folder}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
     refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
   end
 
@@ -2181,8 +2335,19 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert %{"activity" => "needs_answer", "needs_input" => true} = view = detail(ctx.phone, id)
     refute "fork" in view["allowed_actions"]
     # Its choices wait for the turn, which is what the refusal says.
-    choices = request(ctx.phone, "options", Map.take(view, ~w(task_id agent folder_id)))
+    fields = Map.take(view, ~w(task_id agent folder_id))
+    choices = request(ctx.phone, "options", fields)
     assert {:error, :turn_active} = Service.call(ctx.phone, choices)
+
+    # Nothing of its folder's commands rests on the turn, so the next message can be written.
+    listed =
+      Commands.kept("codex", [%{name: "orchard", kind: "skill", sign: "$", path: "/shelf"}])
+
+    facts = fn _task, _opts -> {:ok, %{models: [], commands: listed}} end
+    s = %{ctx.phone | opts: Keyword.put(ctx.phone.opts, :inspect_agent, facts)}
+    assert %{"commands" => [shown]} = send!(s, request(s, "commands", fields))
+    assert %{"name" => "orchard", "kind" => "skill"} = shown
+    refute is_map_key(shown, "path")
   end
 
   # Codex opens the first session with thread/start and a fork with

@@ -126,6 +126,46 @@ defmodule FermixCore.Coding.ThirdHarnessContractTest do
       end
     end
 
+    # Its module says what a message that was written with one takes along, where there are any.
+    test "is told which lists commands, where it said that it offers them", ctx do
+      lists = %{"codex" => true, "claude" => true, "paper" => nil}
+
+      for {word, said} <- [
+            {[draws_commands: true], lists},
+            {[], Map.new(lists, &{elem(&1, 0), nil})}
+          ] do
+        {s, hello} = opened(ctx, [every_harness: true] ++ word)
+        told = fn agents -> Map.new(agents, &{&1["vendor"], &1["commands"]}) end
+        assert %{"targets" => [%{"agents" => agents}]} = Protocol.wire(hello)
+        assert told.(agents) == said
+
+        for {ask, more} <- [{"continue", %{"expected_rev" => 0}}, {"refresh", %{}}] do
+          assert {:ok, %{"agents" => agents} = view} = Service.call(s, request(s, ask, more))
+          assert errors(view, "coding_#{ask}_result") == []
+          assert told.(agents) == said
+        end
+
+        for {name, answer} <- said do
+          check = request(s, "check", %{"agent" => name})
+          assert {:ok, %{"vendor" => ^name} = agent} = Service.call(s, check)
+          assert errors(agent, "coding_check_result") == []
+          assert agent["commands"] == answer
+        end
+      end
+    end
+
+    test "is refused the commands of one that lists none, in a folder and in a session", ctx do
+      {s, _hello} = opened(ctx, every_harness: true, draws_commands: true)
+      id = start!(ctx, s)
+      folder = %{"agent" => "paper", "folder_id" => ctx.c.folder}
+
+      for named <- [folder, Map.put(folder, "task_id", id)],
+          do:
+            assert(
+              {:error, :unsupported_operation} = Service.call(s, request(s, "commands", named))
+            )
+    end
+
     # Its module answers the question, and that is all it took: nothing else in the tree
     # knows that it has a plan. Pencil's answers none.
     test "is told what is left of the plan of any harness that can say so", ctx do

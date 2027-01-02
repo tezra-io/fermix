@@ -18,6 +18,15 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   the owner's connections hear `coding_options`. Nothing is read with nobody
   asking.
 
+  The commands and skills it lists there (`Commands`) are part of the answer and
+  show in no file either, and one that was installed is looked for sooner. So a
+  read of that list (`listed/3`) is given what is kept too, and asks again behind
+  it once that is a minute old, or as soon as a session of the CLI said that its
+  own list changed (`relisted/3`). Nearly every process of Claude Code says so a
+  few seconds after it started, with nothing new, so that word alone starts
+  nothing and tells nobody. Only a list that was read and differs is told, by
+  itself (`coding_commands`), since no choice rests on it.
+
   The process never waits for a CLI: each read is a task, one per key however
   many ask, and only an answer is kept, never a failure, nor one read while the
   CLI turned out to be signed in to another account. Answers live in memory
@@ -41,6 +50,9 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   alias FermixCore.Harness.Vendors
 
   @fresh_s 600
+  # How old a list of commands may be when it is read. An app that is told of another one reads
+  # it again, which must not ask the CLI once more.
+  @listed_s 60
   @most 32
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -57,8 +69,16 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   with the answer.
   """
   @spec current(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def current(%{opts: opts} = s, %{agent: _} = t, vendor_opts)
-      when is_list(opts) and is_list(vendor_opts) do
+  def current(s, t, vendor_opts) when is_map(s) and is_map(t) and is_list(vendor_opts),
+    do: read(s, t, vendor_opts, :menus)
+
+  @doc "The same for a view of the commands it lists, which are asked for again behind it."
+  @spec listed(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def listed(s, t, vendor_opts) when is_map(s) and is_map(t) and is_list(vendor_opts),
+    do: read(s, t, vendor_opts, :list)
+
+  # `view` is what the answer is read for, which says when it is too old (`fresh?/3`).
+  defp read(%{opts: opts} = s, %{agent: _} = t, vendor_opts, view) when is_list(opts) do
     key = key(s, t, vendor_opts)
     inspect_agent = Keyword.get(opts, :inspect_agent, &Provider.inspect_agent/2)
     task = t |> Map.take([:agent, :folder_id, :root, :cwd, :cli_version]) |> Map.merge(offered(t))
@@ -70,7 +90,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       {result, AccountCheck.holds?(key.whose, key.account, opts)}
     end
 
-    GenServer.call(server(opts), {:current, key, read, opts[:registry]}, :infinity)
+    GenServer.call(server(opts), {:current, key, read, opts[:registry], view}, :infinity)
   end
 
   @doc "Drops every answer of `{home, owner, agent}`: the CLI no longer runs what one of them offered."
@@ -87,6 +107,18 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   def outdated({home, owner, agent} = whose, opts)
       when is_binary(home) and is_binary(owner) and is_binary(agent) and is_list(opts),
       do: GenServer.cast(server(opts), {:outdated, whose, opts[:registry]})
+
+  @doc """
+  The list kept of `agent` in the folder may be an old one: a session there said that its
+  commands changed, or a message named one that is gone. It is given until it is read again,
+  which the next to ask for the list brings about. The menus stand.
+  """
+  @spec relisted(map(), String.t(), String.t()) :: :ok
+  def relisted(%{home: home, owner: owner, executor_id: id, opts: opts}, agent, folder)
+      when is_binary(agent) and is_binary(folder) and is_list(opts) do
+    subject = %{whose: {home, owner, agent}, executor_id: id, folder_id: folder}
+    GenServer.cast(server(opts), {:relisted, subject})
+  end
 
   defp server(opts), do: Keyword.get(opts, :agent_facts, __MODULE__)
 
@@ -130,14 +162,16 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   end
 
   @impl true
-  def handle_call({:current, key, read, registry}, from, state) do
+  def handle_call({:current, key, read, registry, view}, from, state) do
     case state.kept do
       %{^key => answer} ->
         state = %{state | asked: state.asked + 1}
         state = put_in(state.kept[key].asked, state.asked)
 
         state =
-          if fresh?(answer, state.now.()), do: state, else: reading(state, key, read, registry)
+          if fresh?(answer, state.now.(), view),
+            do: state,
+            else: reading(state, key, read, registry)
 
         {:reply, {:ok, answer.facts}, state}
 
@@ -152,8 +186,29 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   def handle_cast({:outdated, whose, registry}, state) do
     asked = Map.keys(state.kept) ++ for({_ref, %{key: %{} = key}} <- state.reads, do: key)
     given = for %{whose: ^whose} = key <- asked, do: key
-    given |> Enum.uniq_by(&{&1.executor_id, &1.folder_id}) |> Enum.each(&announce(&1, registry))
+
+    given
+    |> Enum.uniq_by(&{&1.executor_id, &1.folder_id})
+    |> Enum.each(&announce(&1, :coding_options, registry))
+
     {:noreply, forgotten(state, whose)}
+  end
+
+  # A read under way may have begun before the change, so its list is an old one too.
+  def handle_cast({:relisted, subject}, state) do
+    of? = fn key -> is_map(key) and Map.take(key, Map.keys(subject)) == subject end
+
+    kept =
+      Map.new(state.kept, fn {key, answer} ->
+        {key, %{answer | relisted: answer.relisted or of?.(key)}}
+      end)
+
+    reads =
+      Map.new(state.reads, fn {ref, read} ->
+        {ref, %{read | relisted: read.relisted or of?.(read.key)}}
+      end)
+
+    {:noreply, %{state | kept: kept, reads: reads}}
   end
 
   defp forgotten(state, whose) do
@@ -181,12 +236,26 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  # What is kept has the owner's own commands in it, and the account, which are for no report of
+  # a crash, and neither is the message that brings them.
+  @impl true
+  def format_status(status) do
+    status
+    |> Map.replace_lazy(:state, &%{&1 | kept: map_size(&1.kept), reads: map_size(&1.reads)})
+    |> Map.replace_lazy(:message, &kind/1)
+  end
+
+  defp kind(message) when is_tuple(message), do: elem(message, 0)
+  defp kind(message), do: message
+
   # A crash's own report names what it was; its terms may hold the CLI's output.
   defp word(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp word(_crash), do: "it crashed"
 
   # A clock set back leaves an answer from the future, which is no fresher.
-  defp fresh?(%{read_at: at}, now), do: (now - at) in 0..@fresh_s
+  defp fresh?(%{read_at: at}, now, :menus), do: (now - at) in 0..@fresh_s
+  defp fresh?(%{relisted: true}, _now, :list), do: false
+  defp fresh?(%{read_at: at}, now, :list), do: (now - at) in 0..@listed_s
 
   # One read per key: whoever asks while one is under way waits for that one.
   defp reading(state, key, read, registry) do
@@ -194,7 +263,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
       state
     else
       task = Task.Supervisor.async_nolink(state.task_supervisor, read)
-      put_in(state.reads[task.ref], %{key: key, registry: registry, waiting: []})
+      put_in(state.reads[task.ref], %{key: key, registry: registry, waiting: [], relisted: false})
     end
   end
 
@@ -214,22 +283,34 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   defp settled(state, %{key: nil}, _result), do: state
   defp settled(state, _read, {:error, _reason}), do: state
 
-  defp settled(state, %{key: key} = read, {:ok, facts}) do
+  # A CLI that gave its commands before and now says nothing of them failed to, and the list
+  # there was stands.
+  defp settled(state, %{key: key} = read, {:ok, said}) do
+    facts = state.kept |> get_in([key, :facts]) |> listed_before() |> Map.merge(said)
     :ok = tell(state.kept[key], facts, read)
     asked = state.asked + 1
-    answer = %{facts: facts, read_at: state.now.(), asked: asked}
+    answer = %{facts: facts, read_at: state.now.(), relisted: read.relisted, asked: asked}
     %{state | asked: asked, kept: state.kept |> Map.put(key, answer) |> bounded()}
   end
 
+  defp listed_before(nil), do: %{}
+  defp listed_before(facts), do: Map.take(facts, [:commands])
+
+  # No choice rests on the commands, so each is told of by itself.
   defp tell(nil, _facts, _read), do: :ok
-  defp tell(%{facts: facts}, facts, _read), do: :ok
 
-  defp tell(_given, _facts, %{key: key, registry: registry}), do: announce(key, registry)
+  defp tell(%{facts: given}, facts, %{key: key, registry: registry}) do
+    {listed, chosen} = Map.split(facts, [:commands])
+    {had, offered} = Map.split(given, [:commands])
+    if offered != chosen, do: announce(key, :coding_options, registry)
+    if had != listed, do: announce(key, :coding_commands, registry)
+    :ok
+  end
 
-  defp announce(key, registry) do
+  defp announce(key, subject, registry) do
     {home, owner, agent} = key.whose
     scope = %{home: home, owner: owner, opts: if(registry, do: [registry: registry], else: [])}
-    Activity.announce(scope, {:coding_options, key.executor_id, agent, key.folder_id})
+    Activity.announce(scope, {subject, key.executor_id, agent, key.folder_id})
   end
 
   defp bounded(kept) when map_size(kept) <= @most, do: kept

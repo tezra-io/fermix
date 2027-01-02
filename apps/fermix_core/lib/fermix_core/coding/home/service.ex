@@ -256,7 +256,7 @@ defmodule FermixCore.Coding.Home.Service do
       {routes, linked, unavailable} = Route.targets(scope)
 
       view = %{
-        targets: Enum.map(local ++ Enum.reverse(linked), &AppHarnesses.target(&1, scope)),
+        targets: Enum.map(local, &AppHarnesses.target(&1, scope)) ++ Enum.reverse(linked),
         unavailable: errors ++ Enum.reverse(unavailable)
       }
 

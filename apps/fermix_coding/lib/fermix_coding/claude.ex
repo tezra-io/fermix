@@ -585,6 +585,11 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "system", "subtype" => "api_retry"}),
     do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
 
+  # It says the whole list again, some seconds after it started and after it shortened a
+  # session, whether another or not.
+  def native(s, %{"type" => "system", "subtype" => "commands_changed"}),
+    do: {:ok, s, [Driver.commands_changed()]}
+
   # What the turn counted against of the owner's plan, which Claude Code says in every turn.
   def native(s, %{"type" => "rate_limit_event", "rate_limit_info" => note}) when is_map(note),
     do: {:ok, s, Driver.usage_note(note)}

@@ -139,6 +139,7 @@ defmodule FermixCore.Coding.Executor do
   def call(s, %{"type" => op} = req) when op in @config_requests, do: ConfigReview.call(s, req)
 
   def call(scope, %{"type" => "coding_options"} = req), do: Options.describe(scope, req)
+  def call(scope, %{"type" => "coding_commands"} = req), do: Options.commands(scope, req)
   def call(scope, %{"type" => "coding_permission"} = req), do: Options.save(scope, req)
 
   def call(scope, %{"type" => "coding_destination", "folder_id" => id}),

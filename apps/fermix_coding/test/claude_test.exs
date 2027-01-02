@@ -3147,4 +3147,150 @@ defmodule FermixCoding.ClaudeTest do
     # It is of the session it names, as every frame is.
     assert {:error, {:binding_mismatch, _}} = Claude.native(s, plan_note(Driver.uuid()))
   end
+
+  # What a skill tells the agent comes as a message in the owner's place, which the stream marks
+  # `isSynthetic` and the transcript `isMeta`. History never shows it, so the live view does not.
+  test "what a skill told the agent is no item of a running turn" do
+    {s, id} = running()
+    words = [%{"type" => "text", "text" => "Count every crate of the orchard."}]
+    frame = %{"type" => "user", "uuid" => Driver.uuid(), "session_id" => id}
+    frame = Map.put(frame, "message", %{"role" => "user", "content" => words})
+    assert {:ok, ^s, []} = Claude.native(s, Map.put(frame, "isSynthetic", true))
+    row = frame |> Map.delete("session_id") |> Map.merge(%{"sessionId" => id, "isMeta" => true})
+    assert Claude.items(row, :desktop) == []
+
+    # A frame can have both names of it, and either hides it.
+    both = Map.merge(frame, %{"isMeta" => true, "isSynthetic" => false})
+    assert {:ok, ^s, []} = Claude.native(s, both)
+    assert {:ok, ^s, [_shown]} = Claude.native(s, Map.put(frame, "isSynthetic", false))
+  end
+
+  # A command that Claude Code runs itself, as it says so live: a message of no model's, with
+  # the line its transcript keeps in a row of the same ID.
+  defp printed(id, uuid, command, text, element \\ "local-command-stdout") do
+    message = %{
+      "id" => Driver.uuid(),
+      "role" => "assistant",
+      "model" => "<synthetic>",
+      "content" => [%{"type" => "text", "text" => text}]
+    }
+
+    %{
+      "type" => "assistant",
+      "uuid" => uuid,
+      "session_id" => id,
+      "message" => message,
+      "local_command_run" => %{"command" => command, "args" => ""},
+      "local_command_source" => "<#{element}>#{text}</#{element}>"
+    }
+  end
+
+  defp kept_row(%{"uuid" => uuid, "session_id" => id, "local_command_source" => said}),
+    do: %{
+      "type" => "system",
+      "subtype" => "local_command",
+      "sessionId" => id,
+      "uuid" => uuid,
+      "content" => said,
+      "level" => "info",
+      "isMeta" => false
+    }
+
+  test "what a command of Claude Code's own prints is a reply, the same live and in history" do
+    {s, id} = running()
+    grid = "## Context\n\n| Kind | Tokens |\n|---|---|\n| Crates | 12 |"
+
+    for {text, element} <- [
+          {"Session color set to: blue", "local-command-stdout"},
+          {grid, "local-command-stdout"},
+          {"No such color", "local-command-stderr"}
+        ] do
+      uuid = Driver.uuid()
+      frame = printed(id, uuid, "color", text, element)
+      assert {:ok, next, [{:event, shown}]} = Claude.native(s, frame)
+      assert %{"kind" => "reply", "text" => ^text, "phase" => "final"} = shown
+
+      for audience <- [:phone, :desktop], row = kept_row(frame) do
+        assert Claude.items(row, audience) == [
+                 %{kind: "reply", text: text, item_id: shown["item_id"]}
+               ]
+      end
+
+      # It ends the turn well, and says nothing of what it used.
+      ended = answered(id, 30, %{"local_command" => "color", "num_turns" => 0})
+      assert {:ok, %{stage: :idle}, [{:event, done}]} = over(next, ended)
+      assert done == %{"type" => "result", "outcome" => "completed", "idle" => true}
+    end
+  end
+
+  # A terminal is told its colours in the text itself.
+  test "what it prints for a terminal is shown without the codes that paint it" do
+    {s, id} = running()
+    painted = "\e[1mContext\e[22m \e[38;2;136;136;136m12k\e[39m of 200k"
+    frame = printed(id, Driver.uuid(), "context", painted)
+    assert {:ok, _, [{:event, %{"text" => "Context 12k of 200k"}}]} = Claude.native(s, frame)
+    assert [%{text: "Context 12k of 200k"}] = Claude.items(kept_row(frame), :phone)
+  end
+
+  test "what it prints is bounded as a reply is" do
+    long = String.duplicate("a", 262_145)
+    {_s, id} = running()
+
+    assert [%{text: shown, truncated: true}] =
+             id |> printed(Driver.uuid(), "context", long) |> kept_row() |> Claude.items(:phone)
+
+    assert byte_size(shown) == 262_144
+  end
+
+  test "a command that printed nothing shows nothing, nor does one that stands for itself" do
+    {s, id} = running()
+    row = kept_row(printed(id, Driver.uuid(), "color", "Set"))
+
+    for text <- ["", " \n "] do
+      frame = printed(id, Driver.uuid(), "color", text)
+      assert {:ok, _, []} = Claude.native(s, frame)
+      assert Claude.items(kept_row(frame), :desktop) == []
+    end
+
+    # Its compaction item stands for this one.
+    assert {:ok, _, []} = Claude.native(s, printed(id, Driver.uuid(), "compact", "Compacted"))
+
+    for other <- [
+          %{"isMeta" => true},
+          %{"isSidechain" => true},
+          %{"content" => "<command-name>/color</command-name>"},
+          %{"content" => nil}
+        ],
+        do: assert(Claude.items(Map.merge(row, other), :desktop) == [])
+
+    # What Claude Code says itself after a stop is no command's.
+    stopped = printed(id, Driver.uuid(), "color", "No response requested.")
+    stopped = Map.drop(stopped, ["local_command_run", "local_command_source"])
+    assert {:ok, _, []} = Claude.native(s, stopped)
+  end
+
+  # Claude Code says its whole list again while a session runs, at rest too, and after it
+  # shortened the session though the list is the same. The names in it are the owner's.
+  test "that its commands changed is told without one of them, in a turn and at rest" do
+    {running, id} = running()
+    {closing, _, _} = closing()
+    {told, other} = telling()
+    assert {:ok, idle, _} = over(told, answered(other, 30))
+    assert idle.stage == :idle
+
+    said = %{
+      "type" => "system",
+      "subtype" => "commands_changed",
+      "commands" => [%{"name" => "orchard", "description" => "Count the crates"}],
+      "session_id" => id
+    }
+
+    passed = [{:event, %{"type" => "commands_changed"}}]
+
+    for s <- [running, %{closing | id: id}, %{idle | id: id}],
+        do: assert(Claude.native(s, said) == {:ok, s, passed})
+
+    done = %{running | stage: :done}
+    assert Claude.native(done, said) == {:ok, done, []}
+  end
 end

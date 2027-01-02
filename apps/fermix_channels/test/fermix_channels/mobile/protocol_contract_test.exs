@@ -2237,7 +2237,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     for word <- ["agents?", "{vendor, state}"], do: assert(description =~ word, word)
     [_before, section] = String.split(protocol, "### Linked execution", parts: 2)
     [section, _after] = String.split(section, "\n### ", parts: 2)
-    words = ~w(`agents` `knows` `usage_v` `fast_v: `compact_v: coding_offer.json)
+    words = ~w(`agents` `knows` `usage_v` `fast_v: `compact_v: `commands_v: coding_offer.json)
     for word <- words, do: assert(section =~ word, word)
   end
 
@@ -2286,6 +2286,15 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert errors.(%{"version" => 2, "fast_v" => 1, "compact_v" => 1}) == []
     refute errors.(%{"version" => 2, "compact_v" => 2}) == []
     assert protocol =~ "includes `compact_v = 1` there too"
+  end
+
+  test "a phone's word that it offers commands and skills is 1 and nothing else",
+       %{schema: schema, protocol: protocol} do
+    coding = &%{"commands" => [], "max_media_bytes" => 1, "coding" => &1}
+    errors = &WireSchema.errors(coding.(&1), WireSchema.ref("caps"), schema)
+    assert errors.(%{"version" => 2, "compact_v" => 1, "commands_v" => 1}) == []
+    refute errors.(%{"version" => 2, "commands_v" => 2}) == []
+    assert protocol =~ "includes `commands_v = 1` beside them"
   end
 
   test "every chunked run in the binary fixtures reassembles within its bound" do

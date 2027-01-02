@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
   alias FermixCore.Coding.AppWords
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.Commands
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.LimitsReached
@@ -360,6 +361,37 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
       assert offered_to(silent) == %{"claude" => false, "paper" => false}
       # The newest first: a list and two openings for each of the two apps.
       assert [nil, nil, nil, 1, 1, 1 | _] = Enum.map(sent_args(), & &1["compact_v"])
+    end
+
+    # It is asked there, so its home offers it only of a computer that takes the question.
+    test "lists the commands of a harness there to an app that offers them, and to no other",
+         ctx do
+      ctx = commanded(ctx)
+      {s, hello} = opened(ctx, every_harness: true, draws_commands: true)
+      listing = fn agents -> Enum.map(agents, & &1["commands"]) end
+      assert [true, true, nil] = listing.(json(List.last(hello.targets).agents))
+      assert %{"agents" => checked} = continue!(s, hello)
+      assert [true, true, nil] = listing.(checked)
+      assert_received {:answered, %{"result" => %{"agents" => sent}}}
+      assert [nil, nil, nil] = listing.(sent)
+
+      there = listed!(ctx, s, List.last(hello.targets))
+      assert {:ok, %{"commands" => [entry]}} = commands(ctx, there, "claude")
+      assert %{"name" => "crane", "insert" => "/crane ", "kind" => "skill"} = entry
+      refute is_map_key(entry, "path")
+      assert {:error, {:linked, "unsupported_operation"}} = commands(ctx, there, "paper")
+      assert [1, 1, 1] = Enum.map(sent_args(), & &1["commands_v"])
+
+      {_s, %{targets: targets}} = opened(ctx, every_harness: true)
+      assert [nil, nil, nil] = listing.(json(List.last(targets).agents))
+
+      older =
+        ctx
+        |> Map.put(:older, true)
+        |> put_in([:coding, :harnesses], [Harness.Codex, Harness.Claude])
+
+      {_s, %{targets: targets}} = opened(older, every_harness: true, draws_commands: true)
+      assert [nil, nil] = listing.(json(List.last(targets).agents))
     end
 
     # The words of one request are its own app's, so another's brings nothing here.
@@ -1017,6 +1049,27 @@ defmodule FermixCore.Coding.ThirdHarnessLinkTest do
     row = Map.merge(row, more)
     host = %{version: "3.1.4", binary: "/bin/cat", config: %{}, default_model: nil, models: [row]}
     put_in(ctx.coding[:inspect_agent], fn _task, _opts -> {:ok, host} end)
+  end
+
+  # A computer whose Claude Code lists one skill.
+  defp commanded(ctx) do
+    skill = %{
+      name: "crane",
+      description: "Fold a crane.",
+      kind: "skill",
+      sign: "/",
+      source: "user"
+    }
+
+    host = %{version: "3.1.4", binary: "/bin/cat", config: %{}, default_model: nil, models: []}
+    host = Map.put(host, :commands, Commands.kept("claude", [skill]))
+    put_in(ctx.coding[:inspect_agent], fn _task, _opts -> {:ok, host} end)
+  end
+
+  defp commands(ctx, there, agent) do
+    assert {:ok, folder} = Folders.folder(ctx.root, there, ctx.coding)
+    draft = %{"folder_id" => folder.folder_id, "agent" => agent}
+    Route.call(there, request(there, "commands", draft))
   end
 
   # What every request so far said to that computer.

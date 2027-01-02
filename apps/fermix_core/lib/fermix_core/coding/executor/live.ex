@@ -340,6 +340,8 @@ defmodule FermixCore.Coding.Executor.Live do
       outcome: nil,
       reason: nil,
       said: nil,
+      # What goes to the driver beside the message (`Commands.chosen/4`).
+      beside: Map.get(program, :beside, %{}),
       # Whether the CLI is given the tools to reach the owner's other sessions.
       tools: program[:session_tools] == true,
       # The tool calls being answered, by their task.
@@ -867,6 +869,9 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(s, %{"type" => "usage_note", "note" => note}) when is_map(note),
     do: {:ok, usage_noted(s, note)}
 
+  # It says so of the folder, and in a turn that is being stopped too.
+  defp event(s, %{"type" => "commands_changed"}), do: {:ok, relisted(s)}
+
   # The turn ended before its CLI answered the name a new session sent
   # (`cli_name/2`), so the session is not kept loaded: said once, in
   # Fermix's words.
@@ -1374,7 +1379,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp sent(s) do
     with {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
-         :ok <- input(s, Attachments.send(text, s.c[:attached])),
+         :ok <- input(s, text |> Attachments.send(s.c[:attached]) |> Map.merge(s.beside)),
          do: {:ok, text}
   end
 
@@ -1685,7 +1690,8 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # Output from a kept session means it no longer rests, but for a refusal
   # of the title its CLI was still making as its turn ended, the word that it
-  # lost Fermix's tools, and what it says of the owner's plan.
+  # lost Fermix's tools, what it says of the owner's plan, and that its commands
+  # changed.
   defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, data}) do
     :ok = WorkerManager.ack(s.stream)
 
@@ -1693,6 +1699,7 @@ defmodule FermixCore.Coding.Executor.Live do
       {:title, reason} -> {:noreply, title_refused(s, reason)}
       {:tools, reason} -> {:noreply, without_tools(s, reason)}
       {:usage_note, note} -> {:noreply, usage_noted(s, note)}
+      :commands_changed -> {:noreply, relisted(s)}
       :error -> unload(s)
     end
   end
@@ -1721,6 +1728,9 @@ defmodule FermixCore.Coding.Executor.Live do
       {:ok, %{"type" => "usage_note", "note" => note}} when is_map(note) ->
         {:usage_note, note}
 
+      {:ok, %{"type" => "commands_changed"}} ->
+        :commands_changed
+
       {:ok, event} ->
         with {:ok, "title", reason, _ref} <- Wire.rejected(event),
              do: {:title, reason},
@@ -1735,6 +1745,11 @@ defmodule FermixCore.Coding.Executor.Live do
   # anything this process asks of the plan after it.
   defp usage_noted(%{scope: scope, c: c} = s, note) do
     :ok = UsageCheck.noted({scope.home, scope.owner, c.agent}, c[:login], note, scope.opts)
+    s
+  end
+
+  defp relisted(%{scope: scope, c: c} = s) do
+    :ok = AgentFacts.relisted(scope, c.agent, c.folder_id)
     s
   end
 

@@ -1967,6 +1967,7 @@ computer's record; a phone sends none of it.
 | `usage_v?` | that a request may say its app draws what is left of a harness's plan (`coding`, while on; see *Linked execution*): `1`, an integer of 1 or more; a fact of the computer's engine, decided by no setting; absent from a computer older than it |
 | `fast_v?` | that a request may say its app draws fast mode (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 | `compact_v?` | that a request may say its app can ask for a session to be compressed (`coding`, while on; see *Linked execution*): `1`, by the same rules |
+| `commands_v?` | that a request may say its app offers a harness's commands and skills (`coding`, while on; see *Linked execution*): `1`, by the same rules |
 
 The header's `rev` is the payload's revision, the first 8 bytes of its
 SHA-256 as 16 lowercase hex digits, and the payload's chunk key. A desktop
@@ -2672,6 +2673,10 @@ request has none, `coding_options` answers without `fast`.
 So does the word of an app that can ask for a session to be compressed, `compact_v: 1`.
 Where a request has none, no session's `allowed_actions` in its answer have `compact`.
 
+And so does that of an app that offers a harness's commands and skills, `commands_v: 1`. A
+computer whose offer has it takes `coding_commands`, and its home says `commands` of its
+harnesses to such an app. Of a computer without it the home says nothing of them.
+
 The executor verifies the home epoch, link, revision and local
 permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
@@ -2716,6 +2721,9 @@ repeats it in the same way (companion `PROTOCOL.md`, *Agent choices and login*).
 
 A phone that can ask for a session to be compressed includes `compact_v = 1` there too, and
 repeats it in the same way (companion `PROTOCOL.md`, *Compress a session*).
+
+A phone that offers a harness's commands and skills includes `commands_v = 1` beside them,
+and repeats it in the same way (companion `PROTOCOL.md`, *Commands and skills*).
 
 ### Code alerts
 

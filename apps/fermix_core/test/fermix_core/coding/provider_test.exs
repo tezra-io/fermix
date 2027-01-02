@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.ProviderTest do
   # row goes under More models unless it is the newest version of its line,
   # its id with its version segment taken out, wherever Codex lists it.
   use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
   alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
@@ -122,6 +123,147 @@ defmodule FermixCore.Coding.ProviderTest do
     for on <- ~w(fast priority), do: assert(read.(~s({"service_tier":"#{on}"})).fast == true)
   end
 
+  # Codex lists the skills of a folder, its own and the owner's, with the file each is in.
+  test "a Codex folder has the skills that are on there, each in few words where it has them", %{
+    worker: worker
+  } do
+    row = fn name, more ->
+      path = "/shelf/#{name}/SKILL.md"
+      said = %{"name" => name, "description" => "Count the crates", "path" => path}
+      Map.merge(Map.merge(said, %{"enabled" => true, "scope" => "user"}), more)
+    end
+
+    rows = [
+      row.("orchard", %{
+        "interface" => %{"shortDescription" => "Count"},
+        "shortDescription" => "Old"
+      }),
+      row.("crates", %{"interface" => nil, "shortDescription" => "Short", "scope" => "repo"}),
+      row.("pears", %{"interface" => %{"shortDescription" => nil}}),
+      row.("apples", %{"enabled" => false}),
+      Map.delete(row.("plums", %{}), "path")
+    ]
+
+    read = fn answer ->
+      files = %{"config" => "{}", "skills" => Jason.encode!(answer)}
+      inspected(worker, "codex", two_pages(), files)
+    end
+
+    {facts, home} = read.(%{"data" => [%{"cwd" => "/", "errors" => [], "skills" => rows}]})
+    told = Enum.map(facts.commands, &{&1.name, &1.description, &1.source, &1.path})
+
+    assert told == [
+             {"orchard", "Count", "user", "/shelf/orchard/SKILL.md"},
+             {"crates", "Short", "repo", "/shelf/crates/SKILL.md"},
+             {"pears", "Count the crates", "user", "/shelf/pears/SKILL.md"}
+           ]
+
+    assert Enum.all?(facts.commands, &(&1.kind == "skill" and &1.insert == "$#{&1.name} "))
+    assert File.read!(Path.join(home, "asked")) =~ ~s("cwds":["#{home}"])
+
+    # Its models are there for a turn whatever it answers of its skills.
+    log =
+      capture_log(fn ->
+        {facts, _home} = read.(%{"data" => []})
+        refute is_map_key(facts, :commands)
+        assert length(facts.models) == 5
+      end)
+
+    assert log =~ "no list of Codex's skills"
+  end
+
+  test "a Codex from before it could list its skills has none, and its models all the same", %{
+    worker: worker
+  } do
+    log =
+      capture_log(fn ->
+        {facts, _home} = inspected(worker, "codex", two_pages(), %{"config" => "{}"})
+        refute is_map_key(facts, :commands)
+        assert length(facts.models) == 5
+      end)
+
+    assert log =~ "no list of Codex's skills"
+  end
+
+  defmodule Answering do
+    # Stands for the worker and a Codex in it that answers all it is asked but its skills. Each
+    # answer is in the asker's mailbox before the question returns, so a short wait ends no
+    # question that has an answer.
+    use GenServer
+
+    @model %{"model" => "gpt-6.2-astra", "displayName" => "Astra", "isDefault" => true}
+
+    def start_link(at_skills), do: GenServer.start_link(__MODULE__, at_skills)
+
+    @impl true
+    def init(at_skills), do: {:ok, at_skills}
+
+    @impl true
+    def handle_call({:launch, _spec, _lease}, {asker, _tag}, at_skills) do
+      ref = make_ref()
+
+      {:reply, {:prepared, %{host: self(), ref: ref, generation: "one"}, nil},
+       {asker, ref, at_skills}}
+    end
+
+    def handle_call({:dispatch, _ref}, _from, state), do: {:reply, :ok, state}
+
+    def handle_call({:input, _ref, line}, _from, {asker, ref, at_skills} = state) do
+      with {:ok, %{"id" => id, "method" => method}} <- Jason.decode(line),
+           message when message != nil <- answer(method, id, at_skills),
+           do: send(asker, says(message, ref))
+
+      {:reply, :ok, state}
+    end
+
+    def handle_call({:cancel, _ref}, _from, {asker, ref, _} = state) do
+      send(asker, {:command_host_exit, ref, {:error, :cancelled}})
+      {:reply, :ok, state}
+    end
+
+    @impl true
+    def handle_cast({:ack, _ref, _count}, state), do: {:noreply, state}
+
+    defp answer("skills/list", _id, at_skills), do: at_skills
+    defp answer("config/read", id, _), do: result(id, %{config: %{"model" => "gpt-6.2-astra"}})
+    defp answer("configRequirements/read", id, _), do: result(id, %{requirements: nil})
+    defp answer("model/list", id, _), do: result(id, %{data: [@model], nextCursor: nil})
+    defp answer("initialize", id, _), do: result(id, %{})
+
+    defp result(id, value), do: Jason.encode!(%{id: id, result: value}) <> "\n"
+
+    defp says(:ends, ref), do: {:command_host_exit, ref, {:ok, %{status: 3}}}
+    defp says(line, ref), do: {:command_host_data, ref, line}
+  end
+
+  # Whatever becomes of the question, the menus were read before it.
+  test "a Codex that fails at its skills has none, and its menus all the same" do
+    asks = ~s({"id":"orchard-1","method":"orchard/pick","params":{"name":"Secret pears"}}\n)
+    home = SafeRm.make_tmp_dir!("code-provider-skills")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+
+    for {name, at_skills, said} <- [
+          {:silent, nil, "no answer in time"},
+          {:asks, asks, "a question of its own"},
+          {:ends, :ends, "no answer"},
+          {:garbled, "Secret pears\n", "no answer"}
+        ] do
+      worker = start_supervised!({Answering, at_skills}, id: name)
+      opts = [worker: worker, home: home, user: "fixture", path: "/bin:/usr/bin", reply_ms: 50]
+
+      log =
+        capture_log(fn ->
+          assert {:ok, facts} = CodexHost.facts("/bin/cat", %{cwd: home}, opts)
+          refute is_map_key(facts, :commands)
+          assert [%{model: "gpt-6.2-astra", label: "Astra"}] = facts.models
+          assert facts.default_model == "gpt-6.2-astra"
+        end)
+
+      assert log =~ "no list of Codex's skills: it got #{said}\n"
+      refute log =~ "Secret pears"
+    end
+  end
+
   # Codex marks the model it runs for an owner whose config names none. A model
   # the config names is the one it runs, listed or not.
   test "a new Codex session starts on the model its config names, or on Codex's own when it names none",
@@ -228,6 +370,10 @@ defmodule FermixCore.Coding.ProviderTest do
           printf '{"id":%s,"result":{"config":%s}}\n' "$id" "$(cat "$HOME/config")" ;;
         *'"method":"configRequirements/read"'*)
           printf '{"id":%s,"result":{"requirements":null}}\n' "$id" ;;
+        *'"method":"skills/list"'*)
+          printf '%s\n' "$line" > "$HOME/asked"
+          if [ -f "$HOME/skills" ]; then printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$HOME/skills")"
+          else printf '{"id":%s,"error":{"code":-32600,"message":"unknown method"}}\n' "$id"; fi ;;
         *'"cursor":"page-2"'*)
           printf 'second\n' >> "$HOME/pages"
           printf '{"id":%s,"result":{"data":[%s,%s,%s],"nextCursor":null}}\n' "$id" \

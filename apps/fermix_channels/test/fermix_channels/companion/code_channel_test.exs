@@ -635,7 +635,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {"it draws fast mode", %{fast_v: 1}, %{"fast_v" => 1}},
         {"that in another version", %{fast_v: 2}, %{}},
         {"it can have a session compressed", %{compact_v: 1}, %{"compact_v" => 1}},
-        {"that as no number", %{compact_v: true}, %{}}
+        {"that as no number", %{compact_v: true}, %{}},
+        {"it offers commands and skills", %{commands_v: 1}, %{"commands_v" => 1}},
+        {"that in a later version", %{commands_v: 2}, %{}}
       ] do
     test "an app that says #{said} is told what was taken of it", ctx do
       caps = %{coding: Map.merge(%{version: 2}, unquote(Macro.escape(more)))}
@@ -648,13 +650,14 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {%{usage_v: 1}, [:usage]},
         {%{fast_v: 1}, [:fast]},
         {%{compact_v: 1}, [:compact]},
+        {%{commands_v: 1}, [:commands]},
         {%{usage_v: 1, fast_v: 1, compact_v: 1}, [:usage, :fast, :compact]},
         {%{fast_v: 2, compact_v: 2}, []}
       ] do
     test "a Code stream of an app that says #{inspect(said)} draws #{inspect(things)}", ctx do
       %{scope: scope} = continued(ctx, unquote(Macro.escape(said)))
-      drawn = Enum.filter([:usage, :fast, :compact], &AppWords.draws?(scope, &1))
-      assert drawn == unquote(things)
+      every = [:usage, :fast, :compact, :commands]
+      assert Enum.filter(every, &AppWords.draws?(scope, &1)) == unquote(things)
     end
   end
 
@@ -1324,6 +1327,24 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     :ok = Activity.announce(scope, {:coding_options, host, "claude", "folder_01"})
 
     for app <- [draws, plain, other],
+        do: assert(%{"type" => "coding_options_changed"} = frame!(app))
+  end
+
+  # The list an app holds is another now. One that shows none of it is sent nothing for it.
+  test "a list of commands that changed is said to the stream that offers them, and to no other",
+       ctx do
+    draws = continued(ctx, %{commands_v: 1})
+    plain = ctx |> beside("orchard-phone") |> continued(%{})
+    %{executor_id: host, scope: scope} = draws
+    said = &Activity.announce(scope, {:coding_commands, &1, "codex", "folder_01"})
+    :ok = said.(host)
+    assert %{"executor_id" => ^host} = golden_frame(frame!(draws))
+
+    # The next thing each is told is what every app is.
+    :ok = said.("elsewhere")
+    :ok = Activity.announce(scope, {:coding_options, host, "codex", "folder_01"})
+
+    for app <- [draws, plain],
         do: assert(%{"type" => "coding_options_changed"} = frame!(app))
   end
 
