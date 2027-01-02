@@ -1272,20 +1272,21 @@ defmodule FermixCore.Coding.ExecutionTest do
     {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, %{}, %{holder: "idle"}, @shortens)
     asks = %{s | opts: Keyword.put(s.opts, :draws_compact, true)}
 
-    rows = fn s ->
+    # Each look finds a write long after the one before it, and after its listing at 1.
+    rows = fn s, at ->
       assert %{"rows" => [row], "change_cursor" => cursor} = send!(s, request(s, "list"))
-      list_thread(ctx, %{holder: "idle", updated_at: System.unique_integer([:positive])})
+      list_thread(ctx, %{holder: "idle", updated_at: at})
       assert %{"rows" => [moved]} = send!(s, request(s, "changes", %{"cursor" => cursor}))
       assert %{} = opened = send!(s, request(s, "open", %{"task_id" => id}))
       for row <- [row, moved, opened], do: row["allowed_actions"]
     end
 
     free = ~w(open history options turn fork compact update forget)
-    assert rows.(asks) == [free, free, free]
-    assert rows.(s) == List.duplicate(free -- ["compact"], 3)
+    assert rows.(asks, 1_000) == [free, free, free]
+    assert rows.(s, 2_000) == List.duplicate(free -- ["compact"], 3)
 
     # While a terminal has it there is no turn to start, and none that shortens it.
-    list_thread(ctx, %{holder: "external", updated_at: System.unique_integer([:positive])})
+    list_thread(ctx, %{holder: "external", updated_at: 3_000})
     refute "compact" in detail(asks, id)["allowed_actions"]
     assert {:error, refusal} = shorten(asks, id)
     assert refusal in [:external_writer, :held_elsewhere]

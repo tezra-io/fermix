@@ -1269,6 +1269,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     steps = [
       :handshake,
       :started,
+      {:frame, plan_note("codex", 80)},
       {:read, "stop"},
       {:frame, plan_note("codex", 81)},
       {:frame, over}
@@ -1276,9 +1277,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
     receipt = start(ctx, "codex", steps)
     id = receipt["task_id"]
-    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    # Codex's own turn has begun by its first word on the plan: only then has a stop its name.
+    assert_receive {:coding_usage, _, "codex", %{limits: [%{used: 80}]}}, 15_000
+    assert_received {:coding_activity, _, ^id, :running}
     stop(ctx, receipt)
-    assert_receive {:coding_usage, _, "codex", %{limits: [%{used: 81}]}}
+    assert_receive {:coding_usage, _, "codex", %{limits: [%{used: 81}]}}, 15_000
   end
 
   # A number that moved is no work of the session's, which stays loaded for the next Send and no
