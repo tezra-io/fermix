@@ -365,18 +365,19 @@ command's output and no word of Claude Code's is in it. No run stands around it,
 so Opik closes each as it comes.
 
 The `[:fermix, :code, :terminal_request]` event is a point for each step of a
-request for approval that a session makes in the owner's terminal. All points of one
+request that a Claude Code or Codex session makes in the owner's terminal. All points of one
 request have its `request_id`, and with it the story reads from start to end: `state`
 is `asked` as it comes, `held` once a card is open for the owner's apps, and `ended`
 once, last. `waited_ms` is measured from its coming. An `ended` has its `outcome`:
 `allowed` or `denied`, with `by` (`app`, or `terminal` where no Fermix app gave the
-answer that counted); `unanswered`; or `no_card`, where Claude Code goes on as if Fermix
+answer that counted); `unanswered`; or `no_card`, where the CLI goes on as if Fermix
 were not there. `reason` is one word of Fermix's own for each of the last two, and it is
 the only place that says why a request had no card:
 
 - the request: `malformed`, `too_large` (its body is), `no_length`, `cut_short`,
   `subagent`, `invalid_question` (the parts of a question are not as Claude Code writes
-  them), `too_long_to_show` (its card is), `nothing_to_show`, `unsupported_card`;
+  them), `too_long_to_show` (its card is), `nothing_to_show`, `unsupported_card`, and
+  `unsupported_decision` (Codex asks for something Fermix has no card for);
 - its session: `coding_off`, `unknown_session`, `agent_unavailable`, `not_approved`,
   `archived`, `fermix_turn` (Fermix runs a turn in it);
 - the session's record: `other_record` (the request names another file than the
@@ -384,6 +385,9 @@ the only place that says why a request had no card:
   `prompt_id`), `turn_not_found` (the record has no line of the turn that it names),
   `no_terminal` (the lines of that turn do not say that it runs in a terminal, as with
   `claude -p`), `several_calls` (two open calls ask what the request does), `no_turn`;
+- of Codex, for a request that had got no card by the time it was over: `no_turn` (the
+  session's newest turn was not known yet), `call_over`, `session_closed`,
+  `connection_lost`;
 - what holds it: `already_asked` (another request of the session with the same tool and
   input had a card, and still had it a second later), `session_full`, `full`,
   `holder_unavailable`, `door_closed`, `hung_up`, and of the store `store_unavailable`,
@@ -391,20 +395,24 @@ the only place that says why a request had no card:
 - `operation_failed` for a reason that is no word of Fermix's own, which the log has.
 
 An `unanswered` card's are `limit`, `hung_up`, `unconfirmed` (an app's answer was given,
-and the record did not say that the CLI took it), `answer_unusable` (the answer has no
+and nothing said that the CLI took it), `answer_unusable` (the answer has no
 form that the CLI takes, so it was not given: a fault of Fermix's, told in the log),
 `call_over`, `several_calls`, `record_unreadable`, `door_closed`, `asker_lost`, and `lost`
-for a card that the engine or its holder went away with, which the next start ends. An
-app's answer that is not taken is a point of the request too, `answer_refused`, with why
-(`wrong_turn`, `changed_action`, `invalid_choice`, `answer_required`, `invalid_answer`,
-`confirmation_required`, `already_resolved`, `access_required`, one of the store's, or
-`operation_failed` as above). `preview_refused` is the same for a rule that an app asked
+for a card that the engine or its holder went away with, which the next start ends. Codex's
+can also be `answer_refused` (it did not take the message that answers a question),
+`session_closed` (Codex unloaded the session), `connection_lost` (its server went away or
+was let go of; what still waits there comes again as a new request), or how the session
+stands by then, as above. An app's answer that is not taken is a point of the request too,
+`answer_refused`, with why (`wrong_turn`, `changed_action`, `invalid_choice`,
+`answer_required`, `invalid_answer`, `confirmation_required`, `already_resolved`,
+`access_required`, one of the store's, or `operation_failed` as above). `preview_refused` is the same for a rule that an app asked
 to read before it saves it and was not shown, with one of the first three of these reasons
-or `already_resolved`. An answer that was given is `answer_unconfirmed`, once, where the
-record does not say within ten seconds that the CLI took it. The app hears that nobody
-knows, and the record is read for ten minutes more, since it says nothing of a call that
-only reads before that is over: what it says then is in the request's `ended`, whose reason
-is `unconfirmed` where it said nothing.
+or `already_resolved`. An answer that was given is `answer_unconfirmed`, once, where
+nothing says within ten seconds that the CLI took it: of Claude Code the session's record
+says so, and of Codex its server. The app hears that nobody knows, and Claude Code's
+record is read for ten minutes more, since it says nothing of a call that only reads
+before that is over: what it says then is in the request's `ended`, whose reason is
+`unconfirmed` where it said nothing.
 
 An answer to a card nobody holds, or a look at its rule, has no request to name: its
 `request_id` and `vendor` are null, and its reason is `already_resolved`, `inactive`, one of

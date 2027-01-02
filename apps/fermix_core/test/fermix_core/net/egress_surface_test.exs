@@ -42,7 +42,7 @@ defmodule FermixCore.Net.EgressSurfaceTest do
           Enum.join(
             [
               "\\bWebSockex\\.start(?:_link)?\\(",
-              "\\bMint\\.HTTP[12]?\\.connect\\(",
+              "\\bMint\\.HTTP[12]?\\.connect\\((?!\\s*:http,\\s*\\{:local\\b)",
               ":httpc\\.request\\(",
               "\\bFinch\\.(?:request|stream|stream_while|async_request)\\(",
               ":ssl\\.connect\\(",

@@ -1899,6 +1899,27 @@ counted with them, while the record is read for ten minutes more. A request that
 have no card is answered `{}`, and one that Fermix can say nothing to is
 answered 503, of which the script prints nothing: the terminal's own question stands
 either way.
+
+`Executor.CodexServer` is the same for the Codex sessions in the owner's terminals, and
+needs no switch: every Codex terminal is a client of one server that Codex starts, and
+this process joins it on its socket in the Codex home (`Executor.CodexServerSocket`, a
+WebSocket). It looks for the server every five seconds while Code is on and says nothing
+where there is none. What the server says goes through a reducer without side effects
+(`Executor.CodexServerState`, with `CodexServerThreads` for which thread is whose and
+`CodexServerAsks` for what each asks), and the process does what it returns. A thread is
+the owner's where `TerminalRequests.session/3` says so of the session at the end of its
+parents, and nothing is kept of any other but its place. Codex keeps a thread loaded and
+locked for as long as something follows it, so one is followed only while it is at work. A
+request's card is the one a turn of Fermix's has (`FermixCoding.Codex.Terminal`). A
+question that holds no turn is found in the session's items, back to the owner's last
+message, and its answer goes in as the owner's next one, in Codex's own form for it, which
+names the question (`FermixCoding.Codex.Messages`). The server says when a request
+is resolved and not by whom: an answer from here was the app's, and any other was the
+terminal's, a no where the step is then declined or the turn stopped. A request that can
+have no card gets no answer from here. Each harness names what it starts for its own
+terminals (`c:Harness.terminal_children/0`), and this process has a `RestartGuard` of its
+own there.
+
 Cards are in memory alone. `coding_questions` has a row for each, under a turn
 outside Fermix, and a holder that starts ends the rows an earlier one left, whose
 connections are gone. A row that can still be answered makes the session's own need

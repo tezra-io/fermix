@@ -142,8 +142,8 @@ defmodule FermixCore.Coding.HarnessesTest do
 
       assert can.(:image_limits) == ~w(codex claude antigravity)
 
-      for question <- [:terminal_children, :rule_files],
-          do: assert(can.(question) == ~w(claude))
+      assert can.(:terminal_children) == ~w(codex claude)
+      assert can.(:rule_files) == ~w(claude)
     end
 
     test "is told of what is left of the owner's plan too" do

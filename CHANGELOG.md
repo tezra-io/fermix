@@ -56,6 +56,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code writes around it for the agent. The apps show both once they are
   updated; this is the engine's half. Antigravity keeps no answers, so there is
   none to show for it.
+- **Answer a Codex terminal from Fermix.** When Codex waits for you in a terminal,
+  the session now says so in Code, with an alert on your phone. You can allow or
+  deny a command, a change or a tool there, or answer what Codex asks. The
+  terminal asks the same all the while, and the first answer counts. What holds
+  Codex up waits in Code even after its terminal was closed. There is nothing to
+  turn on: it comes with Code, for the folders you approved, and Fermix changes
+  nothing in Codex. It covers the terminals of the computer Fermix runs on, not
+  yet those of a linked one, and no session in an editor's extension. Once you
+  answered for a helper, Codex leaves its question on the terminal's screen until
+  you press a key there.
 
 ### Changed
 

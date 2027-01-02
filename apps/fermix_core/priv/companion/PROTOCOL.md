@@ -2847,11 +2847,11 @@ contiguous prefix. An app cannot acknowledge that internal exchange.
 
 ### Requests that wait in a terminal
 
-A session that the owner runs in a terminal can ask Fermix for an approval as
-well as the terminal, where that computer is set to. Nothing here comes from one
-that is not, and every field here is an addition: an app that knows none of them
-reads past it. Only the home's own computer carries these yet: a request in a
-terminal of a linked computer does not reach the home's apps this way. A run with
+A session of Claude Code or Codex that the owner runs in a terminal can ask in
+Fermix as well as there. Claude Code's do where that computer is set to, and
+Codex's while Code is on. Every field here is an addition: an app that knows none
+of them reads past it. Only the home's own computer carries these yet: a request in
+a terminal of a linked computer does not reach the home's apps this way. A run with
 no terminal, such as `claude -p` in a script, has no card, and neither has a session
 inside the Claude desktop app or an editor's extension. The turn stays the
 terminal's, so no turn, steer or Stop of Fermix's touches it.
@@ -2885,22 +2885,36 @@ true, so an app goes on following the terminal's own steps, and `seq` does not
 move with the cards. The terminal asks the same question all the while, and
 whichever is answered first counts.
 
-Each is the card that a turn Fermix runs has for the same request, its `kind`
-one of `command`, `edit`, `tool`, `question` and `plan`, so an app draws it as
-it draws those. Only Deny and stop (`cancel`) is never there, since there is no
-turn of Fermix's to stop. A question has its `fields`, and the choices Answer
-(`submit`) and Deny (`deny`). A plan has Approve plan (`allow_once`) and Deny,
-and an approved one gives the session back the mode it had before it planned.
-Any other has Allow once (`allow_once`), then what Claude Code itself suggests
-with the request, if anything: to allow such calls for this session
-(`allow_session`), or to save a rule (`save_rule`), and Deny last. It can suggest
-several, so a card can carry more than one `allow_session` and more than one
-`save_rule` choice, each with its own `id`: tell choices apart by `id`, never by
-`kind`. With more than eight suggestions none is offered. As on every card,
-`requires_confirmation` is true on `save_rule` and on nothing else, there are at
-most 16 choices and 12 fields, and a field has at most 24 options.
-`detail` is never blank and no `blocked_reason` comes: a request that a card
-could not show whole has none, and the terminal alone asks.
+Each is the card that a turn Fermix runs has for the same request, so an app draws
+it as it draws those. Only Deny and stop (`cancel`) is never there, since
+there is no turn of Fermix's to stop. Of Claude Code its `kind` is one of `command`,
+`edit`, `tool`, `question` and `plan`, and of Codex one of `command`, `edit`,
+`permission`, `tool`, `elicitation` and `question`: a plan never comes from Codex. A
+question has its `fields` and the choice Answer (`submit`). Claude Code's has Deny
+(`deny`) too, and an MCP server's in Codex has Decline (`deny`), while a question of
+Codex's own has Answer alone. A plan has Approve plan (`allow_once`) and Deny, and an
+approved one gives the session back the mode it had before it planned. Any other has
+its yes (`allow_once`), what the harness itself suggests with the request, if
+anything: to allow such calls for this session (`allow_session`), or to save a rule
+(`save_rule`), and its no last, which stands alone for a change whose files Codex did
+not name. It can suggest several, so a card can carry more than
+one `allow_session` and more than one `save_rule` choice, each with its own `id`: tell
+choices apart by `id`, never by `kind`. With more than eight suggestions of Claude
+Code's none is offered. As on every card, `requires_confirmation` is true on
+`save_rule` and on nothing else, there are at most 16 choices and 12 fields, and a
+field has at most 24 options. `detail` is never blank and no `blocked_reason` comes: a
+request that a card could not show whole has none, and the terminal alone asks. What a
+helper of a Codex session asks stands in that session, and its `detail` begins with who
+asks.
+
+Codex can ask a question and go on with its work, or end its turn on it. Such a
+question waits until the owner answered each part of it, so several of them can wait
+at once, beside a request that holds the turn or with no turn at work. The app's
+answer is sent into the session as a message in Codex's own form for it, which names
+the question: the terminal and the session's history show it as the answer, and every
+other card stays. An answer given in the terminal ends the card of its question,
+`allowed` by `terminal`. Any other message of the owner's there ends all that wait in
+the same way, and Codex unloading the session ends them unanswered (`session_closed`).
 
 *The answer.* `coding_answer` has its usual shape, with `answers` for a question
 and, for a rule to save, the `confirmation_id` of its `coding_rule_preview`. The
@@ -2915,24 +2929,25 @@ takes no answer. Its other refusals are `changed_action` for another `digest`,
 nothing on the computer holds it, and `operation_failed` for an ID that is no card
 of the session, or when what holds the card gave no reply. An answer that is
 refused for what it holds, as with `answer_required`, `invalid_answer` or
-`confirmation_required`, never reaches Claude Code, and the card still waits. A
+`confirmation_required`, never reaches the harness, and the card still waits. A
 terminal's card is answered from Fermix once: after one `coding_answer` was sent
-on to Claude Code, a second, from this device or another, gets `already_resolved`
-and never reaches Claude Code. The cards of one session can be answered in any
-order. The reply waits for the session's own file to say what came of the answer,
-ten seconds and a little more at most:
+on to the harness, a second, from this device or another, gets `already_resolved`
+and never reaches the harness. The cards of one session can be answered in any
+order. The reply waits until it is known what came of the answer, ten seconds and a
+little more at most. Codex says so at once, and for Claude Code the session's own
+file does:
 
 - `accepted: true`: the answer was taken. For a rule to save, or one for the
-  session, it says that the call ran on an allow, not that Claude Code kept the
+  session, it says that the call ran on an allow, not that the harness kept the
   rule: an answer in the terminal that crossed it can leave no rule.
 - `already_resolved`: the terminal, or another answer, was first, or the request
   has ended. Its `message` is "This request is no longer waiting for an answer."
 - `outcome_unknown`: the answer was sent, and nothing has confirmed it within
   ten seconds, or the request ended meanwhile with nothing said of it. Its
   `message` is made with the harness's name, as in "Claude Code has not confirmed
-  your answer yet. Look in the terminal." That is usual for a slow call that only
-  reads, such as the fetch of a page, of which Claude Code writes nothing until it
-  has its result.
+  your answer yet. Look in the terminal." That is usual for a slow call of Claude
+  Code's that only reads, such as the fetch of a page, of which it writes nothing
+  until it has its result. Of Codex it is rare.
 
 Show the `message` of these two as it is. A repeat of the request itself, with
 the same `request_id`, is answered from its receipt and never reaches the card.
@@ -2974,10 +2989,12 @@ for an answer from an app of this Fermix or `terminal` for one given in the
 terminal's own session, or in an app of another Fermix on that computer, absent
 when `unanswered`. `unanswered` says that nobody's answer is
 known: the terminal's turn ended or was stopped first, the request timed out,
-the ten minutes ran out, or the computer no longer asks Fermix. No list keeps
-what has ended: an app that was away reads the session again, and the step in its
-history says what became of it. A line that the terminal's turn writes while a
-card waits moves the row only when what the row shows changes, as ever.
+the ten minutes ran out, the computer no longer asks Fermix, or its connection to
+Codex was lost. A request of Codex's that still waits then comes back as a new card
+within seconds. No list keeps what has ended: an app that was away reads the session
+again, and the step in its history says what became of it. A line that the terminal's
+turn writes while a card waits moves the row only when what the row shows changes, as
+ever.
 
 *Inbox and alerts.* A request makes its entry in the inbox and its alert as any
 card does, and both are withdrawn as soon as it can no longer be answered from

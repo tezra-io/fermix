@@ -54,14 +54,22 @@ defmodule FermixCoding.Codex.Approvals do
   defp gated(%{thread: thread}, %{"threadId" => thread}), do: nil
   defp gated(s, %{"threadId" => helper}), do: get_in(s.helpers, [helper, :item_id])
 
-  defp describe(@command, %{"command" => cmd} = p, s)
-       when is_binary(cmd) and byte_size(cmd) > 0 do
+  @doc """
+  The card of a request in words: its kind, its title, detail and choices, each choice with
+  what Codex is told for it (`encode/2`), and its fields. `s` has the session's folder and
+  the owner's home, and `patches`, the changes of each file-change item by its ID. A turn of
+  Fermix's has its card from here, and a session in a terminal (`FermixCoding.Codex.Terminal`).
+  """
+  @spec describe(String.t(), map(), map()) ::
+          {:ok, String.t(), map(), [map()]} | {:error, :unsupported_decision}
+  def describe(@command, %{"command" => cmd} = p, s)
+      when is_binary(cmd) and byte_size(cmd) > 0 do
     raw = Map.take(p, @command_keys)
     info = shown(Cards.command(p, place(s)), "Run command", raw)
     {:ok, "command", Map.put(info, :choices, command_choices(p["availableDecisions"])), []}
   end
 
-  defp describe(@file_request, %{"itemId" => id} = p, s) do
+  def describe(@file_request, %{"itemId" => id} = p, s) do
     patch = Map.get(s.patches, id)
 
     list =
@@ -75,7 +83,7 @@ defmodule FermixCoding.Codex.Approvals do
     {:ok, "edit", Map.put(info, :choices, command_choices(values)), []}
   end
 
-  defp describe(@permissions, %{"permissions" => profile} = p, s) when is_map(profile) do
+  def describe(@permissions, %{"permissions" => profile} = p, s) when is_map(profile) do
     actions = [
       {"allow_once", "Allow for this turn", %{"scope" => "turn", "permissions" => profile}},
       {"allow_session", "Allow for this session",
@@ -88,8 +96,8 @@ defmodule FermixCoding.Codex.Approvals do
     {:ok, "permission", Map.put(info, :choices, actions), []}
   end
 
-  defp describe(@ask, %{"questions" => questions}, _)
-       when is_list(questions) and length(questions) in 1..12 do
+  def describe(@ask, %{"questions" => questions}, _)
+      when is_list(questions) and length(questions) in 1..12 do
     fields =
       for %{"id" => id, "question" => text} = q <- questions,
           is_binary(id) and is_binary(text),
@@ -113,7 +121,7 @@ defmodule FermixCoding.Codex.Approvals do
   # too, so a server can write such a request itself: the card names the server, and an
   # answer goes to whoever asked. Codex saves an "always" in the settings that name the
   # server, which can be the project's. No card offers that.
-  defp describe(@elicitation, %{"_meta" => %{"codex_approval_kind" => kind} = call} = p, _s) do
+  def describe(@elicitation, %{"_meta" => %{"codex_approval_kind" => kind} = call} = p, _s) do
     raw = Map.take(p, ~w(serverName message mode url _meta requestedSchema))
 
     case Cards.tool(p) do
@@ -127,12 +135,12 @@ defmodule FermixCoding.Codex.Approvals do
     end
   end
 
-  defp describe(@elicitation, p, _s) do
+  def describe(@elicitation, p, _s) do
     {kind, info, fields} = McpRequest.card(p)
     {:ok, kind, info, fields}
   end
 
-  defp describe(_, _, _), do: {:error, :unsupported_decision}
+  def describe(_, _, _), do: {:error, :unsupported_decision}
 
   defp tool_choices(persist) do
     session =
@@ -265,15 +273,20 @@ defmodule FermixCoding.Codex.Approvals do
     end
   end
 
-  defp encode(:answers, answers) when map_size(answers) > 0 do
+  @doc """
+  The result Codex takes for a choice, which `value` stands for (`describe/3`), with the
+  `answers` to the card's fields.
+  """
+  @spec encode(term(), map()) :: {:ok, map()} | :invalid | :error
+  def encode(:answers, answers) when map_size(answers) > 0 do
     values = Map.new(answers, fn {k, v} -> {k, %{"answers" => [v]}} end)
     {:ok, %{"answers" => values}}
   end
 
-  defp encode({:form, _taken} = form, answers), do: McpRequest.answer(form, answers)
-  defp encode(%{"action" => _} = reply, answers), do: McpRequest.answer(reply, answers)
-  defp encode(value, answers) when is_map(value) and map_size(answers) == 0, do: {:ok, value}
-  defp encode(_, _), do: :invalid
+  def encode({:form, _taken} = form, answers), do: McpRequest.answer(form, answers)
+  def encode(%{"action" => _} = reply, answers), do: McpRequest.answer(reply, answers)
+  def encode(value, answers) when is_map(value) and map_size(answers) == 0, do: {:ok, value}
+  def encode(_, _), do: :invalid
 
   @spec resolve(map(), term()) :: Driver.reply()
   def resolve(s, id) when is_map(s) do

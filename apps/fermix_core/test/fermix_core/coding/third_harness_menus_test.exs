@@ -175,9 +175,10 @@ defmodule FermixCore.Coding.ThirdHarnessMenusTest do
   describe "a request from the owner's terminal" do
     test "has a door for each harness whose terminals can ask, and no other" do
       assert [_ | _] = claude = Harnesses.fetch!("claude").terminal_children()
-      assert Executor.Supervisor.terminals() == claude
+      assert [_ | _] = codex = Harnesses.fetch!("codex").terminal_children()
+      assert Executor.Supervisor.terminals() == codex ++ claude
       assert Executor.Supervisor.terminals(harnesses: [Harness.Claude, PaperHarness]) == claude
-      assert Executor.Supervisor.terminals(harnesses: [Harness.Codex, PaperHarness]) == []
+      assert Executor.Supervisor.terminals(harnesses: [PaperHarness]) == []
     end
 
     # The store that would know of a denied step is not even asked.
@@ -185,11 +186,12 @@ defmodule FermixCore.Coding.ThirdHarnessMenusTest do
       items = [%{kind: "tool_result", status: "failed", item_id: "c1", call_id: "c1"}]
       s = %{store: :no_store_of_that_name}
 
-      for agent <- ["codex", "paper", "pencil"],
+      for agent <- ["paper", "pencil"],
           do:
             assert(TerminalCards.denied(s, %{agent: agent, task_id: "t"}, items) == {:ok, items})
 
-      assert {:error, _} = TerminalCards.denied(s, %{agent: "claude", task_id: "t"}, items)
+      for agent <- ["codex", "claude"],
+          do: assert({:error, _} = TerminalCards.denied(s, %{agent: agent, task_id: "t"}, items))
     end
   end
 

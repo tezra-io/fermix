@@ -1497,7 +1497,6 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
           "**Approve plan**",
           "where Claude Code itself suggests a rule",
           "has not confirmed the answer yet",
-          "Codex in a terminal is not covered",
           "not yet for a terminal on a linked computer",
           "install the package `curl`"
         ],
@@ -1505,6 +1504,28 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
 
     assert File.read!(config_reference_path()) =~ label
     assert File.read!(self_knowledge_path()) =~ label
+  end
+
+  test "documents what a Codex terminal asks, which needs no switch" do
+    sessions = File.read!(reference_path("code_sessions"))
+    [_before, rest] = String.split(sessions, "## What Codex asks in a terminal\n")
+    [section | _after] = String.split(rest, "\n## ")
+
+    for required <- [
+          "There is no switch for it",
+          "installs nothing in Codex",
+          "**Allow once**",
+          "**Allow for this turn**",
+          "has no **Deny**",
+          "Another message typed in the terminal closes every question",
+          "says which helper asks",
+          "until a key is pressed there. The key does nothing more",
+          "an editor's extension shows no request",
+          "a terminal on a linked computer"
+        ],
+        do: assert(section =~ required, required)
+
+    refute sessions =~ "Codex in a terminal is not covered"
   end
 
   # M127: who updates a coding CLI, with what, and what a stopped update can leave. The

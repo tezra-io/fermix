@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Harness.Codex do
   alias FermixCore.Coding.Executor.CodexHost
   alias FermixCore.Coding.Executor.CodexLogin
   alias FermixCore.Coding.Executor.CodexPermissions
+  alias FermixCore.Coding.Executor.CodexServer
   alias FermixCore.Coding.Executor.CodexSource
   alias FermixCore.Coding.Executor.CodexUsage
   alias FermixCore.Coding.Executor.CodexWatch
@@ -191,6 +192,10 @@ defmodule FermixCore.Coding.Harness.Codex do
   @impl true
   def aside(%{model: nil}, _opts), do: {:error, :unknown_model}
   def aside(session, opts), do: {:ok, &CodexHost.aside(session, &1, &2, opts)}
+
+  # Its terminals share one server, which tells each of its clients what a session asks.
+  @impl true
+  def terminal_children, do: [CodexServer]
 
   @impl true
   def works_in_folder?, do: true
