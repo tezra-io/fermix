@@ -490,20 +490,22 @@ defmodule FermixCoding.AcpTest do
                %{"kind" => "question", "item_id" => "call_q"} = card
              ] = events
 
-      assert Enum.map(card["fields"], &{&1["id"], &1["label"], &1["required"]}) == [
-               {"q1", "Which bed is first?", false},
-               {"q1_other", "Other: Optional free-form answer to: Which bed is first?", false},
-               {"q2", "Which herb?", false},
-               {"q2_other", "Other: Optional free-form answer to: Which herb?", false}
-             ]
+      # Each question is one field: its answers, and the owner's own words in place of one.
+      assert Enum.map(card["fields"], &{&1["id"], &1["label"], &1["required"], &1["free_text"]}) ==
+               [{"q1", "Which bed is first?", false, true}, {"q2", "Which herb?", false, true}]
 
-      events = link |> tell(answer(card, "submit", %{"q1" => "2"})) |> until("result")
+      given = %{"q1" => "2", "q2" => "Mint"}
+      events = link |> tell(answer(card, "submit", given)) |> until("result")
       assert List.last(events)["outcome"] == "completed"
 
+      # The owner's own words go in the room that the program has for them.
       assert launch |> FakeAgy.heard() |> List.last() == %{
                "jsonrpc" => "2.0",
                "id" => "1",
-               "result" => %{"action" => "accept", "content" => %{"q1" => "2"}}
+               "result" => %{
+                 "action" => "accept",
+                 "content" => %{"q1" => "2", "q2_other" => "Mint"}
+               }
              }
     end
 
@@ -1835,6 +1837,66 @@ defmodule FermixCoding.AcpTest do
 
       assert {:ok, _state, actions} = Acp.control(state, answer(card, "deny"))
       assert [%{"id" => "f1", "result" => %{"action" => "decline"}}] = writes(actions)
+    end
+
+    # The program asks a question as two fields: its answers, and a text of the same name with
+    # `_other` after it for another answer. To the owner that is one question.
+    test "has one field for a question and the room it has for another answer" do
+      herbs = [%{"const" => "1", "title" => "Sage"}, %{"const" => "2", "title" => "Dill"}]
+      herb = %{"type" => "string", "title" => "Which herb?", "oneOf" => herbs}
+      room = %{"type" => "string", "title" => "Other", "description" => "Another answer"}
+
+      properties = %{
+        "herb" => herb,
+        "herb_other" => room,
+        # A text is no question with answers to choose from, so what follows it is its own.
+        "bed" => %{"type" => "string", "title" => "Bed"},
+        "bed_other" => room,
+        # Nor is room for another answer anything but a plain text.
+        "day" => %{herb | "title" => "Which day?"},
+        "day_other" => %{"type" => "integer"}
+      }
+
+      {state, card} = asked(%{"properties" => properties})
+      shown = for field <- card["fields"], do: {field["id"], field["label"], field["free_text"]}
+
+      assert shown == [
+               {"bed", "Bed", true},
+               {"bed_other", "Other: Another answer", true},
+               {"day", "Which day?", false},
+               {"day_other", "day_other (whole number)", true},
+               {"herb", "Which herb?", true}
+             ]
+
+      content = fn answers ->
+        assert {:ok, _state, actions} = Acp.control(state, answer(card, "submit", answers))
+
+        assert [%{"id" => "f1", "result" => %{"action" => "accept", "content" => content}}] =
+                 writes(actions)
+
+        content
+      end
+
+      assert content.(%{"herb" => "2"}) == %{"herb" => "2"}
+      assert content.(%{"herb" => "Mint"}) == %{"herb_other" => "Mint"}
+      assert content.(%{"herb" => "", "bed" => "north"}) == %{"bed" => "north"}
+
+      assert content.(%{"herb" => "Mint", "day" => "1"}) == %{
+               "herb_other" => "Mint",
+               "day" => "1"
+             }
+
+      refused = answer(card, "submit", %{"herb_other" => "Mint"})
+      assert Acp.control(state, refused) == {:error, :invalid_choice}
+
+      # Where the program needs both answered, they stay two fields.
+      both = %{
+        "properties" => Map.take(properties, ~w(herb herb_other)),
+        "required" => ["herb_other"]
+      }
+
+      {_state, card} = asked(both)
+      assert Enum.map(card["fields"], & &1["id"]) == ~w(herb herb_other)
     end
 
     test "that a stop finds open is cancelled" do

@@ -67,7 +67,7 @@ defmodule FermixCoding.Acp.Requests do
 
     if choices == [],
       do: Rpc.ended(s, :unsupported_decision, "an approval with no answer that Fermix can give"),
-      else: asked(s, Cards.kind(call), info, %{id: id, method: @permission, taken: %{}}, [])
+      else: asked(s, Cards.kind(call), info, request(id, @permission, %{}, %{}), [])
   end
 
   defp offered(options, denied) do
@@ -87,19 +87,64 @@ defmodule FermixCoding.Acp.Requests do
   defp informed(choices, ""), do: Enum.reject(choices, &(elem(&1, 0) == "allow_once"))
   defp informed(choices, _detail), do: choices
 
-  @doc "Asks the owner to fill in a form."
+  @doc """
+  Asks the owner to fill in a form. A question with answers to choose from, and the text the
+  program has beside it for an answer of the owner's own, are one field of the card.
+  """
   @spec form(map(), term(), map()) :: Driver.reply()
   def form(s, id, params) when is_map(params) do
-    case Form.card(params) do
+    {asked, rooms} = joined(params)
+
+    case Form.card(asked) do
       {:ok, info, fields, taken} ->
         choices = [{"submit", "Answer", :content}, {"deny", "Decline", %{"action" => "decline"}}]
         info = Map.merge(info, %{item_id: Records.id(params["toolCallId"]), choices: choices})
-        asked(s, "question", info, %{id: id, method: @form, taken: taken}, fields)
+        {fields, rooms} = Enum.map_reduce(fields, %{}, &roomy(&1, &2, rooms))
+        asked(s, "question", info, request(id, @form, taken, rooms), fields)
 
       :error ->
         Rpc.ended(s, :unsupported_decision, "a form in no shape a card can show")
     end
   end
+
+  # What an answer is read by: what each field takes, and for a question that has room for
+  # another answer, where that goes and which answers are the question's own.
+  defp request(id, method, taken, rooms),
+    do: %{id: id, method: method, taken: taken, rooms: rooms}
+
+  # The program asks a question as two fields: its answers, and a plain text of the same name
+  # with `_other` after it. To the owner that is one question, so the text is left out of the
+  # form. Where the program needs either answered, they stay two.
+  defp joined(%{"requestedSchema" => %{"properties" => properties} = schema} = params)
+       when is_map(properties) do
+    needed = List.wrap(schema["required"])
+
+    rooms =
+      for {id, %{"type" => "string"} = question} <- properties,
+          is_map_key(question, "oneOf") or is_map_key(question, "enum"),
+          room = id <> "_other",
+          plain?(properties[room]) and id not in needed and room not in needed,
+          into: %{},
+          do: {id, room}
+
+    left = Map.drop(properties, Map.values(rooms))
+    {put_in(params, ["requestedSchema", "properties"], left), rooms}
+  end
+
+  defp joined(params), do: {params, %{}}
+
+  defp plain?(%{"type" => "string"} = text),
+    do: not Enum.any?(~w(oneOf enum format pattern), &is_map_key(text, &1))
+
+  defp plain?(_other), do: false
+
+  defp roomy(%{"id" => id, "options" => options} = field, kept, rooms)
+       when is_map_key(rooms, id) do
+    own = Enum.map(options, & &1["value"])
+    {Map.put(field, "free_text", true), Map.put(kept, id, {rooms[id], own})}
+  end
+
+  defp roomy(field, kept, _rooms), do: {field, kept}
 
   # The engine ends a turn that asks more at once than it can show.
   defp asked(s, kind, info, request, fields) do
@@ -123,20 +168,26 @@ defmodule FermixCoding.Acp.Requests do
 
   defp answered(s, handle, choice, answers) do
     with {:ok, reply} <- Map.fetch(handle.replies, choice),
-         {:ok, result} <- reply(reply, handle.taken, answers) do
+         {:ok, result} <- reply(reply, handle, answers) do
       {:ok, s, [Rpc.result(handle.id, result), resolved(handle)]}
     else
       :error -> {:error, :invalid_choice}
     end
   end
 
-  defp reply(:content, taken, answers) do
-    with {:ok, content} <- Form.content(taken, answers),
-         do: {:ok, %{"action" => "accept", "content" => content}}
+  defp reply(:content, handle, answers) do
+    with {:ok, content} <- Form.content(handle.taken, answers),
+         do: {:ok, %{"action" => "accept", "content" => placed(content, handle.rooms)}}
   end
 
-  defp reply(result, _taken, answers) when answers == %{}, do: {:ok, result}
-  defp reply(_result, _taken, _answers), do: :error
+  defp reply(result, _handle, answers) when answers == %{}, do: {:ok, result}
+  defp reply(_result, _handle, _answers), do: :error
+
+  # An answer that is none of the question's own is the owner's words, which go in its room.
+  defp placed(content, rooms), do: Map.new(content, &place(&1, rooms[elem(&1, 0)]))
+
+  defp place(answer, nil), do: answer
+  defp place({id, value}, {room, own}), do: if(value in own, do: {id, value}, else: {room, value})
 
   @doc "The program takes back the request it made under `id`, which is still to be answered."
   @spec withdrawn(map(), term()) :: Driver.reply()
