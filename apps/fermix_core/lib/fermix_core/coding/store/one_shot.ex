@@ -317,6 +317,20 @@ defmodule FermixCore.Coding.Store.OneShot do
   end
 
   @doc """
+  Whether a chat or a job started session `t`, as SQL: `chat` or `job` by the lineage of the run
+  whose turn is the first there (`lineage/1`), and NULL for a session that neither started. It is
+  how the session came to be, so it stays as it is when the owner goes on there (`taken_over/2`).
+  """
+  @spec started_by() :: String.t()
+  def started_by do
+    """
+    (SELECT CASE WHEN b.lineage LIKE 'chat:%' THEN 'chat' WHEN b.lineage LIKE 'job:%' THEN 'job' END
+      FROM coding_turns x JOIN coding_runs b ON b.turn_id=x.turn_id WHERE x.task_id=t.task_id
+        AND x.seq=(SELECT MIN(y.seq) FROM coding_turns y WHERE y.task_id=t.task_id))
+    """
+  end
+
+  @doc """
   The owner goes on in session `thread`, by a message from Code, or by a turn outside it that
   cannot be a run's own (`Segments.observe/4`). One that a run's turn worked in is theirs from
   then on, and no run goes on in it. A session an adapter's run left stays as it is.

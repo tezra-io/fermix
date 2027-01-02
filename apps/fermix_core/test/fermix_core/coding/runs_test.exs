@@ -73,8 +73,8 @@ defmodule FermixCore.Coding.RunsTest do
     configuration_pending effective_model effective_model_label executor_id folder_id folder_name
     folder_revision git holder last_result model model_label model_state needs_input
     observed_at observed_model observed_model_label project_id project_label project_revision
-    restriction revision selected_model selected_model_label task_id title unread_count
-    updated_at)
+    restriction revision selected_model selected_model_label started_by task_id title
+    unread_count updated_at)
   @at_work ~w(items observed_at pending resync seq turn_id)
   @at_rest %{"items" => [], "pending" => [], "resync" => false, "seq" => 0}
 
@@ -534,6 +534,126 @@ defmodule FermixCore.Coding.RunsTest do
       assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
       File.close(open)
       assert Service.call(ctx.s, asked) == {:error, :history_unavailable}
+    end
+  end
+
+  # A home's own two origins of a run that Code's list names.
+  @job %{origin_kind: "scheduled", parent_job_id: "job-7", origin_session_id: "cron_job-7_3"}
+
+  describe "Code's list says who started a session:" do
+    test "the chat or the job whose run did, for as long as the session is there", ctx do
+      chat = worked!(ctx, "hr_pear")
+      job = worked!(program(ctx, folded("s-2")), "hr_plum", @job)
+      own = sent!(program(ctx, folded("s-3")), started_by_app(ctx, "Fold a boat"))
+      said = &{&1, started_by(ctx, &1)}
+      assert Enum.map([chat, job, own], said) == [{chat, "chat"}, {job, "job"}, {own, nil}]
+
+      # Its owner goes on in the one from Code, and in the other outside it.
+      again = program(ctx, folded("s-1"))
+      assert sent!(again, on_row(ctx, chat, "continue", "Smaller, please")) == chat
+      found!(ctx, "s-2", %{native_turn: "f-2"})
+      assert {"code", "code"} = {elem(whose(ctx, chat), 0), elem(whose(ctx, job), 0)}
+      assert Enum.map([chat, job], said) == [{chat, "chat"}, {job, "job"}]
+
+      # What they copy of one is their own.
+      drawn = worked!(pencils(ctx, nil), "hr_lime", %{vendor: "pencil"})
+      copies = pencils(ctx, nil, ":", "d-2")
+      copy = sent!(copies, on_row(copies, drawn, "fork", "Now a swan"))
+      assert Enum.map([drawn, copy], said) == [{drawn, "chat"}, {copy, nil}]
+
+      # Where Code was not given the folder, each says it too.
+      ctx = access!(ctx, "ungrant")
+      assert row!(ctx, chat)["started_by"] == "chat"
+      late = worked!(program(ctx, folded("s-5")), "hr_fig", @job)
+      assert %{"restriction" => "access_required"} = row!(ctx, late)
+      assert started_by(ctx, late) == "job"
+    end
+
+    test "one that neither started has no such field", ctx do
+      id = worked!(ctx, "hr_pear", %{origin_session_id: nil})
+      assert [%{"lineage" => "run:hr_pear"}] = rows(ctx, "coding_runs")
+      assert started_by(ctx, id) == nil
+      refute automated?(ctx, id)
+    end
+  end
+
+  describe "a list without what a program started" do
+    test "has no job's session until its owner takes that up, and then has it at once", ctx do
+      write = &sent!(&1, on_row(&1, &2, "continue", "Smaller, please"))
+      pin = &told!(&1, "update", changing(&1, &2, %{"pinned" => true}))
+      # Paper takes no name, and a name is kept by the same step of the store.
+      name = &named!(&1, changing(&1, &2, %{"title" => "The red crane"}))
+
+      for {{how, take_up}, n} <- Enum.with_index(write: write, pin: pin, name: name) do
+        ctx = program(ctx, folded("s-#{n}"))
+        id = worked!(ctx, "hr_#{how}", @job)
+        assert {how, automated?(ctx, id)} == {how, true}
+        cursor = cursor(ctx)
+        take_up.(ctx, id)
+        assert {how, automated?(ctx, id)} == {how, false}
+        assert {how, changed(ctx, cursor, id)["automated"]} == {how, false}
+      end
+    end
+
+    test "has no job's session after a further run of the job's, and has one that went on elsewhere",
+         ctx do
+      id = worked!(ctx, "hr_pear", @job)
+      run = started(ctx, "hr_plum", @job)
+      assert {:ok, %{task_id: ^id}} = Runs.go_on(run, going_on(id, "Again"), ctx.s.opts)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert automated?(ctx, id)
+      cursor = cursor(ctx)
+      found!(ctx, "s-1", %{native_turn: "f-9"})
+      refute automated?(ctx, id)
+      assert changed(ctx, cursor, id)["automated"] == false
+    end
+
+    test "has a job's session while that waits for its owner, and not before or after", ctx do
+      gate = gate(ctx, "gate")
+      asks = %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &asking/3)}}
+      run = started(ctx, "hr_pear", @job)
+      assert {:ok, %{task_id: id, turn_id: turn}} = Runs.start(run, work(ctx), asks.s.opts)
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      assert %{"activity" => "running"} = row!(ctx, id)
+      assert automated?(ctx, id)
+
+      cursor = cursor(ctx)
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+      File.close(open)
+      assert %{"activity" => "needs_answer", "automated" => false} = changed(ctx, cursor, id)
+      refute automated?(ctx, id)
+
+      cursor = cursor(ctx)
+      answered!(ctx, id, turn)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      assert %{"activity" => "idle", "automated" => true} = changed(ctx, cursor, id)
+      assert automated?(ctx, id)
+      assert started_by(ctx, id) == "job"
+    end
+
+    test "has each session that a chat's run started, whatever it does", ctx do
+      gate = gate(ctx, "gate")
+      asks = %{ctx | s: %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &asking/3)}}
+      run = started(ctx, "hr_pear")
+      assert {:ok, %{task_id: id, turn_id: turn}} = Runs.start(run, work(ctx), asks.s.opts)
+      assert_receive {:coding_activity, _, ^id, :running}, @turn_ms
+      refute automated?(ctx, id)
+      open = CodingDriver.open_gate(gate)
+      assert_receive {:coding_activity, _, ^id, :needs_input}, @turn_ms
+      File.close(open)
+      refute automated?(ctx, id)
+      answered!(ctx, id, turn)
+      assert_receive {:coding_activity, _, ^id, :completed}, @turn_ms
+      refute automated?(ctx, id)
+    end
+
+    # It is no less the job's for that, and its owner approves the folder first.
+    test "has no job's session where Code was not given the folder", ctx do
+      ctx = beside(ctx, "Orchard")
+      id = worked!(ctx, "hr_pear", @job)
+      assert automated?(ctx, id)
+      assert waits(ctx, id) == ~w(open grant forget)
     end
   end
 
@@ -1177,6 +1297,27 @@ defmodule FermixCore.Coding.RunsTest do
     {:ok, Map.put(program, :launch, stays_up())}
   end
 
+  # One that asks its owner for a yes once the gate is open, and says what came of it.
+  defp asking(task, _request, _opts) do
+    choices = [%{id: "yes", kind: "allow_once", label: "Allow once"}]
+    asked = %{type: "decision", ref: "ask-1", kind: "command", title: "Run a command"}
+
+    script = """
+    #{hear("opened")}
+    #{print(%{type: "bound", native_id: "p-1"})}
+    #{print(%{type: "started", native_turn: "f-1"})}
+    #{hear("heard")}
+    IFS= read -r passed < gate
+    #{print(Map.merge(asked, %{detail: "paper crease", choices: choices}))}
+    #{hear("answers")}
+    #{print(%{type: "resolved", ref: "ask-1"})}
+    #{print(%{type: "result", outcome: "completed", text: "A folded crane."})}
+    """
+
+    program = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
+    {:ok, Map.put(program, :launch, stays_up())}
+  end
+
   defp stays_up, do: CodingDriver.stays_up()
 
   # The same computer, on which whatever is asked of a harness is told to the test, and a
@@ -1296,7 +1437,8 @@ defmodule FermixCore.Coding.RunsTest do
 
   # A run that started a session, to the end of its turn.
   defp worked!(ctx, id, attrs \\ %{}, how \\ :completed) do
-    assert {:ok, %{task_id: task}} = Runs.start(started(ctx, id, attrs), work(ctx), ctx.s.opts)
+    work = work(ctx, %{agent: attrs[:vendor] || "paper"})
+    assert {:ok, %{task_id: task}} = Runs.start(started(ctx, id, attrs), work, ctx.s.opts)
     assert_receive {:coding_activity, _, ^task, ^how}, @turn_ms
     task
   end
@@ -1626,6 +1768,51 @@ defmodule FermixCore.Coding.RunsTest do
   defp row!(ctx, id) do
     assert {:ok, %{"rows" => rows}} = Service.call(ctx.s, request(ctx.s, "list"))
     assert %{} = Enum.find(rows, &(&1["task_id"] == id))
+  end
+
+  # Who started session `id`, which its row and its view tell alike, nil where neither says it.
+  defp started_by(ctx, id) do
+    [row, view] = [row!(ctx, id), told!(ctx, "open", %{"task_id" => id})]
+    for said <- [row, view], do: refute(match?(%{"started_by" => nil}, said))
+    assert Map.get(row, "started_by") == Map.get(view, "started_by")
+    row["started_by"]
+  end
+
+  # Whether session `id` is automated, by its row and by which of the two lists has it.
+  defp automated?(ctx, id) do
+    %{"automated" => automated} = row!(ctx, id)
+
+    for asked <- [true, false] do
+      %{"rows" => rows} = told!(ctx, "list", %{"automated" => asked})
+      assert Enum.all?(rows, &(&1["automated"] == asked))
+      assert {asked, Enum.any?(rows, &(&1["task_id"] == id))} == {asked, automated == asked}
+    end
+
+    automated
+  end
+
+  # Where a list without what a program started goes on from, and what it is told since of `id`.
+  defp cursor(ctx), do: told!(ctx, "list", %{"automated" => false})["change_cursor"]
+
+  defp changed(ctx, cursor, id) do
+    %{"rows" => rows} = told!(ctx, "changes", %{"cursor" => cursor})
+    assert %{} = Enum.find(rows, &(&1["task_id"] == id))
+  end
+
+  defp changing(ctx, id, fields),
+    do: Map.merge(fields, %{"task_id" => id, "expected_rev" => row!(ctx, id)["revision"]})
+
+  defp named!(ctx, fields) do
+    operation = {:catalog, {:update, ctx.s, fields}}
+    assert {:ok, _} = MachineStore.operation(operation, server: ctx.store)
+  end
+
+  defp answered!(ctx, id, turn) do
+    assert %{"pending" => [card], "revision" => rev} = view!(ctx, id)
+    fields = Map.put(Map.take(card, ~w(decision_id digest)), "expected_rev", rev)
+    fields = Map.merge(fields, %{"task_id" => id, "turn_id" => turn})
+    fields = Map.put(fields, "choice_id", hd(card["choices"])["id"])
+    assert %{"accepted" => true} = told!(ctx, "answer", fields)
   end
 
   defp view!(ctx, id) do

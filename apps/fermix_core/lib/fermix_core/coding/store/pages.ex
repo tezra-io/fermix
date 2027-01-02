@@ -128,7 +128,7 @@ defmodule FermixCore.Coding.Store.Pages do
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
     effective_model_label selected_model_label quiet git fenced waiting_for
-    terminal_cards steer abilities of_run automated)a
+    terminal_cards steer abilities of_run started_by automated)a
 
   @joined """
   JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -162,8 +162,9 @@ defmodule FermixCore.Coding.Store.Pages do
   defp columns, do: @columns <> "," <> whose()
   defp select, do: "  SELECT " <> columns() <> @tables
 
-  # Whether it is a run's (`OneShot.its_session/0`), and whether it is automated.
-  defp whose, do: OneShot.its_session() <> "," <> automated()
+  # Whether it is a run's (`OneShot.its_session/0`), whether a chat or a job started it, and
+  # whether it is automated.
+  defp whose, do: Enum.join([OneShot.its_session(), OneShot.started_by(), automated()], ",")
 
   # A session a program started that the owner has not taken up: they ran nothing
   # in it from Fermix, and neither pinned nor named it. One that asks them something
@@ -171,7 +172,17 @@ defmodule FermixCore.Coding.Store.Pages do
   defp automated do
     """
     (#{by_program()} AND t.pinned=0 AND t.named=0 AND NOT #{@asks} AND NOT EXISTS (
-      SELECT 1 FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external'))
+      SELECT 1 FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external')
+      OR #{by_job()})
+    """
+  end
+
+  # The same for one that a job's run started, whose turns Fermix ran: it is a run's still, so the
+  # owner ran nothing in it, here or in another app. This is the whole of the rule for a job's.
+  defp by_job do
+    """
+    (#{OneShot.its_session()} AND #{OneShot.started_by()} IS 'job' AND t.pinned=0 AND t.named=0
+      AND NOT #{@needs_answer})
     """
   end
 
@@ -655,6 +666,7 @@ defmodule FermixCore.Coding.Store.Pages do
     {written, data} = Map.pop(data, :written)
     {waits, data} = Map.pop(data, :waiting_for)
     {steer, data} = Map.pop(data, :steer)
+    {started_by, data} = Map.pop(data, :started_by)
 
     data = %{
       data
@@ -683,7 +695,12 @@ defmodule FermixCore.Coding.Store.Pages do
       activity: activity(Map.put(merged, :written, written == 1))
     })
     |> waiting(Jason.decode!(waits, keys: :atoms!))
+    |> started(started_by)
   end
+
+  # Nothing is said of who started it where that was neither a chat nor a job.
+  defp started(row, nil), do: row
+  defp started(row, by) when by in ~w(chat job), do: Map.put(row, :started_by, by)
 
   # Only while it waits: a session that waits for none says nothing of it.
   defp waiting(row, []), do: row

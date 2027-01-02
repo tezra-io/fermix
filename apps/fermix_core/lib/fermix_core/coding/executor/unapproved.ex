@@ -33,6 +33,7 @@ defmodule FermixCore.Coding.Executor.Unapproved do
     :allowed_actions,
     :needs_input,
     :waiting_for,
+    :started_by,
     :active_turn_id,
     :active_agent,
     :last_result,

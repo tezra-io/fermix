@@ -69,6 +69,12 @@
         "unknown"
       ]
     },
+    "coding_started_by": {
+      "enum": [
+        "chat",
+        "job"
+      ]
+    },
     "coding_failure": {
       "enum": [
         "access_changed",
@@ -816,6 +822,9 @@
         },
         "automated": {
           "type": "boolean"
+        },
+        "started_by": {
+          "$ref": "#/$defs/coding_started_by"
         },
         "children": {
           "type": "integer"
@@ -3440,6 +3449,9 @@
         },
         "needs_input": {
           "type": "boolean"
+        },
+        "started_by": {
+          "$ref": "#/$defs/coding_started_by"
         },
         "waiting_for": {
           "type": "array",

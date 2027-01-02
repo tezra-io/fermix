@@ -2095,12 +2095,16 @@ page while `next_cursor` is there, never by a count.
 The `filter` `active` lists each session whose `activity` is not `idle`:
 one only open in another app is not among them.
 Give `automated` as `false` to leave out the sessions a program started, as
-`claude -p`, the SDK and `codex exec` do, and as `true` to get only those;
+`claude -p`, the SDK and `codex exec` do, and those a scheduled job of the
+home's started, and as `true` to get only those;
 without it every session comes. Every row says which it is in its own
 `automated`, so a changed row finds its place with no read, and one without
 the field is `false`. A session stops being one once the owner takes it up
 (they send something in it from Fermix, pin it or rename it) and is none
-while a request in it waits for them. Take the row's word and work it out
+while a request in it waits for them. A job's is taken up by a message that
+starts a turn, not by words that join the job's own, and also by a turn that
+somebody runs in it in another app. A session that a chat started is never
+one: its owner asked for it. Take the row's word and work it out
 from nothing else.
 Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
@@ -2242,7 +2246,8 @@ CLI as a name. A session takes the agent's latest title until the owner
 renames it; an owner's title stays, also when Claude Code's lands after it.
 Pinning, archiving or grouping a session leaves its title to the agent.
 A row no longer carries `source`, the agent's own word for where a session
-came from (`automated` says whether a program started it); a helper's row
+came from (`automated` says whether a program or a job started it, and
+`started_by` whether a chat or a job did); a helper's row
 from `coding_children` keeps it. `holder` is one of `managed`, `external`,
 `idle` and `unknown`. `external` means another app holds the session,
 whether it works there or sits at its prompt: `activity` beside it says which
@@ -2635,6 +2640,46 @@ itself. See `fixtures/coding_rewind.jsonl`.
 `goal_v = 1` says that this app can give a session a goal, and shows the one it has (*A goal*).
 It too is offered, echoed and repeated in the same way, and stands by itself. See
 `fixtures/coding_goal.jsonl`.
+
+### Sessions that a chat or a job started
+
+A chat of the home's or one of its scheduled jobs can have a harness do its
+work in Code. That run's session is in the list as any other is.
+`started_by`, on its row and in the `coding_open` reply, is `chat` or `job`,
+for which of the two started it. It is how the session came to be, so it
+stays when the owner goes on there, pins it or renames it. It is absent on
+every other session, a fork of such a one among them, and from an earlier
+engine. It is for showing only: `automated` says whether a list leaves the
+session out, and `allowed_actions` what can be done with it.
+
+Such a run can work in a folder that the owner has not approved for Code.
+Its row then has `restricted` true and `access_required` as its
+`restriction`, as any session's there has, and `allowed_actions` offers more
+than for those: `open`, and `cancel` while its turn is at work, beside
+`grant` and `forget`. Show how the session stands and its Stop together with
+the access question. Until the folder is approved nothing in it is read, and:
+
+- `coding_open` answers what the row says, with `observed_model`, and the live
+  view of the turn at work: `turn_id`, `seq`, `items`, `pending`, `queued` and
+  `resync`. It says nothing of how the session is set up or how its last turn
+  failed. Asked with `history: true`, its `history` is null with no
+  `history_error`, since no later request would answer more.
+- `coding_live` answers that view with `tail` false, and an empty one once the
+  turn is over. What another app writes there is not followed.
+- `coding_details` answers its turns, without `extra_folders` or a `goal`.
+- `coding_cancel` stops its turn.
+- `git` is null, or what was read while the folder was approved.
+- A request that waits in its turn is in `pending`, to be shown.
+  `coding_answer` for it, and every other request about the session, answers
+  `access_required`. Only `coding_close`, `coding_forget`, `coding_read` and
+  `coding_release`, which need nothing of the folder, answer as ever.
+
+After the grant, open the session again. All of this holds while the session
+is the run's. Once its owner has sent a message in it, or somebody has gone on
+in it in another app, it is as any other session in its folder is.
+`fixtures/coding_replies.jsonl` has a list with a job's and a chat's session,
+the chat's in a folder that is not approved, and the open and the details
+replies of that one.
 
 ### List changes
 

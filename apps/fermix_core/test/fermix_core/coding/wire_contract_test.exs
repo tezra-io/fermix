@@ -108,7 +108,10 @@ defmodule FermixCore.Coding.WireContractTest do
     "r98" => "coding_details_result",
     "r99" => "coding_rewind_result",
     "r100" => "coding_goal_result",
-    "r101" => "coding_live_result"
+    "r101" => "coding_live_result",
+    "r102" => "coding_list_result",
+    "r103" => "coding_open_result",
+    "r104" => "coding_details_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -195,7 +198,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 102
+    assert length(replies) == 105
 
     for frame <- replies do
       case frame do
@@ -1092,11 +1095,15 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Coding.Executor.UsageCheck
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Harness
+  alias FermixCore.Coding.Home.Runs
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingDriver
@@ -1125,8 +1132,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # The handles and clock readings the engine mints for each run. A golden
   # names them with fictitious values, so each is compared by where it
   # recurs, never by its value.
-  @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
-             digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
+  @minted ~w(action_window active_turn_id blob_id change_cursor choice_id closed confirmation_id
+             decision_id digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
              next_cursor notice_id permission_ids policy_revision project_id projects_rev removed
              selected selected_permission_id spec_id task_id thread_id turn_id turn_ref
              upload_id)
@@ -2080,6 +2087,79 @@ defmodule FermixCore.Coding.WireRepliesTest do
     opened = call(s, "open", %{"task_id" => id, "history" => true})
     refute "history" in opened["allowed_actions"]
     held_timeless(opened, "coding_open_result", "r73")
+  end
+
+  # A turn of Paper's that says `steps`, in the worker's own words.
+  defp told_by(steps) do
+    said = Enum.map_join(steps, "\n", &said/1)
+
+    fn task, _request, _opts ->
+      program = %{program: "/bin/sh", argv: ["-c", said], env: %{}, cwd: task.cwd}
+      {:ok, Map.put(program, :launch, CodingDriver.stays_up())}
+    end
+  end
+
+  defp said(:hears), do: "IFS= read -r heard"
+  defp said(event), do: "printf '%s\\n' '#{Jason.encode!(event)}'"
+
+  # A run of the home's own in `folder`, started as the run manager starts one: admitted, and
+  # then asked of Code. Its session is what Code has of it.
+  defp run!(s, id, folder, {from, text}, steps) do
+    {:ok, [root]} = Workspace.physical_roots([folder])
+    run = %{id: id, vendor: "paper", status: "starting", worktree_root: root, lock_roots: [root]}
+
+    run =
+      run |> Map.merge(from) |> Map.put(:vendor_config, VendorConfig.fingerprint([root], root))
+
+    admitted = {:start, run, OneShot.claim(run, s.home, 4)}
+    operation = {:one_shot, s.executor_id, admitted}
+    assert {:ok, :reserved} = MachineStore.operation(operation, server: s.store)
+    work = %{agent: "paper", folder: root, text: text, limit_ms: 600_000}
+    opts = Keyword.put(s.opts, :prepare, told_by(steps))
+    assert {:ok, %{task_id: task, turn_id: turn}} = Runs.start(run, work, opts)
+    {task, turn}
+  end
+
+  # Two runs of the home's own, each a session in Code. A job's did its work in the folder Code
+  # was given, and a chat's waits for its owner in one that it was not.
+  test "what a run left, and one at work where Code was not given the folder, hold to their goldens",
+       ctx do
+    s = %{ctx.s | opts: Keyword.merge(ctx.s.opts, harnesses: [PaperHarness])}
+    source = Map.take(s, [:home, :owner, :executor_id])
+    source = Map.merge(source, %{vendor: "paper", account_id: "userA", generation: "paper"})
+
+    assert {:ok, :active} =
+             MachineStore.operation({:catalog, {:activate, source}}, server: s.store)
+
+    {_folder, _, _} = granted(s)
+
+    opened = [:hears, %{type: "bound", native_id: "sheet-1", model: "folder-2"}, :hears]
+    done = opened ++ [%{type: "result", outcome: "completed", text: "Forty crates."}]
+    job = {%{origin_kind: "scheduled", parent_job_id: "job-7"}, "Count the crates"}
+    {counted, _turn} = run!(s, "hr_000000000001", ctx.project, job, done)
+    assert_receive {:coding_activity, _, ^counted, :completed}, 15_000
+
+    yes = %{id: "yes", kind: "allow_once", label: "Allow once"}
+    no = %{id: "no", kind: "deny", label: "Deny"}
+    asked = %{type: "decision", ref: "ask-1", kind: "command", title: "Run a command"}
+    asked = Map.merge(asked, %{detail: "sort jars", choices: [yes, no]})
+    again = [:hears, %{type: "bound", native_id: "sheet-2", model: "folder-2"}, :hears]
+    pantry = Path.join(Path.dirname(ctx.project), "pantry")
+    File.mkdir_p!(pantry)
+    chat = {%{origin_kind: "chat", origin_session_id: "main-1"}, "Sort the jars"}
+    {waits, turn} = run!(s, "hr_000000000002", pantry, chat, again ++ [asked, :hears])
+    assert_receive {:coding_activity, _, ^waits, :needs_input}, 15_000
+
+    # How far the other harnesses have been read by then is not these runs' to say.
+    others = Map.take(golden("r102")["result"], ~w(coverage revision))
+    held_timeless(Map.merge(call(s, "list", %{}), others), "coding_list_result", "r102")
+    asked = %{"task_id" => waits, "history" => true}
+    view = held_timeless(call(s, "open", asked), "coding_open_result", "r103")
+    stop = %{"task_id" => waits, "turn_id" => turn, "expected_rev" => view["revision"]}
+    assert %{"status" => "stopping"} = call(s, "cancel", stop)
+    assert_receive {:coding_activity, _, ^waits, :interrupted}, 15_000
+    details = call(s, "details", %{"task_id" => waits})
+    held_timeless(details, "coding_details_result", "r104")
   end
 
   test "the folders a session works in beside its own hold to their schema and golden", ctx do
